@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "GR-B1a"
+    "GR-B1a",
+    "GR-SEAL"
   ],
   "paths": [
     "crates/hylla-cli/tests/lsp_gate_lifts_e2e.rs"

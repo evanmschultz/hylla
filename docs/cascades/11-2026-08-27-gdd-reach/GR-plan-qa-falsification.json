@@ -1,0 +1,35 @@
+{
+  "id": "GR-plan-qa-falsification",
+  "cascade": "gdd-reach",
+  "parent": "GR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification: GR",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an unqualified path that resolves in several crates; an over-budget droplet. TARGET OBJECTIVE: TWO byte-verified blockers make HYLLA.md section 1's product goal - agents edit through Hylla's GDD tools, never their built-in file tools - UNIMPLEMENTABLE today. First, every code-language edit is gated on an LSP registration and there is NO production surface to create one, so hylla_graph_edit refuses on all Rust, TS and Python targets. Second, there is no GDD READ tool at all, so an agent must use its builtin Read to know what to edit - which defeats the goal even where editing works. Both are small and independent of the large D2.5 runtime work.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A production surface registers an LSP server, and a code-language GDD edit that refuses today succeeds after registration - proven end to end against a real corpus.",
+    "An agent can READ a region and a whole file through Hylla MCP, so the edit loop never requires a builtin file tool.",
+    "Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade must stay independent of it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GR",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

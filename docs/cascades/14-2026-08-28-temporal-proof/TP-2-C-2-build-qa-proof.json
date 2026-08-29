@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-C-2",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r. TARGET OBJECTIVE: PURE REFACTOR, zero behaviour change. Lift the structural per-node loop out of the CAS-only graft into a crate-visible fn the ingest path can also reach. The existing graft keeps its enrichment-submit inversion arm and delegates the rest. Without this the ingest path needs a SECOND copy of the graft, which is the divergence this droplet exists to prevent.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: PURE REFACTOR, zero behaviour change. Lift the structural per-node loop out of the CAS-only graft into a crate-visible fn the ingest path can also reach. The existing graft keeps its enrichment-submit inversion arm and delegates the rest. Without this the ingest path needs a SECOND copy of the graft, which is the divergence this droplet exists to prevent.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every existing CAS graft test passes UNCHANGED. FALSIFIER: any diff inside the test module of this file.",
     "The caller-veracity keep decision still resolves through the new parameter for an anchored id, and a None anchor map means graft veracity for every node.",
     "The enrichment-submit inverted arm is UNTOUCHED and still returns before the shared loop.",
-    "The new fn is crate-visible and reachable from the ingest-checkpoint module - a private fn would force the duplicate this droplet exists to avoid."
+    "The new fn is crate-visible and reachable from the ingest-checkpoint module - a private fn would force the duplicate this droplet exists to avoid.",
+    "EVERY EXISTING CAS GRAFT TEST PASSES, graded on OUTCOMES rather than on unchanged test source. Forbidding a diff in the test module constrains a spelling; a refactor can preserve every byte of the tests and still change what the graft does.",
+    "A MUTANT THAT CHANGES THE EXTRACTED GRAFT'S BEHAVIOUR - dropping the veracity carry-forward - must turn those same tests RED. Scheduled to a BUILD lane; a twin cannot execute it."
   ],
   "context_blocks": [],
   "sizing": {

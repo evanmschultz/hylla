@@ -57,6 +57,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "A REAL API HAZARD WORTH CARRYING FORWARD: the workspace sha2 pin returns its digest as a hybrid-array Array, which does NOT implement LowerHex - so the obvious format-x call does not compile and the hex has to be built per byte. The builder hit it, fixed it, and recorded it rather than leaving the next node to rediscover it. That is the right instinct and the reason this note exists."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "REFUTED, and the finding is one I wrote the clause badly enough to invite. I restored non-invertibility as 'the digest does not contain the input's leading bytes' - which tests LEAKAGE, not CONSUMPTION. Those are different properties and I used the first as a proxy for the second. A prefix-only digest satisfies every clause on this node. CM-2b adds the control that makes the suffix load-bearing; the production code is not implicated, only the evidence for it."
     }
   ],
   "outcome": {

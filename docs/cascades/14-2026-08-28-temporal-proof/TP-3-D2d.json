@@ -10,9 +10,11 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-3-D2b",
+    "TP-2-A-8b",
+    "TP-2-A-8d-1",
+    "TP-2-A-8d-2",
     "TP-3-A-2b",
-    "TP-2-A-8b"
+    "TP-3-D2b"
   ],
   "paths": [
     "app/src-tauri/src/hylla.rs",
@@ -65,6 +67,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "PIPE-PACKED VALIDATION SPLIT. Two independent cargo commands were joined by a literal pipe, so the SHELL kept only the LAST command's exit status and a red earlier suite reported green. HYLLA section 2.1 warns about exactly this - never read a gate through a pipeline - and I reproduced it inside the records that grade droplets. Each command is now its own validation_plan entry, which is also what the field is for."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SHARED-FILE ORDER REVERSED BECAUSE MY FIRST DIRECTION CLOSED A CYCLE. I ordered the two new TP-2-A-8d children behind this node; the checker found the loop at once - this node reaches TP-2-A-8 through D2b, D2a, TP-3-A-2d, TP-3-A-2c and TP-2-A-9, and TP-2-A-8 now waits on its own child. Direction flipped: the frontier injection lands first and this node follows it into the three files they genuinely share (app/src-tauri/src/hylla.rs, hylla-fe-api/src/api.rs, hylla-mcp/src/tools/ingest.rs). Worth stating plainly - I authored the edge that made the graph unsatisfiable, and the only reason it never reached a builder is that acyclicity is checked before dispatch."
     }
   ],
   "outcome": null

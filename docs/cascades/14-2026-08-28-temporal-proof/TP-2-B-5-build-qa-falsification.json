@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: Close the crash window by re-marking a skipped predecessor",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: CONTINGENT on the probe. ORCH RULING on fork B2: derive the watermark from the existing snapshot mapping plus the idempotent mark, with ZERO new persisted state - falling back to a documented bounded residual if the probe refutes it. A new persisted watermark was rejected because it re-opens the seam-that-can-author-state fight the invalidation lane already paid for, and adds a rival source of truth for something the graph already knows.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; a droplet over DL-143 budget; an over-budget justification a sibling node already contradicts; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: CONTINGENT on the probe. ORCH RULING on fork B2: derive the watermark from the existing snapshot mapping plus the idempotent mark, with ZERO new persisted state - falling back to a documented bounded residual if the probe refutes it. A new persisted watermark was rejected because it re-opens the seam-that-can-author-state fight the invalidation lane already paid for, and adds a rival source of truth for something the graph already knows.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A commit whose predecessor snapshot was never mark-processed re-derives that predecessor's published set from committed state and marks it, before marking its own.",
-    "The re-derivation is BOUNDED by the snapshot mapping and REPORTS what it re-marked.",
-    "Re-running is a no-op.",
-    "NOT DISPATCHABLE until the probe reports. If the probe finds no zero-new-state trigger, this becomes a sub-plan or an orchestrator ruling on a documented bounded residual - it does NOT get built on a guess."
+    "UNCONDITIONAL PREDECESSOR RE-MARK. Every commit re-derives its predecessor snapshot from snapshot_versions and marks predecessor union self. No oracle, idempotent, bounded, ZERO new persisted state.",
+    "THE COST IS NAMED AND REPORTED: an ancestor legitimately re-enriched inside the window is re-flagged. That is a FALSE-STALE, and it is the direction we choose deliberately.",
+    "The re-derivation reads only snapshot_versions - no new table, no new column, no new index.",
+    "THE CRASH WINDOW IS NARROWED, NOT CLOSED, AND THE RECORD SAYS SO. Unconditional predecessor re-mark repairs a missed mark only when a LATER commit arrives; a repository whose last commit crashed mid-mark stays unmarked indefinitely. Closing it needs a pending-mark row persisted atomically with promotion, which is new persisted state this droplet's zero-new-state constraint forbids. The residual is DOCUMENTED as a known bound, never implied to be absent."
   ],
   "context_blocks": [],
   "sizing": {

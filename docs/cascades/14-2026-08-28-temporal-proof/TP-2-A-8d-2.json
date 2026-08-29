@@ -1,0 +1,49 @@
+{
+  "id": "TP-2-A-8d-2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8d",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The FE hosts resolve and inject the frontier",
+  "objective": "The fe-api state, the devserver bin and the Tauri host each build a cascade and construct ingest. They are one droplet because they share one state type - splitting them would leave a host resolving into a field the other two do not have.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8c",
+    "TP-2-A-3b",
+    "TP-2-A-8d-1"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "All three FE-side hosts resolve the frontier from their own cascade and inject it at construction.",
+    "Resolution failure propagates with question-mark; none of them expects a baked default.",
+    "The three resolve to the SAME value for one declaration, asserted across hosts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 24,
+    "test_loc": 45,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver -E 'test(review_frontier)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

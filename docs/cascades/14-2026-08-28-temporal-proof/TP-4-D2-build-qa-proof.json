@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Promotion and abandon leave no residue",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: Shares a file with TP-4-D1, hence the blocker. Atomicity is asserted by observing no intermediate state, never by reading a success report.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: Shares a file with TP-4-D1, hence the blocker. Promotion is graded on FINAL COMMITTED STATE - closed rows at the right snapshot, zero working residue. ATOMICITY IS CONSTRUCTION-ONLY and explicitly not test-proven: unknowns[] records that no reachable post-first-mutation failure can be arranged, so a no-intermediate-state assertion would pass without evidence.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

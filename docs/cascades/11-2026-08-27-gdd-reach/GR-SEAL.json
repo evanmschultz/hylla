@@ -1,0 +1,39 @@
+{
+  "id": "GR-SEAL",
+  "cascade": "gdd-reach",
+  "parent": "GR",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "The seal",
+  "objective": "DL-236 whole-tree barrier. Minted RETROSPECTIVELY: this cascade built and completed two droplets with no barrier in the tree at all, which is precisely the pdfcaps failure DL-236 exists to prevent. Recording it now does not make the builds sealed - it makes the omission visible instead of invisible.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GR-plan-qa-proof",
+    "GR-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The blocker graph is acyclic and every edge resolves.",
+    "No two droplets write one file without a blocked_by between them.",
+    "Every plan-QA twin carries a RECORDED verdict.",
+    "HONEST LIMIT: GR-B1a and GR-B1b were built BEFORE this node existed. This seal is a retrospective record, not a barrier those builds passed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

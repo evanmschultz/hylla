@@ -14,13 +14,17 @@
     "CD-SEAL"
   ],
   "paths": [
-    "crates/hylla-mcp/src/tools/analytics.rs",
-    "crates/hylla-mcp/src/registry.rs",
-    "packaging/lagom/researcher.toml",
-    "crates/hylla-fe-api/src/api.rs",
-    "crates/hylla-fe-api/src/dto.rs",
+    "app/src-tauri/src/hylla.rs",
+    "app/src/lib/hylla/client.ts",
     "app/src/lib/hylla/types.ts",
-    "app/src/lib/hylla/client.ts"
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "crates/hylla-fe-api/src/dto.rs",
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/tools/analytics.rs",
+    "packaging/lagom/researcher.toml"
   ],
   "crates": [
     "hylla-mcp",
@@ -61,6 +65,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE RESOLVER EXISTED AND NOTHING FORCED ANYONE TO USE IT. CD-3 mints a typed resolver and CD-4 takes resolved values, but no clause required the CALLERS to obtain them that way - so a caller could construct partition parameters inline and every other clause would still pass. That is the first rule violated one call site from the centre."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE CLAUSE REQUIRING EVERY CALLER TO GO THROUGH THE RESOLVER COULD NOT REACH THE CALLERS. The hosts that build a declaration cascade are the MCP server, the CLI serve path, the devserver bin and the Tauri host, and not one was in paths - so the requirement was unenforceable at exactly the four sites where a compiled value would enter. Added. This node is now large enough that its decomposition has to price four hosts honestly rather than treat them as one edit, and it shares three of those files with cascade 14's TP-2-A-8d children."
     }
   ],
   "outcome": null,

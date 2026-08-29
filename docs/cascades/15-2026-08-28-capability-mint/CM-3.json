@@ -20,7 +20,7 @@
   ],
   "acceptance": [
     "The record is a ROOT: its root id equals its own run id, both parent fields are None, depth is zero.",
-    "The ancestry round-trips through serde as a one-element vector EVEN WHEN the workflow id contains a quote and a backslash. That case is the falsifier for hand-built JSON.",
+    "The ancestry round-trips through serde as a one-element vector EVEN WHEN the DEFINITION id - which is what the ancestry actually carries - contains a quote and a backslash. That case is the falsifier for hand-built JSON.",
     "The stored hash equals the hash of the returned token.",
     "The token is NOT the run id, and two calls yield distinct tokens.",
     "The rustdoc states that NOTHING MARKS A CAPABILITY CONSUMED - a record-shape fact this node can actually assert. Whether re-presenting a token ADMITS AGAIN is unobservable here: no verifier exists until d2-5's A4b, so replay behaviour is A4b's to grade, not this node's."
@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "CLAUSE NAMED THE WRONG FIELD. I wrote that the hostile quote-and-backslash value must be the WORKFLOW id; the ancestry carries the DEFINITION id, so that is where the builder put it and that is the only place the clause's own falsifier - hand-built JSON - could bite. Reworded to the field that exists. This is the second clause on this cascade where I named a neighbouring identifier instead of the one under test, and both times the code was right and the acceptance was wrong."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

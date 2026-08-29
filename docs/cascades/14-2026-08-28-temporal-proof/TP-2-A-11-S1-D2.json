@@ -2,8 +2,8 @@
   "id": "TP-2-A-11-S1-D2",
   "cascade": "temporal-proof",
   "parent": "TP-2-A-11-S1",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "segment",
+  "kind": "plan",
   "lens": null,
   "title": "Call the diff pre-apply, consume it post-apply",
   "objective": "The probe proved BOTH halves of the placement. The set must be computed while the prior map and the candidate set are both live, before cs is moved; the mark must fire after the apply, gated on the flag that distinguishes a real application from a replay.",
@@ -14,14 +14,8 @@
     "TP-2-A-8",
     "TP-3-D2d"
   ],
-  "paths": [
-    "crates/hylla-ingest/src/pipeline.rs",
-    "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs",
-    "crates/hylla-ingest/src/report.rs"
-  ],
-  "crates": [
-    "hylla-ingest"
-  ],
+  "paths": [],
+  "crates": [],
   "acceptance": [
     "The diff is called where the prior-state READER and the candidate set are both live. The prior map is MOVED into the reader before the call site, so a builder hunting the original binding by name will not find it there, and the resulting ids are bound to a local that survives the cs move.",
     "The mark fires POST-apply, GATED ON outcome.newly_applied. A pre-apply mark double-marks: the probe measured the replay path returning a digest conflict carrying a freshly computed digest, which proves the candidate set is rebuilt on that path.",
@@ -34,17 +28,15 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 34,
-    "test_loc": 90,
-    "prod_files": 4
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
-  "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(review_mark)'"
-  ],
+  "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -62,6 +54,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "PATHS COULD NOT DELIVER THE CLAUSE. Adding a field to the ingest report also requires the receipt seed and the assembly that builds the report from it, and neither was in scope - so a builder would have added a field that reads empty on the finalized and replayed paths, which are the only two this leg cares about. Four production files now, over the three-file line and stated as such rather than discovered mid-build."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "CONVERTED TO A SEGMENT: ITS CONTRACT WAS A SUB-PLAN'S WEARING A DROPLET'S KIND. It changes pipeline, receipt and report symbols across four production files, which is over the RISKY cap before a single line is written. This is the SECOND node in this cascade to carry a sub-plan's scope under kind=build, after TP-2-A-8d, and both were caught by the same lens rather than by me - the pattern is that I size a node by how simple its SENTENCE is instead of by how many symbols its sentence implies. Children are owed before anything here dispatches."
     }
   ],
   "outcome": null,

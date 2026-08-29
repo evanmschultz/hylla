@@ -16,10 +16,10 @@
   "crates": [],
   "acceptance": [
     "One pub fn returning the ids whose SUMMARY-RELEVANT CONTENT differs from its prior entry, plus ids present in prior and absent from the batch.",
-    "DEFINE SUMMARY-RELEVANT EQUALITY EXPLICITLY, and do NOT use Node's derived equality: it spans version and enrichment, and every re-ingest advances version_start while every builder submits enrichment None - so a naive prior != candidate marks EVERY re-emitted node, which is the churn this whole leg exists to end. content_fingerprint is ALSO wrong alone: the executed probe showed it includes the locator, so it moves when a sibling's edit shifts byte offsets and nothing about the node's own text changed.",
     "FALSIFIER, and it must be a fixture fact rather than a derived value: an unchanged sibling IN THE SAME CHANGED FILE, across two snapshots, with prior enrichment present, is ABSENT from the returned set. The probe measured exactly this case - one such node was wiped - so a test that passes while production over-selects is the specific failure to design out.",
     "An empty prior - a first ingest - yields an EMPTY set, never 'everything'.",
-    "Pure: no storage, no LLM. It marks nothing itself."
+    "Pure: no storage, no LLM. It marks nothing itself.",
+    "IT CALLS NodeCore::summary_fingerprint AND DEFINES NO EQUALITY OF ITS OWN. TP-2-C-1 mints the sole oracle in hylla-model; a second definition here would silently diverge - what ingest marks stale versus what storage carries forward. Observable as zero new fingerprint symbols in this droplet."
   ],
   "context_blocks": [],
   "sizing": {

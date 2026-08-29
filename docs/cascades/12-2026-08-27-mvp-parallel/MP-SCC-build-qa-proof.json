@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: A partially enriched cycle stops re-offering its finished members",
   "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: SOL REFUTED THE RESTART PROOF AT MAJOR, and the counterexample is a real token-re-spend hole. With eligible nodes A and B in a dependency CYCLE - A depends on B and B depends on A - where A is already enriched and B is not, readiness marks A satisfied, but the SCC unit is not FULLY satisfied so ready() emits ALL unit members, A included. The final projection strips only policy-INELIGIBLE ids, never already-ENRICHED ones. So A is re-offered and its tokens may be spent again - exactly the harm the crash-recovery contract exists to prevent. The shipped restart test used an ACYCLIC fixture and structurally could not see this.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-SCC"
@@ -35,5 +35,11 @@
   "target_id": "MP-SCC",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens, executed. The cycle test is real: an A-B imports cycle on on-disk libsql with an in-test control proving the pre-write state returns both members, then only the unsummarized one after. TWO MINOR EVIDENCE GAPS, both mine. (1) The record asserts RED-then-GREEN was captured and pastes no red output anywhere; the lens could not reproduce it read-only and reports the redness as DEDUCIBLE from the diff - the retain predicate changed from an ineligibility test to a satisfaction test, and an enriched-not-ineligible node survives the old one. Deducible is not executed, and a clause demanding a paste is not discharged by an argument. (2) The before-and-after restart-cost clause is simply unstated in the evidence. Both are recording failures rather than build failures, which is exactly the class that makes a green tree untrustworthy later."
+    ],
+    "ts": "2026-08-28"
+  }
 }

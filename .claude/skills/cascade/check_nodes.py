@@ -282,6 +282,10 @@ def downstream_of(root):
 # for that graph. Measured: a seal blocked_by 17 failed round-1 QA twins, reported GREEN.
 # Retain failed records in history; block on their REPLACEMENT reruns instead.
 for nid, n in nodes.items():
+    # A node that is ITSELF terminal was never going to start, so a dead blocker under it strands
+    # nothing. Firing here demands a replacement rerun for work that was correctly abandoned.
+    if n.get("status") == "failed":
+        continue
     for dep in n.get("blocked_by", []):
         if dep in nodes and nodes[dep].get("status") == "failed":
             problems.append(
@@ -312,6 +316,11 @@ for nid, n in nodes.items():
 _shares = {}
 for _nid, _n in nodes.items():
     if _n.get("kind") != "build":
+        continue
+    # A `failed` droplet is TERMINAL and will never dispatch, so it cannot contend for a file. It
+    # also cannot be ordered against: blocking a live node on a failed one is separately refused as
+    # unstartable, and the two rules together make a superseded droplet's file scope unsatisfiable.
+    if _n.get("status") == "failed":
         continue
     for _path in (_n.get("paths") or []):
         _shares.setdefault(_path, []).append(_nid)

@@ -10,10 +10,13 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "GR"
+    "GR",
+    "GR-SEAL"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/mod.rs,crates/hylla-cli/src/cmd/lsp.rs,crates/hylla-cli/src/report.rs"
+    "crates/hylla-cli/src/cmd/mod.rs",
+    "crates/hylla-cli/src/cmd/lsp.rs",
+    "crates/hylla-cli/src/report.rs"
   ],
   "crates": [
     "hylla-cli"
@@ -40,12 +43,50 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "ORDERED BEHIND THE NODE IT WAS SPLIT FROM. GR-B1 and this node both write cmd/lsp.rs and cmd/mod.rs with nothing between them, so on paper they could have dispatched concurrently onto the same bytes. In practice GR-B1 returned BLOCKED-OVERSIZE and never wrote anything, and this node is its successor - but 'in practice it did not happen' is not an ordering primitive, and the succession was recorded only in prose. The edge now says what the prose said."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE CHECKER HAD TWO RULES THAT TOGETHER MADE THIS UNSATISFIABLE, AND THE CHECKER WAS THE DEFECT. It demanded an order between this node and GR-B1 because both declare cmd/lsp.rs and cmd/mod.rs, then refused the edge because GR-B1 is FAILED and terminal. Both rules are individually right. A failed droplet never dispatches, so it cannot contend for a file at all - the contention scan now skips terminal nodes. My first fix was to add the edge, which satisfied one rule by breaking the other; the correct fix was upstream in the tool."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [
       "SHIPPED at f72d8790. Three files, 389 insertions. Orchestrator re-verified 243 passed 1 skipped, workspace check clean, fmt clean.\nTHE FIRST PRODUCTION WRITER OF THE LSP REGISTRY. Before this, the registry API was complete and had ZERO production callers - the only non-settings hit was inside a cfg(test) block in the MCP GDD tests - so the gate that refuses every code-language edit could never be lifted by any operator action. The API was left untouched, as required; this droplet is purely the missing surface.\nTHE report.rs ARM WAS GENUINELY OWED, and the builder reasoned it rather than assuming: Report is the single json-and-human print seam, so the alternatives were printing directly - the escape hatch two other subcommands took, which forfeits json uniformity - or returning nothing. It added the arm and said why.\nZERO COMPILED DEFAULTS, and the design is stricter than merely omitting them: command, args and root_markers are all clap-required, and a BARE flag occurrence is the user's explicit declaration of none, so omitting the flag is a typed refusal rather than an inferred empty. That distinction is load-bearing here - the registry documents a SQL NULL in root_markers as meaning the gate falls back to its own anchor, so an inferred empty would have silently handed the user a compiled default through the back door. It also confirmed no PATH lookup and no autodetect.\nA REAL CLI HAZARD FOUND BY EXECUTION, not by inspection: with allow_hyphen_values set, a bare --arg SWALLOWED the following --root-marker as its value. The builder measured it as a red test and dropped the setting, so hyphen-leading server arguments now attach explicitly. Deterministic and documented on the field. That is exactly the kind of defect that ships silently when a CLI is only inspected.\nFIVE TESTS AGAINST A REAL SettingsDb, and they lock the things that matter rather than the happy path: the round trip persists the exact declaration and shows the registry canonicalizes the language name; an unregistered language still returns the typed LspNotRegistered so the gate's fail-closed miss is unchanged; empty declarations persist as explicit empty and never as NULL; the hyphen and bare forms parse through the REAL Cli tree; and omitting either required declaration is a typed clap refusal.\nSCOPE HONESTY HELD: it did not touch, build against, or test hylla-mcp, and stated plainly that this does NOT prove the gate lifts. That proof is GR-B1b.\nTHE PRE-EXISTING SKIP IS NAMED and confirmed as the sole ignored test via nextest list, so it never reads as a pass."
     ],
     "ts": "2026-08-27"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Re-derived by the build-QA proof lens from the real diff at f72d8790. Over the DL-143 hard cap on symbols and prod LOC. Recorded beside the planner's estimate, never over it.",
+      "derived": {
+        "prod_symbols": 7,
+        "prod_loc": 109,
+        "test_loc": 191,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 7
+        },
+        "prod_loc": {
+          "recorded": 90,
+          "measured": 109
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 191
+        }
+      }
+    }
+  ]
 }

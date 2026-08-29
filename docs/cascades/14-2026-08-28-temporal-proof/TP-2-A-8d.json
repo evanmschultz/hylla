@@ -2,8 +2,8 @@
   "id": "TP-2-A-8d",
   "cascade": "temporal-proof",
   "parent": "TP-2-A",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "segment",
+  "kind": "plan",
   "lens": null,
   "title": "The other two production ingest hosts resolve the frontier too",
   "objective": "THE DECLARATION REACHES ONE HOST OF THREE. TP-2-A-8b adds the frontier layer to the CLI cascade only. MCP builds its own cascade at crates/hylla-mcp/src/lib.rs:413 and fe-api/devserver at crates/hylla-fe-api/src/api.rs:37, each pushing the weights defaults alone - so under a missing-key-is-typed-error resolver neither can resolve a frontier at all, and both construct IngestPipeline in production. A declaration one host of three can satisfy is not a declaration; it is a CLI feature with two silent holes.",
@@ -16,38 +16,25 @@
     "TP-2-B-2",
     "TP-3-A-2b"
   ],
-  "paths": [
-    "app/src-tauri/src/hylla.rs",
-    "crates/hylla-cli/src/cmd/serve.rs",
-    "crates/hylla-fe-api/src/api.rs",
-    "crates/hylla-fe-api/src/bin/devserver.rs",
-    "crates/hylla-mcp/src/lib.rs",
-    "crates/hylla-mcp/src/tools/ingest.rs"
-  ],
-  "crates": [
-    "hylla-mcp",
-    "hylla-fe-api"
-  ],
+  "paths": [],
+  "crates": [],
   "acceptance": [
-    "The three hosts resolve to the SAME value for the same declaration - asserted across hosts, not per host, because two hosts agreeing with themselves is not agreement.",
-    "THE MCP CALL SITE PASSES IT. The server holds the resolved frontier as a field and the pipeline construction at crates/hylla-mcp/src/tools/ingest.rs:640 passes it in, exactly as it already does for the sibling declaration. Wiring the field without the call site leaves the MCP pipeline reading None - the silent hole this node exists to close.",
-    "THE HOST PROPAGATES A RESOLUTION ERROR WITH `?`, AND MUST NOT COPY THE WEIGHTS PRECEDENT. Both existing cascades push a compiled defaults TOML and `expect()` it, so they CANNOT fail - mirroring that shape would build the fallback this clause forbids. FALSIFIER: a host that resolves a frontier when none was declared.",
-    "EACH HOST RESOLVES THE FRONTIER FROM ITS OWN DECLARATION CASCADE AND INJECTS IT AT CONSTRUCTION. The sites this node touches must be where the host BUILDS ITS CASCADE and where it CONSTRUCTS THE PIPELINE - not the compiled-constant helpers beside them. The two weights helpers push a baked TOML and expect() it; they are the anti-pattern, named here so a builder does not mistake proximity for precedent."
+    "BOTH remaining production hosts resolve the frontier from their OWN declaration cascade and inject it where they construct the pipeline. A declaration one host of three can satisfy is not a declaration.",
+    "NEITHER HOST COPIES THE WEIGHTS PRECEDENT. Both existing cascades push a baked defaults TOML and expect() it, so they CANNOT fail - mirroring that shape rebuilds the compiled fallback the first rule forbids. The shape is question-mark propagation.",
+    "The hosts resolve to the SAME value for one declaration, asserted ACROSS hosts - two hosts agreeing with themselves is not agreement.",
+    "Children are ordered against every other writer of the files they touch."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 46,
-    "test_loc": 90,
-    "prod_files": 6
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
-  "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(review_frontier)'",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E 'test(review_frontier)'"
-  ],
+  "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -65,6 +52,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "OVER THE FOUR-FILE RISKY CAP AT SIX FILES, AND I AM SAYING SO RATHER THAN SHAVING THE SCOPE TO FIT. The real production hosts are serve.rs, the devserver bin and the Tauri host, plus the two construction sites - a declaration that reaches some of them is the silent hole this node exists to close, so narrowing paths to hit a budget would defeat it. This is a PLANNER-SIDE re-cut owed before dispatch: it splits into an MCP injection droplet and an FE state-and-injection droplet, ordered. Flagged on the node so a builder stops rather than builds six files."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE RE-CUT WAS IN A COMMENT AND THE RECORD STAYED DISPATCHABLE - the fourth time in these cascades that I recorded a correction beside the text it contradicts instead of in it, and the lens was right to keep calling it. A node whose comment says it must be split, while its kind stays build, is a node a builder picks up and builds at six production files, past the RISKY cap. It is now a segment with two ordered children."
     }
   ],
   "outcome": null,

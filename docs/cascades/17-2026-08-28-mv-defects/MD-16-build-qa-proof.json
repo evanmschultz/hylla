@@ -1,0 +1,37 @@
+{
+  "id": "MD-16-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MD-16",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: crates/hylla-cli/src/cmd/workflow.rs:93-95 states that the workflow subcommand is not yet in Commands and that a later droplet owns cmd/mod.rs. Both halves are false: Commands::Workflow and WorkflowAction::Run are wired and cmd/mod.rs parses through them. Hylla INGESTS this repo and agents generate summaries from these bytes, so a docstring describing a prior state of the code teaches the graph our changelog instead of our system - which is why the comment rule is a hard rule rather than style. A SECOND site carries the identical defect: crates/hylla-cli/src/cmd/capability.rs says the capability subcommand is not yet in Commands and that a later droplet owns the dispatch arm. That droplet shipped. Both sites are one class in one crate and are fixed together.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-16"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The false claim is GONE. Verify against the real command tree, not against the docstring's own wording.",
+    "Whatever replaces it says WHY, never HOW and never history. No date, no round number, no 'was X now Y', no DL reference as narrative.",
+    "Nothing else in the file changes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-16",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

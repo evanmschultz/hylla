@@ -20,7 +20,7 @@
   ],
   "acceptance": [
     "A public fallible constructor turns a declared NAME string into an EnvVarName, applying the SAME validation the private path applies. Do not weaken or duplicate that validation - reuse it.",
-    "An invalid name is REFUSED with a typed error naming the offending variable, never coerced.",
+    "An invalid name is REFUSED with a typed error naming the DECLARATION that supplied it - never the rejected string itself, which may be a pasted secret VALUE, never coerced.",
     "hylla-config remains the sole reader of std::env - this adds a constructor, not a second reader. cargo xtask env-guard must stay green.",
     "No VALUE is accepted, stored, logged or rendered anywhere on this path."
   ],

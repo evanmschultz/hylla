@@ -1,0 +1,44 @@
+{
+  "id": "MD-16",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A docstring claims a subcommand is unwired that is wired",
+  "objective": "crates/hylla-cli/src/cmd/workflow.rs:93-95 states that the workflow subcommand is not yet in Commands and that a later droplet owns cmd/mod.rs. Both halves are false: Commands::Workflow and WorkflowAction::Run are wired and cmd/mod.rs parses through them. Hylla INGESTS this repo and agents generate summaries from these bytes, so a docstring describing a prior state of the code teaches the graph our changelog instead of our system - which is why the comment rule is a hard rule rather than style. A SECOND site carries the identical defect: crates/hylla-cli/src/cmd/capability.rs says the capability subcommand is not yet in Commands and that a later droplet owns the dispatch arm. That droplet shipped. Both sites are one class in one crate and are fixed together.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/capability.rs",
+    "crates/hylla-cli/src/cmd/workflow.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "The false claim is GONE. Verify against the real command tree, not against the docstring's own wording.",
+    "Whatever replaces it says WHY, never HOW and never history. No date, no round number, no 'was X now Y', no DL reference as narrative.",
+    "Nothing else in the file changes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

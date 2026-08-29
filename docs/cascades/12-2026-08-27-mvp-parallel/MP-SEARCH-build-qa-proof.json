@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: The FE stops surfacing retracted nodes that MCP suppresses",
   "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: TWO DIVERGENT PRODUCTION SEARCH PATHS WITH NO SHARED CONTRACT, and the divergence is user-visible. MCP calls search_weighted with blend weights and records activation; fe-api calls plain search with NO veracity gating, NO activation decay, NO UCB and NO reinforcement. Byte-verified consequence: A RETRACTED NODE at veracity zero is SUPPRESSED in MCP and SURFACED in the FE. Same corpus, same query, two answers - and the FE gives the wrong one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-SEARCH"
@@ -33,5 +33,11 @@
   "target_id": "MP-SEARCH",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens, executed. The activation clause is the good one: it answers NO and LOCKS the answer, asserting the activations table is empty after an FE search rather than merely stating the decision - a failable oracle for a negative. No third copy of the ranking helper exists and no weight literal survives in api.rs. WEAK ASSERTION, disclosed by the lens and by the record itself: the parity clause's MCP arm calls the same search_weighted the FE arm calls, so ids(fe) == ids(mcp) is near-tautological. The clause survives on the independent asserts - the clean node ranks first, the retracted node scores exactly zero, and the unweighted control diverges - but the headline comparison is not the thing proving it."
+    ],
+    "ts": "2026-08-28"
+  }
 }

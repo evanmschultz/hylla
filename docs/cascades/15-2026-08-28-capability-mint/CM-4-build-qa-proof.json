@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: Persist the admission without persisting the secret",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: The D2-alpha secret lock, as an executable assertion rather than a promise.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-4"
@@ -39,5 +39,11 @@
       "body": "FALSE VERDICT CLEARED. This BUILD-phase twin was closed with PLAN-round evidence by a recording script of mine that matched every QA node instead of the plan-phase ones. The target's code does not exist yet, so no build-QA could have run - and the consequence was worse than a wrong record: with the twin pre-marked done, no build-QA would have been OWED when the droplet finally built, and check_nodes reported GREEN because of it. Reset to pending. The plan-round verdict it borrowed still stands on the plan-phase twin where it belongs."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens, same audited stream. Clause 1: AuditDb::open routes to Builder::new_local at hylla-audit/src/lib.rs:102 - the in-memory route is a separate open_in_memory at :121 and is NOT used - and the test drops then reopens the file, so it proves durability. AdmissionLineage::Unique is destructured with a panic arm, so Ambiguous and None cannot pass. No sqlite3 subprocess anywhere, so DL-192 is not in play. Clause 2: all eight columns match the INSERT at :819-822 and AdmissionRecord's exactly eight fields, with both Options rendered via Debug and both integers via to_string, so nothing stringifies to empty. HONEST LIMIT the lens volunteered and I am keeping: for a ROOT mint the two Options are always None and the two integers numeric, so the check's real force lands on the four string columns - the enumeration is complete, its discriminating power is narrower than the clause implies. Clause 3 graded against the corrected wording. Sizing: 1 symbol / ~21 prod LOC / 1 file, under budget; test LOC drifted +30 over the planner's 90, which DL-143 does not bound but which I am recording rather than absorbing."
+    ],
+    "ts": "2026-08-28"
+  }
 }

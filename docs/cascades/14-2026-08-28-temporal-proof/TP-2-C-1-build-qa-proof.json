@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-C-1",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r. TARGET OBJECTIVE: ONE fingerprint over exactly the fields a summary is derived from - kind, name, content, and when located file_path plus region_hash. It DELIBERATELY EXCLUDES start_byte, end_byte, file_raw_hash and file_norm_hash, which is the whole difference from content_fingerprint and the whole reason the probe measured a false positive. It sits beside content_fingerprint so the contrast is readable and neither is reachable by accident.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: ONE fingerprint over exactly the fields a summary is derived from - kind, name, content, and when located file_path plus region_hash. It DELIBERATELY EXCLUDES start_byte, end_byte, file_raw_hash and file_norm_hash, which is the whole difference from content_fingerprint and the whole reason the probe measured a false positive. It sits beside content_fingerprint so the contrast is readable and neither is reachable by accident.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -18,7 +18,7 @@
     "IDENTICAL for two NodeCores differing ONLY in locator start_byte and end_byte. This is the probe's measured case, reproduced as a unit fact: a node kept byte-identical text and lost its summary because a sibling above it grew by two bytes.",
     "IDENTICAL for two differing only in file_raw_hash or file_norm_hash - a sibling's edit moves the whole-file hashes and must not touch this node.",
     "DIFFERENT when content, region_hash, name, kind, or locator file_path differs.",
-    "IDENTICAL for two differing only in enrichment, veracity, version, or embedding_rejected - the fields whose presence in Node's derived equality makes a naive prior-not-equal-candidate mark EVERYTHING.",
+    "IDENTICAL for two differing only in veracity or embedding_rejected. Those are NodeCore fields and the clause can therefore fail. Enrichment and version live on Node, not NodeCore, so a NodeCore-level fingerprint cannot be handed a pair differing in them - asserting it there would be unfalsifiable. Their exclusion is a CONSEQUENCE of the entry point, and the rustdoc says so.",
     "Some(locator) and None never collide; content None and content Some(empty) never collide. Length-prefixed framing, same injectivity contract the neighbouring fingerprint already uses.",
     "Deterministic across calls; 16 lowercase hex."
   ],

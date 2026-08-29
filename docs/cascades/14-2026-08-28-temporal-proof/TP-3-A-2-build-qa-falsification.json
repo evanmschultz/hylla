@@ -13,7 +13,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The trait method carries a TEMPORARY default returning a typed unsupported error, and the record says so - it is deleted by TP-3-A-2b before this sub-plan closes.",
+    "The trait method carries a TEMPORARY default returning a typed unsupported error, and the record says so - it is deleted by TP-3-A-2d before this sub-plan closes - TP-3-A-2b MIGRATES the impls while the default still covers them.",
     "The libsql impl forwards to the inherent point-lookup method from TP-3-A-1.",
     "This droplet compiles green alone and changes no existing call site's behaviour."
   ],

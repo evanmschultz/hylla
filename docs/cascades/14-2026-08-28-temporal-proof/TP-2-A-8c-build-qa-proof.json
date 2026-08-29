@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-A-8c",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Line numbers are HINTS to re-derive. Use rg -n, never rg -r. TARGET OBJECTIVE: THE DELIVERY PATH THE FRONTIER CLAUSE LACKED. TP-2-A-8b already resolves the frontier through the shared CLI cascade, so the DECLARATION exists; nothing carries it into IngestPipeline, so the writer would read a compiled constant and the first rule would be violated by omission. The shape is the one this pipeline already uses for its other resolved declaration: a builder method taking the resolved value, which leaves every existing construction site compiling untouched.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: THE DELIVERY PATH THE FRONTIER CLAUSE LACKED. TP-2-A-8b already resolves the frontier through the shared CLI cascade, so the DECLARATION exists; nothing carries it into IngestPipeline, so the writer would read a compiled constant and the first rule would be violated by omission. The shape is the one this pipeline already uses for its other resolved declaration: a builder method taking the resolved value, which leaves every existing construction site compiling untouched.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A builder method takes the RESOLVED frontier and stores it; the pipeline chooses no default and names no relation kind of its own.",
-    "EVERY EXISTING CONSTRUCTION SITE COMPILES UNTOUCHED - 31 references across the workspace, and the builder shape is what makes that true. A constructor-signature change would be a different, larger droplet.",
-    "THE PRODUCTION CLI PATH PASSES THE RESOLVED VALUE, asserted by reading it back off a constructed pipeline rather than by inspecting the call site.",
-    "AN ABSENT FRONTIER IS A TYPED ERROR, NEVER A DEFAULT. The resolver already makes a missing key a typed error; this droplet must not reintroduce a fallback to keep a test green. FALSIFIER: a pipeline built with no frontier declaration ingests successfully."
+    "A builder method takes the RESOLVED frontier and stores it as Option; the pipeline chooses no default and names no relation kind of its own. A getter exists so the field is read rather than dead.",
+    "EVERY EXISTING CONSTRUCTION SITE COMPILES UNTOUCHED. Re-derived: 3 production and 22 non-production sites, 25 total. The builder shape is what makes that true; a constructor-signature change would be a different and larger droplet.",
+    "THE CLI RESOLVES THE FRONTIER THROUGH THE SHARED CASCADE and passes it in. Asserted on the RESOLVER, not by reading back a value the test just set - a readback would be the declared-value tautology, and extracting a factory to observe it would mint a third symbol and breach DL-143.",
+    "A MALFORMED OR ABSENT DECLARATION ERRORS BEFORE THE PIPELINE IS CONSTRUCTED, in the resolver. This node does NOT assert that a frontier-less pipeline refuses to ingest: nothing consumes the frontier until TP-2-A-11-S1-D2, so the only ways to redden that today are hard-failing 20 test sites plus 2 production hosts this droplet may not edit, or adding a compiled default - the first-rule side door. That falsifier belongs to the consumer.",
+    "THE PIPELINE STORES None WITHOUT INVENTING A VALUE, and the rustdoc says a host that forgets its declaration must be unable to express that omission implicitly - the posture code_only.rs already states for the sibling declaration."
   ],
   "context_blocks": [],
   "sizing": {

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The CLI surface that prints the token and stores nothing",
   "objective": "The handler PRINTS the token and returns Ok - it never enters the typed Report, which is JSON-serialized. A serialized secret is the exact D2-alpha class.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-4"

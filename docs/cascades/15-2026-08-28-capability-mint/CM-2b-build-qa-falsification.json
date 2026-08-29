@@ -1,0 +1,43 @@
+{
+  "id": "CM-2b-build-qa-falsification",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: CM-2b",
+  "objective": "Attack to REFUTE. Hunt an oracle derived from the function under test, a vector that is not actually published, and a control whose two inputs differ somewhere other than the suffix.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "CM-2b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EQUAL-PREFIX DIFFERENT-SUFFIX CONTROL: two inputs sharing a long identical prefix and differing only in their final byte hash differently. This is the clause a prefix-only implementation fails.",
+    "A PUBLISHED LONG-MESSAGE VECTOR - the digest of an input longer than one 64-byte SHA-256 block, taken from a standards document and cited in the test, never computed from the function under test.",
+    "The leading-bytes leakage assertion STAYS. It tests a different property and removing it would trade one gap for another."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-2b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol HIGH, cross-family, verified against the NIST publication rather than against the code. Its finding was a clause-arithmetic error of mine - a 448-bit message is 56 bytes, not more than a 64-byte block - and the clause is now split so each half names the property its own test holds. The transcribed message and digest are confirmed genuine. Raw: scratchpad/solcm.jsonl, 41 lines."
+    ],
+    "ts": "2026-08-28"
+  }
+}

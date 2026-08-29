@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "proof rerun r2: MD-1a",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Re-derive DL-143 sizing independently and RECORD it with node.py sizing, never in prose. Line numbers are HINTS. Use rg -n, never rg -r. TARGET OBJECTIVE: THE PARSE BOUNDARY, which is where HYLLA section 3 puts typed input validation. ArtifactRef::new at crates/hylla-model/src/artifact.rs:39-49 (anchor_state existing) validates NON-EMPTY ONLY, so a control character or a nul reaches every downstream surface including the pasteable remedy. shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting alone leaves the band open - rejecting at construction is what closes it, and it closes it for every consumer at once rather than one renderer at a time.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: THE PARSE BOUNDARY, which is where HYLLA section 3 puts typed input validation. ArtifactRef::new at crates/hylla-model/src/artifact.rs:39-49 (anchor_state existing) validates NON-EMPTY ONLY, so a control character or a nul reaches every downstream surface including the pasteable remedy. shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting alone leaves the band open - rejecting at construction is what closes it, and it closes it for every consumer at once rather than one renderer at a time.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -17,7 +17,8 @@
     "A BENIGN ID IS UNAFFECTED - ordinary paths, dots, slashes, hyphens and unicode all still construct. FALSIFIER: a real fixture artifact id from the existing suites failing to construct.",
     "EVERY EXISTING CONSTRUCTION SITE STILL COMPILES AND ITS SUITE PASSES. This is a validity narrowing on a type the whole workspace builds, so the blast radius is the point, not a footnote.",
     "TAB IS REJECTED LIKE EVERY OTHER C0 BYTE, and that rejection is tested. shlex admits tab, which is why leaving the decision open contradicted the clause above it: one clause said reject every byte 0x00 through 0x1f, the next let a builder admit 0x09. An artifact id has no legitimate tab.",
-    "BOTH WRITE PATHS REJECT, not just the constructor. artifact.rs documents validate() as the write-path guard mirroring new() precisely because the fields are pub and the type derives Deserialize - so a serde-built ref carrying C0 bytes reaches the write boundary if only new() is hardened. The empty-check already mirrors both; this must too. FALSIFIER: a deserialized ref with a control character passing validate()."
+    "BOTH WRITE PATHS REJECT, not just the constructor. artifact.rs documents validate() as the write-path guard mirroring new() precisely because the fields are pub and the type derives Deserialize - so a serde-built ref carrying C0 bytes reaches the write boundary if only new() is hardened. The empty-check already mirrors both; this must too. FALSIFIER: a deserialized ref with a control character passing validate().",
+    "THE WORKSPACE-WIDE CHECK IS ITS OWN VALIDATION ENTRY. A package-scoped run cannot prove every construction site still compiles, and this narrows a type the whole workspace builds - the blast radius IS the risk here."
   ],
   "context_blocks": [],
   "sizing": {

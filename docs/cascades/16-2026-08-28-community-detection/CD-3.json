@@ -21,7 +21,7 @@
     "hylla-config"
   ],
   "acceptance": [
-    "A configuration in which the resolution is absent from every layer produces a typed error naming the missing key, and detection never runs. A shipped defaults layer that supplies a resolution value fails this clause even though it is user-overridable, because SPEC INV-116 requires absence to be loud, not merely overridable.",
+    "A configuration in which the resolution is absent from every layer produces a typed error naming the missing key. A shipped defaults layer that supplies a resolution value fails this clause even though it is user-overridable, because SPEC INV-116 requires absence to be loud, not merely overridable.",
     "The algorithm identity is a resolved config value, so a declaration naming an algorithm the build cannot run is a typed error at resolution time rather than a silent substitution of whichever algorithm was linked. A resolver that accepts any string and picks an implementation by internal preference order fails this clause.",
     "A typo'd key in the community section is a loud parse error rather than a silently ignored stray field, discriminated by a test whose config differs from a passing one only in the spelling of one key.",
     "Every resolved value carries provenance identifying the layer that set it, so an operator can tell a declared resolution from a defaulted one. A resolved struct that returns bare values with no provenance fails this clause.",
@@ -48,6 +48,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "Scope corrected: a config crate can prove a missing key is a typed error, and cannot prove that detection never ran. The second half moves to the caller."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE CLAUSE HAD NO PLACEABLE SITE. This droplet edits a CONFIG crate; 'detection never runs' is an assertion about the SEARCH path, which this droplet cannot reach and whose test would have to live in a crate outside its paths. A clause a droplet's own tests structurally cannot express is not a weak clause, it is an unenforceable one. Deleted here; the behaviour it wanted belongs to CD-5, which owns the hosts."
     }
   ],
   "outcome": null,

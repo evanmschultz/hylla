@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: FE ranking honours operator weights and the query's own time bound",
   "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: SOL REFUTED THE FE RANKING CHANGE ON TWO COUNTS, both byte-traced. FIRST: the FE builds a DEFAULTS-ONLY weights static while production MCP resolves OPERATOR-INJECTED config, so with veracity_weight declared 0.0 the two surfaces answer DIFFERENTLY - the same-ranking claim fails under any operator tuning, and the shipped test calls search_weighted directly with the FE's own static so it is structurally incapable of detecting the divergence. SECOND: only the exact-snapshot predicate uses the query's own snapshot; the upper-bounded historical predicates decay activation from LIVE HEAD instead of the query's upper bound, so advancing HEAD changes the ranking of a FIXED historical query.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-RANK"
@@ -34,5 +34,11 @@
   "target_id": "MP-RANK",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens, executed, 4 tests green. The decay-origin clause is the one Sol's earlier vacuity finding targeted and it is now genuinely graded: three real activation rows are seeded and an assert_ne control separates the bound from HEAD, which is precisely what makes an arbitrary substituted origin fail. Without that control the equality assertion would have been computed from the function under test. Weights are graded behaviourally - veracity weight zeroed, score asserted non-zero - not by reading the field back. Both hosts are wired. Sizing under prod budget; test LOC ran 67 over the claim."
+    ],
+    "ts": "2026-08-28"
+  }
 }

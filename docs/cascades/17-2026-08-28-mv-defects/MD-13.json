@@ -6,20 +6,19 @@
   "kind": "plan",
   "lens": null,
   "title": "Sub-plan. Fixture servers stop leaking threads and stop head-of-line blocking",
-  "objective": "OVER BUDGET AS A DROPLET AND CARRIES A REAL RIPPLE, so it is a sub-plan. TWO DEFECTS, both in crates/hylla-test-support/src/fixture_server.rs, all anchor_state existing. FIRST, uncancellable detached threads. spawn_fixture_server at :72, spawn_repeating_fixture_server at :122 and spawn_echo_embeddings_server at :167 each spawn a thread at :76, :126 and :171 and return only a String url at :103, :141 and :219. Nothing owns the listener, nothing can stop it, and the accept loops at :127 and :172 run for the life of the process. SECOND, head-of-line blocking. Both multi-connection loops handle one connection to completion inline, and read_request at :18-41 blocks on read_line with no socket timeout, so a single stalled or half-open request blocks every later connection on that port. THE RIPPLE IS THE PROBLEM. Returning an owning guard changes the return type at 20 invocations across six files, byte-verified by rg count. crates/hylla-cli/src/cmd/ingest.rs, crates/hylla-cli/tests/fresh_install_e2e.rs, crates/hylla-cli/tests/search_after_cli_ingest.rs, crates/hylla-llm/src/guard.rs, crates/hylla-llm/src/openai_compat.rs, crates/hylla-test-support/src/fixtures.rs and the module's own tests. That is three crates of test commands, far past a droplet. DESIGN OPTION RULED, NOT FORKED: owned shutdown and joinability of EVERY spawned thread - the accept loop and each per-connection handler - is MANDATORY. The two cheaper arms are struck: an option that leaves a detached thread contradicts the root clause this sub-plan serves, and a sub-plan cannot satisfy itself by failing the cascade it belongs to. What the sub-planner decides is HOW to own them, not WHETHER.",
+  "objective": "OVER BUDGET AS A DROPLET AND CARRIES A REAL RIPPLE, so it is a sub-plan. TWO DEFECTS, both in crates/hylla-test-support/src/fixture_server.rs, all anchor_state existing. FIRST, uncancellable detached threads. spawn_fixture_server at :72, spawn_repeating_fixture_server at :122 and spawn_echo_embeddings_server at :167 each spawn a thread at :76, :126 and :171 and return only a String url at :103, :141 and :219. Nothing owns the listener, nothing can stop it, and the accept loops at :127 and :172 run for the life of the process. SECOND, head-of-line blocking. Both multi-connection loops handle one connection to completion inline, and read_request at :18-41 blocks on read_line with no socket timeout, so a single stalled or half-open request blocks every later connection on that port. THE RIPPLE IS THE PROBLEM. Returning an owning guard changes the return type at 20 invocations across six files, byte-verified by rg count. crates/hylla-cli/src/cmd/ingest.rs, crates/hylla-cli/tests/fresh_install_e2e.rs, crates/hylla-cli/tests/search_after_cli_ingest.rs, crates/hylla-llm/src/guard.rs, crates/hylla-llm/src/openai_compat.rs and the module's own tests. That is three crates of test commands, far past a droplet. DESIGN OPTION RULED, NOT FORKED: owned shutdown and joinability of EVERY spawned thread - the accept loop and each per-connection handler - is MANDATORY. The two cheaper arms are struck: an option that leaves a detached thread contradicts the root clause this sub-plan serves, and a sub-plan cannot satisfy itself by failing the cascade it belongs to. What the sub-planner decides is HOW to own them, not WHETHER.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
   ],
   "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs",
     "crates/hylla-cli/tests/fresh_install_e2e.rs",
     "crates/hylla-cli/tests/search_after_cli_ingest.rs",
     "crates/hylla-llm/src/guard.rs",
     "crates/hylla-llm/src/openai_compat.rs",
-    "crates/hylla-test-support/src/fixture_server.rs",
-    "crates/hylla-test-support/src/fixtures.rs",
-    "crates/hylla-test-support/src/lib.rs"
+    "crates/hylla-test-support/src/fixture_server.rs"
   ],
   "crates": [
     "hylla-test-support"
@@ -68,6 +67,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE CONSUMER RIPPLE WAS OUTSIDE THE ONLY DECLARED PATH. A clause requiring no consumer left compiling against a stale signature cannot be satisfied from the file that defines the signature - the 20 invocations live in six other files. All added, which is also why this stays a SUB-PLAN rather than a droplet."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PATHS CORRECTED BY MEASUREMENT INSTEAD OF BY ASSUMPTION. I had added two files whose only reference to the fixture server is a rustdoc link, and omitted a LIVE caller at hylla-cli cmd/ingest.rs:601. Building a path list from a ripgrep hit count is exactly how a non-caller gets in while a real one stays out; the list is now the invocation sites."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I CORRECTED THE PATHS FIELD AND LEFT THE OBJECTIVE SAYING THE OLD THING. The dispatchable prose still listed fixtures.rs among the invocation sites after I had already removed it from paths, so the record contradicted itself and a builder reading top to bottom would have hit the wrong half first. Fifth instance of this class today. The lesson is not 'be careful' - it is that a correction must REPLACE the sentence, never sit beside it."
     }
   ],
   "outcome": null,

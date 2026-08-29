@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Wire the subcommand into the real command tree",
   "objective": "A handler nothing dispatches is not a surface.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-5"
@@ -43,7 +43,35 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "B3: my filters matched PRE-EXISTING tests - test(workflow) already selects four, and test(capability) already selects three - so both droplets would have reported green having run nothing new. Narrowed to names nothing currently matches, which also makes the naming constraint explicit rather than implied."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED. Audit stream: 13 calls, graphify first, three Edits to the one declared file, zero git mutations, zero out-of-scope. The clause that mattered holds - rg for Capability across report.rs returns NOTHING, so no serializable variant carries the token, and the dispatch arm at cmd/mod.rs:186-187 calls the handler and discards its return. The command parses through the real Cli tree with debug_assert called inside the test rather than assumed. Full package green at 137 tests. The builder also flagged a stale docstring it was right not to touch: capability.rs:80-83 says the capability subcommand is not yet in Commands, which THIS droplet just made false. Folded into MD-16, which already carries the identical defect in workflow.rs - same class, same crate, one fix."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "builder",
+      "basis": "Builder's own measurement, recorded beside the planner's 1/14/20/1 rather than over it. Prod LOC understated by 10; symbol and file counts correct. Well inside DL-143.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 24,
+        "test_loc": 24,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 14,
+          "measured": 24
+        },
+        "test_loc": {
+          "recorded": 20,
+          "measured": 24
+        }
+      }
+    }
+  ]
 }
