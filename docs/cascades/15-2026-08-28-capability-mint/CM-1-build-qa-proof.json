@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: Give the admission module a real file",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: One module-declaration conversion, no behaviour. The run module is deliberately left as empty braces - d2-5 owns it, and touching it would take a second cascade's scope.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-1"
@@ -38,5 +38,13 @@
       "body": "FALSE VERDICT CLEARED. This BUILD-phase twin was closed with PLAN-round evidence by a recording script of mine that matched every QA node instead of the plan-phase ones. The target's code does not exist yet, so no build-QA could have run - and the consequence was worse than a wrong record: with the twin pre-marked done, no build-QA would have been OWED when the droplet finally built, and check_nodes reported GREEN because of it. Reset to pending. The plan-round verdict it borrowed still stands on the plan-phase twin where it belongs."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Doc move proven VERBATIM mechanically: diff of the pre-change inline block against the new module header, sigils stripped, produced no output",
+      "The empty-braces run module is present at HEAD and the string never appears in any diff hunk - the cross-cascade boundary held",
+      "cargo check -p hylla-runtime --locked exit 0; sizing re-derived at 6 prod LOC against a planned 18"
+    ],
+    "ts": "2026-08-28"
+  }
 }

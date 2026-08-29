@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The ONE definition of the capability hash",
   "objective": "The sole definition, consumed by both mint and the future admit. Two definitions would silently desynchronise the producer from the verifier, which is the worst failure available here - a token that mints fine and never admits.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-1"
@@ -52,7 +52,39 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "Both remaining clauses were vacuous and I wrote both. The xxHash64 grep scoped to a file this cascade creates cannot fail; and 'reconcile the fixtures OR record them as a known inconsistency' is satisfied by the act of recording, which means the node discharges itself. An acceptance clause with an 'or write it down' arm is not an acceptance clause."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "A REAL API HAZARD WORTH CARRYING FORWARD: the workspace sha2 pin returns its digest as a hybrid-array Array, which does NOT implement LowerHex - so the obvious format-x call does not compile and the hex has to be built per byte. The builder hit it, fixed it, and recorded it rather than leaving the next node to rediscover it. That is the right instinct and the reason this note exists."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "4 of 4 tests pass under the capability_hash filter, which selected ZERO before this droplet",
+      "Both oracles are independent published SHA-256 vectors - the empty string and the FIPS 180-2 abc vector - not values derived from the function under test",
+      "One production symbol in one file; the audit crate's xxh64-shaped fixtures deliberately untouched, as they belong to a node that owns that file"
+    ],
+    "ts": "2026-08-28"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "orchestrator-audit",
+      "basis": "Byte-verified: one pub fn, one file, 64 added lines split between a documented production block and four tests.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 30,
+        "test_loc": 34,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 35,
+          "measured": 34
+        }
+      }
+    }
+  ]
 }

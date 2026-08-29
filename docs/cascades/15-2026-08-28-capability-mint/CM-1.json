@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Give the admission module a real file",
   "objective": "One module-declaration conversion, no behaviour. The run module is deliberately left as empty braces - d2-5 owns it, and touching it would take a second cascade's scope.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-SEAL"
@@ -39,12 +39,37 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null,
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "lib.rs:25 is now a real module declaration and admission.rs exists carrying the declaration doc verbatim as inner docs",
+      "lib.rs:39 still holds the empty-braces run module UNTOUCHED - the cross-cascade boundary held, which is the clause that proves it",
+      "cargo check -p hylla-runtime exit 0, byte-verified by the orchestrator rather than taken from the builder report"
+    ],
+    "ts": "2026-08-28"
+  },
   "sizing_rederived": [
     {
       "ts": "2026-08-28",
       "by": "orchestrator-audit",
       "basis": "Byte-verified against the real diff: one changed line in lib.rs plus a five-line module header. The recorded 18 counted the doc as new content; it MOVED.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 6,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 18,
+          "measured": 6
+        }
+      }
+    },
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git diff HEAD~1..HEAD prod files only: admission.rs +5 (new file, all doc lines MOVED from lib.rs), lib.rs +1/-6 (one replacement line). 6 added/changed prod LOC, 0 new symbols (mod admission already declared as empty braces), 0 test LOC, 2 prod files. Confirms orchestrator drift record: planned 18 counted the moved doc as new content.",
       "derived": {
         "prod_symbols": 0,
         "prod_loc": 6,
