@@ -8653,17 +8653,36 @@ than from taste.
 
 **SPEC INV-006 constrains the BLEND, not the result set.** It requires every consumer surface to reach
 the graph through ONE read implementation applying the same veracity/trust/activation/UCB blend. A
-retracted node scoring `0.0` identically on MCP and on the FE is exactly the parity it demands; it says
+retracted node ranked identically on MCP and on the FE is exactly the parity it demands; it says
 nothing about deleting rows.
 
-**REMOVAL WOULD VIOLATE NO SILENT CAPS**, which is the first of the seven invariants. A caller asking
-for `k` results and receiving fewer, with nothing reported, is precisely the silent truncation that
-invariant forbids. Suppression by rank is visible and explainable; suppression by deletion is a silent
-cap wearing a safety label.
+**⚠ "RANKS ZERO" IS NOT WHAT THE SHIPPED BLEND DOES, and the difference is a live defect rather than a
+wording slip.** `crates/hylla-search/src/rank.rs:233` is
+`hit.score = (hit.score as f64 * g * r + ucb) as f32`. The UCB term is **ADDITIVE and ungated by `g`**.
+So a retracted node at `veracity = 0.0` with `veracity_weight = 1.0` scores `0 · r + ucb` = `ucb`,
+which is strictly positive whenever any activation has been recorded. Worse, `:165-167` states that a
+NEVER-SERVED node gets the LARGEST FINITE bonus — and a retracted node is exactly the never-served
+case, so retraction hands it the MAXIMAL exploration bonus and it can OUT-RANK a live, low-relevance
+node. Second path: `veracity_factor` is `(1 - w) + w·veracity` (`:143-144`), and `w` is
+operator-declared, so at any `w < 1.0` a retracted node keeps `(1 - w)` of its base score. Hylla
+hardcodes nothing, so even the collapse-to-zero half is contingent on a declaration.
 
-**IF A FUTURE RULING WANTS REMOVAL**, it must also say how the shortfall is REPORTED — which node was
-withheld and why — or it reintroduces the silent cap under a different name.
+**WHAT IS ACTUALLY RULED, then.** A retracted node is SUPPRESSED BY RANK on every surface, never
+removed from the result set. Whether the UCB term must be gated by the veracity factor so that
+suppression cannot be undone by exploration is OWED and is a real defect, not a documentation
+question — exploration promoting retracted content inverts the invariant retraction exists to serve.
+
+**REMOVAL IS STILL REFUSED, but on the narrower argument.** The strong form is not that a filter is a
+cap: excluding rows by a predicate is a filter, and an FTS query returning fewer than `k` matches is
+not a silent cap either — that equivalence does not survive scrutiny and should not be leaned on. The
+argument that holds is the reporting one: any ruling that wants REMOVAL must say how the shortfall is
+REPORTED — which node was withheld and why — or it reintroduces a silent cap under a different name.
+
+**`HYLLA.md` §10's `hylla-search` cell is the defect under the precedence rule.** It says a retracted
+node "is therefore suppressed on both surfaces, which is what SPEC INV-006 requires." INV-006 requires
+no such thing; it requires one blend on every surface.
 
 *Falsifiable: a production search path that omits a retracted node from its result set without
-reporting the omission; a retracted node scoring anything other than zero on either surface; the two
-surfaces disagreeing on its score.*
+reporting the omission; the two surfaces ranking the same retracted node differently; a retracted
+never-served node out-ranking a live node in a corpus with recorded activation — which the shipped
+formula permits today.*

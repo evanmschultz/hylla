@@ -1,0 +1,38 @@
+{
+  "id": "GF-B4",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a reused operator devserver makes the e2e tier silently false-green",
+  "objective": "app/playwright.config.ts:6 reads reuseExistingServer = process.env.HYLLA_E2E_REUSE_SERVER !== \"0\", so it DEFAULTS TRUE and is applied at :147, :161 and :166. If anything is already listening on port 4952, Playwright reuses it INSTEAD of starting the declared harness. THAT IS HOW THIS TIER WAS EVER GREEN. A developer with a dogfood devserver running gets a pass; a clean machine and hosted CI get fifteen failures from the same commit. The tier reports on a backend nobody declared, and the greener the local result the less it means. This is the same shape as the project's standing rule against a binding-less standalone Vite -- a silent false-PASS -- one layer out: not the wrong FRONTEND, the wrong BACKEND.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE TIER EITHER USES THE BACKEND IT DECLARED OR SAYS LOUDLY THAT IT IS REUSING ANOTHER. REFUTING OBSERVATION: a run silently reusing a listener on 4952 with nothing in the output naming it. Reuse may stay available -- it is a real convenience for iteration -- but it must be DECLARED and REPORTED, never inferred from a socket.",
+    "GUARD, may only say NO: a developer who WANTS reuse can still have it. REFUTING OBSERVATION: the opt-in path disappearing, which would make local iteration rebuild three processes per run and get the whole tier avoided."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Start a listener on 4952, run the tier, and confirm the output NAMES the reuse. Then run with nothing on the port and confirm it starts its own three processes and says so. FALSIFIER, MUST BE RUN AND GO RED: with a foreign listener on 4952, confirm the run does not silently proceed as though it had seeded its own corpus -- that is exactly what it does today."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

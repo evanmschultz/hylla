@@ -1,0 +1,38 @@
+{
+  "id": "MD-39-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD-39",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for MD-39",
+  "objective": "Grade a fix to the retraction invariant, where the exploration bonus currently promotes what retraction suppressed. Two things to attack. First, OVER-CORRECTION: gating exploration by veracity is easy to do in a way that flattens exploration for every node, which quietly deletes the anti-rich-get-richer property the bonus exists for -- check a cold LIVE node still out-bids a heavily-served one. Second, the DECLARATION: veracity_weight is operator-declared and a fix must not turn it into a compiled constant, because a compiled value a user cannot override violates the first rule even when the value is the one we want. Confirm both production search paths agree, since a divergence between the MCP and FE legs is the INV-006 parity failure itself.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A retracted never-served node cannot out-rank a live hit",
+    "Exploration still discriminates among live nodes",
+    "The operator-declared veracity_weight still governs",
+    "Both production search paths agree"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run with --all-features and report the SELECTED names. FALSIFIER for this twin's own work: construct the retracted-plus-activation corpus yourself rather than trusting the builder's report of it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-39",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "MD-39",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "exploration must not promote a node retraction suppressed",
+  "objective": "RETRACTION IS INVERTED BY THE EXPLORATION BONUS. crates/hylla-search/src/rank.rs:233 is hit.score = (hit.score as f64 * g * r + ucb) as f32. The UCB term is ADDITIVE and NOT gated by the veracity factor g, so a retracted node at veracity 0.0 with veracity_weight 1.0 scores 0 * r + ucb = ucb, which is strictly positive once any activation exists. AND IT IS THE WORST CASE, not a marginal one: :165-167 states a NEVER-SERVED node receives the LARGEST FINITE bonus, and a retracted node is exactly the never-served case. Retraction therefore hands a node the MAXIMAL exploration bonus, and it can OUT-RANK a live low-relevance node. The mechanism that exists to surface neglected content is promoting content we withdrew. A SECOND PATH, separate and also real: veracity_factor is (1 - w) + w * veracity at :143-144 with w operator-declared, so at any w below 1.0 a retracted node retains (1 - w) of its base score. That one is arguably CORRECT -- Hylla hardcodes nothing and an operator may declare how much veracity weighs -- so do not silently remove it. The defect is the UNGATED ADDITIVE term, which no declaration governs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A RETRACTED NODE CANNOT OUT-RANK A LIVE NODE THROUGH THE EXPLORATION BONUS. With veracity_weight at 1.0, a retracted never-served node ranks below every live hit in the same result set. REFUTING OBSERVATION: a retracted node with usage_count 0, in a corpus with recorded activation, out-ranking a live hit -- which the shipped formula permits today.",
+    "GUARD, may only say NO: the UCB bonus still does its job among LIVE nodes -- a cold live node still out-bids an equally-scored heavily-served one. REFUTING OBSERVATION: the anti-rich-get-richer property disappearing for non-retracted hits. Gating exploration by veracity must not flatten exploration generally.",
+    "GUARD, may only say NO: the operator-declared veracity_weight still means what it says, and a declared w below 1.0 still leaves a retracted node its (1 - w) share of base relevance. REFUTING OBSERVATION: the declaration ceasing to have effect -- that would be a compiled policy overriding a user declaration, which the first rule forbids even when the value is the one we want."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -p hylla-fe-api --all-features. THE --all-features IS REQUIRED for hylla-fe-api: its devserver binary is gated behind that feature and a plain run skips sixteen of the crate's own tests. Report the SELECTED test names -- nextest test() is a SUBSTRING match and selects nothing silently when it matches nothing. BOTH PRODUCTION SEARCH PATHS RANK THROUGH search_weighted -- the MCP leg and the fe-api/Tauri/devserver leg -- so the oracle must hold on both or the surfaces disagree, which is the INV-006 parity failure. FALSIFIER, MUST BE RUN AND GO RED: restore the ungated additive term and confirm the retracted never-served node climbs back above a live hit."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

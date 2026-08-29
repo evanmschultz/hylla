@@ -1,0 +1,37 @@
+{
+  "id": "GF-B4-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": "GF-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for GF-B4",
+  "objective": "Grade a fix to the GATE ITSELF -- the tier that decides whether anything may be pushed. The failure mode to hunt is a fix that makes the tier GREEN without making it MEANINGFUL: a spec that skips silently, a reuse that is still inferred rather than declared, an assertion weakened until order stops mattering. Any of those trades a loud wrong answer for a quiet one, which on a gate is strictly worse. Confirm every skip is NAMED, and run the tier yourself rather than reading its config.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The tier's verdict no longer depends on unprovisioned state",
+    "Every skip is REPORTED and names what is missing",
+    "No spec was weakened or deleted to buy the green"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the tier yourself and report counts including skips by name. FALSIFIER for this twin's own work: try the specific false-green the target describes and confirm it no longer passes silently."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "GF-B3",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the e2e tier asserts against a corpus the harness never provisions",
+  "objective": "FIFTEEN OF NINETEEN GATE FAILURES ARE THIS, and none of them is a product defect. app/playwright.config.ts:151-153 starts the devserver with --seed-fixture and NO --db, so crates/hylla-fe-api/src/bin/devserver.rs:160-173 opens IN MEMORY and seed_fixture_repo at :189-196 ingests only crates/hylla-model/src as the single artifact hylla-fixture/hylla-model. Meanwhile search.spec.ts:31 deep-links GRAPH_URL to artifact_id=hylla&branch=main and graph-scale.spec.ts targets an immutable hylla@main at 65,275 declarations / 179,128 raw nodes. That is a DOGFOOD corpus the harness never creates. THE FE IS BEHAVING CORRECTLY AND MUST NOT BE CHANGED: app/src/features/graph/useGraphData.ts:158 renders the alert 'Unknown graph scope hylla@main -- not in the ingested corpus', and :152-154 documents why it fail-louds rather than rendering a false empty. graph-hud is simply never mounted, so every spec calling bootGraph fails. The captured accessibility snapshot from the failing run carries that alert verbatim. HYLLA.md \u00a72.1 CLAIMS 'step e2e SUPPLIES ITS OWN BACKEND ... so the tier gates with no operator setup'. That is HALF TRUE and the missing half is the whole defect: it supplies the backend, not the corpus these specs assert against. STRUCTURAL SINCE ba2f9b6f (2026-08-27), when the tier stopped reusing an operator-run devserver.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EITHER THE CORPUS IS PROVISIONED OR THE SPECS THAT NEED IT REPORT A SKIP -- and a SKIP names what is missing. REFUTING OBSERVATION: a spec deep-linking to a scope the harness did not create and FAILING rather than skipping, or skipping SILENTLY. Env-gated tiers report SKIP, never a false PASS and never an unexplained red.",
+    "GUARD, may only say NO: the FE's fail-loud behaviour is UNCHANGED. REFUTING OBSERVATION: any hunk in app/src/features/graph/useGraphData.ts that softens the unknown-scope alert. The alert is correct; making the test pass by weakening it would convert a harness defect into a product one.",
+    "GUARD, may only say NO: HYLLA.md \u00a72.1's description of the tier matches what the tier does. REFUTING OBSERVATION: the 'supplies its own backend' sentence surviving unqualified."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e, reporting the full pass/fail/skip counts and NAMING every skipped spec. A reported SKIP is not a pass -- say which tier skipped and why. FALSIFIER, MUST BE RUN AND GO RED: with the corpus absent, confirm the affected specs SKIP with a named reason rather than failing; then, if provisioning is the chosen route, confirm they RUN and pass once the corpus exists. The two directions are the whole point."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -158,8 +158,38 @@ reads correct in every case; nothing runs it.
   `crates/hylla-enrich/src/scc.rs:20` uses `petgraph::algo::tarjan_scc` — so never state the absence
   unqualified.
 
-**TREE IS CLEAN AND HEAD IS PUSHED.** Local `origin/main` and HEAD are both `4b1cbe8d`, zero
-unpushed. The §2.1 gate is what gates a push; the slim-sidecar tier reports **SKIP**, never a pass —
+**⚠ HEAD IS NOT PUSHED — 31 COMMITS AHEAD OF `origin/main`, and the gate is RED.** Re-derive before
+acting: `git rev-parse --short HEAD` and `origin/main` disagree, and `git log --oneline
+origin/main..HEAD | wc -l` is the count that matters. **DO NOT PUSH on the strength of this file.**
+The last full §2.1 run passed env-guard, fmt, clippy, all six nextest partitions (2,901 tests, zero
+failures), doctests, coverage, size, `tauri-check` and `tauri-test`, and **FAILED `step e2e` at 19
+failed / 106 passed**, so `GATE_RESULT: FAIL`.
+
+**ROOT CAUSE DIAGNOSED AND THE FAILURES ARE PRE-EXISTING — NOT product regressions.** Structural since
+`ba2f9b6f` (2026-08-27), when the tier stopped reusing an operator-run devserver. `playwright.config.ts:151-153`
+starts the devserver `--seed-fixture` with NO `--db`, so `devserver.rs:160-173` opens IN MEMORY and
+`:189-196` seeds only `crates/hylla-model/src` as the single artifact `hylla-fixture/hylla-model` —
+while `search.spec.ts:31` deep-links to `hylla@main` and `graph-scale.spec.ts` targets 65,275
+declarations. **The FE is behaving correctly and must not be changed:** `useGraphData.ts:158` raises
+`Unknown graph scope "hylla@main" — not in the ingested corpus`, captured verbatim in the failing
+run's own accessibility snapshot, and `:152-154` documents why it fail-louds rather than rendering a
+false empty. `graph-hud` never mounts, so every `bootGraph` spec falls over.
+**So §2.1's "`step e2e` SUPPLIES ITS OWN BACKEND" is HALF TRUE, and the missing half is the defect:
+it supplies the backend, not the corpus.** Owned by `GF-B3`.
+**THE TIER HAS A FALSE-GREEN SURFACE, which is how it was ever green:** `playwright.config.ts:6` sets
+`reuseExistingServer` from `HYLLA_E2E_REUSE_SERVER !== "0"`, so it DEFAULTS TRUE — anything already
+listening on `:4952` is silently reused. A developer with a dogfood devserver passes; a clean machine
+and hosted CI fail on the same commit. Owned by `GF-B4`.
+**THE CORPUS IS SHARED AND MUTATING under six parallel workers** — sibling specs POST `/ingest`
+mid-run — so `artifacts.spec.ts:48` failed at mobile purely because mobile ran it first, at 1.3s,
+before any sibling had ingested; it passed at the other two viewports. Owned by `GF-B5`.
+**THREE FAILURES ARE NOT THAT CLASS AND REMAIN UNRESOLVED** — `graph-nav-breakpoints.spec.ts:238`,
+`graph.spec.ts:257`, `graph-canvas.spec.ts:511`, each failing at ONE viewport with a healthy render
+and a real foldable node selected: the graph came up and the FOLD DID NOT TAKE. A probe is
+discriminating flake from a real defect, the live hypothesis being that a sibling worker's ingest
+triggers a `graph_head` refetch that re-renders and clears fold state mid-assertion. **Those three are
+the only push-relevant candidates; do not treat the tier as merely environmental until they resolve.**
+The §2.1 gate is what gates a push; the slim-sidecar tier reports **SKIP**, never a pass —
 `xtask/src/size.rs:132` prints it as SKIPPED pending the Q4 feature matrix, so no slim measurement
 exists to have passed. The CLI goal is `MAX_CLI_MIB = 38` (`xtask/src/size.rs:35`).
 

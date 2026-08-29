@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T15:40:00Z",
+      "author": "orchestrator",
+      "body": "THE GUARD SET, ENUMERATED FROM THE TREE so the builder does not hand-pick a friendly pair. Names Hylla itself declares or accepts, all of which MUST still parse: ANTHROPIC_API_KEY, DEFAULT_KEY, EMBEDDING_DIM, FALLBACK_POLICY, COMMIT, and the short test names FOO, BAR, BAZ. Note the HYLLA_-prefixed variables are a different population -- they are RESERVED and already refused by prefix, so they are not guard material. THE CASE THAT MAKES THE POINT, and it is already in our own tree: crates/hylla-config carries the fixture A7KQ2ZP9LMX4TVB8CDE1FGHJ5NRS6WY0 -- 32 characters, uppercase alphanumeric, indistinguishable from a variable name under the current rule, and obviously a credential to any human reading it. It sits in the same grep output as ANTHROPIC_API_KEY. That pair IS the classification problem: one must parse and one must not, and no length or character-class rule separates them. Whatever mechanism the droplet lands must get both right, and if it cannot, the honest outcome is a narrower claim rather than a cleverer regex. RE-DERIVE this list before relying on it -- it came from a grep over crates/hylla-config/src, crates/hylla-settings/src and packaging/, and a grep is not an inventory."
+    }
+  ],
   "outcome": null
 }

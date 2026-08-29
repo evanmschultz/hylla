@@ -1,0 +1,38 @@
+{
+  "id": "GF-B5",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the e2e corpus is shared and mutating, so results depend on worker order",
+  "objective": "playwright.config.ts sets fullyParallel with six workers against ONE shared corpus that sibling specs MUTATE mid-run: graph-data.spec.ts:122 and graph.spec.ts:311 POST /ingest for graph-e2e-growth, and the trust specs ingest disposable hylla-trust-* repos. MEASURED CONSEQUENCE: artifacts.spec.ts:48 asserts at least two artifact rows and FAILED at mobile while PASSING at tablet and desktop -- not because the viewports differ but because mobile ran it as test #1 at 1.3 seconds, before any sibling had ingested. Its own snapshot shows exactly one row; a later snapshot from the same run lists SEVEN artifacts. The assertion is satisfied by whatever the neighbours happened to have done by then. A test whose verdict depends on scheduling order is not measuring the product. It is also the likeliest explanation for a separate cluster of intermittent fold failures, which a probe is currently discriminating.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE ASSERTION IS INDEPENDENT OF WORKER ORDER: either each worker gets its own corpus, or the assertion rests only on what the declared seed guarantees. REFUTING OBSERVATION: the same test passing or failing according to which viewport ran it first -- exactly what was measured.",
+    "GUARD, may only say NO: the specs that legitimately INGEST still exercise ingest. REFUTING OBSERVATION: an ingest test reduced to a read-only test to buy determinism, which would delete coverage rather than isolate it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e twice with different --shard or worker orderings and confirm the SAME verdict both times. Report both runs. FALSIFIER, MUST BE RUN AND GO RED: run artifacts.spec.ts:48 FIRST and alone, before any sibling ingest, and confirm it still reaches its verdict honestly -- today, alone and first, it fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
