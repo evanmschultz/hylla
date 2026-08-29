@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: Wire the subcommand into the real command tree",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: A handler nothing dispatches is not a surface.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-6"
@@ -39,5 +39,11 @@
       "body": "FALSE VERDICT CLEARED. This BUILD-phase twin was closed with PLAN-round evidence by a recording script of mine that matched every QA node instead of the plan-phase ones. The target's code does not exist yet, so no build-QA could have run - and the consequence was worse than a wrong record: with the twin pre-marked done, no build-QA would have been OWED when the droplet finally built, and check_nodes reported GREEN because of it. Reset to pending. The plan-round verdict it borrowed still stands on the plan-phase twin where it belongs."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens, executed, 2 tests green. Parses through the REAL Cli tree via Cli::parse_from and destructures the variant, not through the Args-flatten harness; debug_assert is the first statement of the test body rather than borrowed from a pre-existing well-formedness test. The dispatch arm discards the return and yields Ok(None), and no Report variant exists - confirmed by enumeration, not impression. Sizing: the lens independently derived 3 symbols and 25 prod LOC, agreeing with Sol's 3 against the builder's 1 and my recorded 1. Three symbols is DL-143's hard bar and stands as a knowing exception - mechanical subcommand wiring in this crate cannot cost fewer, since the command enum, the action enum and the dispatch arm are one indivisible edit."
+    ],
+    "ts": "2026-08-28"
+  }
 }

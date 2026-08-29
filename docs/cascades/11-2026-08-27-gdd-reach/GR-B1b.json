@@ -32,7 +32,9 @@
     "test_loc": 200,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'binary(lsp_gate_lifts_e2e)'"
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

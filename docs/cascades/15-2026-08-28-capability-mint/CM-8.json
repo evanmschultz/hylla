@@ -1,0 +1,44 @@
+{
+  "id": "CM-8",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Give MCP-cannot-mint an oracle that can fail",
+  "objective": "BOTH LENSES REFUTED CM-5's sixth clause independently. It asserts that MCP cannot reach the mint, and nothing grades it: the only parity test is pre-existing, unselected by the node's filter, and asserts router-registry AGREEMENT rather than tool membership - so it would stay green if a mint were added to both sides. The property is TRUE today and structurally so, since hylla-mcp has no dependency edge on hylla-runtime. True-and-unguarded is not the clause as written, and DL-186 rests unforgeability on the tool allowlist, which makes this the boundary rather than a nicety.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "CM-6"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "THE ORACLE IS THE CRATE GRAPH AND THE GENERATED INVENTORY, NEVER A GREP. hylla-mcp carries no dependency edge on hylla-runtime, and the mint is not in the generated tool registry. FALSIFIER, and this is the accept-versus-control pair the old clause lacked: a test that FAILS if a mint-shaped tool is added to the registry, demonstrated by adding one in the test fixture and watching the assertion fire.",
+    "A GENERIC PARITY ASSERTION IS NOT SUFFICIENT AND MUST NOT BE REUSED HERE. Router-registry agreement says nothing about WHICH tools exist and stays green if mint is added to both sides. FALSIFIER: this node's test passing when the only thing asserted is that agreement.",
+    "DL-186 IS QUOTED IN THE TEST'S OWN DOC. Unforgeability rests on the TOOL ALLOWLIST, so a reader who does not know that will assume the hash or the row is the boundary, and will weaken the allowlist believing the mint is protected elsewhere.",
+    "IF THE CRATE-GRAPH ASSERTION CANNOT BE WRITTEN FROM A TEST, SAY SO AND ASSERT THE INVENTORY INSTEAD. Do not substitute a grep and call the clause met - that is the exact failure this node exists to correct."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(mint_is_not_reachable)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

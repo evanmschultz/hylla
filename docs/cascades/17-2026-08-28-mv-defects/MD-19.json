@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-18"
   ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs"

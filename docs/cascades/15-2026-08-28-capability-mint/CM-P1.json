@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Executed end-to-end mint against a built binary",
   "objective": "HYLLA section 5 requires an executed probe on RISKY work. Inspection is not evidence for a secret-handling path.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-6"
@@ -39,5 +39,11 @@
       "body": "SECOND INSTANCE OF THE SAME VACUOUS SHAPE IN THIS CASCADE, AND I FIXED ONLY THE FIRST. Round 1 refuted the root clause that said workflow run ACCEPTS the token; I corrected the root and left the identical claim standing in the probe. The run surface accepts any non-empty string and reads it nowhere, so acceptance is satisfied by a token this cascade never minted. Replaced with an exact stdout shape plus an independent hash lookup - the two things minting actually has to deliver."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "hypothesis-supported",
+    "evidence": [
+      "hypothesis-supported. EXECUTED against the built binary under an isolated data dir, HYLLA_DATA_DIR\nconfirmed unset, provenance printed. Raw artifacts retained under scratchpad/cm-p1/.\n\nSTDOUT IS 37 BYTES, hexdumped: a 36-character uuid plus a newline. No prefix, no quotes, no JSON.\n\nTHE SECRET LOCK HOLDS AT TWO LEVELS. All eight columns report contains_token=false; and stronger, a\nbyte-level grep for the token over the whole audit.db file returns ZERO, with a non-vacuity control\nproving the same grep finds the HASH once. A column enumeration can miss a column; a whole-file\nbyte scan cannot.\n\nTHE HASH WAS VERIFIED AGAINST AN INDEPENDENT ORACLE. shasum and openssl agree, and the shipped\nadmission_by_capability_hash returned Unique for a key this probe computed itself - never by calling\nproduction capability_hash. Negative control: an all-zeros hash returns Absent.\n\nOPERATOR UX: the printed line feeds workflow run --capability with NO editing.\n\nTHE FINDING THAT MATTERS MOST IS A NEGATIVE ONE. A real token and the literal string\nnot-a-real-token-xyz produce BYTE-IDENTICAL output from workflow run. The capability is read\nNOWHERE. Exit 2 with the flag omitted versus exit 1 with either value proves only that clap accepted\nit. This cascade closes the hole where a required flag could not be satisfied; it does not create\nauthority, and the closeout must say so in those words.\n\nDUPLICATE MINT fails loud with RunAlreadyExists, empty stdout, the durable row untouched, and no\ntoken in stderr.\n\nPROBE-FOUND TEST DEFECT, reported rather than smoothed over: the uuid-regex scan hit - on the\nprobe's own scratchpad directory name, which contains a uuid. Not a leak. But the in-tree oracle\ncapability_mint_error_chain_renders_no_token asserts no uuid-shaped substring ANYWHERE in the\nrendered error chain, and that error chain interpolates the config path. On any machine whose\ntempdir path contains a uuid, that assertion false-fails. Routed to MD-20.\n\nZERO mutation outside the isolated dir; the real dogfood db mtimes were checked and unchanged."
+    ],
+    "ts": "2026-08-28"
+  }
 }

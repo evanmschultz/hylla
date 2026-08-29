@@ -1,0 +1,38 @@
+{
+  "id": "CM-8-build-qa-falsification",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: CM-8",
+  "objective": "Attack to REFUTE. Hunt: a grep wearing a test's name; an assertion that would stay green with a mint added to both sides; a control that was never actually run red.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE IS THE CRATE GRAPH AND THE GENERATED INVENTORY, NEVER A GREP. hylla-mcp carries no dependency edge on hylla-runtime, and the mint is not in the generated tool registry. FALSIFIER, and this is the accept-versus-control pair the old clause lacked: a test that FAILS if a mint-shaped tool is added to the registry, demonstrated by adding one in the test fixture and watching the assertion fire.",
+    "A GENERIC PARITY ASSERTION IS NOT SUFFICIENT AND MUST NOT BE REUSED HERE. Router-registry agreement says nothing about WHICH tools exist and stays green if mint is added to both sides. FALSIFIER: this node's test passing when the only thing asserted is that agreement.",
+    "DL-186 IS QUOTED IN THE TEST'S OWN DOC. Unforgeability rests on the TOOL ALLOWLIST, so a reader who does not know that will assume the hash or the row is the boundary, and will weaken the allowlist believing the mint is protected elsewhere.",
+    "IF THE CRATE-GRAPH ASSERTION CANNOT BE WRITTEN FROM A TEST, SAY SO AND ASSERT THE INVENTORY INSTEAD. Do not substitute a grep and call the clause met - that is the exact failure this node exists to correct."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

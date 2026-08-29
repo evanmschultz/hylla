@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Audit schema v4 rebuilds the admission table with a scope",
-  "objective": "The migration only. SCHEMA_VERSION is 3 today (hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
+  "objective": "The migration only. SCHEMA_VERSION is 3 today (crates/hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
   "status": "pending",
   "risky": true,
   "blocked_by": [

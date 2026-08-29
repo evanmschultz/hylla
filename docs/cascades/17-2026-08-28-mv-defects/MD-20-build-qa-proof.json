@@ -1,0 +1,38 @@
+{
+  "id": "MD-20-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MD-20",
+  "objective": "Re-derive against real bytes and RUN the validation plan, including the uuid-path reproduction.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-20"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE LEAK ASSERTION STOPS FALSE-FAILING ON THE ENVIRONMENT. The oracle must not reject a uuid-shaped substring that came from the machine rather than from the mint. Scope it to the MINTED value - assert the specific token is absent, and separately assert no uuid appears in the portion of the chain the mint contributes - or exclude the interpolated path. FALSIFIER: run the test with a config path containing a uuid and watch it fail today.",
+    "THE ASSERTION MUST STAY STRONGER THAN A BARE SUBSTRING CHECK ON THE KNOWN TOKEN. The uuid regex exists because a context() could interpolate a token whose value the test cannot know, and that is a real hazard. Narrowing it to the known token alone would trade a false positive for a false negative, which is the worse trade on a secret path.",
+    "NON-VACUITY SURVIVES: each rendering must still be asserted to contain the real cause, so a test that passes because the chain rendered empty still fails.",
+    "ZERO production LOC change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-20",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -90,6 +90,27 @@
           "measured": 34
         }
       }
+    },
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Third independent re-derivation, by the build-QA proof lens from the commit's own line arithmetic. Drifts from the record's 30/35 AND from my earlier 30/34. Well inside DL-143; the spread between three counts is the point worth keeping.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 21,
+        "test_loc": 43,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 21
+        },
+        "test_loc": {
+          "recorded": 35,
+          "measured": 43
+        }
+      }
     }
   ]
 }

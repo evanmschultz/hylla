@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "CM-7-1"
+    "CM-7-1",
+    "CM-2b"
   ],
   "paths": [
     "crates/hylla-audit/src/model.rs",

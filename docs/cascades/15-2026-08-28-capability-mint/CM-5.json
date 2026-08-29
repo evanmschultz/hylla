@@ -52,7 +52,39 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SIZED AT THE DL-143 THRESHOLD, not under it: 60 prod LOC is the last legal value before a written justification is owed, and this node owes an args struct, rustdoc, resolve_dirs plus AuditDb::open plus mint plus the print, and a mod declaration in a second file. If it lands at 70, that is BLOCKED-OVERSIZE and a planning defect of mine to re-cut - not something to wave through."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL'S VERBATIM FINDING IS DISCHARGED BY THE PROBE, NOT BY THE TEST. Sol was right that the in-test oracle feeds the RETURNED string rather than captured stdout, so it proves the return value is usable and not that the printed line is. CM-P1 closed that with real bytes: a hexdump of actual stdout showing 37 bytes, uuid plus newline, fed to workflow run unedited. The weaker in-test oracle stands; the probe is what carries the clause, and the record should not pretend otherwise. Sol's other finding stands OPEN: the MCP-exclusion check would pass just as happily if mint WERE added to both router and registry, so the property holds today and is unguarded against tomorrow."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Build-QA proof re-derivation. Prod 69 exceeds the 60 that needs written justification - the record supplies one pre-hoc and set 70 as its own stop line, so it landed one under its own bar and well under the 100 hard cap. Test LOC drifted 2.7x over the claim.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 69,
+        "test_loc": 149,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 60,
+          "measured": 69
+        },
+        "test_loc": {
+          "recorded": 55,
+          "measured": 149
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

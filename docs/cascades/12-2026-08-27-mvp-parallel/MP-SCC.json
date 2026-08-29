@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE SECOND TEST IS NOT A REGRESSION GUARD AND THE RECORD IMPLIED IT WAS. restart_re_emits_only_the_unsummarized_node passes with the pre-fix predicate in place, because its summarized node is acyclic and the satisfied-unit path drops it before the emission strip is reached. Only cycle_re_emits_only_its_unsummarized_member goes red. Both tests are worth keeping - the acyclic one locks a different property - but counting two where one guards the change is how a suite reads stronger than it is. This is the fourth time today that actually EXECUTING something contradicted a claim that reading it had supported."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [
