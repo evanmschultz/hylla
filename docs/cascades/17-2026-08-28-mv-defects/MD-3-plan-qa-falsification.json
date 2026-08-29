@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: MD-3",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: REFUSE, NOT HONOUR - ORCH RULING. Vector mode accepts fields, imports, language and kind and DISCARDS them while the shipped wire description says otherwise. Honouring them means threading four predicates through vector_search into the index top_k, whose signature takes no such arguments - a three-crate change past this droplet's budget and past the RISKY four-file cap. Refusing them is the smaller change AND the honest one: NO SILENT CAPS asks that a discard be REPORTED, not that every filter be supported. Honouring is a separate unit, not a fork left to a builder.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "MD-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 refuted my mechanism claim and it was a GENUINE TECHNICAL ERROR: I wrote that an exhaustive match is the only compiler-enforced enumeration Rust offers. A match forces you to HANDLE every variant and gives no way to ITERATE them, so a description list built beside it can still miss one silently - the exact staleness the clause existed to prevent. The clause now names the OUTCOME, that adding a variant without a description fails the BUILD, with a macro generating enum, list and mapping together so an undescribed variant is unrepresentable, and the falsifier must be EXECUTED rather than argued."
+    ],
+    "ts": "2026-08-28"
+  }
 }

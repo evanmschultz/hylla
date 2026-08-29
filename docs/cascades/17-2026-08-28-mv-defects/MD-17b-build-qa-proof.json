@@ -16,7 +16,7 @@
   "crates": [],
   "acceptance": [
     "A WRITE WHOSE api_key_env_var FAILS VALIDATION IS A TYPED ERROR AND NO ROW IS WRITTEN. FALSIFIER, and this is the one that matters: attempt a 96-character uppercase alphanumeric string, assert the refusal, and READ THE TABLE BACK to confirm nothing landed. An error return is not proof the write did not happen.",
-    "ONE RULE, ONE DEFINITION - the boundary CALLS hylla-config's validator. FALSIFIER: a second validation body in hylla-settings, which is how the two drift apart later.",
+    "THE TWO DOORS CANNOT DRIFT APART, asserted as an OUTCOME rather than as a call graph: the SAME input produces the SAME accept-or-reject decision at the persistence door and at the resolution door, over a table of cases spanning the bound, the character class and the empty string. Two copies with different rules fail this; one shared definition passes it; and a future edit to either rule that does not move both fails it. Whether that is achieved by a call or otherwise is the builder's, so long as the decisions agree.",
     "THE TYPED ERROR NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING.",
     "The rustdoc at the boundary states the residual: a SHORT name-shaped secret still passes."
   ],

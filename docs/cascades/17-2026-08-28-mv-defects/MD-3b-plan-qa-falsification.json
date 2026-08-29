@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: MD-3b",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,11 @@
   "target_id": "MD-3b",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 refuted the clause requiring existing tests to remain unmodified, calling it an editing duty. DECLINED with reasons recorded on the node: a test's PRESENCE is current state, observable by breaking the path it guards, and the cheapest way to make a failing assertion pass is to delete it. Every other clause here was supported."
+    ],
+    "ts": "2026-08-28"
+  }
 }

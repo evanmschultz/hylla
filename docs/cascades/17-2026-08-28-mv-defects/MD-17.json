@@ -16,7 +16,7 @@
   "crates": [],
   "acceptance": [
     "THE PERSISTENCE BOUNDARY VALIDATES. A write of a harness profile whose api_key_env_var fails validation is a TYPED error and NO ROW IS WRITTEN. FALSIFIER, and this is the one that matters: a 96-character uppercase alphanumeric string persisted into settings.db today - assert it is refused, and confirm by reading the table back that nothing landed.",
-    "ONE RULE, ONE DEFINITION. The persistence boundary and the resolver agree because they call the SAME validator, not because two copies were written to match. FALSIFIER: two independent validation bodies, which is how they drift apart later.",
+    "THE TWO DOORS CANNOT DRIFT APART, asserted as an OUTCOME rather than as a call graph: the SAME input produces the SAME accept-or-reject decision at the persistence door and at the resolution door, over a table of cases spanning the bound, the character class and the empty string. Two copies with different rules fail this; one shared definition passes it; and a future edit to either rule that does not move both fails it. Whether that is achieved by a call or otherwise is the builder's, so long as the decisions agree.",
     "A LENGTH BOUND rejects the realistic case. Real env var names are short; API keys are long. The bound is a named constant with a stated rationale.",
     "THE TYPED ERROR NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING - the rejected string may BE the secret. FALSIFIER: it appearing in any rendering, Display, Debug or alternate.",
     "THE RESIDUAL IS DOCUMENTED PLAINLY in the rustdoc at the persistence boundary: a SHORT name-shaped secret still passes and no validator can tell it from a name. An undocumented residual reads as a closed hole.",
@@ -60,6 +60,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE PARENT OBJECTIVE STILL DESCRIBED THE COMBINED DROPLET AFTER THE SPLIT. It carried the 60-LOC, three-file sizing prose while the record's own sizing block is zeroed and the work lives in two children. A segment whose objective describes a droplet invites a builder to build the parent."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "ONE SHARED VALIDATOR IS A MECHANISM AND THE LENS WAS RIGHT TO SAY SO. What I actually want is that the two doors CANNOT DRIFT APART, and that is observable without naming a call: the same input must produce the same accept-or-reject decision at both, over a table of cases spanning the bound, the character class and the empty string. Two copies with different rules fail it, and so does a future edit that moves one rule and not the other - which is the failure I was actually trying to prevent. How the agreement is achieved is the builder's."
     }
   ],
   "outcome": null

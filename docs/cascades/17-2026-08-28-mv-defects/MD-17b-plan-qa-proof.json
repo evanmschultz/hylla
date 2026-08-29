@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: MD-17b",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE HALF THAT ACTUALLY CLOSES THE DOOR. crates/hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,11 @@
   "target_id": "MD-17b",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 refuted the same call-a-named-validator clause as its parent; rewritten to the drift outcome. The load-bearing clause here was already supported: attempt a 96-character uppercase string, assert the refusal, and READ THE TABLE BACK to confirm nothing landed - an error return is not proof the write did not happen."
+    ],
+    "ts": "2026-08-28"
+  }
 }

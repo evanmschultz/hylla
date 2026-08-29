@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Falsification rerun r4: MD-13",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: OVER BUDGET AS A DROPLET AND CARRIES A REAL RIPPLE, so it is a sub-plan. TWO DEFECTS, both in crates/hylla-test-support/src/fixture_server.rs, all anchor_state existing. FIRST, uncancellable detached threads. spawn_fixture_server at :72, spawn_repeating_fixture_server at :122 and spawn_echo_embeddings_server at :167 each spawn a thread at :76, :126 and :171 and return only a String url at :103, :141 and :219. Nothing owns the listener, nothing can stop it, and the accept loops at :127 and :172 run for the life of the process. SECOND, head-of-line blocking. Both multi-connection loops handle one connection to completion inline, and read_request at :18-41 blocks on read_line with no socket timeout, so a single stalled or half-open request blocks every later connection on that port. THE RIPPLE IS THE PROBLEM. Returning an owning guard changes the return type at 20 invocations across six files, byte-verified by rg count. crates/hylla-cli/src/cmd/ingest.rs, crates/hylla-cli/tests/fresh_install_e2e.rs, crates/hylla-cli/tests/search_after_cli_ingest.rs, crates/hylla-llm/src/guard.rs, crates/hylla-llm/src/openai_compat.rs and the module's own tests. That is three crates of test commands, far past a droplet. DESIGN OPTION RULED, NOT FORKED: owned shutdown and joinability of EVERY spawned thread - the accept loop and each per-connection handler - is MANDATORY. The two cheaper arms are struck: an option that leaves a detached thread contradicts the root clause this sub-plan serves, and a sub-plan cannot satisfy itself by failing the cascade it belongs to. What the sub-planner decides is HOW to own them, not WHETHER.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,11 @@
   "target_id": "MD-13",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 refuted the unobservable-provenance clause - whether the author re-derived the invocation sites or trusted a count cannot be seen. Replaced with what can: every live call site compiles against the new signature and the found count is REPORTED. A missed caller fails the build, which is a stronger oracle than asking how the list was obtained."
+    ],
+    "ts": "2026-08-28"
+  }
 }

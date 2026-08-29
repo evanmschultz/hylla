@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: MD-3a",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The type only. Vector mode currently DISCARDS fields, imports, language and kind silently; the refusal set does not exist and today's refusals are inline returns. This lands the enum with one variant per predicate so the caller learns the specific cause, and nothing yet returns it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,11 @@
   "target_id": "MD-3a",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 SUPPORTED this node once its parent's enumeration claim was corrected."
+    ],
+    "ts": "2026-08-28"
+  }
 }

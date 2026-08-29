@@ -24,7 +24,6 @@
     "REACHING THE MCP TOOL BOUNDARY IS NOT AVAILABLE FROM THIS CRATE AND THAT IS SETTLED, NOT LEFT TO A BUILDER: hylla-fe-api carries NO hylla-mcp dependency, and adding one to invert the layering for a test would be worse than the weak oracle. So the replacement is a SHARED-CONTRACT assertion instead: assert the FE leg against the same blended-weights contract the MCP leg is separately test-locked against, and state in the test's own doc that this is a shared-helper check, not a cross-surface one.",
     "THE RECORD STOPS CLAIMING CROSS-SURFACE PARITY. A claim no test in this crate can make is withdrawn rather than documented. FALSIFIER: any surviving wording asserting FE-versus-MCP parity.",
     "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - removal is a different contract and would break the shared behaviour.",
-    "The record's title and acceptance say rank-suppressed rather than not-surfaced.",
     "ZERO production LOC change."
   ],
   "context_blocks": [],
@@ -62,6 +61,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE OBJECTIVE STILL SAID THIS NODE LOCKS FE-MCP PARITY WHILE THE ACCEPTANCE WITHDRAWS EVERY CROSS-SURFACE CLAIM. Directly contradictory, and the objective is the half a builder acts on. This is the fifth node in one round where I fixed acceptance and left the objective - the pattern is that I treat acceptance as the contract and the objective as prose, and a dispatched agent does the opposite."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "A CLAUSE REQUIRED EDITING A CASCADE RECORD THIS DROPLET'S PATHS DO NOT REACH. Record wording is the ORCHESTRATOR'S to fix and I have fixed it; a build droplet cannot be graded on a file it may not touch."
     }
   ],
   "outcome": null

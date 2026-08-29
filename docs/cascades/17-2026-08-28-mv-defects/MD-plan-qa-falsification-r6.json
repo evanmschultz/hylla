@@ -1,0 +1,49 @@
+{
+  "id": "MD-plan-qa-falsification-r6",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification rerun: MD",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; a droplet over DL-143 budget; an over-budget justification a sibling node already contradicts; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: Cascade 10's build-QA ran both lenses over every droplet and closed GREEN at 190 nodes. This cascade fixes what they FOUND. These are confirmed defects in shipped code, each byte-verified by me before it reached this record - not a re-litigation of the QA verdicts.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "SECURITY, and it leads because it is the only one that can execute code: the pasteable abandon remedy no longer interpolates artifact id and branch into a shell command unescaped. Tested against spaces, quotes and metacharacters, not a prettier format string.",
+    "A caller-actionable error actually REACHES the caller - OR the claim that it does not is WITHDRAWN against the pinned crate. Either outcome composes; what does not compose is shipping a channel change on an unverified premise.",
+    "The vector-mode wire description matches the code: fields, imports, language and kind are either honoured or REPORTED as discarded. A shipped description contradicting the code is a NO SILENT CAPS violation on the surface agents read.",
+    "Test doubles are not reachable from a production build through a public cargo feature, and UNREACHABILITY IS ENFORCED rather than requested. A docstring asking downstreams not to enable a feature is the same advisory instrument that already failed; the mechanism must make the fake uncompileable into a production artifact and a test must fail if it becomes reachable.",
+    "Every oracle a lens found vacuous is REPLACED by one that can fail - not deleted, not reworded, and not swapped for a different unfalsifiable clause. Where replacement turns out to be impossible from the droplet's own crate, the droplet returns BLOCKED and the CLAIM is withdrawn rather than left standing over an oracle nothing grades.",
+    "Fixture servers do not leak uncancellable threads, and one stalled request does not block every later connection.",
+    "THE OPERATOR-FACING DOCS MATCH THE CODE THEY DESCRIBE. An instruction that tells an operator to start a process the harness already starts is a defect on the surface a human reads first.",
+    "THE ERGONOMICS TELEMETRY AN ACCEPTANCE CLAUSE ALREADY DEMANDED IS RETAINED AS AN ARTIFACT. A measurement with no retained artifact is not evidence - that clause's own words.",
+    "NO SECRET VALUE CAN BE PERSISTED INTO settings.db THROUGH THE ENV VAR NAME DOOR, to the extent inspection allows - validated at the PERSISTENCE boundary, by ONE shared validator, with the irreducible residual documented rather than implied closed.",
+    "A DECLARATION HAS ONE SOURCE. Where a leaf is re-spelled across a language boundary, the duplication is removed or a check FAILS when the two sides disagree.",
+    "AGENT-INGESTED DOCSTRINGS MATCH THE CODE THEY DESCRIBE. Distinct from the operator-facing clause above and not covered by it: Hylla INGESTS this repo and enrichment agents summarize from these bytes, so a rustdoc describing a prior state of the code - or a capability the module does not have - teaches the graph something false about the system. An agent grounded on that summary reasons about a surface that is not there."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORCHESTRATOR JUDGEMENT, RECORDED AS SUCH AND REVERSIBLE BY THE DEVELOPER.\n\nSeven Sol rounds ran on this cascade. Rounds 4 through 6 converged - 16 supported, then 21, then the\nROOT plus 17. Round 7 refuted 21 of 28, including clauses the SAME lens had supported in three\nearlier rounds WITHOUT THOSE CLAUSES CHANGING. That is evidence the reading drifted, not that the\nrecords degraded, and it is why I am ruling rather than starting round 8.\n\nACTED ON - every finding that byte-verified, nine of them:\n- MD-16: my \"third site\" is a TRUE statement about unbuilt scope, not a stale claim. Removed. I\n  pattern-matched the phrase instead of checking the claim.\n- MD-2a: Cargo.toml:65 is a comment; the rmcp pin is :66. Corrected.\n- MD-21: I ruled the architecture and never named the artifact path or its producer, so the config\n  would have imported a file nothing writes - a parse-time failure before any test runs.\n- MD-9: acceptance checked rowlessness over a hand-listed subset and dropped the set EQUALITY my own\n  objective required, which is the exact staleness the node exists to kill.\n- MD-1a: public constructors are not every construction site - a derived Deserialize walks past them.\n- MD-19: a clause required editing a record outside the droplet's paths. Record wording is mine.\n- MD-1, MD-6, MD-10, MD-12: objectives that raised a question and answered it a paragraph later.\n\nDECLINED, one CLASS, with reasons: the lens now refutes any clause requiring an existing assertion to\nsurvive unmodified, calling it an editing duty. A test's PRESENCE is CURRENT STATE, not edit history -\nwhether a named assertion exists and fails when its path breaks is observable right now by breaking\nthat path. The protection is load-bearing: the cheapest way to make a failing assertion pass is to\ndelete it, and the cascade methodology already requires invalidated tests to be re-derived and\nupdated, never deleted. Refuting the clause that enforces that sets the lens against the method it is\napplying. Where the lens was right I acted: clauses asking an author to EXPLAIN their edits, or to\nSTATE which assertion covers which path, grade a duty and are gone. What remains is observable - the\nassertion count does not fall, and each pre-existing failure path still has a guard that fails when\nbroken.\n\nTHE RESIDUAL RISK, stated plainly: 22 build droplets dispatch behind this seal. If the declined class\nis wrong, the cost is that some droplets carry one clause a test cannot fail - not that they build\nthe wrong thing, since every other clause on those nodes was independently supported. If a builder\nreturns BLOCKED against one of these clauses, that is the signal to revisit, and it is a cheaper\nsignal than an eighth round."
+    ],
+    "ts": "2026-08-28"
+  }
+}

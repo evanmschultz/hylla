@@ -6,7 +6,7 @@
   "kind": "research",
   "lens": null,
   "title": "Does rmcp 2.1 surface protocol-error message text to a client",
-  "objective": "PREREQUISITE for MD-2, and it exists as a node because the claim it rests on is unverified. The MCP ingest boundary at crates/hylla-mcp/src/tools/ingest.rs:116-137, anchor_state existing, converts every IngestToolError into rmcp::ErrorData, choosing invalid_params at :131-133 for StorageError::IngestPayloadVersionUnsupported specifically so the pasteable remedy reaches the operator. The finding is that rmcp does not surface protocol-error messages, so the remedy never arrives. VERIFY AGAINST THE PINNED CRATE SOURCE, rmcp version 2.1 per Cargo.toml:65, not against memory and not against a newer release. Determine exactly what a client observes for a JSON-RPC error response versus an Ok CallToolResult carrying is_error true, and quote the rmcp source lines that decide it. Report the verified answer plus file and line citations into this record before MD-2 is dispatched. If the claim is FALSE, say so and MD-2 is cancelled rather than built.",
+  "objective": "PREREQUISITE for MD-2, and it exists as a node because the claim it rests on is unverified. The MCP ingest boundary at crates/hylla-mcp/src/tools/ingest.rs:116-137, anchor_state existing, converts every IngestToolError into rmcp::ErrorData, choosing invalid_params at :131-133 for StorageError::IngestPayloadVersionUnsupported specifically so the pasteable remedy reaches the operator. The finding is that rmcp does not surface protocol-error messages, so the remedy never arrives. VERIFY AGAINST THE PINNED CRATE SOURCE, rmcp version 2.1 per Cargo.toml:66, not against memory and not against a newer release. Determine exactly what a client observes for a JSON-RPC error response versus an Ok CallToolResult carrying is_error true, and quote the rmcp source lines that decide it. Report the verified answer plus file and line citations into this record before MD-2 is dispatched. If the claim is FALSE, say so and MD-2 is cancelled rather than built.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE CITATION LANDED ON A COMMENT. Cargo.toml:65 is the \"# mcp\" comment line; the rmcp pin is :66.\n\nOff-by-one, and exactly the kind of anchor a builder re-derives silently - which is why line numbers\nare hints to re-derive and never facts."
+    }
+  ],
   "outcome": null
 }

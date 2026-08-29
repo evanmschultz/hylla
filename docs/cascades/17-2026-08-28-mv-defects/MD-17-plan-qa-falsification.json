@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: MD-17",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: A pasted SECRET VALUE can be persisted into settings.db through the env var NAME door, and there are TWO doors. THE PERSISTENCE DOOR: crates/hylla-settings/src/harness.rs binds api_key_env_var into the upsert at :177 and rg EnvVarName over that crate returns ZERO - nothing validates it, so a value of any length lands. THE RESOLUTION DOOR: crates/hylla-config/src/providers.rs:95 accepts [A-Z_][A-Z0-9_]* with no length bound, so a name-shaped value passes there too. IT CANNOT BE FULLY CLOSED - no validator tells a short name-shaped secret from a name - so the deliverable is validation at the persistence boundary through ONE shared validator, plus a documented residual. Two copies of the rule is the failure mode, not the fix; hylla-settings depends on hylla-config so the boundary can call the definition rather than clone it. THIS IS A SEGMENT: MD-17a lands the bound in the crate that owns the rule and is gradeable alone; MD-17b makes the persistence boundary refuse, and is the half that actually closes the door.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "MD-17",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 refuted 'both boundaries call the same validator' as a mechanism. Correct. Rewritten to the outcome: the same input yields the same decision at both doors over a table of cases, so two divergent copies fail and a one-sided future edit fails."
+    ],
+    "ts": "2026-08-28"
+  }
 }

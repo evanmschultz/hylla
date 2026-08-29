@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: MD-3a",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The type only. Vector mode currently DISCARDS fields, imports, language and kind silently; the refusal set does not exist and today's refusals are inline returns. This lands the enum with one variant per predicate so the caller learns the specific cause, and nothing yet returns it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,11 @@
   "target_id": "MD-3a",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 SUPPORTED this node once its parent's enumeration claim was corrected."
+    ],
+    "ts": "2026-08-28"
+  }
 }

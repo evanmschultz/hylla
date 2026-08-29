@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: MD-17a",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: hylla-config's EnvVarName::parse accepts [A-Z_][A-Z0-9_]* with NO length bound, so a pasted secret that happens to be uppercase alphanumeric passes as a NAME. This half lands the bound and the honest documentation, in the crate that owns the rule, and can be graded alone.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,11 @@
   "target_id": "MD-17a",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Round 7 SUPPORTED. The length bound, the declaration-only error and the documented residual are each independently failable, and the node is gradeable alone."
+    ],
+    "ts": "2026-08-28"
+  }
 }
