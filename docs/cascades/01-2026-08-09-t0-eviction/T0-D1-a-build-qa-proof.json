@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: T0-D1-a",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: DL-228 condition 2: the FOUR-arm bounds are composed in ONE place in hylla-model, beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51, so id construction and the SQL predicate cannot drift into a stringly contract. Emits exact primary id, primary child range, exact content-anchor id, content-anchor child range for a given ArtifactRef plus evicted relative path.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: DL-228 condition 2: the FOUR-arm bounds are composed in ONE place in hylla-model, beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51, so id construction and the SQL predicate cannot drift into a stringly contract. Emits exact primary id, primary child range, exact content-anchor id, content-anchor child range for a given ArtifactRef plus evicted relative path.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

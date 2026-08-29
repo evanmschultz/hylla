@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B1",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make PdfiumDocLoader hold the caps its gate runs under and REQUIRE them at construction, deleting the PdfGateCaps::default() coercion at loader.rs:165. DL-143 arithmetic: block 1 = the bind_at constructor cluster (its new caps parameter plus the caps field it initialises - one symbol's construction, one purpose, contiguous edit); block 2 = the load gate call. 2 blocks, ~14 prod LOC, 1 prod file. A required parameter (not a defaulted builder) is deliberate: a caller that forgets caps must not compile, because a silently-defaulted ceiling is the bug being fixed.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make PdfiumDocLoader hold the caps its gate runs under and REQUIRE them at construction, deleting the PdfGateCaps::default() coercion at loader.rs:165. DL-143 arithmetic: block 1 = the bind_at constructor cluster (its new caps parameter plus the caps field it initialises - one symbol's construction, one purpose, contiguous edit); block 2 = the load gate call. 2 blocks, ~14 prod LOC, 1 prod file. A required parameter (not a defaulted builder) is deliberate: a caller that forgets caps must not compile, because a silently-defaulted ceiling is the bug being fixed.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

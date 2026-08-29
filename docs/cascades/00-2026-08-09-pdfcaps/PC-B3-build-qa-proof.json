@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B3",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make hylla-cli's resolve_doc_loader resolve the six declared caps through hylla-config and hand them to PdfiumDocLoader::bind_at, so a CLI ingest enforces what the operator declared. 2 blocks: a new private width-mapping helper, and the changed resolve_doc_loader. ~40 prod LOC in 1 prod file - the mapping is six fail-loud usize::try_from arms plus their why-docs, never an `as` cast.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make hylla-cli's resolve_doc_loader resolve the six declared caps through hylla-config and hand them to PdfiumDocLoader::bind_at, so a CLI ingest enforces what the operator declared. 2 blocks: a new private width-mapping helper, and the changed resolve_doc_loader. ~40 prod LOC in 1 prod file - the mapping is six fail-loud usize::try_from arms plus their why-docs, never an `as` cast.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

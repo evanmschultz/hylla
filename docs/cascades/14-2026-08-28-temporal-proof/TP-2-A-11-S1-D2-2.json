@@ -13,7 +13,8 @@
     "TP-2-A-11-S1-D2-1",
     "TP-2-A-11-S1-D1",
     "TP-2-A-8",
-    "TP-2-A-8c"
+    "TP-2-A-8c",
+    "TP-2-A-11-S1-D2-1b"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs"

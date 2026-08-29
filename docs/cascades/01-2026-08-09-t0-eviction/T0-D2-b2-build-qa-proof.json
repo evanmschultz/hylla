@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-b2",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Second of the two reads DL-228 requires, plus the composition. Distinct file_path over open rows covers the BUILD SURFACES - lockfiles, workflows, Dockerfiles - whose node name is NOT the path, which the kind-read arm cannot see. The union of both arms, RESTRICTED TO THE WALKED SUBTREE and minus the walked set, is the vanished-file list.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Second of the two reads DL-228 requires, plus the composition. Distinct file_path over open rows covers the BUILD SURFACES - lockfiles, workflows, Dockerfiles - whose node name is NOT the path, which the kind-read arm cannot see. The union of both arms, RESTRICTED TO THE WALKED SUBTREE and minus the walked set, is the vanished-file list.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

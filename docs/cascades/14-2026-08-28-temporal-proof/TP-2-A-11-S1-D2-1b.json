@@ -1,0 +1,44 @@
+{
+  "id": "TP-2-A-11-S1-D2-1b",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2-1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The receipt seed carries the field across finalize and replay",
+  "objective": "The SEED side. ReceiptSeed gains the field and pipeline's literal seeds it EMPTY. That literal is exhaustive, so this edit is forced here rather than deferrable. assemble_report does not yet READ the seed's copy - D2-3 wires that when it has a real value to carry.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-11-S1-D2-1a"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs",
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ReceiptSeed gains the same field, and encode_seed through decode_seed preserves two named ids IN ORDER. FALSIFIER: a round trip that reorders or drops one.",
+    "The ReceiptSeed literal in pipeline.rs initializes the field to Vec::new() and NOTHING ELSE in that file changes. FALSIFIER: any hunk outside the literal.",
+    "The report still reads empty on every path, because nothing fills the seed yet. FALSIFIER: a behaviour change in this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 6,
+    "test_loc": 45,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

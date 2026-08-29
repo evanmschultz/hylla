@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B2",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Fold PDF_GATE_DEFAULTS_TOML into hylla-cli's shared defaults layer so the six doc.pdf_gate.* keys exist to be overridden. Without this, resolve_pdf_gate_caps fail-louds MissingKey on every CLI ingest. Exact precedent: WEIGHTS_DEFAULTS_TOML at common.rs:73-74. 1 changed symbol, ~6 prod LOC, 1 prod file.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Fold PDF_GATE_DEFAULTS_TOML into hylla-cli's shared defaults layer so the six doc.pdf_gate.* keys exist to be overridden. Without this, resolve_pdf_gate_caps fail-louds MissingKey on every CLI ingest. Exact precedent: WEIGHTS_DEFAULTS_TOML at common.rs:73-74. 1 changed symbol, ~6 prod LOC, 1 prod file.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

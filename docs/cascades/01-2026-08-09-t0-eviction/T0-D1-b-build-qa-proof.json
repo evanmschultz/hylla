@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: T0-D1-b",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Replace the single SELECT at crates/hylla-storage-libsql/src/apply.rs:1611-1618 with a UNION of four arms built from the T0-D1-a helper, preserving the live file_path arm VERBATIM as the first subquery. T0-P1 refuted the single-statement OR form on plan shape: it plans as SCAN nodes at 28 AND at 20028 rows post-ANALYZE, degrading the LIVE indexed lookup, while UNION returns the identical row set with four indexed SEARCHes.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Replace the single SELECT at crates/hylla-storage-libsql/src/apply.rs:1611-1618 with a UNION of four arms built from the T0-D1-a helper, preserving the live file_path arm VERBATIM as the first subquery. T0-P1 refuted the single-statement OR form on plan shape: it plans as SCAN nodes at 28 AND at 20028 rows post-ANALYZE, degrading the LIVE indexed lookup, while UNION returns the identical row set with four indexed SEARCHes.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

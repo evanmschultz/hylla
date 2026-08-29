@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-c",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Joins the inventory to the wire. The declaration reaches IngestPipeline in the shape T0-D2-K rules, and the fold at crates/hylla-ingest/src/pipeline.rs:1021-1032 seeds evict_file_paths at :1016 with the vanished list so the eviction lands in the SAME atomic apply as the walked restatement. Consumer-side handling of locator-less rows must already exist, which is why this is blocked on T0-D1.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Joins the inventory to the wire. The declaration reaches IngestPipeline in the shape T0-D2-K rules, and the fold at crates/hylla-ingest/src/pipeline.rs:1021-1032 seeds evict_file_paths at :1016 with the vanished list so the eviction lands in the SAME atomic apply as the walked restatement. Consumer-side handling of locator-less rows must already exist, which is why this is blocked on T0-D1.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

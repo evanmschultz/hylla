@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-A-11-S1-D2-1b-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2-1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: TP-2-A-11-S1-D2-1b",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The SEED side. ReceiptSeed gains the field and pipeline's literal seeds it EMPTY. That literal is exhaustive, so this edit is forced here rather than deferrable. assemble_report does not yet READ the seed's copy - D2-3 wires that when it has a real value to carry.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-11-S1-D2-1b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ReceiptSeed gains the same field, and encode_seed through decode_seed preserves two named ids IN ORDER. FALSIFIER: a round trip that reorders or drops one.",
+    "The ReceiptSeed literal in pipeline.rs initializes the field to Vec::new() and NOTHING ELSE in that file changes. FALSIFIER: any hunk outside the literal.",
+    "The report still reads empty on every path, because nothing fills the seed yet. FALSIFIER: a behaviour change in this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1-D2-1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -67,7 +67,11 @@
     "TP-5-plan-qa-falsification-r3",
     "TP-5-plan-qa-proof-r2",
     "TP-plan-qa-falsification-r8",
-    "TP-plan-qa-proof-r2"
+    "TP-plan-qa-proof-r2",
+    "TP-2-A-11-S1-D2-1a-plan-qa-proof",
+    "TP-2-A-11-S1-D2-1a-plan-qa-falsification",
+    "TP-2-A-11-S1-D2-1b-plan-qa-proof",
+    "TP-2-A-11-S1-D2-1b-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

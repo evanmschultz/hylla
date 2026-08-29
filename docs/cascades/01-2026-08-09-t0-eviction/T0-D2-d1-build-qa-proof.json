@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-d1",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Pushes INGEST_DEFAULTS_TOML into the ONE shared CLI defaults layer at crates/hylla-cli/src/cmd/common.rs:69-80 and resolves it at the ingest construction site at crates/hylla-cli/src/cmd/ingest.rs:183-193, alongside the existing content-embedding injection. This droplet exists because a definition nobody reads is the DEFAULT failure of this pattern, not the unlucky one - resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108 has zero production callers today.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Pushes INGEST_DEFAULTS_TOML into the ONE shared CLI defaults layer at crates/hylla-cli/src/cmd/common.rs:69-80 and resolves it at the ingest construction site at crates/hylla-cli/src/cmd/ingest.rs:183-193, alongside the existing content-embedding injection. This droplet exists because a definition nobody reads is the DEFAULT failure of this pattern, not the unlucky one - resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108 has zero production callers today.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

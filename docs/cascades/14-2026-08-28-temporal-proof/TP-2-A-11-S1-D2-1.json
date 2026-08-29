@@ -2,8 +2,8 @@
   "id": "TP-2-A-11-S1-D2-1",
   "cascade": "temporal-proof",
   "parent": "TP-2-A-11-S1-D2",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "segment",
+  "kind": "plan",
   "lens": null,
   "title": "The undetectable-set field, seeded empty, through seed to report",
   "objective": "Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
@@ -14,36 +14,23 @@
     "TP-3-D2d",
     "TP-2-A-11-S1-D1"
   ],
-  "paths": [
-    "crates/hylla-ingest/src/report.rs",
-    "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs",
-    "crates/hylla-ingest/src/pipeline.rs"
-  ],
-  "crates": [
-    "hylla-ingest"
-  ],
+  "paths": [],
+  "crates": [],
   "acceptance": [
-    "ATTEMPT THE TWO-WAY SPLIT FIRST AND REPORT WHAT HAPPENED. Three touched production symbols is DL-143's hard bar, and the claim that the split is compile-impossible is a PLANNER'S CLAIM, not a measurement. Try landing the IngestReport field and its exhaustive-literal updates WITHOUT the ReceiptSeed field, and see whether it compiles. If it does, STOP and report BLOCKED-SPLITTABLE - that is a planning defect for the orchestrator to fix, and building through it wastes the finding. If it does not, paste the compile error; that error IS the justification and nothing else is.",
-    "IngestReport (EXISTS, crates/hylla-ingest/src/report.rs:1163) gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). FALSIFIER: a wire report with the key REMOVED that fails to deserialize, asserted the way ingest_report_serde_round_trips_with_skips already asserts it for embedding.",
-    "ReceiptSeed (EXISTS, crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:20) gains the same field and assemble_report moves it onto the report. FALSIFIER: a unit test building a seed with TWO named ids and asserting the assembled report's vec equals exactly those two - never a length check.",
-    "Seed through encode_seed and decode_seed to assemble_report preserves both ids IN ORDER.",
-    "The ReceiptSeed literal at crates/hylla-ingest/src/pipeline.rs:1262 initializes the field to Vec::new() and NOTHING ELSE in pipeline.rs changes. FALSIFIER: a diff touching any line outside that literal.",
-    "The one exhaustive in-crate IngestReport literal is updated and the workspace still compiles. The external literals all use ..Default::default() and MUST stay untouched - re-derive that before editing, because touching them would collide with another crate's lane."
+    "The undetectable-set field reaches the report through the receipt seed, seeded EMPTY, in two independently compiling steps. Neither child may leave the tree red.",
+    "A field added to the report ALONE reads empty on the finalized and replayed paths, because the report is assembled from a seed - which is why the wire is landed before anything fills it."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 3,
-    "prod_loc": 11,
-    "test_loc": 50,
-    "prod_files": 3
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
-  "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots_seed)'",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -p hylla-mcp -p hylla-fe-api --no-run"
-  ],
+  "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -56,6 +43,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "TWICE REFUTED ON THREE SYMBOLS, AND I KEPT ANSWERING WITH AN ARGUMENT INSTEAD OF A MEASUREMENT. The planner said the split is compile-impossible because assemble_report builds IngestReport by exhaustive literal, so a field with no initializer will not compile. That is plausible and I recorded it as justification twice without anyone trying it. A hard budget bar is not discharged by a plausible reason. The builder now attempts the split FIRST and reports BLOCKED-SPLITTABLE if it compiles, or pastes the compile error if it does not. Either outcome is worth more than my restating the claim a third time."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "SPLIT. Three times I answered a hard-bar finding with an argument that the split is compile-impossible, and the third time the lens said plainly that 'attempt the split and report' is builder activity rather than an acceptance clause. It is right on both counts. I read the bytes instead: the ReceiptSeed literal at pipeline.rs:1262 IS exhaustive, so adding a field to that struct does force an edit there - but that is two symbols, not three, once the assemble_report change moves to D2-3 where the field is actually filled. The coupling I kept citing was real and the conclusion I drew from it was wrong."
     }
   ],
   "outcome": null

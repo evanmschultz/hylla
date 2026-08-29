@@ -13,12 +13,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "ATTEMPT THE TWO-WAY SPLIT FIRST AND REPORT WHAT HAPPENED. Three touched production symbols is DL-143's hard bar, and the claim that the split is compile-impossible is a PLANNER'S CLAIM, not a measurement. Try landing the IngestReport field and its exhaustive-literal updates WITHOUT the ReceiptSeed field, and see whether it compiles. If it does, STOP and report BLOCKED-SPLITTABLE - that is a planning defect for the orchestrator to fix, and building through it wastes the finding. If it does not, paste the compile error; that error IS the justification and nothing else is.",
-    "IngestReport (EXISTS, crates/hylla-ingest/src/report.rs:1163) gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). FALSIFIER: a wire report with the key REMOVED that fails to deserialize, asserted the way ingest_report_serde_round_trips_with_skips already asserts it for embedding.",
-    "ReceiptSeed (EXISTS, crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:20) gains the same field and assemble_report moves it onto the report. FALSIFIER: a unit test building a seed with TWO named ids and asserting the assembled report's vec equals exactly those two - never a length check.",
-    "Seed through encode_seed and decode_seed to assemble_report preserves both ids IN ORDER.",
-    "The ReceiptSeed literal at crates/hylla-ingest/src/pipeline.rs:1262 initializes the field to Vec::new() and NOTHING ELSE in pipeline.rs changes. FALSIFIER: a diff touching any line outside that literal.",
-    "The one exhaustive in-crate IngestReport literal is updated and the workspace still compiles. The external literals all use ..Default::default() and MUST stay untouched - re-derive that before editing, because touching them would collide with another crate's lane."
+    "The undetectable-set field reaches the report through the receipt seed, seeded EMPTY, in two independently compiling steps. Neither child may leave the tree red.",
+    "A field added to the report ALONE reads empty on the finalized and replayed paths, because the report is assembled from a seed - which is why the wire is landed before anything fills it."
   ],
   "context_blocks": [],
   "sizing": {

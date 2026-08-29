@@ -10,11 +10,13 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "GF-B1-build-qa-proof",
     "GF-B1-build-qa-falsification",
-    "GF-B2-build-qa-proof",
+    "GF-B1-build-qa-proof",
     "GF-B2-build-qa-falsification",
-    "GF-P1"
+    "GF-B2-build-qa-proof",
+    "GF-P1",
+    "GF-build-qa-falsification",
+    "GF-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

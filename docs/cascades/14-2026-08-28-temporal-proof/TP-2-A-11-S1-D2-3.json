@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-2-A-11-S1-D2-2"
+    "TP-2-A-11-S1-D2-2",
+    "TP-2-A-11-S1-D2-1b"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs"

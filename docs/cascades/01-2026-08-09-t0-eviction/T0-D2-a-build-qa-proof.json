@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-a",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The declaration half of FK-2 arm i. A new crates/hylla-config/src/ingest.rs ships INGEST_DEFAULTS_TOML declaring ingest.file_root_kinds plus a fail-loud provenance-tracked resolver, mirroring PDF_GATE_DEFAULTS_TOML at crates/hylla-config/src/pdf_gate.rs:38 and resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108. Wiring into production cascades is T0-D2-d1 and T0-D2-d2 - this droplet ships the definition and the resolver only, and is NOT acceptable on its own as evidence that anything reads them.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The declaration half of FK-2 arm i. A new crates/hylla-config/src/ingest.rs ships INGEST_DEFAULTS_TOML declaring ingest.file_root_kinds plus a fail-loud provenance-tracked resolver, mirroring PDF_GATE_DEFAULTS_TOML at crates/hylla-config/src/pdf_gate.rs:38 and resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108. Wiring into production cascades is T0-D2-d1 and T0-D2-d2 - this droplet ships the definition and the resolver only, and is NOT acceptable on its own as evidence that anything reads them.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
