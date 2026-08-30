@@ -1,0 +1,41 @@
+{
+  "id": "EB-SEAL-plan-qa-falsification-r7",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "seal falsification round 7 for emb-batch",
+  "objective": "Whole-tree seal sweep.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The tree may be sealed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Whole-tree sweep per CASCADE_METHODOLOGY 5.5."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED, round 7. Sol HIGH cross-family. Raw JSONL docs/evidence/EB_SEAL_R7_SOL_FALSIFICATION.jsonl.\nFour findings, all applied.\n\nF1 -- THE RE-CUT IS ACYCLIC BUT PERMITS THE BAD ORDER RATHER THAN FORBIDDING IT. EB-B8 could dispatch\nwithout EB-B6, and its validation compiles hylla-mcp, which depends on the still-red hylla-ingest --\nso it would meet B6's E0063 OUTSIDE its declared paths and CASCADE_METHODOLOGY 5.1 leaves it only\nBLOCKED-by-sibling-WIP. EB-B7 had the same shape behind B8. A tree that PERMITS the bad order spends a\nbuilder run discovering what an edge could have stated. -> EB-B8 blocks on EB-B6, EB-B7 on EB-B8. The\ncrate graph forces it (hylla-mcp -> hylla-ingest, hylla-cli -> hylla-mcp), so the edges now state what\ncompilation already required.\n\nF2 -- I WIRED EB-B10 TO THE WRONG PROBE, AND THE ERROR IS INSTRUCTIVE. I pointed it at EB-P1 because\nboth were completed probes about embedding limits, and never checked WHAT P1 MEASURED: an OpenRouter\naggregate-token 400 -- a LOUD REFUSAL from a different provider. EB-B10 is about OLLAMA TRUNCATING\nSILENTLY, which is the opposite failure mode. A loud 400 from one provider establishes nothing about\nsilent truncation by another. I matched on the SHAPE of the node rather than the CONTENT of its\nevidence, which is exactly how a tree acquires a citation that looks satisfied and is not -- the same\nclass as the anchor-drift finding, arriving through a different door. -> EB-P2 minted for the Ollama\nquestion; B10 rewired.\n\nF3 -- two shared test scopes unordered: EB-B1f and EB-B7 both run -p hylla-cli; EB-B1g and EB-B9 both\nvalidate hylla-mcp. -> both ordered.\n\nF4 -- the deterministic checker is RED on EB-B9's split verdict, and the pending r2 twins do not\ndischarge it until they have outcomes. TRUE, AND DELIBERATELY LEFT RED. EB-B9 has since been re-scoped\nto comment-only, so both original verdicts describe a contract that no longer exists; the r2 twins\ncannot run until B9 is built, which needs a compiling workspace. I chose NOT to teach the checker to\ndischarge a split when a target is re-scoped: the rule is a good one, weakening it to clear a specific\ncase is how a rule stops meaning anything, and a visible known problem is safer than an invisible\nwaived one. Round 8 is asked to grade that choice explicitly rather than rediscover it."
+    ],
+    "ts": "2026-08-30T04:34:56Z"
+  }
+}

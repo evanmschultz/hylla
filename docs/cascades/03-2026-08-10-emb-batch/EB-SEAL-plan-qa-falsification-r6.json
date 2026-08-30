@@ -1,0 +1,41 @@
+{
+  "id": "EB-SEAL-plan-qa-falsification-r6",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "seal falsification round 6 for emb-batch",
+  "objective": "Whole-tree seal sweep.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The tree may be sealed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Whole-tree sweep per CASCADE_METHODOLOGY 5.5."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED, round 6. Sol HIGH cross-family. Raw JSONL docs/evidence/EB_SEAL_R6_SOL_FALSIFICATION.jsonl.\n\nTHE FINDING THAT MATTERED IS A REAL CIRCULAR DEADLOCK IN THE ORDERING, not in any one node's clauses,\nand five previous rounds had walked past it. EB-B6 and EB-B8 blocked on EB-B1. EB-B1 blocks on EB-B1f\n(crates/hylla-cli/src/cmd/common.rs) and EB-B1g (crates/hylla-mcp/src/tools/concepts.rs). Both crates\ndepend on hylla-ingest, which is compile-red BECAUSE content_runtime.rs:174 lacks the field -- which is\nEB-B6's whole job. So the units that make the workspace compile sat behind units that need it already\ncompiling, and the tree could not reach a green workspace from its own bytes.\n\nSOL'S MINIMAL REPAIR WAS TO PARK EB-B4'S CHANGESET AND RESTORE PRE-B4 BYTES. I did NOT take it, and\nthe disagreement is recorded rather than smoothed over. A cheaper cut exists that preserves the\nbuilder's twenty-one repairs: EB-B6 needs the RESOLVED DECLARATION, which lives in hylla-config\n(EB-B1e ships the asset, EB-B11 adds the leaf), and hylla-config does NOT depend on hylla-ingest, so\nboth build today. EB-B1 is a no-op anchor by its own objective. B6 and B8 now block on B1e and B11\nonly; B1f and B1g moved after EB-CONF-GREEN. Two cycle edges that introduced -- EB-B11 on EB-B1 and\nEB-B4 on EB-B1g -- were then cut, and the Kahn pass is clean. Round 7 was asked to grade that re-cut\nspecifically and confirmed it acyclic.\n\nFINDING 2, ALSO MINE: the 433-contract regeneration reintroduced the very staleness it removed,\nbecause it ran BEFORE EB-B1e was widened to six clauses. Its twins carried five. Regenerated; counts\nnow match.\n\nFINDING 3: EB-B10 still carried its unsplit second oracle and had no docs/evidence/ path to preserve\nthe artefact its own clause demanded.\n\nWHAT ROUND 6 COULD NOT HAVE KNOWN, and which reframes every earlier round: the workspace was failing\non a DUPLICATE KEY in the root Cargo.toml -- a manifest parse error, so cargo never reached\ncompilation and every prior claim about which crates were red was made over a masked signal. With it\nremoved, the workspace has EXACTLY ONE error: E0063 at crates/hylla-ingest/src/content_runtime.rs:174,\nEB-B6's site. Cargo halts at the first failing crate, so EB-B8's site sits behind it."
+    ],
+    "ts": "2026-08-30T04:34:56Z"
+  }
+}

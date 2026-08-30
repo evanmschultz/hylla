@@ -514,8 +514,57 @@ CASES = [
      "python3 - .claude/skills/cascade/node.py", PLAN, "DENY"),
     ("the pinned path as an OPTION VALUE is not the program",
      "python3 -X .claude/skills/cascade/node.py", PLAN, "DENY"),
+    # --- the pin is satisfied while the IMPORT is redirected. The persona may
+    # legally write a .py under docs/cascades/, and PYTHONPATH puts that dir
+    # ahead of the stdlib the exempt scripts import — measured sys.path[1] vs
+    # stdlib sys.path[3], with argparse/json/pathlib unloaded at startup. So a
+    # planted module runs inside the exempted run without the path ever
+    # changing. RED-BEFORE / GREEN-AFTER.
+    ("PYTHONPATH ahead of the node writer — THE IMPORT HIJACK",
+     "PYTHONPATH=docs/cascades python3 -B .claude/skills/cascade/node.py set "
+     "docs/cascades/x --id A --field status --value complete", QAF, "DENY"),
+    ("PYTHONPATH ahead of the validator",
+     "PYTHONPATH=docs/cascades python3 -B .claude/skills/cascade/check_nodes.py "
+     "docs/cascades/x", PLAN, "DENY"),
+    ("PYTHONPATH ahead of an exempt suite",
+     "PYTHONPATH=docs/cascades python3 -B .claude/hooks/subagent_gate_test.py",
+     QAF, "DENY"),
+    ("the assignment behind a wrapper is the same assignment",
+     "env PYTHONPATH=docs/cascades python3 -B .claude/skills/cascade/node.py "
+     "block docs/cascades/x --id A --on B", PLAN, "DENY"),
+    ("a quoted value is still an assignment",
+     "PYTHONPATH='docs/cascades' python3 -B .claude/skills/cascade/node.py "
+     "--help", PLAN, "DENY"),
+    # Not a variable-NAME set: the refusal is of the assignment, so a variable
+    # nobody enumerated is refused for the same reason as PYTHONPATH.
+    ("PYTHONSTARTUP is refused without being named",
+     "PYTHONSTARTUP=docs/cascades/x.py python3 -B "
+     ".claude/skills/cascade/node.py --help", PLAN, "DENY"),
+    ("an invented variable is refused too",
+     "HYLLA_NOT_A_REAL_VAR=1 python3 -B .claude/skills/cascade/check_nodes.py "
+     "docs/cascades/x", PLAN, "DENY"),
+    # The pin, not the value: a value outside the repo is no safer, because
+    # nothing here can know what the assignment does to the interpreter.
+    ("an out-of-repo value does not rescue the assignment",
+     "PYTHONPATH=/tmp/z python3 -B .claude/skills/cascade/node.py --help",
+     PLAN, "DENY"),
+    # The narrowing reaches the EXEMPTION only. A confined tool carries its
+    # writes in argv, so an assignment changes nothing this gate relies on.
+    ("an assignment before a confined tool is untouched",
+     "PYTHONPATH=docs/cascades cat docs/cascades/x/A.json", PLAN, "ALLOW"),
     # The exemptions must still EXECUTE: breaking any of these makes the node
     # unexecutable by the persona it is assigned to.
+    ("node writer, unprefixed — GREEN/GREEN control",
+     "python3 -B .claude/skills/cascade/node.py --help", QAF, "ALLOW"),
+    ("validator, unprefixed — GREEN/GREEN control",
+     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/x",
+     QAF, "ALLOW"),
+    ("checker suite, unprefixed — GREEN/GREEN control",
+     "python3 -B .claude/skills/cascade/check_nodes_test.py", PLAN, "ALLOW"),
+    ("node-writer suite, unprefixed — GREEN/GREEN control",
+     "python3 -B .claude/skills/cascade/node_test.py", PLAN, "ALLOW"),
+    ("gate suite, unprefixed — GREEN/GREEN control",
+     "python3 -B .claude/hooks/subagent_gate_test.py", PLAN, "ALLOW"),
     ("node writer under a longer option cluster — GREEN/GREEN control",
      "python3 -BE .claude/skills/cascade/node.py set docs/cascades/x --id A "
      "--field status --value complete", PLAN, "ALLOW"),

@@ -684,18 +684,38 @@ def write_segment_verdict(tokens, segment: str,
         # variable — so containment is unprovable and the arm FAILS CLOSED.
         if in_place and (not edited or any(_confined(t, root) for t in edited)):
             return MECHANISM_DENY
-    elif cmd not in CONFINED_TOOLS and not _is_validator_run(cmd, args):
-        return (f"`{cmd}` is not on the planner/QA allowlist, so it is refused. "
-                "Only commands whose writes are visible in argv or in a "
-                "redirection may run; an interpreter cannot be shown to be one, "
-                "under any spelling. Exempt, exactly: "
-                f"`python3 -B {NODE_WRITER} <subcommand> <dir> ...` to write "
-                f"node records, `python3 -B {VALIDATOR} <dir>` to validate "
-                "them, and their suites plus this gate's: "
-                + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
-                + ". Each must be the pinned path — a copy is not exempt. "
-                "Run `node.py --help` for the subcommands. Report BLOCKED to "
-                "the orchestrator if none of these covers what you need.")
+    elif cmd not in CONFINED_TOOLS:
+        if not _is_validator_run(cmd, args):
+            return (f"`{cmd}` is not on the planner/QA allowlist, so it is "
+                    "refused. Only commands whose writes are visible in argv "
+                    "or in a redirection may run; an interpreter cannot be "
+                    "shown to be one, under any spelling. Exempt, exactly: "
+                    f"`python3 -B {NODE_WRITER} <subcommand> <dir> ...` to "
+                    f"write node records, `python3 -B {VALIDATOR} <dir>` to "
+                    "validate them, and their suites plus this gate's: "
+                    + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
+                    + ". Each must be the pinned path — a copy is not exempt. "
+                    "Run `node.py --help` for the subcommands. Report BLOCKED "
+                    "to the orchestrator if none of these covers what you "
+                    "need.")
+        # The exemption's whole warrant is that the path is pinned. An
+        # assignment can change what that pinned path IMPORTS, so it defeats
+        # the pin without touching it: the persona may legally write a .py
+        # under WRITE_ROOT, and PYTHONPATH puts WRITE_ROOT ahead of the stdlib
+        # the exempt scripts import from.
+        #
+        # ANY assignment, never a set of variable names: PYTHONPATH is one of
+        # several with this power and the dangerous complement is open, which
+        # is the boundary HYLLA.md §1 rules out. The exempt runs their
+        # validation_plans name carry no assignment, so nothing legitimate is
+        # inside what this refuses.
+        if any(ENV_ASSIGN.match(t) for t in tokens[:i]):
+            return ("environment assignment before an exempt script denied: "
+                    "the exemption is a realpath PIN, and an assignment can "
+                    "change what the pinned script imports — defeating the pin "
+                    "without touching the path. Run it with no `VAR=val` "
+                    "prefix. Report BLOCKED to the orchestrator if the "
+                    "variable is genuinely needed.")
 
     # Confined-arm rule, and it names its own persona: the mechanism arm decides
     # in-place edits above, on the operand, and must not answer with a root the
