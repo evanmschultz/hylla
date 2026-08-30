@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the writer's suite rests on live cascade records",
   "objective": "node_test.py BUILDS ITS FIXTURES BY COPYING LIVE CASCADE RECORDS, so its cases assert on state nobody owns and it goes red when the corpus legitimately moves. Two cases are red RIGHT NOW for exactly that reason: node_test.py:236-241 unblock a plan-QA twin from its target and expect success, but docs/cascades/00-2026-08-09-pdfcaps/PC-plan-qa-proof.json now carries blocked_by [] and there is nothing to remove. THE RECORD IS RIGHT AND THE TEST IS WRONG, which is the part worth being precise about. check_nodes.py REQUIRES a plan-QA twin to carry NO blocked_by -- its target already exists on disk, and the pairing would close FORMAT.md section 5.3's cycle -- so the fixture encodes a state the checker forbids. An orchestrator sweep that reparented every twin corpus-wide is what moved the record into conformance and thereby exposed it. THIS IS THE SAME CLASS SE-B25 CLOSED IN THE SIBLING SUITE, where two cases were passing because of a stray codex symlink under .codex/tmp that no one owned. A test resting on external state fails, or passes, for reasons unrelated to the code it guards -- and it occupies the slot where a real guard would sit. Take the same route SE-B25 took: the suite MINTS the fixture it needs and removes it, owning both operands.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B29"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit 52c458df. node_test.py 36/38 -> 38/38, case count UNCHANGED at 38.\n\nTHE SUITE NO LONGER COPIES A LIVE CASCADE. The SRC constant pointing at\ndocs/cascades/00-2026-08-09-pdfcaps and all three copytree sites are deleted, replaced by a\nschema-complete seven-record FIXTURE minted in a TemporaryDirectory, following the route SE-B25 took\nin the sibling suite an hour earlier. pristine_text renders json.dumps(indent=2) + newline, BYTE-\nIDENTICAL to node.py's own save(), which is what lets the refusal case assert byte-identity at all.\n\nTHE TWO RED CASES WERE REPAIRED, NOT WEAKENED, which is the clause that mattered: the fixture's\nplan-QA twin carries blocked_by [\"PC\"], so the cases now remove a blocker that legitimately exists.\nNothing deleted, nothing skipped. The live record was NOT touched and correctly keeps blocked_by [],\nwhich is what check_nodes.py requires of a plan-QA twin.\n\nINDEPENDENCE PROVED BY EXECUTION, NOT BY grep. Static absence was confirmed, then the suite was run\nunder a sys.addaudithook rejecting open/listdir/scandir/copytree/glob on any path resolving under\ndocs/cascades: 38/38, LIVE_CASCADE_READS=0. The node.py and check_nodes.py subprocesses only ever\nreceive the tempdir path, so they cannot reach the corpus either. The builder deliberately did NOT\nchmod the real tree, because sibling agents were writing into it.\n\nFALSIFIER EXECUTED AND RED: removing the blocker from the fixture gave 36/38 failing exactly the two\nunblock cases with the same 'nothing to remove' message. Case count 38 and traceback count 0 in both\narms. Restored.\n\nNO TEARDOWN IS OWED AND THE BUILDER EXPLAINED WHY rather than adding a decorative one: every fixture\nlives inside the TemporaryDirectory, nothing is written under the repo -- unlike SE-B25, whose\nescaping-candidate had to place a symlink under REPO because the branch it exercises is only\nreachable by a basename existing there. git status --porcelain on docs/cascades is EMPTY, which is\nbyte-level proof the corpus is untouched.\n\nPROVENANCE OWNED: these two cases went red because MY corpus-wide reparenting sweep moved that record\nINTO conformance. The record was right and the test encoded a state the checker forbids."
+    ],
+    "ts": "2026-08-30T04:30:20Z"
+  }
 }
