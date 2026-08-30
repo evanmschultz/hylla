@@ -87,6 +87,11 @@
       "ts": "2026-08-30T05:30:37Z",
       "author": "orchestrator",
       "body": "CLAUSE 1 REMOVED: it was BOTH inert-satisfiable and a second oracle. It restated EB-B4's generic guard oracle, while production prefilter merely calls guard_embed -- so a TEST-ONLY addition inside this node's declared concepts.rs path satisfied it without touching the production constructor. DL-241 makes a second oracle a split and DL-242 makes an inert-satisfiable clause a builder STOP; it was both, and the node's real deliverable was always the clause that remains. REMOVED CLAUSE, kept for the record: A prefilter run whose summaries exceed the declared aggregate budget issues more than one provider request and returns one index-preserving outcome per concept, asserted with a recording embedder double."
+    },
+    {
+      "ts": "2026-08-30T19:41:00Z",
+      "author": "planner",
+      "body": "ANCHORS RE-DERIVED AT HEAD. Every GuardConfig line number in this record is now stale, and the objective still READS as though prefilter.rs:312 were a production construction site before parenthetically denying it. The production site is tools/concepts.rs:962, NOT :909. prefilter.rs permissive_guard is at :324, inside the cfg(test) mod opening at :299, and prefilter has ZERO production GuardConfig constructions. The guard_embed CALLER references in the objective also moved: the collect is at prefilter.rs:210 no longer, re-derive before citing. Acceptance clause 1 names :909 and its oracle was graded against the real site, so the clause text is stale rather than wrong in substance -- this node SHIPPED and its outcome cites the correct file. Recording rather than rewriting, because rewriting graded acceptance on a terminal node would retroactively unmoor its executed evidence."
     }
   ],
   "outcome": {

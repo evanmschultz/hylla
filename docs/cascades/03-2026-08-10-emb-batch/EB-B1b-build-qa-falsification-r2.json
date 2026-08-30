@@ -1,7 +1,7 @@
 {
   "id": "EB-B1b-build-qa-falsification-r2",
   "cascade": "emb-batch",
-  "parent": "EB",
+  "parent": "EB-B1",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",

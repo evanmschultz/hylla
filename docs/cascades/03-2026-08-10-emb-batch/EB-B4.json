@@ -33,7 +33,9 @@
     "hylla-llm",
     "hylla-ingest",
     "hylla-mcp",
-    "hylla-concept"
+    "hylla-concept",
+    "hylla-enrich",
+    "hylla-fe-api"
   ],
   "acceptance": [
     "With a recording embedder double and declared limits, a batch whose aggregate count exceeds the budget produces MORE THAN ONE provider request, each request within budget, and returns exactly one index-preserving outcome per input in the original order. Failing case: one request, or reordered or dropped slots.",

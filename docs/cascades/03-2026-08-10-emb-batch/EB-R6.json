@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-R2"
+    "EB-R2",
+    "EB-B1h"
   ],
   "paths": [
     "crates/hylla-ingest/src/content_runtime.rs"

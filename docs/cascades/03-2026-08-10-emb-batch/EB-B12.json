@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "EB-B8"
+    "EB-B8",
+    "EB-B1h"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs"

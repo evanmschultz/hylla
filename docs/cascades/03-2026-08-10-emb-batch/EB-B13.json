@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "EB-B12"
+    "EB-B12",
+    "EB-B1h"
   ],
   "paths": [
     "app/src-tauri/src/hylla.rs",

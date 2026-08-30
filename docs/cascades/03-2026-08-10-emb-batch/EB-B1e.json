@@ -70,6 +70,11 @@
       "ts": "2026-08-30T07:33:59Z",
       "author": "orchestrator",
       "body": "UNBLOCKED FROM EB-B1d, which is write-side and is being folded into EB-B1c behind EB-CONF-GREEN. This node is READ-side -- the shipped defaults definition plus the fail-loud resolver -- and EB-B6 needs only that the value be READABLE off ModelEntry. Waiting on the write DTO was ordering the compile path behind work the compile path does not use."
+    },
+    {
+      "ts": "2026-08-30T19:42:00Z",
+      "author": "planner",
+      "body": "STATUS IS STALE AND THIS NODE IS NOW INERT AS WRITTEN. Its entire deliverable is ON DISK AND COMMITTED: crates/hylla-config/src/batch_budget.rs exists, shipping EMBED_BATCH_DEFAULTS_TOML at :32 with max_batch_tokens 300000 at :34 and max_batch_items 2048 at :35, plus resolve_max_batch_tokens at :52; landed by a65dd7fa. Acceptance clause 5 is already locked by the module test at :220-221 asserting the Rust holds neither number. models.rs carries BATCH_ITEMS_DEFINITION_KEY at :496 and the absent-value test at :1004.\n\nTWO CONSEQUENCES FOR THE TREE, BOTH REPORTED NOT ACTED ON, since a builder dispatched here would meet the DL-242 inert-acceptance STOP.\n1. EB-B6 and EB-B8 are COMPLETE while blocked_by this PENDING node. That inversion is invisible to check_nodes.py, which reports dead blockers into FAILED nodes but not completed-ahead-of-pending-blocker.\n2. This node blocks on EB-R5, also pending, whose evidence artefact docs/evidence/EB_R1_BATCH_LIMITS_CAPTURE.md is what acceptance clause 7 demands. THAT clause is the only part still genuinely unmet: the two numbers shipped WITHOUT the retained primary-source capture the clause requires. So the honest re-scope is not complete-as-is -- it is that the CODE landed and the PROVENANCE did not, and clause 7 is the residue."
     }
   ],
   "outcome": null
