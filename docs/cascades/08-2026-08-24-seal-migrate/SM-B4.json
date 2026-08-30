@@ -1,0 +1,46 @@
+{
+  "id": "SM-B4",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "node.py cannot write paths, crates or unknowns, so residuals hide in prose",
+  "objective": "node.py is THE ONLY WRITE PATH for cascade records -- its own docstring says agents hold no file-write tool and cannot redirect into docs/cascades/, so a field the subcommand does not expose is UNREACHABLE rather than merely forbidden. Three fields that FORMAT.md defines and check_nodes.py reads are unreachable: `paths`, `crates`, `unknowns`. THIS IS NOT THEORETICAL -- IT ALREADY COST THREE REAL REPAIRS. A repair pass across the d25 cascade reported it could not fix, and had to leave recorded in `objective` prose only: D25-R3e carrying empty paths/crates while owning a crates/hylla-runtime/src/routes.rs edit; D25-S.paths naming hylla-enrich and hylla-runtime while all three of its live children write crates/hylla-cli/src/cmd/enrich.rs; and D25.unknowns[4] still naming D25-R3e for both producer halves. WHY THE CONSEQUENCE IS DISPROPORTIONATE TO THE GAP: an empty `paths` DISABLES THE CONCURRENT-WRITE DETECTOR for every sibling of that node, so the checker cannot see two droplets sharing a file and the ordering rule that prevents one builder compiling another's half-written crate silently stops applying. A wrong `paths` is worse than a missing one, because it reads as declared. And a residual that lives only in prose is the precise defect class this tree keeps re-learning: the executable half stays stale while the prose looks repaired.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SM-B1a",
+    "SM-B1b",
+    "SM-B1c"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "`paths`, `crates` and `unknowns` are writable through node.py with the same semantics the existing list-field writers already use, so a repair pass can fix them where it finds them. REFUTING OBSERVATION: any of the three still reachable only by editing JSON directly, which is what the module exists to prevent.",
+    "GUARD, may only say NO: the write-once and append-only contracts elsewhere in the module are untouched. REFUTING OBSERVATION: an outcome becoming rewritable, `comments` losing append-only, a refuting verdict becoming recordable as complete, or the duplicate-blocker refusal regressing to a silent dedupe."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py -- differential count reported; it reads 38/38 today. New cases must FAIL before the change.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: remove the new writers in place, confirm exactly the new cases fail and the pre-existing 38 stay green. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. A crash aborts collection and reports FEWER cases, which has previously hidden 99 of 109 cases here. Then restore and verify the restore by hash.",
+    "Prove the gap is real before closing it: run node.py with each of the three field names through the existing writers and record the actual refusal, alongside a CONTROL using a field that IS exposed. An absence claim needs accept-versus-control (HYLLA.md section 12), and --help is not a sufficient oracle.",
+    "Then repair the three known-bad records and show the checker's before/after line: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/18-2026-08-29-d25, which reads GREEN at 96 nodes today and must still read GREEN after."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
