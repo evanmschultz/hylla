@@ -7,7 +7,7 @@
   "lens": null,
   "title": "ES plan-QA falsification round 2",
   "objective": "Can the claim be false? TARGET ES, ROUND 2.\n\nROUND 1 REFUTED THIS NODE THROUGH BOTH LENSES, AND AN AMENDMENT PASS HAS SINCE RUN. Grade the\nCURRENT record.\n\nREAD BOTH ROUND-1 VERDICTS IN FULL BEFORE ANYTHING ELSE: docs/cascades/19-2026-08-30-embed-split/ES-plan-qa-proof.json and\ndocs/cascades/19-2026-08-30-embed-split/ES-plan-qa-falsification.json, field outcome.evidence. The falsification verdict is a\ncross-family lens recorded VERBATIM; the proof verdict is an Opus lens. THEIR FINDINGS ARE LARGELY\nDISJOINT, so work BOTH lists. Do not grade from a summary of them and do not grade from any brief\nyou were handed -- READ THE RECORDS.\n\nFor EACH round-1 finding decide REPAIRED or STILL LIVE and NAME THE EXECUTABLE FIELD that decides\nit: acceptance, validation_plan, or blocked_by. A REPAIR LANDING ONLY IN objective PROSE IS NOT A\nREPAIR -- a sibling cascade failed its round 2 for exactly that, and the same defect then recurred\ninside the repair pass itself. Where a verdict asked for paths, crates or unknowns, check whether\nthe orchestrator applied it; node.py has no writer for those fields, so the planner could not.\n\nNEVER GRADE FROM A SNAPSHOT. Read this node's target acceptance from docs/cascades/19-2026-08-30-embed-split/ES.json AS IT READS NOW.\nIf anything you were told contradicts the live record, THE LIVE RECORD WINS and the contradiction is\nitself a finding.\n\nGOVERNING CONTRACT = SPEC.md:283-298 DES-120, never a cascade record's prose and never this text;\nwhere they disagree DES-120 WINS and the record is the defect. THE BAR IS RETRIEVAL, NOT ARITHMETIC:\nunder the token cap is NECESSARY AND NOT SUFFICIENT, and a split producing fragments too small or\nincoherent to match a query satisfies the cap while destroying the retrieval embeddings exist to\nserve. DL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, and a\nclause an inert change SATISFIES is a GUARD that can only say NO; a clause carrying its own falsifier\nis a second oracle and forces a split; COUNTS ARE REPORTED TELEMETRY AND NEVER A VETO.\n\nRE-DERIVE every cited path, symbol and line, including those in the round-1 verdicts -- several were\nalready found drifted. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate on any cargo run; NEVER mktemp -d\n(DL-167). A zero-selection nextest run is a FAILED run, never a pass.\n\nOpen your verdict with `ES: REFUTED|SUPPORTED`.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -27,5 +27,11 @@
   "target_id": "ES",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "ES root: REFUTED, and its findings converge with the proof lens on the two that matter. UPHELD AND RULED: the root lane map declares two lanes CONCURRENT while a child's blocker edge and a declared cascade-wide barrier make them strictly SERIAL -- both root lenses found this independently, and the seal's lane-disjointness check reads exactly that map. UPHELD: the per-kind-budget spec line is assigned to the paging segment, which mentions the resolved limit ZERO times -- re-derived and confirmed, and it is the same defect the emitted-size ruling R1 now closes across all three arms. UPHELD as MAJOR: the split-state query surface can ship with no production consumer, which is this repo's measured failure mode and has two live precedents. UPHELD: the spec-ruling citation spans point at the wrong entry. The entry-point gate is ruled an OWED FOLLOW-ON UNIT per the earlier ruling. On the code-exit gate the two root lenses SPLIT, and the falsification lens is RIGHT on the decisive point the proof lens missed: the acceptance segment does NOT instantiate that gate, because its oracle demands a vector hit and is red exactly when the reported-rejection arm is satisfied. R3 resolves it by naming the pipeline segment the arm owner."
+    ],
+    "ts": "2026-08-30T17:13:15Z"
+  }
 }

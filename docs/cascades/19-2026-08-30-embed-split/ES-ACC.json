@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "RETRIEVAL ACCEPTANCE: material carried by a NON-FIRST fragment is FOUND by vector search after a split ingest",
-  "objective": "THE CASCADE'S ACCEPTANCE ORACLE, and the ONLY clause that distinguishes a split that works from a split that merely satisfies arithmetic. DL-246:8758-8761 and SPEC.md:292: under the token cap is NECESSARY AND NOT SUFFICIENT - a split that shreds content into fragments too small or too incoherent to match a query satisfies the cap and destroys the retrieval embeddings exist to serve. THE TEST, and it is ONE observable: ingest a real-data fixture through the REAL path (real embedded libsql, real bage) containing ONE content node whose declared-tokenizer count exceeds effective_limit, with a distinctive, semantically self-contained passage placed deep in the content so it can only land in a fragment that is NOT the first. Then query for that passage through the production vector-search path. THE ASSERTION: the returned hit is a FRAGMENT node whose ordered fragment index is greater than zero, carrying the origin as its split origin. WHY THIS ONE ASSERTION REFUTES THREE FAILURES AT ONCE, which is why it is one oracle and not three: a TRUNCATED vector describes only the prefix and cannot match late material; a REJECTED node has no vector and cannot be returned at all; a SHREDDED split returns a fragment too small to carry the passage's meaning. TEST TIERS, and neither may false-PASS: a deterministic always-on tier using a faithful embedder double under the shared contract - which proves the PLUMBING (the right fragment is indexed and reachable) but is NOT evidence for model semantics per HYLLA.md 3; and an env-gated LIVE tier on the ONLY declared route, OpenRouter-hosted openai/text-embedding-3-small (HYLLA.md 8; Ollama is out of scope by DL-246), which SKIPS LOUD naming the absent declaration when the key or the endpoint is absent, following the DL-166 typed transport-vs-semantic gate already modelled at crates/hylla-llm/src/guard.rs:741-792 (RE-DERIVE) - a key is not egress, and a red there would be a lie. VERIFY BY READING ROWS, never a success report, and NEVER with the external sqlite3 binary's count(*) on node_embeddings (DL-192); use count(node_id) or enumerate, and pass a top_k strictly GREATER than the expected row count. This droplet adds NO production symbols; it is the acceptance lock.",
+  "objective": "THE CASCADE ACCEPTANCE ORACLE, and the ONLY clause that distinguishes a split that works from a split that merely satisfies arithmetic. DL-246 docs/MVP_DECISIONS_LOG.md:8825-8828 and SPEC.md:292: under the token cap is NECESSARY AND NOT SUFFICIENT - a split that shreds content into fragments too small or too incoherent to match a query satisfies the cap and destroys the retrieval embeddings exist to serve. THE TEST, and it is ONE observable: ingest a real-data fixture through the REAL path (real embedded libsql, real bage) containing ONE content node whose declared-tokenizer count exceeds effective_limit, with a distinctive, semantically self-contained passage placed deep in the content so it can only land in a fragment that is NOT the first. Then query for that passage through the production vector-search path. THE ASSERTION: the returned hit is a FRAGMENT node whose ordered fragment index is greater than zero, carrying the origin as its split origin. WHY THIS ONE ASSERTION REFUTES THREE FAILURES AT ONCE, which is why it is one oracle and not three: a TRUNCATED vector describes only the prefix and cannot match late material; a REJECTED node has no vector and cannot be returned at all; a SHREDDED split returns a fragment too small to carry the meaning of the passage. THIS NODE DOES NOT INSTANTIATE THE GATE over_cap_code_node_exits_with_vector_or_report AND MUST NOT BE READ AS DOING SO: its oracle demands a VECTOR HIT and is therefore RED exactly when the OR-REPORT arm is satisfied, a strictly stronger and DIFFERENT predicate; ES-WIRE owns that exit arm per RULING R3. TEST TIERS, and neither may false-PASS: a deterministic always-on tier using a faithful embedder double under the shared contract - which proves the PLUMBING (the right fragment is indexed and reachable) but is NOT evidence for model semantics per HYLLA.md 3; and an env-gated LIVE tier on the ONLY declared route, OpenRouter-hosted openai/text-embedding-3-small (HYLLA.md 8; Ollama is out of scope by DL-246), which SKIPS LOUD naming the absent declaration when the key or the endpoint is absent, following the DL-166 typed transport-vs-semantic gate already modelled at crates/hylla-llm/src/guard.rs:741-792 (RE-DERIVE) - a key is not egress, and a red there would be a lie. VERIFY BY READING ROWS, never a success report, and NEVER with the external sqlite3 binary count(*) on node_embeddings (DL-192); use count(node_id) or enumerate, and pass a top_k strictly GREATER than the expected row count. This droplet adds NO production symbols; it is the acceptance lock.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -29,12 +29,6 @@
   ],
   "context_blocks": [
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:8758-8761",
-      "anchor_state": "existing",
-      "kind": "decision",
-      "label": "DL-246 the pieces must be searchable, not merely small"
-    },
-    {
       "ref": "SPEC.md:292",
       "anchor_state": "existing",
       "kind": "spec",
@@ -51,6 +45,18 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "the DL-166 typed SKIP-loud live-tier gate to mirror"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:8825-8828",
+      "anchor_state": "existing",
+      "kind": "decision",
+      "label": "DL-246 the pieces must be searchable not merely small"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:8758-8761",
+      "anchor_state": "existing",
+      "kind": "decision",
+      "label": "DL-246 model-tiering counterexample - DL-193 territory, NOT the searchability bar and not authority here"
     }
   ],
   "sizing": {

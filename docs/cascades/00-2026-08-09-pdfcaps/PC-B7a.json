@@ -1,0 +1,103 @@
+{
+  "id": "PC-B7a",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla-doc single-sources the config-to-gate caps conversion",
+  "objective": "PC-FORK ruled OPTION A: crates/hylla-doc/Cargo.toml:15 carries hylla-config, so the u64-to-usize width mapping lives ONCE in hylla-doc instead of being mirrored per caller. This droplet adds, in crates/hylla-doc/src/gate.rs, impl TryFrom<hylla_config::PdfGateCaps> for the local gate::PdfGateCaps plus the TWO named helpers it composes: cap_widths, which pairs each narrowed cap NAME with that cap own source value, and width_error, the sole constructor of the PC-B8 DocLoadError width variant inside this impl. PC-B3 and PC-B5 then each shrink to caps.try_into with the question-mark operator. THE ERROR TYPE ITSELF IS PC-B8 and is neither defined nor edited here. SPLIT FROM PC-B7, which is now failed: this droplet owns the CONVERSION and its RUNTIME oracle, and it owns nothing else. WHICH PAIR the failed-narrowing closure hands to width_error is NOT observable at runtime on any target this repo ships - the narrowing is total, so that arm never executes - and it belongs to PC-B7b, which grades it by a static read. 3 blocks in 1 file: cap_widths, width_error, and the TryFrom impl that composes them.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B1",
+    "PC-SEAL",
+    "PC-B8"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "ORACLE (the ONE observable; every other clause below is a guard that can only say NO). The observable is the pass/fail of ONE named test fn, NAMED EXACTLY config_caps_convert_into_gate_caps_field_for_field so that a compiler diagnostic or a nextest filter can be attributed to it. It carries THREE assertions and they are ONE observable because every mutation in scope reddens THIS fn. ASSERTION 1, CONVERSION: build a hylla_config::PdfGateCaps whose six Resolved<u64> values are SIX DISTINCT sentinels (no two equal; none equal to a crates/hylla-doc/src/gate.rs MAX_* constant), convert it through the new impl TryFrom<hylla_config::PdfGateCaps> for the local gate::PdfGateCaps, and assert the result equals the expected struct field-for-field across ALL SIX fields, max_decompression_ratio included - it stays u64 on both sides and is copied, never narrowed. THE CONVERSION RESULT MUST BE BOUND THROUGH AN EXPLICIT TYPE ANNOTATION NAMING BOTH SIDES - a Result whose Ok type is the local gate::PdfGateCaps and whose Err type is DocLoadError - never an inferred binding and never a turbofish on try_into alone. THAT ANNOTATION IS WHAT MAKES THE ASSOCIATED ERROR TYPE PART OF THIS SAME OBSERVABLE: under any other Error the annotation fails to unify and this one fn does not pass. ASSERTION 2, PAIRING: assert that cap_widths applied to that SAME source value equals, element for element and in the target struct field order, the FIVE pairs whose first component is the cap name as a string literal - max_file_bytes, max_object_count, max_nesting_depth, max_total_decompressed, max_pages - and whose second component is that same cap own sentinel. ASSERTION 3, CONSTRUCTION: assert that width_error called with the max_pages cap name and a sixth distinct sentinel returns the PC-B8 DocLoadError WIDTH VARIANT, with its cap field equal to that name and its value field equal to that sentinel. WHAT 2 AND 3 COVER, AND WHAT THEY DELIBERATELY DO NOT - stated so that no grader over-reads them: they observe the TWO HELPERS DIRECTLY, so a cap literal crossed against another arm value inside cap_widths, or a wrong variant or swapped fields inside width_error, redden THIS fn. They do NOT observe HOW the impl FEEDS width_error: a closure handed some other cap value builds a wrong error while conversion, pairing and construction all stay GREEN, because the failure path never runs. That wiring is PC-B7b and is NOT claimed here. WHY NO ACTUAL FAILED NARROWING IS EXERCISED: crates/hylla-config/src/pdf_gate.rs:88-101 refuses a zero or negative cap and yields a positive u64, and usize is 64 bits on every target this repo builds, so usize::try_from on a u64 is TOTAL and NO INPUT CAN DRIVE THE FAILURE ARM. AN INERT TREE FAILS THIS CLAUSE: there is no impl, no cap_widths and no width_error to call.",
+    "GUARD, SCOPED TO THE NEW BLOCKS, AND THE LOCATOR MUST MATCH OR THE GUARD IS UNRUN. An unscoped cast ban is FALSE AT HEAD: crates/hylla-doc/src/gate.rs already carries FOUR pre-existing cast LINES at :223 :225 :397 :411, all in the decompression-ratio walk this droplet does not own, and all of them are as u64 (re-derived). The narrowing in the NEW code is usize::try_from - never an as cast, and never unwrap or expect on the result. Executable form, four parts, all required: (a) a locator grep for the string impl TryFrom<hylla_config::PdfGateCaps> in crates/hylla-doc/src/gate.rs MUST return EXACTLY ONE match - ZERO MATCHES IS A FINDING AND NEVER A PASS, because zero matches satisfies the do-not-contain checks below vacuously; (b) read that printed block AND the bodies of cap_widths and width_error and confirm ZERO occurrences of the tokens as usize, as u64, unwrap and expect; (c) a grep for the string PdfGateCaps as in crates/hylla-doc/src/gate.rs MUST be ZERO - an aliased import such as use hylla_config::PdfGateCaps as ConfigCaps is the IDIOMATIC spelling here since both structs share the name, and it would defeat (a) silently in the GREEN direction, so the impl must spell the source type by full path with no alias; (d) the count of the string space-a-s-space-u64 in that file still reports exactly 4 and the count of space-a-s-space-usize still reports NO MATCH - it is zero at HEAD, re-derived. REFUTED BY: a fifth cast line anywhere in the file; REFUTED BY: an edit to any of those four pre-existing lines; REFUTED BY: any alias of hylla_config::PdfGateCaps.",
+    "GUARD (SAYS ONLY NO - an inert diff satisfies every REFUTED BY below vacuously). REFUTED BY: a cap-name string literal anywhere in this diff outside the body of cap_widths and outside the test module below the cfg(test) boundary at crates/hylla-doc/src/gate.rs:424 - the five names must appear in exactly ONE production place so the oracle pairing assertion covers the whole surface; REFUTED BY: more than one usize::try_from call site inside the TryFrom impl body; REFUTED BY: a map_err closure that constructs the width variant inline rather than calling width_error; REFUTED BY: any DocLoadError variant other than the PC-B8 width variant named in this diff; REFUTED BY: any impl From<std::num::TryFromIntError> for DocLoadError in this diff, which would let the question-mark operator bypass width_error entirely; REFUTED BY: a narrowing arm for max_decompression_ratio, which stays u64 on both sides and has none; REFUTED BY: any error type defined or edited in this diff - the variant and its message shape stay PC-B8, and the IDENTITY of the associated Error is asserted in exactly ONE place in this record, the ORACLE type annotation. NOTE THE ONE PROHIBITION THIS CLAUSE DOES NOT CARRY: whether the closure arguments are the pair being narrowed is PC-B7b, because no grep this droplet can run distinguishes a correct closure from a cross-wired one without reading the whole block, and reading it is a second observable.",
+    "GUARD: cargo check -p hylla-doc --all-targets and cargo clippy -p hylla-doc --all-targets with -D warnings are green with this droplet ALONE on a tree that already carries PC-B8 - no allow(dead_code) and no further sibling droplet required. cap_widths and width_error are both reached from the TryFrom impl, so neither needs one."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the TARGET struct at :67-80 (five usize + max_decompression_ratio u64) and its impl Default at :82-93 which STAYS - tests construct tighter caps from it"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:54-68",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the SOURCE struct at :55-68 - six Resolved<u64>; widths deliberately u64 so the config layer never carries a platform-dependent usize"
+    },
+    {
+      "ref": "crates/hylla-doc/Cargo.toml:15",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "hylla-config path dependency - the PC-FORK Option-A edge ALREADY LANDED; a normal dependency and not dev-only so the impl may live in production gate.rs"
+    },
+    {
+      "ref": "crates/hylla-config/Cargo.toml:11-19",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "zero hylla dependencies - why the new edge introduces no cycle"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:88-101",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_cap - refuses a zero or negative cap and yields a positive u64; this is WHY the failed-narrowing arm is unreachable"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:39-65",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pub enum DocLoadError at :41 - PC-B8 puts the width variant here and width_error is its sole constructor inside this impl"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 46,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -E test(gate)   # selects the gate::tests module, which is where config_caps_convert_into_gate_caps_field_for_field lands. RECORD THE SELECTED COUNT AND THE ORACLE FN NAME IN THE OUTPUT: a filter that silently selects zero, or that selects tests without selecting the oracle, is UNRUN and never green. THIS IS THE NARROWEST COMMAND COVERING THIS CHANGE and it is shared with PC-B1, PC-B8 and PC-B7b, which is why all three are ordered against this node rather than run beside it.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets -- -D warnings",
+    "rg -n -A 60 impl.TryFrom.hylla_config::PdfGateCaps crates/hylla-doc/src/gate.rs   # MUST print EXACTLY ONE match. ZERO MATCHES IS A FINDING, NOT A PASS - the do-not-contain check is satisfied vacuously by an empty result. Read the printed block and confirm ZERO occurrences of the tokens as usize, as u64, unwrap and expect, exactly ONE usize::try_from call site, a map_err that calls width_error rather than constructing a variant inline, and NO cap-name string literal in the block. DO NOT GRADE WHICH PAIR THE CLOSURE PASSES - that read is PC-B7b and asserting it here re-creates the second oracle this split exists to remove.",
+    "rg -n PdfGateCaps.as. crates/hylla-doc/src/gate.rs   # MUST be ZERO. Both structs are named PdfGateCaps (crates/hylla-config/src/pdf_gate.rs:55 and crates/hylla-doc/src/gate.rs:67), so an aliased import is the idiomatic spelling and would make the locator grep above return zero matches while the impl exists - green by no match. The source type is spelled by full path, unaliased.",
+    "rg -n -A 12 fn.cap_widths crates/hylla-doc/src/gate.rs   # MUST print EXACTLY ONE match; zero is a FINDING. Read the body: five pairs, five DISTINCT cap-name literals, each paired with that cap own source field. This is a LOCATOR, not the guard - the pairing itself is asserted at runtime by config_caps_convert_into_gate_caps_field_for_field.",
+    "THE CAP-NAME LITERAL SWEEP: rg -n across crates/hylla-doc/src/gate.rs for the alternation of the five cap names max_file_bytes, max_object_count, max_nesting_depth, max_total_decompressed and max_pages, each spelled as a double-quoted Rust string literal, passed as ONE single-quoted argv word. It is ZERO at HEAD, re-derived. After this droplet every hit MUST sit inside the cap_widths body or below the cfg(test) boundary at crates/hylla-doc/src/gate.rs:424. A cap-name literal anywhere else means the names are spelled twice and the oracle pairing assertion no longer covers the whole surface.",
+    "rg -c space-a-s-space-u64 crates/hylla-doc/src/gate.rs   # MUST still read exactly 4 - the pre-existing decompression-ratio lines at :223 :225 :397 :411",
+    "rg -c space-a-s-space-usize crates/hylla-doc/src/gate.rs   # MUST report NO MATCH; it is zero at HEAD",
+    "rg -n TryFromIntError crates/hylla-doc/src   # MUST be ZERO. An impl From for TryFromIntError would let the question-mark operator convert a narrowing failure without ever reaching width_error, which is precisely how every arm could reach the same wrong variant while the block still reads correct.",
+    "git diff --stat crates/hylla-doc/src/loader.rs   # MUST be EMPTY. The error type is PC-B8 and this droplet does not touch it.",
+    "FALSIFIER 1, MUST BE RUN AND MUST GO RED: in cap_widths swap the max_pages source field for max_object_count (a single-token cross-wire that still compiles and still passes clippy), then re-run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -E test(gate). config_caps_convert_into_gate_caps_field_for_field MUST fail - on the max_pages field of the converted struct AND on the pairing assertion. If it stays green the sentinels are not distinct and the oracle proves nothing; revert the mutation before running the next one.",
+    "FALSIFIER 2, MUST BE RUN AND MUST GO RED, AND ITS RED IS A BUILD FAILURE BY DESIGN - SO ITS ATTRIBUTION IS PART OF THE FALSIFIER AND NOT AN OPTIONAL COURTESY: change the impl associated type Error from DocLoadError to std::num::TryFromIntError and re-run the same nextest command. FIRST record that the SAME command was GREEN on the unmutated tree immediately before, and that it SELECTED config_caps_convert_into_gate_caps_field_for_field. Then require the captured rustc diagnostic to NAME crates/hylla-doc/src/gate.rs, to name the annotated let binding inside that fn, and to report the mismatch on DocLoadError. A whole-crate build failure whose diagnostic points anywhere else - a sibling item, an unrelated import, a filter that selected nothing - is UNATTRIBUTABLE and is NOT this falsifier red. A COMPILE-TIME RED IS THE ONLY RED AVAILABLE FOR THE ASSOCIATED TYPE and that is deliberate: on a 64-bit target usize::try_from on a u64 is total, so no value the cascade can produce exposes which Error the impl declares. Revert before reporting.",
+    "FALSIFIER 3, MUST BE RUN AND ITS RED IS THE NAMED TEST, NOT A GREP: in cap_widths change ONE cap literal to another arm cap name - the max_pages pair carrying the literal max_object_count - leaving its value untouched. It compiles and clippy stays green. config_caps_convert_into_gate_caps_field_for_field MUST go RED on the pairing assertion, naming the mismatched literal. A green run here means the cross-wire is still unobserved by the suite and the droplet is refuted. Revert before running the next one.",
+    "FALSIFIER 4, MUST BE RUN AND ITS RED IS THE NAMED TEST: in width_error construct any OTHER DocLoadError variant that accepts the same two arguments, or swap its cap and value arguments. It compiles and clippy stays green. config_caps_convert_into_gate_caps_field_for_field MUST go RED on the construction assertion. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T02:12:00Z",
+      "author": "planner",
+      "body": "SCHEDULING, DECIDED HERE AND NOT DOWNSTREAM. The narrowest command covering this change is CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -E test(gate). PC-B1, PC-B8 and PC-B7b all run -p hylla-doc, so all four are SERIAL and the blocked_by chain PC-B8 then PC-B7a then PC-B7b is a test-command serializer, never a courtesy. PC-B3 (-p hylla-cli) and PC-B5 (-p hylla-mcp) block on PC-B7a for the SYMBOL, not the suite; their commands are disjoint from this one and from each other, so those two remain parallel with one another once PC-B7a lands. ORCHESTRATOR-OWED, twins: mint PC-B7a-build-qa-proof and PC-B7a-build-qa-falsification against THIS acceptance array; the PC-B7 pair is failed and graded a contract that no longer exists. ORCHESTRATOR-OWED, PC-C1: it now blocks on PC-B7a and PC-B7b but on neither of their QA twins, because the twins do not yet exist and a blocked_by naming an absent node fails resolution - add those edges when the twins are minted."
+    }
+  ],
+  "outcome": null
+}

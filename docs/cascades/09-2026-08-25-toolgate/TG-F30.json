@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T17:39:22Z",
+      "author": "orchestrator",
+      "body": "SCOPE CORRECTION AND AN ORCHESTRATOR CORRECTION, both from the executed falsification leg. THIS NODE NAMES ONE SHARED FIXTURE; THERE ARE THREE. The two unnamed ones are link fixtures whose SETUP SITS OUTSIDE THE ENCLOSING TRY BLOCK, so a collision aborts the run before any case executes, and they accounted for EIGHT OF FOURTEEN CRASHES in a measured 24-run campaign. All three embed a cascade node id in a fixed path under docs/cascades/. The fix must cover ALL THREE; acceptance clause 1 already spans the whole suite so it will catch them, but the objective and paths would lead a builder to repair one and leave two racing.\n\nTHE ORCHESTRATOR'S ATTRIBUTION WAS NOT SOUND AND IS WITHDRAWN. I attributed an observed 586 of 588 to the planted-fixture race. The lens ran 84 concurrent suites and could NOT reproduce a 586 of 588 at all -- every failure was a hard crash reporting NO count. Both candidate mechanisms produce EXACTLY TWO soft failures, so the observation does not discriminate between them and I chose one without evidence. Restate the cause as UNDETERMINED between the planted-fixture teardown and the link-fixture setup, and note that the soft 586 mode remains UNREPRODUCED.\n\nACCEPTANCE CLAUSE 1 NEEDS ONE EDIT: it refutes on a run reporting a DIFFERENT count, but a crashing run reports NO count and so satisfies it vacuously. Require N COUNTS, counting crashes as failures -- the validation plan already says this and acceptance does not, which is the repair-one-field-leave-the-other class.\n\nTHE THIRD CONCERN IS REFUTED AND SHOULD BE DROPPED: 15 validator runs against 6 concurrent suites, 4 crashed mid-teardown, all 15 outputs byte-identical. The validator is unaffected."
+    }
+  ],
   "outcome": null
 }

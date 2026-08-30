@@ -1,0 +1,37 @@
+{
+  "id": "ES-PROV-plan-qa-falsification-r4",
+  "cascade": "embed-split",
+  "parent": "embed-split",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ES-PROV plan-QA falsification round 4",
+  "objective": "Can the claim be false? TARGET ES-PROV, ROUND 4.\n\nTARGET: ES-PROV. The amendment REPEALED the exclusivity guard that had made the\nrequired exit state for a terminally exhausted node ILLEGAL -- the defect where such a node exits with\nneither a vector nor a reported rejection while every clause stays green. ORACLE E was restated\nlayout-neutrally so it is satisfiable under both live storage layouts. The sweep child's gate, which a\nDO-NOTHING child passed, gained a real three-assertion oracle. ATTACK THE REPEAL: verify the rewritten\nclause requires co-occurrence AND still excludes the opposite fatal error of accepting exhaustion AS\nthe rejection, and that it did not become unfalsifiable in the process. The amendment reports that a\ndocstring in crates/hylla-model/src/node.rs cites a test name that DOES NOT EXIST -- re-derive that,\nsince the sweep child is told to mirror that precedent.\n\nTHE FIVE RULINGS ARE BINDING AND LIVE IN THE ROOT RECORD'S COMMENTS. READ THEM FIRST (ES.json,\ncomments), then this node's own record, then the round-N verdicts in outcome.evidence. THE LIVE\nRECORD WINS over anything in this brief.\n\nWHY THIS ROUND EXISTS, and it is not another lap. Rounds 1-3 each produced repairs AND fresh BLOCKING\nfindings, and reading all nine refutations together showed why: they were not nine problems. THE SAME\nFIVE UNANSWERED DESIGN QUESTIONS kept resurfacing through different clauses, so every arm re-derived\nthem differently and no amendment could converge. The orchestrator ANSWERED them as rulings R1-R6 and\nevery record was amended against those answers at once. YOUR JOB IS TO GRADE THE RULINGS' APPLICATION\nAND TO HUNT WHAT THE AMENDMENT BROKE -- not to re-litigate the rulings themselves, which are decided.\n\nR1 effective_limit binds the EMITTED fragment INCLUDING its overlap prefix, on every arm; a declared\noverlap at or above effective_limit is a TYPED FAIL-LOUD REJECTION at resolution time, owned ONCE by\nthe ES-DECL resolver. R2 fragment identity is CONTENT-ANCHORED, never positional; the ordered index is\nSPLIT STATE and never enters the id; the colliding set is scoped to the ID-CHAIN PARENT; the\nbyte-identical upstream insert fixture is REQUIRED and its former prohibition is REVERSED. R3 a\nterminally exhausted node persists exhaustion AND a persisted embedding_rejected, CO-OCCURRING by\nconstruction, exhaustion NEVER accepted AS the rejection, exit observation owned by ES-WIRE. R4 seam\nownership is settled and three cross-family BLOCKING claims were DISMISSED BYTE-FALSE; the shared\nsplit.rs between ES-CODE and ES-BOUND is a real seal defect and both sides now carry a region\ncarve-out. R5 the open node-kind space resolves via a DEFINITION-supplied default key that a\nDECLARATION outranks, and the three-site rule is really a FOUR-site rule. R6 the pass-one packing\nmaximum is DERIVED (effective_limit minus declared overlap), not declared, and the packing-shape guard\nmust NOT pin the maximum to effective_limit itself.\n\nDL-241/DL-242 GOVERN. A clause is an ORACLE iff an INERT change FAILS it; a clause an inert change\nSATISFIES is a GUARD that can only say NO; a clause carrying its own falsifier is a SECOND oracle and\nmust SPLIT. COUNTS ARE TELEMETRY, NEVER A VETO. An ENUMERATED refuting observation cannot falsify a\nUNIVERSALLY QUANTIFIED clause.\n\nRE-DERIVE EVERY PATH, SYMBOL AND LINE against real bytes. Records, prior verdicts and this brief are\nCLAIMS, never facts -- this cascade has already shipped a clause naming a symbol that does not exist,\nsurvived two rounds, and three cross-family BLOCKING findings this round rested on ownership premises\nthat were byte-false. CHECK BEFORE YOU BELIEVE, including me.\n\nEXECUTE THE NAMED LANE. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, NEVER mktemp -d. ZERO TESTS\nSELECTED IS A FAILED RUN, never a green. Report any tool refusal VERBATIM rather than routing around\nit.\n\nOpen with `ES-PROV: REFUTED|SUPPORTED`.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-PROV",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY LENS (Sol, HIGH, headless codex). Capture retained. Load-bearing claims re-derived by the orchestrator before acting. ES-PROV: REFUTED. The lens confirms the R3 repeal's CLAUSE TEXT is sound and attacks its EXECUTABLE application instead, which is the right target.\n\nBLOCKING ONE, UPHELD, and the proof lens found it independently: the root's production-consumer obligation NEVER LANDED HERE. The root requires either a production caller named by file and symbol or a recorded deferral naming its host surface; this record contains neither, and no sibling names a caller. So the split-state query surface MAY SHIP TEST-ONLY -- the exact defect the root clause exists to refute, and this repo's measured failure mode with two live precedents.\n\nBLOCKING TWO, UPHELD, AND IT IS A SHARP ONE I WOULD HAVE MISSED: THE OPPOSITE-ERROR FALSIFIER CANNOT GO RED AS WRITTEN. The delegated red says to make the assertion ACCEPT exhaustion as the rejection and then requires that weakened assertion to FAIL. But LOOSENING AN ASSERTION MAKES THE BAD IMPLEMENTATION PASS -- a weakened test goes green, not red. The valid mutation is the opposite shape: make PRODUCTION rejection-reading INFER from exhaustion while leaving the assertion on the raw persisted field UNCHANGED. So R3(c) exists in acceptance prose with NO VALID REQUIRED RED behind it. This is the mutate-the-test-instead-of-the-code error, and it is worth recording as a general trap: a falsifier that edits the assertion rather than the implementation proves nothing.\n\nMAJOR: a byte-false ordinary-split handoff claim leaves a real hole -- nothing in the tree refutes a build setting the rejection field on ordinary successful fragments. The proof lens reported the same defect from the same bytes."
+    ],
+    "ts": "2026-08-30T17:52:48Z"
+  }
+}

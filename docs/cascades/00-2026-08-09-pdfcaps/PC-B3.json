@@ -54,8 +54,8 @@
     "PC-B1",
     "PC-B2",
     "PC-SEAL",
-    "PC-B7",
-    "PC-B5"
+    "PC-B5",
+    "PC-B7a"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"

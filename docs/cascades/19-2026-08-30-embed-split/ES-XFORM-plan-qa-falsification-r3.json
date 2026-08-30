@@ -1,0 +1,37 @@
+{
+  "id": "ES-XFORM-plan-qa-falsification-r3",
+  "cascade": "embed-split",
+  "parent": "embed-split",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ES-XFORM plan-QA falsification round 3",
+  "objective": "Can the claim be false? TARGET ES-XFORM, ROUND 3.\n\nREAD BOTH ROUND-2 VERDICTS AND BOTH ROUND-1 VERDICTS IN FULL FIRST, field outcome.evidence:\nES-XFORM-plan-qa-proof-r2, ES-XFORM-plan-qa-falsification-r2, then the unsuffixed round-1 pair.\nRound 2 returned NOT SUPPORTED on one MAJOR plus four minors; an amendment has since run and reports\nall five repaired. GRADE THE REPAIRS, and grade what the amendment may have broken.\n\nTHE ROUND-2 MAJOR: THE CANDIDATE SNAPSHOT WAS ABSENT FROM THE DECLARED INPUT AND THE ORACLE WAS\nUNSATISFIABLE WITHOUT IT. Closing a window takes the closing snapshot as an ARGUMENT and opening one\ntakes the opening snapshot, while the origin carries only its own start -- so the tuple yielded no\nsuch value. The two-snapshot FIXTURE had been mandated but THE FUNCTION INPUT WAS NEVER WIDENED TO\nMATCH: the repair had landed in the fixture clause, not the input contract, which is this cascade's\nsignature defect. The amendment reports the input widened in THREE FIELDS TOGETHER plus a routed\nunknown, citing shipped precedent where a builder takes the snapshot as a bare parameter and the\ncaller holds it as the candidate. VERIFY ALL THREE FIELDS AGREE, and verify the precedent is real.\n\nTHE FOUR MINORS, each reported repaired IN BOTH ES-XFORM AND ES-PAGE so the two owners cannot\ndiverge: the INV-083 HALF-CITE, where the invariant's own terminal segment IS the bare enumeration\nthe same clause refutes two sentences earlier -- now stated as a half-cite with the terminal-segment\nhalf routed as an unknown; the OVERSTATED ordinal-stability claim, since a byte-identical upstream\ninsert within the same origin DOES shift downstream colliding ordinals -- now scoped to non-colliding\ninserts; the MISSING positive grade on the writer stamping the split state, which DES-120 requires --\nnow in ORACLE A with a third falsifier; and asymmetric gate ownership -- now named in both records\nwith each naming its co-owner.\n\nCHECK THE FORK THE AMENDMENT DECLARED RATHER THAN HID: it states that if a sibling resolves its own\nshape fork toward a side table, the ChangeSet structurally cannot carry the split state and a child\nmust report BLOCKED instead of inventing a field. Verify that dependency is real and correctly\ndirected -- a cross-node claim is exactly where a plausible-sounding invention would survive.\n\nDL-241/DL-242: one seam one oracle. A clause is an ORACLE iff an INERT change FAILS it; one an inert\nchange SATISFIES is a GUARD that can only say NO; a clause carrying its own falsifier is a SECOND\noracle and must split. COUNTS ARE TELEMETRY, NEVER A VETO.\n\nRE-DERIVE EVERY PATH, SYMBOL AND LINE against real bytes -- SPEC.md:274 and :283-298, and every\nsnapshot, changeset, chunk and pipeline citation. A round-1 clause in this very node NAMED A SYMBOL\nTHAT DOES NOT EXIST and survived two rounds before the amendment caught it. Pointers in records, in\nprior verdicts, and in this brief are CLAIMS.\n\nCARGO CAUTION: pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, NEVER mktemp -d. ZERO TESTS SELECTED IS\nA FAILED RUN, never a green.\n\nOpen with `ES-XFORM: REFUTED|SUPPORTED`.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-XFORM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY LENS OBTAINED -- this is Sol at HIGH via headless codex, not the Opus fallback. Capture retained. ES-XFORM: REFUTED, and its first finding is the one that changes the design -- RULING R2.\n\nUPHELD, DECISIVE: AN ORIGIN PATH PLUS AN ORDERED INDEX IS STILL POSITIONAL. An upstream fragment inserted WITHIN THE SAME ORIGIN renumbers every downstream id -- precisely the enumerated-terminal-segment failure the spec rejects and which the shipped positional minting already commits. The record tests only an unrelated sibling BEFORE the origin, so this defect passes every clause. The lens states the remedy exactly: the id must be content or anchor stable, and THE ORDERED INDEX BELONGS IN SPLIT STATE, NOT IN IDENTITY. Ruled into R2, binding on this node and the paging arm, whose own lens found the same defect from the opposite direction -- a byte-identical upstream insert shifting downstream ordinals. R2 also REVERSES that arm's instruction forbidding the very fixture that exposes it.\n\nUPHELD: the id-stability clause is LABELLED A GUARD while carrying its own dedicated red, and the record explicitly requires that independent second red. Under the governing ruling a clause carrying its own falsifier is a SECOND ORACLE and must split -- and as decomposed, the id child is left with NO declared positive oracle. The proof lens flagged this same clause as oddly typed and stopped short; the falsification lens is right that it is disqualifying.\n\nUPHELD: the promised pure input tuple LACKS the candidate snapshot the transformation needs, candidate nodes are already opened at the candidate, closing at that same snapshot is REJECTED by the snapshot type, and the ChangeSet exposes only upserts and path eviction -- so no owned pre-digest seam specifies how the prior origin window is obtained or retired. The round-2 repair made the snapshot a declared INPUT, which the proof lens verified in four agreeing fields; this finding says the RETIREMENT MECHANISM is still unowned, which is a different and still-open half.\n\nUPHELD as MAJOR: BRANCH PINNING IS UNTESTED. ChangeSet validate deliberately does NOT cross-check item scopes against batch scope, and the acceptance never asserts the batch scope equals the origin's. A WRONG-BRANCH TRANSFORMATION SATISFIES EVERY NAMED CLAUSE. Branch confinement is a stated authority property, so an unasserted scope here is a real hole, not hygiene."
+    ],
+    "ts": "2026-08-30T17:14:27Z"
+  }
+}

@@ -10,20 +10,24 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
-**🔴 THE WORKSPACE DOES NOT COMPILE, AND THAT IS THE GLOBAL SERIALIZER. NOTHING PUSHES UNTIL IT IS
-GREEN** — HYLLA.md §2.1 gates every push on `GATE_RESULT: PASS`, and the gate cannot run red.
+**✅ THE WORKSPACE COMPILES. THE GLOBAL SERIALIZER IS CLOSED.** Re-derived by execution
+2026-08-30, evidence `docs/evidence/EB_WORKSPACE_GREEN.txt`:
+`CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features`
+→ `Finished` with **zero** lines matching `^error`, at HEAD `f194d8f3`.
 
-`cargo check --workspace --all-targets --all-features` reports ONE error, captured at
-`docs/evidence/EB_RED_WORKSPACE_CARGO_CHECK.txt` with its HEAD and dirty-tree state:
-`crates/hylla-ingest/src/content_runtime.rs:174` — `error[E0063]: missing field `batch` in
-initializer of `GuardConfig``. A second site, `crates/hylla-mcp/src/tools/concepts.rs:909`, is the
-same shape and is MASKED behind the first: `hylla-mcp` depends on `hylla-ingest`
-(`crates/hylla-mcp/Cargo.toml:21`), so it cannot report until `hylla-ingest` compiles. Both are
-two-field literals against a three-field struct — `GuardConfig` carries `batch: BatchLimits`
-(`crates/hylla-llm/src/guard.rs:58`), and `:44-46` is a `compile_fail` doctest denying `Default`,
-so neither site closes with `..Default::default()`. **These are the only two: `rg 'GuardConfig\s*\{'`
-returns 39 literal sites and every containing file except those two is already modified in the
-working tree.**
+**THIS BLOCK PREVIOUSLY SAID THE OPPOSITE AND WAS STALE.** It described one `E0063: missing field
+`batch`` at `crates/hylla-ingest/src/content_runtime.rs:174` with a second masked behind it at
+`crates/hylla-mcp/src/tools/concepts.rs:909`. Both sites are now green: the batch bound resolves
+from the **declaration** through the `embeddings.batch` cascade layer rather than a compiled
+constant, which is what DL-227 requires and why the fix could not be a literal. Read the two sites'
+own docstrings for the resolution rule. **A session that trusts a stale red here does the one thing
+this file exists to prevent — it re-derives nothing and acts on a false blocker.**
+
+**WHAT THIS DOES NOT MEAN.** A green `cargo check` is NOT a passing gate. HYLLA.md §2.1 gates every
+push on `GATE_RESULT: PASS`, which additionally runs fmt, `clippy -D warnings`, six nextest
+partitions, doctests, coverage, size, and the two blind surfaces (`app/src-tauri`, Playwright).
+`cargo check` COMPILES test targets and never RUNS them, so a green check over a red suite is a
+measured hazard. **The push gate is unrun, not passed.**
 
 **THE WORK IS UNCOMMITTED AND PARTIAL, NOT ABSENT.** 13 modified files, +402/-12 across them, the
 bulk being `guard.rs` at 322 insertions and 4 deletions. `EB-B4` owns it and is `in_progress`.

@@ -1,0 +1,37 @@
+{
+  "id": "ES-WIRE-plan-qa-falsification-r3",
+  "cascade": "embed-split",
+  "parent": "embed-split",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ES-WIRE plan-QA falsification round 3",
+  "objective": "Can the claim be false? TARGET ES-WIRE, ROUND 3.\n\nTARGET: ES-WIRE. A cross-family lens found a REAL DEADLOCK: the existing integration\ntest asserts the very error variant this node RETIRES, ES-ACC exclusively owns that file and is\nblocked by ES-WIRE, while ES-WIRE requires its whole crate lane green -- so it cannot complete before\nthe repair it blocks. It also found the falsifier required both mutations to fail with the REMOVED\nvariant, and that the residual report path FALSELY RESTAMPS a truthful split-policy rejection while\nthe oracle checked only that an event exists. The amendment resolved the deadlock by write scope,\nrewrote both reds against the mechanism that will exist, made the report oracle assert POLICY AND\nOUTCOME, took R3's exhausted-exit ownership, and narrowed the entry-point clause to its negative half.\nVERIFY THE DEADLOCK IS ACTUALLY BROKEN by tracing the completion bars. ATTACK the report-truth oracle:\ndoes it force the production edit, or can a restamp still pass?\n\nTHE FIVE RULINGS ARE BINDING AND LIVE IN THE ROOT RECORD'S COMMENTS. READ THEM FIRST (ES.json,\ncomments), then this node's own record, then the round-N verdicts in outcome.evidence. THE LIVE\nRECORD WINS over anything in this brief.\n\nWHY THIS ROUND EXISTS, and it is not another lap. Rounds 1-3 each produced repairs AND fresh BLOCKING\nfindings, and reading all nine refutations together showed why: they were not nine problems. THE SAME\nFIVE UNANSWERED DESIGN QUESTIONS kept resurfacing through different clauses, so every arm re-derived\nthem differently and no amendment could converge. The orchestrator ANSWERED them as rulings R1-R6 and\nevery record was amended against those answers at once. YOUR JOB IS TO GRADE THE RULINGS' APPLICATION\nAND TO HUNT WHAT THE AMENDMENT BROKE -- not to re-litigate the rulings themselves, which are decided.\n\nR1 effective_limit binds the EMITTED fragment INCLUDING its overlap prefix, on every arm; a declared\noverlap at or above effective_limit is a TYPED FAIL-LOUD REJECTION at resolution time, owned ONCE by\nthe ES-DECL resolver. R2 fragment identity is CONTENT-ANCHORED, never positional; the ordered index is\nSPLIT STATE and never enters the id; the colliding set is scoped to the ID-CHAIN PARENT; the\nbyte-identical upstream insert fixture is REQUIRED and its former prohibition is REVERSED. R3 a\nterminally exhausted node persists exhaustion AND a persisted embedding_rejected, CO-OCCURRING by\nconstruction, exhaustion NEVER accepted AS the rejection, exit observation owned by ES-WIRE. R4 seam\nownership is settled and three cross-family BLOCKING claims were DISMISSED BYTE-FALSE; the shared\nsplit.rs between ES-CODE and ES-BOUND is a real seal defect and both sides now carry a region\ncarve-out. R5 the open node-kind space resolves via a DEFINITION-supplied default key that a\nDECLARATION outranks, and the three-site rule is really a FOUR-site rule. R6 the pass-one packing\nmaximum is DERIVED (effective_limit minus declared overlap), not declared, and the packing-shape guard\nmust NOT pin the maximum to effective_limit itself.\n\nDL-241/DL-242 GOVERN. A clause is an ORACLE iff an INERT change FAILS it; a clause an inert change\nSATISFIES is a GUARD that can only say NO; a clause carrying its own falsifier is a SECOND oracle and\nmust SPLIT. COUNTS ARE TELEMETRY, NEVER A VETO. An ENUMERATED refuting observation cannot falsify a\nUNIVERSALLY QUANTIFIED clause.\n\nRE-DERIVE EVERY PATH, SYMBOL AND LINE against real bytes. Records, prior verdicts and this brief are\nCLAIMS, never facts -- this cascade has already shipped a clause naming a symbol that does not exist,\nsurvived two rounds, and three cross-family BLOCKING findings this round rested on ownership premises\nthat were byte-false. CHECK BEFORE YOU BELIEVE, including me.\n\nEXECUTE THE NAMED LANE. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, NEVER mktemp -d. ZERO TESTS\nSELECTED IS A FAILED RUN, never a green. Report any tool refusal VERBATIM rather than routing around\nit.\n\nOpen with `ES-WIRE: REFUTED|SUPPORTED`.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-WIRE",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY LENS (Sol, HIGH, headless codex). Capture retained. Every load-bearing claim below was RE-DERIVED against real bytes by the orchestrator before it was acted on. ES-WIRE: REFUTED. The lens CONFIRMED the two things this node was repaired for -- the deadlock with the acceptance segment IS broken, and the residual oracle DOES block a simple policy restamp -- then found the universal claim underneath them unsatisfiable.\n\nBLOCKING, UPHELD AND VERIFIED: SUCCESSFUL SPLITS CANNOT SATISFY THE REPORT-TRUTH CLAUSE AT ALL. A performed split's typed outcome is Split; the sole production projection rejects that outcome; completed-report validation rejects it again; and decisively, the run report REQUIRES the fallback-event count to EQUAL the rejected-over-cap count -- which I re-derived -- while a SUCCESSFUL SPLIT HAS FRAGMENTS, NOT A REJECTED NODE. So the enumerated residual test can pass while every successful split goes unreported or restamped, and a universal every-split-is-truthfully-reported clause is unsatisfiable BY CONSTRUCTION. R9(c) rules a successful split is NOT a fallback event, must not be forced through the rejection channel, and gets its own reported counter alongside the rejection counter so NO SILENT CAPS still holds. The clause narrows to the residual the existing channel can legitimately carry.\n\nBLOCKING: a clause labelled a GUARD still carries its own red falsifier, which DL-242 makes a second oracle. The proof lens independently flagged the same clause as a misclassified fourth oracle and recommended relabelling it and moving to four droplets. TWO LENSES AGREE; apply it."
+    ],
+    "ts": "2026-08-30T17:50:52Z"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "id": "ES-BOUND-plan-qa-falsification-r3",
+  "cascade": "embed-split",
+  "parent": "embed-split",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ES-BOUND plan-QA falsification round 3",
+  "objective": "Can the claim be false? TARGET ES-BOUND, ROUND 3.\n\nREAD BOTH ROUND-2 VERDICTS AND BOTH ROUND-1 VERDICTS IN FULL FIRST, field outcome.evidence:\nES-BOUND-plan-qa-proof-r2, ES-BOUND-plan-qa-falsification-r2, then the unsuffixed round-1 pair.\nRound 2 returned NOT SUPPORTED on ONE blocking finding plus three minors; an amendment has since\nrun and reports all four repaired. GRADE THE REPAIRS, and grade what the amendment may have broken.\n\nTHE ROUND-2 BLOCKING FINDING, and it is this cascade's signature defect in mirror form: THE\nOBJECTIVE FORBADE THE EXACT REPAIR ITS OWN ACCEPTANCE AND PATHS REQUIRED. The objective scoped the\nnode to one file and said of the split function DO NOT REWRITE IT, while acceptance required the\ninjected parameter to change shape and required an offset surface in a SECOND crate. A sub-planner\nreads the objective FIRST and can lawfully re-emit the count-only design round 1 refuted. The\namendment reports the objective rewritten to scope TWO files in TWO crates and to authorize exactly\none additive change at the injection seam. VERIFY THE WHOLE RECORD IS NOW SELF-CONSISTENT --\nobjective AND acceptance AND validation_plan AND unknowns AND paths AND crates, read TOGETHER. A\nrecord whose prose contradicts its executable fields is the defect whichever half is right, and\nREPAIRING ONE FIELD WHILE LEAVING THE OTHERS STALE IS THE MOST REPEATED DEFECT IN THIS CASCADE.\n\nTHE THREE MINORS, each reported repaired: an UNGRADED offset-surface FIDELITY -- acceptance required\nthe offset surface to EXIST while the mutation tested only the SNAP, and the snap test lives in a\ncrate with no dependency on the crate holding the tokenizer, so that arm can only ever exercise a\nSTAND-IN; a function-anchored citation where the claim was true but the pointer named a signature\nline rather than the statements three lines further in; and a STALE SIBLING UNKNOWN in ES-DECL\nasserting that neither ES-DECL nor ES-BOUND claims the relational check, which ES-BOUND now carries.\nThe orchestrator applied the ES-DECL half directly. RE-DERIVE ALL OF IT.\n\nTHE COUNT-VERSUS-OFFSET DISTINCTION IS THE HEART OF THIS NODE. A COUNT YIELDS NO OFFSETS, so it\ncannot decide a token boundary; SPEC.md:288 demands real per-model token counting and DES-120 at\nSPEC.md:283-298 governs the split contract. A stand-in that snaps on whitespace can satisfy a\ncarelessly written oracle while the real tokenizer boundary is never exercised -- that is a GREEN\nTHAT PROVES NOTHING, and this cascade's failure mode is SILENCE.\n\nDL-241/DL-242: one seam one oracle. A clause is an ORACLE iff an INERT change FAILS it; one an inert\nchange SATISFIES is a GUARD that can only say NO, and a clause carrying its own falsifier is a\nsecond oracle and must split. COUNTS ARE TELEMETRY, NEVER A VETO.\n\nRE-DERIVE EVERY PATH, SYMBOL AND LINE against real bytes -- the record's pointers and the prior\nlenses' pointers are CLAIMS, and a drifted pointer was itself a round-2 finding.\n\nCARGO CAUTION: pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, never mktemp -d. If a cargo invocation\ndies before metadata, report ZERO TESTS SELECTED AS A FAILED RUN, never as a green -- the round-2\nlens was right to do exactly that when the workspace manifest was red.\n\nOpen with `ES-BOUND: REFUTED|SUPPORTED`.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-BOUND",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY LENS OBTAINED -- this is Sol at HIGH via headless codex, not the Opus fallback. Capture retained. ES-BOUND: REFUTED. THREE BLOCKING; ONE UPHELD OUTRIGHT, ONE UPHELD AS RULING R1, ONE HALF BYTE-FALSE WITH ITS SUBSTANCE ALREADY REPAIRED.\n\nUPHELD, AND IT FORCES A SPLIT: ONE CLAUSE COMBINES TWO INDEPENDENT ORACLES -- overlap emission and tokenizer-boundary snapping -- and the record's own two mutants FAIL INDEPENDENTLY. Under one-seam-one-oracle that is two inheritable children, not one clause. The record proves the point against itself by carrying a separate red for each half.\n\nUPHELD, AND IT IS RULING R1: DECLARED OVERLAP IS UNCONSTRAINED AGAINST THE RESOLVED LIMIT. One clause requires the declared overlap be emitted; another requires overlap plus content to fit. FOR AN OVERLAP AT OR ABOVE THE LIMIT THESE OBLIGATIONS ARE INCOMPATIBLE, and no clause anywhere owns the relational validation or the fail-loud behaviour. R1 rules it a typed fail-loud rejection at resolution time, owned once by the resolver.\n\nHALF BYTE-FALSE, SUBSTANCE UPHELD AND ALREADY CLOSED: the finding claims this segment permits only the splitting file and that NO cascade node owns the tokenizer. Re-derived: this segment's paths are exactly TWO files and THE TOKENIZER IS THE SECOND. The ownership premise fails. THE SUBSTANTIVE HALF IS RIGHT AND IS THE POINT OF THE NODE -- the splitting entry point receives only a scalar counting closure, the tokenizer exposes only a count and hides its encoder, and A COUNT CANNOT CERTIFY THAT AN OFFSET IS A REAL TOKEN BOUNDARY. The orchestrator repaired exactly this earlier in the round by narrowing the guard that had refuted the very signature change the objective mandates, expressly permitting the injected parameter to carry token OFFSETS.\n\nThe lens confirmed character prior art and positional ids are rejected, downstream ownership of wiring, code, ids and retrieval is real, every existing anchor resolves, and no nonexistent spec section is cited."
+    ],
+    "ts": "2026-08-30T17:14:27Z"
+  }
+}

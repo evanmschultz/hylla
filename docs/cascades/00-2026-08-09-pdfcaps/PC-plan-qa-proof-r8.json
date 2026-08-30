@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-proof-r8",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "pdfcaps seal proof round 8",
+  "objective": "Is the claim supported? TARGET PC-SEAL, ROUND 8.\n\nSEVEN ROUNDS AND FIVE CONSECUTIVE SPLIT VERDICTS PRECEDE YOU. Read the round-7 pair in full first\n(outcome.evidence on PC-plan-qa-proof-r7 and PC-plan-qa-falsification-r7), then earlier rounds as\nneeded. DO NOT RE-LITIGATE THE ONE-ORACLE ARGUMENT -- the orchestrator CONCEDED it at round 7 and\nacted, and re-arguing it wastes the round.\n\nWHAT CHANGED, AND IT IS STRUCTURAL RATHER THAN ANOTHER REWORDING. Round 7's cross-family lens finally\nsupplied a CONSTRUCTIBLE mutation: leave both helpers correct but build the error from the WRONG\nSOURCE FIELD instead of the pair actually being narrowed -- successful conversion stays green because\nthe error path never runs, and both direct assertions stay green, so ONLY A STATIC READ CATCHES IT.\nThe root cause is that THE FAILED-NARROWING ARM IS UNREACHABLE ON EVERY SUPPORTED TARGET (u64 source,\nusize destination, all release targets 64-bit), so no runtime observation of its wiring exists for\nanyone. PC-B7 was therefore SPLIT: PC-B7a carries the RUNTIME oracle, PC-B7b carries an explicitly\nSTATIC one with its reason in the clause, and PC-B7 plus its two twins were set failed.\n\nGRADE THE SEAL, WHICH IS A WHOLE-TREE SWEEP, NOT A REVIEW OF ONE NODE: acyclic blocker graph; every\nblocked_by resolves; no duplicate id; no orphan droplet; no two sibling droplets sharing a file\nwithout an ordering edge -- note PC-B1, PC-B7a, PC-B7b and PC-B8 all run -p hylla-doc and all touch\ngate.rs, so their ordering is a TEST-COMMAND serializer and not a courtesy; leaf acceptance composes\ninto the cascade outcome; and the seam-deferral hunt.\n\nATTACK THE SPLIT ITSELF. Is PC-B7a's runtime oracle genuinely one oracle, or has the static\nrequirement been re-imported? Does PC-B7b's static read ACTUALLY CATCH the constructible mutation --\nconstruct it and see, because a static oracle that misses the mutation it was split out to catch is\nworse than none? Is PC-B7b's kind=audit honest, or is it a droplet in disguise?\n\nALSO GRADE THE TREE-WIDE TWIN REPAIR. Round 7 upheld that EVERY live twin pair restated its target's\ncontract in BOTH objective and acceptance, with the proof and falsification acceptance arrays\nBYTE-IDENTICAL within all seven pairs -- a twin that inherits its target's contract as an ASSERTION\ngoes stale and then FAILS CORRECT CODE, which is how this cascade already lost a round. Eight files\nwere reportedly repaired by converting those restatements into TRAPS the lens must TEST. VERIFY that,\nand verify the repair did not itself introduce a stale claim.\n\nRE-DERIVE EVERY PATH, SYMBOL AND LINE -- records, prior verdicts and this brief are CLAIMS, including\nmine. GREEN-BY-SKIP IS THE LOCAL HAZARD: the pdfium tests are ignore-gated, so a green run can mean\nNOTHING EXECUTED; confirm what actually ran, and treat ZERO TESTS SELECTED as a FAILED run. Pin\nCARGO_TARGET_DIR=/private/tmp/hylla-gate, never mktemp -d.\n\nDL-241/DL-242 govern: a clause is an ORACLE iff an INERT change FAILS it; one an inert change\nSATISFIES is a GUARD; a clause carrying its own falsifier is a SECOND oracle and must split. Counts\nare TELEMETRY, never a veto. A falsifier that edits the TEST rather than the IMPLEMENTATION proves\nnothing.\n\nPersist your verdict with node.py outcome (comment/outcome need --ts; a --value containing a backtick\npair is refused; pending -> complete is illegal, go via set --field status --value in_progress first).\n\nOpen with `PC-SEAL: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "ES-CODE-plan-qa-falsification-r3",
+  "cascade": "embed-split",
+  "parent": "embed-split",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ES-CODE plan-QA falsification round 3",
+  "objective": "Can the claim be false? TARGET ES-CODE, ROUND 3.\n\nREAD BOTH ROUND-2 VERDICTS AND THE ROUND-1 PAIR IN FULL FIRST, field outcome.evidence. Round 2\nreturned NOT SUPPORTED on TWO BLOCKING findings; an amendment has since run. Thirteen of the fifteen\nround-1 findings were already repaired and verified in named executable fields -- do not re-tread\nthose; attack the two that blocked and whatever the amendment disturbed.\n\nBOTH BLOCKING FINDINGS WERE GAPS THE PARENT EXPLICITLY REQUIRES THIS NODE TO CARRY, so the parent's\nown refuting observation fired against its child. That is the shape to re-check: read the PARENT's\nclauses about this node, then check the node names back what the parent assigns it.\n\nBLOCKING-1 was an ABSENT ADVANCE CLAUSE. The parent requires all three split-arm segments to force\nevery fragment to ADVANCE by a whole unit of NEW content beyond its overlap prefix, and states a\nsegment lacking it is refuted. Both siblings carried it; this node had ZERO occurrences. IT IS\nSUBSTANTIVE: under a LARGE DECLARED OVERLAP, a fragment whose OVERLAP PREFIX ALONE carries a complete\nconstruct and clears the token floor satisfies the boundary clause, the floor clause AND the overlap\nclause WHILE ADVANCING ABOUT ONE TOKEN -- a split that does not split, this cascade's named failure\nmode. VERIFY THE ADDED CLAUSE ACTUALLY EXCLUDES THAT COUNTEREXAMPLE, and that a red exists which the\ncounterexample fails.\n\nBLOCKING-2 was that the node did not NAME the token-boundary gate the parent assigns it. Also\nsubstantive: the acceptance required the declared tokenizer's COUNT to exceed the limit and fragments\nto FIT, but never asserted the fragment SIZING is token-based, and the mandated red mutated to a\nfixed-TOKEN-window cut -- so A CHARACTER-SIZED PACKING OF SYNTACTIC UNITS PASSED EVERY CLAUSE AND\nEVERY RED. A shipped character-based anti-pattern lives in the very crate this segment builds in,\nwhich is what makes the hole reachable rather than theoretical. VERIFY A CHARACTER-SIZED PACKING NOW\nFAILS SOMETHING NAMED.\n\nTHREE LOW ITEMS were held below blocking and may or may not be repaired: an ordering asymmetry where\nthis node omits a blocker both peer consumers carry (harmless because ordering holds transitively);\na lane omitting one of its own declared crates; and a gate the parent assigns solely here that this\nnode structurally cannot observe because it persists nothing, mitigated by the acceptance segment\ninstantiating that arm end to end.\n\nRE-DERIVE every path, symbol and line against real bytes, including SPEC.md:283-298 and :274, and\nre-run the inertness sweep yourself -- round 2 confirmed the code-split symbol does not exist\nanywhere, which is what makes the oracle genuinely fail an inert change. Records, prior verdicts and\nthis brief are all CLAIMS.\n\nPin CARGO_TARGET_DIR=/private/tmp/hylla-gate, never mktemp -d. ZERO TESTS SELECTED IS A FAILED RUN,\nnever a green.\n\nDL-241/DL-242: a clause is an ORACLE iff an INERT change FAILS it; one an inert change SATISFIES is a\nGUARD that can only say NO; a clause carrying its own falsifier is a SECOND oracle and must split.\nCOUNTS ARE TELEMETRY, NEVER A VETO.\n\nOpen with `ES-CODE: REFUTED|SUPPORTED`.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-CODE",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY LENS OBTAINED -- this is Sol at HIGH via headless codex, not the Opus fallback. Capture retained. ES-CODE: REFUTED. THREE BLOCKING; TWO UPHELD, ONE UPHELD IN SUBSTANCE, TWO DISMISSED BYTE-FALSE.\n\nUPHELD: THE ACCEPTANCE GRADES TOKEN FIT PLUS LOOSELY SYNTACTIC CUTS, NOT RETRIEVAL -- shredding into CST leaves satisfies every clause while destroying queryability, and the downstream acceptance segment says only CONTENT NODE, so the prose arm can carry it while CODE retrieval goes untested. This is the retrieval-not-arithmetic bar the governing ruling states outright, and it is the same gap the orchestrator independently repaired this round by adding a LOSSLESSNESS guard and a sixth red; the retrieval half still needs the code arm named in the acceptance segment's fixture.\n\nUPHELD: NO EXECUTABLE BOUNDARY RULE OR REAL PARSER SURFACE IS NAMED. The pinned parser tag, the usable adapter and parse entry points, and the fact that the parsed-file type DISCARDS CST children are all cited from real bytes; the record names neither a selector symbol, nor a fixture, nor a test. Fixed windows can coincidentally land on boundaries, so the clause as written cannot distinguish a real boundary rule from luck.\n\nUPHELD, and it is RULING R1: CODE overlap and token-derived packing are UNGRADED -- the objective claims declared overlap applies and the acceptance never asserts it, so a zero-overlap, character-sized packing of syntactic units passes. The available prior art is explicitly character based and positional.\n\nUPHELD in substance, resolved by RULING R3: terminal-exhaustion ownership is split incoherently -- this segment requires persistence once while its paths contain NO persistence or apply site, and the provenance segment independently claims the same observable. R3 names the pipeline segment the owner.\n\nDISMISSED, BYTE-FALSE: the double-ownership claim asserts this segment owns the whole builder directory including the id file. Its paths are THREE NAMED FILES and the id file is not among them. The SPLIT-FILE half of that finding IS TRUE and is upheld separately under R4 -- the splitting file is claimed by both this segment and the prose arm with no ordering edge, which the seal forbids.\n\nThe lens confirmed the positive oracle DOES fail an inert head, no vacuous success clause exists, and the pre-digest seam is correctly owned and guarded before the digest with a singular apply."
+    ],
+    "ts": "2026-08-30T17:14:27Z"
+  }
+}

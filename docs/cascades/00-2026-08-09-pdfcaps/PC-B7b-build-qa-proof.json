@@ -1,0 +1,38 @@
+{
+  "id": "PC-B7b-build-qa-proof",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PC-B7b build-QA proof",
+  "objective": "Is the claim supported? TARGET PC-B7b, BUILD phase.\n\nWHY THESE TWO NODES EXIST, and it decides how you grade them. PC-B7 was SPLIT after a cross-family\nlens supplied a CONSTRUCTIBLE mutation the single node could not catch: leave both helpers correct but\nbuild the error from the WRONG SOURCE FIELD rather than the pair actually being narrowed. Successful\nconversion stays green because the error path never runs; the pairing assertion stays green; the\nerror-construction assertion stays green. ONLY A STATIC READ CATCHES IT.\n\nTHE ROOT CAUSE: THE FAILED-NARROWING ARM IS UNREACHABLE ON EVERY SUPPORTED TARGET. Source fields are\nu64, destination fields are usize, all release targets are 64-bit -- RE-DERIVE ALL THREE -- so the\nconversion is TOTAL and no input exercises the error arm at runtime. There is NO runtime observation\nof its wiring to be had. Demanding one was the defect that cost four rounds.\n\nSO: PC-B7a carries the RUNTIME oracle (the conversion). PC-B7b carries a STATIC oracle (the\nunreachable arm's wiring), declared static WITH ITS REASON, with the fallible conversion retained\ndeliberately as a PORTABILITY GUARD so a future 32-bit target fails loud instead of silently\ntruncating. A STATIC ORACLE IS LEGITIMATE WHERE NO OTHER OBSERVATION EXISTS -- what DL-242 forbids is\ntwo oracles in ONE droplet, and splitting is the remedy it names.\n\nGRADE PC-B7b HARDEST ON THE THING THAT MAKES OR BREAKS IT: does its static read ACTUALLY CATCH the\nconstructible mutation above? Construct that mutation yourself and check. A static oracle that misses\nthe very mutation it was split out to catch is worse than no clause, because it looks like coverage.\n\nAlso grade: whether the clause states its staticness AND its reason IN THE CLAUSE (not in a comment);\nwhether its executed control is real -- the mutation must leave the SUITE GREEN, which is the evidence\nthat no runtime observation exists, while the static read catches it; and whether it ships zero code,\nsince every production byte belongs to PC-B7a. This node is kind=audit deliberately: inventing a\nrefactor just to give the static read something to be the oracle of would be an artificial split under\nDL-241.\n\nRE-DERIVE EVERY PATH, SYMBOL AND LINE. Records, prior verdicts and this brief are CLAIMS. This\ncascade has run SEVEN rounds and produced FIVE consecutive split verdicts on one clause, so treat\nanything asserted rather than shown with suspicion -- including by me.\n\nGREEN-BY-SKIP IS THIS CASCADE'S LOCAL HAZARD: the pdfium tests are ignore-gated, so a green run can\nmean NOTHING EXECUTED. Confirm what actually ran. ZERO TESTS SELECTED IS A FAILED RUN, never a green\n-- three such filters were a round-5 finding here. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate,\nnever mktemp -d.\n\nDL-241/DL-242 GOVERN. A clause is an ORACLE iff an INERT change FAILS it; one an inert change\nSATISFIES is a GUARD that can only say NO; a clause carrying its own falsifier is a SECOND oracle and\nmust SPLIT. COUNTS ARE TELEMETRY, NEVER A VETO. And a falsifier that edits the TEST rather than the\nIMPLEMENTATION proves nothing -- loosening an assertion makes a bad implementation PASS.\n\nPersist your verdict with node.py outcome (comment/outcome need --ts; a --value containing a backtick\npair is refused; pending -> complete is illegal, go via set --field status --value in_progress first).\n\nOpen with `PC-B7b: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B7b"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-doc"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B7b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

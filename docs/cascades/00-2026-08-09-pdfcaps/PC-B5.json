@@ -52,7 +52,7 @@
     "PC-FORK",
     "PC-B1",
     "PC-SEAL",
-    "PC-B7"
+    "PC-B7a"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

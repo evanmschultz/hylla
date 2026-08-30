@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for EB-CONF-GREEN",
   "objective": "Attack EB-CONF-GREEN to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features is GREEN, with ZERO errors of any kind. REFUTING OBSERVATION: any error at all, E0063 or otherwise. --all-features is load-bearing: hylla-ingest's test-doubles feature is a SELF dev-dependency also enabled by hylla-fe-api and hylla-enrich, and hylla-fe-api's devserver bin is feature-gated and invisible to a per-crate check.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-CONF-GREEN"
@@ -45,5 +45,20 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SURVIVES falsification. OPUS FALLBACK LENS, NOT SOL \u2014 the DL-140 cross-family lens was NOT obtained, so the measured Opus-vs-Opus blind spot applies to this verdict.",
+      "acceptance[0] re-executed independently: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features -> WORKSPACE_EXIT=0, and 0 lines match ^(warning|error) under --message-format=short.",
+      "WARM-CACHE HAZARD CLOSED: --message-format=json enumerated 660 units, fresh:true=660, fresh:false=0. Cargo writes a fingerprint ONLY for a unit that compiled successfully, so a fresh unit cannot be a cached failure. git status shows ZERO dirty .rs or .toml, so the fresh set is over HEAD f194d8f3 bytes. No .cargo-build-lock failure occurred in any of my runs; every run printed Finished.",
+      "--all-features load-bearing claim VERIFIED byte-exact: hylla-ingest/Cargo.toml:43-50 declares [features] test-doubles plus a SELF dev-dependency enabling it; hylla-enrich/Cargo.toml:32 and hylla-fe-api/Cargo.toml:45 also enable it; hylla-fe-api/Cargo.toml:49 required-features = [devserver]. The devserver unit IS in the checked set (devserver rmeta artifacts in the json stream).",
+      "FIRST-RULE ATTACK FAILED TO REFUTE. Both named sites resolve the bound from a declaration: crates/hylla-ingest/src/content_runtime.rs:225 resolve_max_batch_tokens then :248 batch_bound; crates/hylla-mcp/src/tools/concepts.rs:949 and :968 the same. No unwrap_or, no Default \u2014 crates/hylla-llm/src/guard.rs:44-47 seals GuardConfig::default with a compile_fail doctest. The only numbers live in the shipped definition asset crates/hylla-config/src/batch_budget.rs:32-36, mechanically guarded by the_definition_asset_holds_the_only_numbers at :214. Absent from both layers is a loud ConfigError::MissingKey (:59, :210), never an unlimited batch.",
+      "WORKSPACE-EXCLUDED SURFACE CHECKED ANYWAY, because the objective claims the red window blocked the e2e tier: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets -> TAURI_EXIT=0, and it COLD-COMPILED hylla-config, hylla-llm, hylla-doc, hylla-settings, hylla-concept, hylla-ingest, hylla-fe-api and terax in 11.92s. That is an independent from-source recompile of both crates this node exists to close, in a separate target dir, so the green is not a warm-cache artifact.",
+      "MINOR: acceptance[0] is scoped to the workspace while the objective claims the red window blocked the whole e2e tier. app/src-tauri is workspace-EXCLUDED and Playwright is not a Cargo target, so the clause can observe neither. Tauri measured green by me; Playwright NOT run (one-Playwright-agent serialization) and remains UNKNOWN.",
+      "MINOR, inert-satisfiability: the field and BOTH production consumers landed in ONE commit, 37d56ab8. git show 37d56ab8:crates/hylla-ingest/src/content_runtime.rs:247 and 37d56ab8:crates/hylla-mcp/src/tools/concepts.rs:967 already carry the batch field. No committed SHA was ever red; the red window existed only in the uncommitted working tree. By the time this node ran, its oracle graded a property already true at HEAD and at every ancestor since 37d56ab8.",
+      "MINOR, outside this node scope: the shipped embeddings.batch definition is seeded on the CLI (hylla-cli/src/cmd/common.rs:76), devserver (hylla-fe-api/src/bin/devserver.rs:71) and Tauri (app/src-tauri/src/hylla.rs:228) cascades, but the MCP concept path does not seed it (crates/hylla-mcp/src/tools/concepts.rs:909-913), so an MCP operator must declare it or take a loud MissingKey. Fail-loud rather than a silent cap, but the surfaces disagree.",
+      "UNKNOWN ROUTED: a green check compiles test targets and never runs them. The target validation_plan DELIBERATELY excludes the workspace sweep, so I did not run it \u2014 an instrument the target forbids grades a property it does not claim. Suite state belongs to the orchestrator quiet-tree gate (HYLLA 2.1) and is NOT established here."
+    ],
+    "ts": "2026-08-30T19:40:00Z"
+  }
 }

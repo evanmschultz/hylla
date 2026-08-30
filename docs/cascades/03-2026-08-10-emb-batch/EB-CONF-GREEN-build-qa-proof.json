@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for EB-CONF-GREEN",
   "objective": "Grade EB-CONF-GREEN against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features is GREEN, with ZERO errors of any kind. REFUTING OBSERVATION: any error at all, E0063 or otherwise. --all-features is load-bearing: hylla-ingest's test-doubles feature is a SELF dev-dependency also enabled by hylla-fe-api and hylla-enrich, and hylla-fe-api's devserver bin is feature-gated and invisible to a per-crate check.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-CONF-GREEN"
@@ -45,5 +45,15 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE RE-RUN INDEPENDENTLY, BYTE-MATCHING acceptance[0]: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features, invoked from the worktree via env -C. Output: Finished dev profile [unoptimized + debuginfo] target(s) in 0.26s; CARGO_EXIT=0. A prior full-output run in the same session emitted ZERO lines matching ^error. Refuting observation (any error at all) NOT observed. HEAD f194d8f3, no uncommitted Rust; only docs/cascade records and HYLLA.md modified.",
+      "ORACLE IS NOT BOOKKEEPING, and its non-vacuity is verified rather than inherited. hylla-llm/src/batch.rs:34-41 BatchLimits derives Debug/Clone/Copy/PartialEq/Eq and NO Default, with max_batch_tokens: NonZeroUsize required, so every construction site must supply it. Both sites this node existed to close construct it in full: hylla-ingest/src/content_runtime.rs:247-249 and hylla-mcp/src/tools/concepts.rs:967-969. Revert either and the workspace stops compiling, which is a real observable. SCOPE CAVEAT: the assertion is a STATE certification, not a change certification. An inert tree satisfies it trivially, and any later commit can re-open the red window, so this verdict pins tree state at f194d8f3 and nothing beyond it.",
+      "BATCH BOUND RESOLVES FROM A DECLARATION, NOT A COMPILED CONSTANT. hylla-config/src/batch_budget.rs:32-36 EMBED_BATCH_DEFAULTS_TOML is a defaults LAYER, not a fallback in code; resolve_max_batch_tokens:52-71 prefers entry.max_batch_tokens and otherwise reads TOKENS_KEY embeddings.batch.max_batch_tokens off the cascade, returning ConfigError::MissingKey when neither answers (:59, test :204). Production cascades push that layer: hylla-cli/src/cmd/common.rs:75-78, hylla-fe-api/src/bin/devserver.rs:71, app/src-tauri/src/hylla.rs:228 \u2014 beneath --config file and env, so an operator override wins by normal precedence. A mechanical guard test at batch_budget.rs:214-222 asserts the module Rust outside the definition string contains neither 300000 nor 2048. HYLLA.md section 1 first rule SATISFIED.",
+      "NO TEST WAS RUN, AND THAT IS THE TARGET PLAN'S OWN INSTRUMENT. EB-CONF-GREEN validation_plan[0] is check-only and DELIBERATELY excludes the workspace sweep (methodology 128, 461: siblings hold the test scope). A twin running an instrument its target forbids grades a property the target does not claim. Zero tests selected is therefore not a failed run here; it is the absence of any test clause. CONSEQUENCE STATED PLAINLY: a green cargo check compiles test targets and never runs them (HYLLA.md section 11), so this verdict certifies COMPILATION ONLY and supplies no evidence for any runtime or trait-default behaviour. The suite belongs to the orchestrator quiet-tree gate.",
+      "FINDINGS. (INFORMATIONAL) The target comment dated 2026-08-30T18:11:40Z attaches a claim the acceptance does not test \u2014 that the two sites closed via a declaration rather than a compiled constant. The claim is independently TRUE (verified above), but it is not established by a green check, since a compiled constant would compile equally well; a reader must not infer it from the oracle. (INFORMATIONAL) docs/evidence/EB_WORKSPACE_GREEN.txt matches the command, HEAD and zero-error count I re-derived. (INFORMATIONAL) An untracked stray file named '1-' sits at the worktree root, unrelated to this node. (DISCLOSED LIMIT) My run resolved from a warm /private/tmp/hylla-gate; cargo re-validated fingerprints against unchanged sources, and I did not observe a cold full compile in this session \u2014 VERIFIED that the fingerprint check passed, SUSPECTED-only that a cold build at this HEAD occurred earlier."
+    ],
+    "ts": "2026-08-30T19:05:00Z"
+  }
 }

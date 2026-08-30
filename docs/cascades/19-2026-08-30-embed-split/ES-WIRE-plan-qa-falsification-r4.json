@@ -1,0 +1,31 @@
+{
+  "id": "ES-WIRE-plan-qa-falsification-r4",
+  "cascade": "embed-split",
+  "parent": "embed-split",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ES-WIRE plan-QA falsification round 4",
+  "objective": "Can the claim be false? TARGET ES-WIRE, ROUND 4.\n\nTHIS TARGET IS the pipeline segment. It now owns the R3 exhausted-exit observation and the R9(c) successful-split counter. A lens showed the run report REQUIRES fallback events to equal rejected-over-cap, so a successful split cannot be reported through the rejection channel at all. Grade whether the new counter is specified and whether the ES-ACC deadlock is genuinely broken.\n\nRULINGS R1 THROUGH R10 ARE BINDING AND LIVE IN THE ROOT RECORD'S COMMENTS. READ THEM FIRST, then this\nnode's record, then the round-4 verdicts in outcome.evidence. THE LIVE RECORD WINS over this brief.\n\nWHAT ROUND 4 ESTABLISHED, so you do not re-litigate it. Every node was refuted, and the cause was NOT\nnine separate problems: R1 -- the emitted-size rule the orchestrator introduced -- was SIMULTANEOUSLY\nTOO STRONG and TOO WEAK, and every arm faithfully inherited the defect. R7 added the INDIVISIBLE\ncarve-out (a lone over-limit unit is emitted WHOLE and routes to the SPEC.md:293 exhaustion path,\nproven necessary by a shipped PASSING test) and moved the threshold to the declared MINIMUM. R8 made\nthat minimum a DECLARED leaf, retiring a compiled character constant, and REMOVED a construct-boundary\nsnap the code arm had invented that the spec never asked for. R10 made the validity relation a\nCONJUNCTION after a lens showed R7's threshold alone still admitted declarations with no conforming\npacker. R9 added THREE SEAMS THE PLAN NEVER COVERED, each verified against bytes: the origin\nrestatement is unreachable from the production ingest path; closing a node's version does NOT close\nits embedding window, so a superseded origin stays a HEAD vector hit alongside its own fragments; and\nthere is NO truthful report surface for a successful split.\n\nYOUR JOB IS TO GRADE WHETHER THE RULINGS LANDED IN EXECUTABLE FIELDS AND WHAT THE AMENDMENT BROKE.\nThe repair-one-field-leave-the-other class is this cascade's signature defect and it has now bitten in\nthe orchestrator's own text twice. If a clause changed, sweep the objective and validation_plan for\nthe same claim.\n\nDL-241/DL-242 GOVERN. A clause is an ORACLE iff an INERT change FAILS it; one an inert change\nSATISFIES is a GUARD that can only say NO; a clause carrying its own falsifier is a SECOND oracle and\nmust SPLIT. COUNTS ARE TELEMETRY, NEVER A VETO. An ENUMERATED refuting observation cannot falsify a\nUNIVERSALLY QUANTIFIED clause. AND: A FALSIFIER THAT EDITS THE TEST RATHER THAN THE IMPLEMENTATION\nPROVES NOTHING -- loosening an assertion makes a bad implementation PASS, so such a red can never go\nred. Several were found and recast this round; hunt any that remain.\n\nRE-DERIVE EVERY PATH, SYMBOL AND LINE. Records, prior verdicts and this brief are CLAIMS, including\nmine. This cascade has already shipped a clause naming a symbol that does not exist, and THREE\ncross-family BLOCKING findings this round rested on ownership premises that were BYTE-FALSE. Check\nbefore you believe.\n\nEXECUTE THE NAMED LANE. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, never mktemp -d. ZERO TESTS\nSELECTED IS A FAILED RUN. If the lane fails to start -- a build-lock error killed one Sol run today --\nreport it as a FAILED LANE and never substitute static inspection for a run. Report any tool refusal\nVERBATIM rather than routing around it.\n\nPersist your verdict with node.py outcome (comment/outcome need --ts; a --value containing a backtick\npair is refused; pending -> complete is illegal, go via set --field status --value in_progress first).\n\nOpen with `ES-WIRE: REFUTED|SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-WIRE",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

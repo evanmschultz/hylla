@@ -11,8 +11,8 @@
   "risky": false,
   "blocked_by": [
     "PC-FORK",
-    "PC-plan-qa-falsification-r7",
-    "PC-plan-qa-proof-r7"
+    "PC-plan-qa-falsification-r8",
+    "PC-plan-qa-proof-r8"
   ],
   "paths": [],
   "crates": [],
@@ -41,6 +41,11 @@
       "ts": "2026-08-30T12:00:00Z",
       "author": "orchestrator",
       "body": "MINTING THIS NODE TURNED THE VALIDATOR'S OWN TEST SUITE RED, and the seal is not what is wrong. check_nodes_test.py:16 builds its fixture by copying THIS directory, and its normalize() conforms neither a seal nor the DAG, so a cascade that gains a legitimately required seal breaks the suite. DL-236 requires exactly one seal per cascade and pdfcaps had zero; the seal stays. SE-B23 owns the decoupling. Recorded here because the next person to see a red suite will reach for this file first, and reverting it would restore the green by reintroducing the violation."
+    },
+    {
+      "ts": "2026-08-30T17:44:17Z",
+      "author": "orchestrator",
+      "body": "CORRECTION, RE-DERIVED BY EXECUTION: the earlier comment on this node says minting the seal TURNED THE VALIDATOR'S OWN TEST SUITE RED and points the next reader here first. THAT CONDITION NO LONGER HOLDS. I ran the suite: 134 of 134 passed. The proof lens ran it independently and got the same result. So a reader arriving at this file because of a red validator suite is chasing a condition that is resolved, and the pointer now costs more than it saves. The seal itself was never what was wrong -- that half of the original comment was correct and stands. Whether the decoupling unit closed it or the fixture changed underneath it is not re-derived here and is not load-bearing: what matters is that the suite is GREEN and this node is not a suspect. check_nodes on this cascade also reports 44 nodes, zero problems, GREEN."
     }
   ],
   "outcome": null
