@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the mechanism arm permits five writes and refuses two reads",
   "objective": "THE MECHANISM ARM ANSWERS ITS OWN QUESTION WRONG IN BOTH DIRECTIONS, seven measured cases. It PERMITS five real repository writes and REFUSES two ordinary reads. Nothing is broken in production today because main() never reaches the arm -- TG-M2 wires it -- which is precisely why this must land BEFORE TG-M2. FAIL-OPENS: MUTATING_CMDS maps mv to 'LAST' (.claude/hooks/subagent_gate.py:293) so only the DESTINATION is inspected, and `mv <repo file> /tmp/x` REMOVES a repository file invisibly. INPLACE_EDIT (:327) is the command-agnostic regex (?:^|\\s)-i(?:\\.\\w+)?(?:\\s|$), applied to every command at :545, so it matches a LITERAL -i and misses `perl -pi`, `perl --in-place`, `sed -ni ''` and `sed -Ei ''`, all valid in-place forms on this host. FALSE POSITIVES, and these are the ones that get a gate ROUTED AROUND rather than fixed: the same regex reads the CASE-INSENSITIVE flag of `rg -i` and `grep -i` as an in-place edit and DENIES them. HYLLA and TG-M1's own guard clause both hold that refusing what a persona is entitled to do is worse than the gap it closed, and `rg -i` is among the most common commands any lens runs. WHY THE SUITE MISSED ALL SEVEN: TG-M1's seven direct unit tests cover literal `sed -i`, literal `perl -i` and a cp destination, with no combined-option case, no read-only -i case, no mv-source case and no out-of-repository control. 229/229 was green over every one of these. Tests shaped so a weaker implementation passes are not a lock, and the fix is not real until the controls exist.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-M1",
@@ -40,5 +40,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit 160518c6. Suite 261 -> 278, exit 0. ALL SEVEN MEASURED DEFECTS CLOSED, AND AN\nEIGHTH FOUND OF THE SAME CLASS.\n\nThe command-agnostic INPLACE_EDIT regex is DELETED, not widened -- which was the point. It is replaced\nby command-aware tables at subagent_gate.py:335-347 and _inplace_scan at :350, which returns\n(False, []) for any command with no in-place flag, so rg and grep are never asked. The scan walks short\nclusters getopt-style, skips digits so `perl -0777pi` survives, honours `--`, drops empty operands for\nBSD `-i ''`, and drops the leading script operand when no -e or -f was given. :330 REMOVES_SOURCE\nscopes mv-source inspection to the mechanism arm.\n\nFIVE FAIL-OPENS None -> DENY: mv of a repo file to /tmp, perl -pi, perl --in-place, sed -ni '',\nsed -Ei ''. TWO FALSE POSITIVES DENY -> None: rg -i and grep -i, which the old regex read as in-place\nedits. THE EIGHTH, found by the builder and live before this droplet: `sed -i '' -e s/a/b/ /tmp/x.txt`\n-- an in-place edit WHOLLY OUTSIDE the repository -- was DENIED, which is clause 3's refuting\nobservation. Probe went 8 mismatches of 11 to 0 of 11.\n\nORCHESTRATOR RE-VERIFIED INDEPENDENTLY rather than accepting the report: my own probe, written before\nthe droplet and unchanged, reports MISMATCHES: 0. Its trailing diagnostic then raised AttributeError on\ngate.INPLACE_EDIT -- which is not a failure but confirmation that the regex was genuinely removed\nrather than patched around.\n\nTWO SCOPING CALLS THE BUILDER MADE AND DEFENDED: the DL-211 sed clause is now gated `not mechanism`,\nbecause it was leaking cascade-arm prose about docs/cascades and planner personas into the mechanism\narm on out-of-repo edits; and mv-source inspection is mechanism-only, because widening it in cascade\nmode would have changed the reason string on an existing case from \"write outside\" to \"node record\",\nwhich acceptance clause 4 forbids.\n\nFALSIFIER EXECUTED AND RED, THEN RESTORED: reverting both repairs gave 268/278, ran to completion, no\ntraceback -- red suite, not a crash. All five permits and both refusals returned. Honest note the\nbuilder volunteered: perl -pi and perl --in-place OUTSIDE the repo did not fail under revert, because\nthe old regex missed them entirely and a permit was coincidentally correct there; those controls only\nbind with the fix in."
+    ],
+    "ts": "2026-08-30T04:21:09Z"
+  }
 }

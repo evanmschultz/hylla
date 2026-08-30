@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the writer must refuse a duplicate blocker, not just tolerate it",
   "objective": "node.py's `block` SILENTLY WRITES A DUPLICATE blocked_by ENTRY, and the malformed record is born there. SE-B24 made the READER correct -- check_nodes.py now collapses blockers to a set so a duplicate no longer reports a false CYCLE -- but tolerating malformed input on read is not the same as not minting it. Both halves belong: the checker must tolerate what already exists on disk, the writer must stop producing more. THIS IS NOT HYPOTHETICAL: the orchestrator calls `node.py block` in loops throughout a session, including bulk passes that re-add edges without checking whether they already exist, which is exactly how a duplicate arrives. REFUSE, DO NOT SILENTLY DEDUPE -- and the distinction is the whole design. A silent dedupe makes the symptom vanish while a script that wrote the same edge twice learns nothing and keeps doing it. A refusal tells the caller its model of the graph is wrong. That is the same fail-loud principle HYLLA applies to the product: surface the real error rather than papering over it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B24"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit 5bf910c0. node.py:332-354 REFUSES an edge that already exists, exit 2, record\nuntouched, message naming both ids and the current blocked_by.\n\nTHE PRE-EXISTING CODE WAS NOT WRITING A DUPLICATE -- it was `if a.on not in blocked_by: append`, the\nSILENT DEDUPE shape, exiting OK. That is a correction to my own objective's wording, and the builder\nmade it explicitly rather than quietly building to the record: acceptance clause 1 lists silent\ncollapse with a success exit as refuting too, so the droplet still applied, but for the second of its\ntwo reasons rather than the first.\n\nBOTH GUARDS DEMONSTRATED: a genuinely new edge still writes, and unblock-then-block still works --\nthe latter as a new case asserting the edge returns. It stayed green under BOTH falsifier variants,\nwhich is what proves it is a guard rather than a restatement of the oracle.\n\nFALSIFIER EXECUTED IN TWO VARIANTS, each against the suite AND an out-of-repo probe: bare append wrote\na real duplicate to disk; the shipped dedupe left the record unchanged and exited OK. Restored, the\nprobe exits 2 REFUSED. Traceback count 0 and case count 38 in every run.\n\nIT LANDED MID-SESSION AND IMMEDIATELY CAUGHT ME: two of my own bulk `block` calls were refused as\nexisting edges while I was re-cutting the emb-batch ordering. That is the guard working on its author,\nwhich is the best evidence it does anything.\n\nBASELINE HONESTY: the suite was ALREADY RED at 34/36 before this droplet, and the builder reported it\nrather than absorbing it. Cause is outside its paths -- node_test.py builds fixtures from LIVE cascade\nrecords, and an orchestrator sweep reparenting every twin corpus-wide moved\ndocs/cascades/00-2026-08-09-pdfcaps/PC-plan-qa-proof.json to blocked_by [], which is what\ncheck_nodes.py REQUIRES of a plan-QA twin. The record is right and the test encodes a state the\nchecker forbids. Differential +2 cases, +2 passing, 0 new failures. Minted as SE-B30."
+    ],
+    "ts": "2026-08-30T04:21:09Z"
+  }
 }
