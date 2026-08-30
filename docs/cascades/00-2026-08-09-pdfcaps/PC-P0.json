@@ -18,6 +18,11 @@
       "ts": "2026-08-30T11:02:18Z",
       "author": "orchestrator",
       "body": "NUMERAL CORRECTION, raised by the probe against its own contract. Acceptance clause D says SIX production pushes for the WEIGHTS positive control. Re-derived at b3338937 the count is SEVEN production sites: three pushes -- crates/hylla-cli/src/cmd/common.rs:74, crates/hylla-fe-api/src/api.rs:37, crates/hylla-mcp/src/lib.rs:413 -- plus four resolves at common.rs:93, api.rs:40, hylla-mcp/src/lib.rs:416 and crates/hylla-fe-api/src/bin/devserver.rs:138. Test-only: weights.rs:197, devserver.rs:1600.\n\nTHE CLAUSE IS NOT REWRITTEN. Its intent is a NON-ZERO control proving the method can observe arrival, and that is satisfied either way; amending a satisfied clause after the fact to match the measurement would be fitting the contract to the result. The numeral is corrected here so a future reader re-deriving it does not think the control moved."
+    },
+    {
+      "ts": "2026-08-31T00:10:00Z",
+      "author": "orchestrator",
+      "body": "COUNT CORRECTION, re-derived twice and confirmed by two independent lenses. An earlier comment and this node's outcome evidence say SEVEN production sites. THE COUNT IS EIGHT. Four pushes: crates/hylla-cli/src/cmd/common.rs:74, crates/hylla-fe-api/src/api.rs:37, crates/hylla-mcp/src/lib.rs:413, and crates/hylla-fe-api/src/bin/devserver.rs:70 -- that last one is the omitted site. Four resolves: crates/hylla-cli/src/cmd/common.rs:93, crates/hylla-fe-api/src/api.rs:40, crates/hylla-mcp/src/lib.rs:416, and crates/hylla-fe-api/src/bin/devserver.rs:138. THE NODE'S CONCLUSION SURVIVES -- the nonzero control does not depend on the tally -- but the numeral in a live record was wrong, and it is the same count-hides-membership class this cascade repaired elsewhere: a count invites the reader to trust the total instead of the membership, and the membership is where the omission hides."
     }
   ],
   "outcome": {

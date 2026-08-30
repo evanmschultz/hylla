@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-proof-r7",
+  "cascade": "pdfcaps",
+  "parent": "pdfcaps",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PC-SEAL plan-QA proof round 7",
+  "objective": "Is the claim supported? TARGET PC-SEAL, ROUND 7.\n\nSIX ROUNDS AND FOUR CONSECUTIVE SPLIT VERDICTS PRECEDE YOU. READ ALL TWELVE PRIOR VERDICTS IN FULL\nFIRST, field outcome.evidence: PC-plan-qa-{proof,falsification}-r6, then r5, r4, r3, r2, and the\nunsuffixed round-1 pair. Rounds 4, 5 AND 6 were each proof-SUPPORTED and falsification-REFUTED, and\nDL-212 makes the refutation the verdict every time.\n\nTHE ROUND-6 BLOCKING FINDING DISSOLVED THE ARGUMENT THE PREVIOUS THREE ROUNDS WERE STUCK ON, so do\nnot re-litigate it. The cross-family lens ACCEPTED the twice-upheld Error argument outright -- an\nError-only sibling would be a TryFrom with no associated Error, which does not compile; the variant\nalready has its own node ordered first; the type annotation legitimately couples the associated type\nto the named function -- and stated plainly THAT IS NOT THE DEFECT. PC-B7 IS NOT TO BE SPLIT ON THOSE\nLINES.\n\nTHE ACTUAL DEFECT: the five-arm clause is a SECOND ORACLE. An INERT TREE FAILS IT, which is the\nDL-241 definition, and it carries ITS OWN FALSIFIER -- one that explicitly says the named test STAYS\nGREEN while a separate STATIC READ catches the cross-wire, i.e. a distinct mutation with a distinct\nobservable, which DL-242 makes decisive. The proof lens argued a grep is not a single named assertion\nand concluded the clause must be a GUARD; the cross-family lens accepted that premise and drew the\nopposite conclusion -- it means the second oracle IS NOT VALIDLY LOCALIZED as the single named\nassertion the ruling requires. An amendment has since run and should have moved the failed-narrowing\nconstruction INSIDE the named test, so ONE named assertion covers variant, field and value, with its\nfalsifier restated as the NAMED TEST failing rather than a grep. VERIFY THAT, and verify it is\nactually constructible against real bytes rather than merely written down.\n\nTHE ORCHESTRATOR'S OWN TWIN RECORDS ARE IN SCOPE AND ONE DEFECT WAS CONFIRMED THERE. The claim that\nno twin restates its target's contract IS FALSE -- every pair repeats target-specific requirements in\nBOTH objective AND acceptance. The concrete stale residue was the PC-B1 pair, demanding arrival of\nALL SIX caps although PC-B1's oracle intentionally proves SINGLE-CAP enforcement, so CORRECT ISOLATED\nCODE WOULD FAIL ITS OWN GRADER. Reported repaired. Check EVERY pair against the governing principle:\nA TWIN STATES HOW TO GRADE AND WHAT TRAPS EXIST, NEVER WHAT THE TARGET MUST DO.\n\nALSO REPORTED REPAIRED: the mandated sweep was NOT EXECUTABLE by the lane assigned to it -- the\ndouble-quoted spelling is DENIED to a QA persona as an unparseable shell segment while the\nsingle-quoted equivalent runs, confirmed by execution in round 6. It appears in three validation\nplans and all three had to be re-spelled so they cannot diverge. EXECUTE IT YOURSELF; a validation\nstep you cannot run is a defect in the step.\n\nCONFIRMED SOUND IN ROUND 6 BY BOTH LENSES INDEPENDENTLY -- do not spend the round re-deriving these:\nthe constant guard rests on no leading word boundary and the executed evasion is now reported while\nthe quoted env-key literal is still admitted; composition is qualified in the parent with both early\nreturns byte-verified; all fourteen twins match their targets on paths and crates; the formerly\nzero-selecting commands now use acceptance-pinned names and select non-zero at HEAD.\n\nTWO ORCHESTRATOR-OWED RECORD ITEMS may still be open: a completed node saying SEVEN production sites\nwhere the enumeration is EIGHT, and MECHANISM SUPERSEDED comments carrying an EARLIER timestamp than\nthe comments they supersede, so a reader sorting by time reads the retired mechanism as current.\n\nTELEMETRY, NEVER A VETO: the sweep's recorded BYTE baseline does not reproduce, because the figure\nvaries with color output; the LINE count reproduces exactly and is the portable number.\n\nTHIS CASCADE'S FAILURE MODE IS SILENCE, and GREEN-BY-SKIP is its local form: the pdfium tests are\nignore-gated, so a green run can mean nothing executed. RE-DERIVE every cited path, symbol and line;\nrecords, prior verdicts and this brief are all CLAIMS.\n\nDL-241/DL-242: a clause is an ORACLE iff an INERT change FAILS it; one an inert change SATISFIES is a\nGUARD that can only say NO; a clause carrying its own falsifier is a SECOND oracle. COUNTS ARE\nTELEMETRY, NEVER A VETO.\n\nPin CARGO_TARGET_DIR=/private/tmp/hylla-gate, never mktemp -d. ZERO TESTS SELECTED IS A FAILED RUN.\n\nOpen with `PC-SEAL: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

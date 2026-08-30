@@ -11,15 +11,15 @@
   "risky": false,
   "blocked_by": [
     "PC-FORK",
-    "PC-plan-qa-falsification-r6",
-    "PC-plan-qa-proof-r6"
+    "PC-plan-qa-falsification-r7",
+    "PC-plan-qa-proof-r7"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THE WHOLE-TREE PASS RUNS AND BOTH LENSES REPORT NO OPEN FINDING. REFUTING OBSERVATION: any builder dispatched from this cascade before that pass, or a leaf whose acceptance does not compose into 'a declared cap reaches the gate'.",
-    "PC-FORK IS RULED BEFORE ANY BUILDER RUNS -- where the config-to-gate caps mapping lives is a structural choice every downstream droplet's file scope depends on. REFUTING OBSERVATION: a builder dispatched while the fork is open, which would have it guess the layer.",
-    "PC-P0 AND PC-P1 ARE A REAL ACCEPT-VS-CONTROL PAIR, both EXECUTED. REFUTING OBSERVATION: the control not actually demonstrating today's cap being ignored -- a control that passes for the wrong reason makes the accept meaningless, and a capability-absence claim without an executed accept-vs-control probe is blocked outright."
+    "THE WHOLE-TREE PASS RUNS AND BOTH LENSES REPORT NO OPEN FINDING. LEAF ACCEPTANCE COMPOSES INTO THE PARENT CONTRACT AS WRITTEN, AND THE COMPOSITION IS CHECKED AGAINST THE QUALIFIED PARENT CLAUSE: cascade acceptance clause 4 is scoped to the branch where a doc loader is constructed, because both production surfaces return Ok(None) before any caps resolution when doc.pdfium_lib_path is unset (crates/hylla-cli/src/cmd/ingest.rs:564-566, crates/hylla-mcp/src/tools/ingest.rs:700-702) and PC-B3 and PC-B5 ordering guards forbid closing that. A CHILD MAY NOT NARROW A PARENT CLAUSE - so verify the narrowing lives in the PARENT text and that PC-P1 Leg D claims no more than the parent grants. REFUTING OBSERVATION: any builder dispatched from this cascade before that pass; a leaf whose acceptance does not compose into a declared cap reaches the gate; or a leaf that scopes a parent clause the parent still states unqualified.",
+    "PC-FORK IS RULED BEFORE ANY BUILDER RUNS -- where the config-to-gate caps mapping lives is a structural choice every downstream droplet file scope depends on. REFUTING OBSERVATION: a builder dispatched while the fork is open, which would have it guess the layer.",
+    "PC-P0 AND PC-P1 ARE A REAL ACCEPT-VS-CONTROL PAIR, both EXECUTED. REFUTING OBSERVATION: the control not actually demonstrating today cap being ignored -- a control that passes for the wrong reason makes the accept meaningless, and a capability-absence claim without an executed accept-vs-control probe is blocked outright."
   ],
   "context_blocks": [],
   "sizing": {
