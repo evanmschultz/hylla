@@ -3,7 +3,7 @@
 Every case asserts a verdict. A case that only prints is not a test — that is
 the exact defect docs/cascades/FORMAT.md records about the node checker.
 """
-import json, os, pathlib, subprocess, sys, tempfile
+import importlib.util, json, os, pathlib, shlex, subprocess, sys, tempfile
 
 GATE = "/Users/evanschultz/Developer/hylla/hylla/main/.claude/hooks/subagent_gate.py"
 ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
@@ -129,6 +129,11 @@ CASES = [
      "echo x 2>/dev/stderr", PLAN, "ALLOW"),
     ("attached redirect to /dev/stdout — RED-BEFORE/GREEN-AFTER",
      "echo x >/dev/stdout", PLAN, "ALLOW"),
+    # The negative control the positive device cases cannot supply: widening
+    # DEVICES to a `/dev/` prefix test would keep every case above green while
+    # waving a real device node through instead of confining it.
+    ("a non-standard /dev/ entry is a FILE, not a sink — GREEN/GREEN control",
+     "echo x > /dev/tty", PLAN, "DENY-CONFINED"),
     # `&>` and `&>>` were invisible, so the write they perform passed the gate.
     ("&> into crates/ — THE INVISIBLE OPERATOR — RED-BEFORE/GREEN-AFTER",
      "cargo check &>crates/a.rs", PLAN, "DENY"),
@@ -492,6 +497,72 @@ CASES = [
      "rg -n fn crates/ | head -20 | wc -l", PLAN, "ALLOW"),
     ("planner queries graphify — GREEN/GREEN control",
      "graphify query 'where is apply'", PLAN, "ALLOW"),
+    # --- COMMAND SUBSTITUTION. A double quote is a quote region to the segment
+    # splitter, which never enters `$( )`, so the command word read as `echo`
+    # and a git mutation rode through. RED-BEFORE / GREEN-AFTER.
+    ("double-quoted substitution hiding git push — THE BREACH",
+     'echo "$(git push)"', BUILD, "DENY"),
+    ("double-quoted substitution hiding git commit",
+     'echo "$(git commit -m z)"', BUILD, "DENY"),
+    ("double-quoted substitution hiding a mutating gh api",
+     'echo "$(gh api -X POST /r)"', BUILD, "DENY"),
+    ("unquoted substitution hiding git push",
+     "echo $(git push)", BUILD, "DENY"),
+    ("backtick substitution hiding git push",
+     "echo `git push`", BUILD, "DENY"),
+    ("backtick substitution inside double quotes",
+     'echo "`git push`"', BUILD, "DENY"),
+    # `x=$(...)` reads as one env assignment to the token scan, which skips it.
+    ("env assignment swallowing a substitution",
+     "x=$(git commit -m z)", BUILD, "DENY"),
+    # bash falls back to command substitution when `$((` will not parse as
+    # arithmetic, so the doubled paren must be ENTERED, not read as arithmetic
+    # and skipped.
+    ("$(( is entered, not skipped as arithmetic",
+     "echo $((echo hi) && git push)", BUILD, "DENY"),
+    ("substitution nested inside a substitution",
+     'echo "$(echo $(git push))"', BUILD, "DENY"),
+    ("substitution inside a shell -c payload",
+     'bash -c "echo $(git push)"', BUILD, "DENY"),
+    ("substitution in a later pipeline stage",
+     'rg -n fn crates/ | head -5 && echo "$(git push)"', BUILD, "DENY"),
+    # An unterminated substitution still names text bash would run.
+    ("unterminated substitution fails closed",
+     'echo "$(git push', BUILD, "DENY"),
+    ("unterminated backtick fails closed",
+     "echo `git push", BUILD, "DENY"),
+    # The write half: the raw-redirect scanner skips quoted regions, so the
+    # quoted form allowed while the unquoted one denied — the asymmetry.
+    ("double-quoted substitution hiding a write into crates/",
+     'echo "$(cat > crates/a.rs)"', PLAN, "DENY-CONFINED"),
+    ("unquoted substitution hiding a write into crates/",
+     "echo $(cat > crates/a.rs)", PLAN, "DENY-CONFINED"),
+    ("substitution hiding a write to a node record",
+     'echo "$(cat > docs/cascades/x/A.json)"', PLAN, "DENY"),
+    # The substitution is blanked out of the outer segment, so a computed
+    # redirection target is refused for having no visible target.
+    ("substitution as a redirection target denies as DANGLING",
+     "echo x > $(echo p)", PLAN, "DENY-DANGLING"),
+    # --- the guard, which may only say NO. Single quotes suppress both forms,
+    # so that text never executes; denying it trains agents around the gate.
+    ("single-quoted dollar-paren is inert text — GREEN/GREEN control",
+     "echo '$(git push)'", BUILD, "ALLOW"),
+    ("single-quoted backticks are inert text — GREEN/GREEN control",
+     "echo '`git push`'", BUILD, "ALLOW"),
+    ("escaped dollar-paren is inert text — GREEN/GREEN control",
+     "echo \\$(git push)", BUILD, "ALLOW"),
+    ("record prose carrying a dollar-paren still writes",
+     "python3 -B .claude/skills/cascade/node.py replace docs/cascades/x --id a "
+     "--field acceptance --value 'run $(cmd) and assert'", PLAN, "ALLOW"),
+    ("a READ inside a substitution still allows — GREEN/GREEN control",
+     'echo "$(git status)"', BUILD, "ALLOW"),
+    ("an in-scope read inside a substitution allows — GREEN/GREEN control",
+     'echo "$(cat docs/cascades/00-2026-08-09-pdfcaps/notes.txt)"',
+     PLAN, "ALLOW"),
+    ("arithmetic expansion allows for an unconfined persona",
+     "echo $((1+2))", BUILD, "ALLOW"),
+    ("a bare variable is not a substitution — GREEN/GREEN control",
+     "echo $HOME", PLAN, "ALLOW"),
 ]
 
 # A `tool_input` that is not a mapping raises inside the decision path, which
@@ -567,6 +638,41 @@ EXTRA = [
      lambda: _cwd_gone_verdict("cat > /tmp/escape_probe.txt", PLAN), "DENY"),
 ]
 
+# --- MECHANISM ARM, exercised by DIRECT IMPORT. main() does not yet pass this
+# root, so an end-to-end payload cannot reach the arm and the evidence would
+# belong to whichever node wires it up. Importing the real gate keeps the
+# attribution here. RED-BEFORE: the third parameter does not exist, so every
+# case raises TypeError.
+_spec = importlib.util.spec_from_file_location("subagent_gate", GATE)
+gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gate)
+
+
+def _mech(command):
+    """Mechanism-mode verdict for one segment, as `command_verdict` would ask."""
+    return gate.write_segment_verdict(
+        shlex.split(command), command, gate.MECHANISM_ROOT)
+
+
+UNITS = [
+    # (label, command, expects_deny) — RED-BEFORE / GREEN-AFTER, all of them.
+    ("redirect into crates/ is a shell write into the repo",
+     "printf x > crates/hylla-model/src/lib.rs", True),
+    ("redirect to out-of-repo scratch is not the repo's business",
+     "printf x > /tmp/scratch.txt", False),
+    ("tee into crates/ names its target in argv",
+     "tee crates/hylla-model/src/lib.rs", True),
+    ("in-place sed edits without a redirection",
+     "sed -i '' s/a/b/ crates/hylla-model/src/lib.rs", True),
+    ("in-place perl edits without a redirection",
+     "perl -i -pe s/a/b/ crates/hylla-model/src/lib.rs", True),
+    ("cp whose LAST argument lands in the repo",
+     "cp /tmp/a crates/hylla-model/src/lib.rs", True),
+    # A target the arm cannot see cannot be shown to miss the repo.
+    ("a redirection with no visible target fails closed",
+     "printf x >", True),
+]
+
 fails = 0
 ESCAPE_LINK.unlink(missing_ok=True)
 ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
@@ -602,6 +708,19 @@ for label, thunk, expected in EXTRA:
     if not ok:
         print(f"        got={got} reason={reason[:200]}")
 
-total = len(CASES) + len(EXTRA)
+for label, cmd, expects_deny in UNITS:
+    reason = _mech(cmd)
+    # The message is the oracle, not the truthiness: a cascade-mode reason
+    # leaking into this arm would name docs/cascades to a persona that has no
+    # business there, and would pass a bare is-not-None check.
+    ok = (reason == gate.MECHANISM_DENY) if expects_deny else (reason is None)
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'DENY' if expects_deny else 'None':5}] "
+          f"MECHANISM: {label}")
+    if not ok:
+        print(f"        got={reason}")
+
+total = len(CASES) + len(EXTRA) + len(UNITS)
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

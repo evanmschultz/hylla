@@ -121,6 +121,103 @@ def split_segments(command: str):
     return segs
 
 
+def _substitution_body(command: str, i: int):
+    """Body of a `$(` opened just before `i`, plus the index past its close.
+
+    Quote-aware and depth-aware: bash closes on the paren that BALANCES, and a
+    paren inside quotes is data (`$(echo ")")` runs to the second paren).
+
+    `$((` is NOT treated as arithmetic. Bash falls back to command substitution
+    when the arithmetic will not parse — `$((echo hi); (echo there))` executes
+    both — so a special case here would be a hole, and refusing an arithmetic
+    body is the cheaper error.
+
+    An unterminated body runs to end of string. Text a shell would still try to
+    execute must stay visible to the verdict.
+    """
+    depth, n, quote, start = 1, len(command), "", i
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+        elif c == "\\":
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return command[start:i], i + 1
+        i += 1
+    return command[start:], n
+
+
+def _backtick_body(command: str, i: int):
+    """Body of a backtick substitution opened just before `i`, and the index
+    past its close. Backslash escapes the closing tick."""
+    n, start = len(command), i
+    while i < n:
+        if command[i] == "\\":
+            i += 2
+            continue
+        if command[i] == "`":
+            return command[start:i], i + 1
+        i += 1
+    return command[start:], n
+
+
+def _mask_substitutions(command: str):
+    """Blank every command substitution out of `command`; return it with the
+    bodies that must be judged separately.
+
+    A substitution RUNS a command, so what it hides faces the same verdicts.
+    Nothing else sees it: `split_segments` treats a double quote as a quote
+    region and never enters `$( )`, so `echo "$(git push)"` reached
+    `git_segment_verdict` as the command word `echo`.
+
+    Blanked rather than left in place so the outer segment stays honest —
+    `> $(f)` names no provable target and denies as dangling, instead of
+    inventing a target word out of the substitution's own text.
+
+    SINGLE quotes suppress both forms, so that text never executes and is left
+    alone: denying inert text teaches agents to route around the gate. Double
+    quotes suppress NEITHER.
+    """
+    out, bodies, i, n, dq = [], [], 0, len(command), False
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+        elif c == "'" and not dq:
+            j = command.find("'", i + 1)
+            j = n if j < 0 else j + 1
+            out.append(command[i:j])
+            i = j
+        elif c == '"':
+            dq = not dq
+            out.append(c)
+            i += 1
+        elif command[i:i + 2] == "$(":
+            body, i = _substitution_body(command, i + 2)
+            bodies.append(body)
+            out.append(" ")
+        elif c == "`":
+            body, i = _backtick_body(command, i + 1)
+            bodies.append(body)
+            out.append(" ")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), bodies
+
+
 def _shell_c_payload(tokens):
     """The command string a shell wrapper will itself run, or None.
 
@@ -174,6 +271,21 @@ WRITE_ROOT = "docs/cascades"
 # `cwd` is client-supplied, so it cannot be the authority for a boundary the
 # client is being held to.
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# The repo itself, as a root. Confining a persona to the WHOLE repo confines
+# nothing, so this root cannot mean containment — it asks the other question:
+# is the shell writing repo files at all. Empty because REPO_ROOT joined with
+# no subpath IS the repo.
+MECHANISM_ROOT = ""
+# Answer to that question. Names the mechanism rather than the region, and
+# offers no shell retry: a shorter shell write is still a shell write, and it
+# is the missing tool call — not the command's shape — that is refused.
+MECHANISM_DENY = (
+    "shell write into the repo denied: make this edit with the Edit or Write "
+    "tool. A shell write leaves no auditable tool call, so the MECHANISM is "
+    "the boundary — no shell form of it is permitted. Report BLOCKED to the "
+    "orchestrator if Edit/Write cannot express what you need."
+)
 
 # Commands that mutate the filesystem, mapped to which argv positions are
 # targets. `ALL` = every non-flag token is a target.
@@ -348,12 +460,14 @@ def _redirections(segment: str):
             yield ("DEVICE" if target in DEVICES else "FILE", target)
 
 
-def _confined(path: str) -> bool:
-    """True if `path` may be written directly by a confined persona.
+def _confined(path: str, root: str = WRITE_ROOT) -> bool:
+    """True if `path` resolves inside `root`.
 
     Node records are EXCLUDED even though they live under WRITE_ROOT: they are
     written only through NODE_WRITER, so field authority is structural rather
     than advisory. A shell that can rewrite the whole file can set any field.
+    That rule is a property of the cascade root — node records exist nowhere
+    else — so it is asked only of that root, never of an arbitrary one.
 
     Ancestry is decided on RESOLVED path COMPONENTS, so a prefix sibling and a
     link that leaves the root both fail the test.
@@ -370,9 +484,9 @@ def _confined(path: str) -> bool:
     p = path.strip().strip("'\"")
     if not p:
         return True
-    if os.path.normpath(p).endswith(".json"):
+    if root == WRITE_ROOT and os.path.normpath(p).endswith(".json"):
         return False
-    root = Path(os.path.realpath(REPO_ROOT / WRITE_ROOT))
+    root = Path(os.path.realpath(REPO_ROOT / root))
     target = Path(os.path.realpath(p if os.path.isabs(p) else REPO_ROOT / p))
     return target == root or root in target.parents
 
@@ -389,8 +503,17 @@ def _deny_write(target: str) -> str:
             f"personas may write ONLY under {WRITE_ROOT}/ (DL-211).")
 
 
-def write_segment_verdict(tokens, segment: str) -> str | None:
-    """Deny reason for a write outside docs/cascades/, or None if allowed."""
+def write_segment_verdict(tokens, segment: str,
+                          root: str = WRITE_ROOT) -> str | None:
+    """Deny reason for a write this persona may not make, or None if allowed.
+
+    `root` selects the QUESTION, not merely the boundary. WRITE_ROOT asks
+    whether a write stays inside the cascade root. MECHANISM_ROOT asks whether
+    the shell writes repo files at all, so the verdict inverts and the command
+    allowlist drops out: the personas that arm serves legitimately run any
+    toolchain, and refusing them by NAME is the boundary HYLLA.md §1 rules out.
+    """
+    mechanism = root == MECHANISM_ROOT
     i = _effective_cmd_index(tokens)
     if i >= len(tokens):
         return None
@@ -406,15 +529,25 @@ def write_segment_verdict(tokens, segment: str) -> str | None:
             # No target word follows the operator (`printf x 3>`, `printf x > ;`).
             # Confinement is unprovable, so FAIL CLOSED — and say THAT, never the
             # confinement reason, or the two causes collapse into one.
+            if mechanism:
+                return MECHANISM_DENY
             return (f"redirection with no visible target — denied for "
                     f"planner/QA personas, whose writes must be provably "
                     f"confined to {WRITE_ROOT}/ (DL-211). Simplify the "
                     "command.")
-        if not _confined(target):
+        if mechanism:
+            if _confined(target, root):
+                return MECHANISM_DENY
+        elif not _confined(target):
             return (_deny_write(target) + " Report BLOCKED with what you "
                     "needed written.")
 
-    if cmd not in CONFINED_TOOLS and not _is_validator_run(cmd, args):
+    if mechanism:
+        # No argv position holds the edited path for every in-place editor, so
+        # the write cannot be located and is refused on the flag alone.
+        if INPLACE_EDIT.search(" ".join(args)):
+            return MECHANISM_DENY
+    elif cmd not in CONFINED_TOOLS and not _is_validator_run(cmd, args):
         return (f"`{cmd}` is not on the planner/QA allowlist, so it is refused. "
                 "Only commands whose writes are visible in argv or in a "
                 "redirection may run; an interpreter cannot be shown to be one, "
@@ -437,7 +570,10 @@ def write_segment_verdict(tokens, segment: str) -> str | None:
         if spec == "LAST":
             targets = targets[-1:]
         for t in targets:
-            if not _confined(t):
+            if mechanism:
+                if _confined(t, root):
+                    return MECHANISM_DENY
+            elif not _confined(t):
                 return (f"`{cmd}`: " + _deny_write(t) + " Report BLOCKED to "
                         "the orchestrator.")
     return None
@@ -536,6 +672,15 @@ def git_segment_verdict(tokens) -> str | None:
 
 def command_verdict(command: str, write_confined: bool, depth: int = 0) -> str | None:
     """Deny reason for a whole command string, or None — recursing into shell payloads."""
+    command, substitutions = _mask_substitutions(command)
+    for body in substitutions:
+        if depth >= MAX_SHELL_DEPTH:
+            return (f"nested command substitution past depth "
+                    f"{MAX_SHELL_DEPTH} — denied, because what it runs cannot "
+                    "be shown permitted. Report BLOCKED to the orchestrator.")
+        reason = command_verdict(body, write_confined, depth + 1)
+        if reason:
+            return reason
     for segment in split_segments(command):
         segment = segment.strip()
         if not segment:
