@@ -258,6 +258,45 @@ CASES = [
      "zsh -lc 'git push'", BUILD, "DENY"),
     ("a shell -c running a read still allows — GREEN/GREEN control",
      "bash -c 'git status'", BUILD, "ALLOW"),
+    # --- `eval` is the same carrier with no flag to mark it. It JOINS its words
+    # before re-parsing, so the unquoted and multi-word spellings are the same
+    # command as the quoted one and each must reach the payload verdict. The
+    # unconfined arm is the one that matters: the confined arm refuses `eval` by
+    # allowlist, so a confined-only probe reads green while this hole is open.
+    ("eval hiding git push denies — THE CARRIER BYPASS",
+     "eval 'git push'", BUILD, "DENY"),
+    ("eval unquoted is the same command string",
+     "eval git push", BUILD, "DENY"),
+    ("eval joins separate words into one command string",
+     'eval "git" "push"', BUILD, "DENY"),
+    ("eval past a wrapper still denies", "env eval 'git push'", BUILD, "DENY"),
+    ("command eval still denies", "command eval 'git push'", BUILD, "DENY"),
+    ("builtin eval still denies", "builtin eval 'git push'", BUILD, "DENY"),
+    ("eval past the option terminator still denies",
+     "eval -- 'git push'", BUILD, "DENY"),
+    ("eval carrying a shell -c denies", "eval \"sh -c 'git push'\"", BUILD, "DENY"),
+    # The re-parse strips one level of quoting, so a separator quoted INSIDE the
+    # payload becomes a separator the shell acts on.
+    ("eval re-parse exposes a quoted separator",
+     "eval echo 'a; git push'", BUILD, "DENY"),
+    # A carrier is not only the first word of a segment: a compound construct
+    # holds several command words and every one of them carries.
+    ("eval inside a compound construct denies",
+     "if true; then eval 'git push'; fi", BUILD, "DENY"),
+    ("shell -c inside a compound construct denies",
+     "if true; then sh -c 'git push'; fi", BUILD, "DENY"),
+    # A payload named by a substitution cannot be shown permitted.
+    ("eval of a substitution is unnameable",
+     "eval $(echo git push)", BUILD, "DENY-UNNAMEABLE"),
+    # GREEN/GREEN controls: over-denying `eval` teaches route-around, so an
+    # inert payload and a read payload must both still run.
+    ("eval of an inert payload still allows — GREEN/GREEN control",
+     "eval 'echo hello'", BUILD, "ALLOW"),
+    ("eval of a git read still allows — GREEN/GREEN control",
+     "eval 'git status'", BUILD, "ALLOW"),
+    ("bare eval carries nothing — GREEN/GREEN control", "eval", BUILD, "ALLOW"),
+    ("eval as an ARGUMENT is not a carrier — GREEN/GREEN control",
+     "rg -n eval crates/", BUILD, "ALLOW"),
     # --- unterminated quotes: shlex cannot tokenise, so confinement is
     # unprovable and the segment fails closed.
     ("unterminated single quote denies",

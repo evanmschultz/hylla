@@ -5,10 +5,10 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "ANSI-C quoting hides the program from the tokenizer",
-  "objective": "MEASURED AND REPRODUCED: gi$''t push ALLOWS on the unconfined arm. Bash ANSI-C quoting expands $'' to EMPTY, so bash executes git push, while the tokenizer renders the token as gi$t and no verdict recognises it. This is a TOKENIZER-FIDELITY seam, distinct from TG-F22's verdict seam: the command word IS in argv and IS resolvable, but the tokenizer disagrees with bash about what the word is. Any fix belongs in tokenization, and the oracle is the tokenizer's output, not the gate's decision.",
+  "title": "ANSI-C quoting hides a gated program from the tokenizer",
+  "objective": "MEASURED AND REPRODUCED BY THE ORCHESTRATOR on the UNCONFINED arm, through the real hook with stdout JSON parsed, and IT NEEDS NO CARRIER AND NO PLANT: a dollar-quoted spelling of git followed by push ALLOWS, and the fully dollar-quoted form ALLOWS, while plain git push DENIES. Bash expands ANSI-C quoting before execution, so the shell runs git; the tokenizer yields a word carrying a dollar prefix, so the git rule NEVER SEES git.\n\nTHIS IS A DIRECT ROUTE AROUND HYLLA.md SECTION 6, which makes every subagent read-only on git UNCONDITIONALLY, overriding any spawn instruction. It was originally scoped as a tokenizer-fidelity nicety reachable only through eval; that was WRONG and the measurement corrects it. It is now the highest-severity open item in the gate.\n\nIT IS A TOKENIZER SEAM, NOT A VERDICT SEAM, and that distinction decides where the fix belongs: the command word IS in argv and IS resolvable, but the tokenizer DISAGREES WITH BASH about what the word is. Every verdict downstream is reasoning about a word the shell will never run. So the oracle is the TOKENIZER'S OUTPUT, not the gate's decision -- a gate that denies for an unrelated reason is not evidence the token resolved correctly, and a fix that patches the verdict instead of the tokenizer leaves every other rule reading the wrong word.\n\nDO NOT enumerate quoting spellings. That is the failed-open shape this cascade has now replaced three times. A word the tokenizer cannot resolve the way bash would is UNDECIDABLE, and an undecidable word must DENY -- the same direction as every other repair here. Weigh the over-deny cost honestly with an accept-vs-control probe and LOCK the controls if you accept it.\n\nTHE CONFINED ARM READS GREEN ON ALL OF THIS via the tool allowlist, so a confined-only probe reports the bypass as absent. The unconfined arm is the only one that shows it.",
   "status": "pending",
-  "risky": false,
+  "risky": true,
   "blocked_by": [
     "TG-F22",
     "TG-SEAL"

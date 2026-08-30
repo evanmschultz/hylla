@@ -95,6 +95,9 @@ ENV_ASSIGN = re.compile(r"^\w+=(?:'[^']*'|\"[^\"]*\"|\S*)$")
 # Shells reached through an argument rather than a segment. Their `-c` payload is
 # a command string, so it must face the same verdicts as one.
 SHELL_CMDS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish"})
+# The same carrier with no `-c`: the builtin rejoins its words and hands the
+# result back to the parser, so its arguments ARE a command string.
+EVAL_CMDS = frozenset({"eval"})
 # Nesting past this cannot be shown safe, so it is refused rather than parsed.
 MAX_SHELL_DEPTH = 4
 
@@ -284,23 +287,59 @@ def _mask_substitutions(command: str):
     return "".join(out), bodies
 
 
-def _shell_c_payload(tokens):
-    """The command string a shell wrapper will itself run, or None.
+def _carrier_payload(tokens, i: int):
+    """The command string the carrier at `i` will itself run, or None.
 
     Without this, quote-awareness would hand `bash -c "...; git push"` through as
     one opaque token. It also closes the same hole in the unquoted form, which
     was measured passing.
+
+    `eval` carries the same authority with no flag to mark it: it JOINS every
+    word it is given and re-parses the result, so `eval git push`,
+    `eval "git" "push"` and `eval 'git push'` are one command string and a
+    single-argument reading misses the plainest two of them. Joining the shlex
+    words models that faithfully — shlex has already removed the quoting the
+    re-parse removes, so a separator hidden in `eval echo 'a; git push'`
+    reappears as the separator it becomes.
+
+    A closing paren ends the word list for the parser, so it ends it here.
     """
-    i = _effective_cmd_index(tokens)
-    # None is already a deny elsewhere; there is no payload to re-enter.
-    if i is None or i >= len(tokens) or os.path.basename(
-            tokens[i]) not in SHELL_CMDS:
-        return None
+    name = os.path.basename(tokens[i])
     args = tokens[i + 1:]
-    for k, a in enumerate(args):
-        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
-            return args[k + 1] if k + 1 < len(args) else None
-    return None
+    if name in SHELL_CMDS:
+        for k, a in enumerate(args):
+            if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+                return args[k + 1] if k + 1 < len(args) else None
+        return None
+    if name not in EVAL_CMDS:
+        return None
+    words = []
+    for a in args:
+        if a in CMD_POS_PUNCT:
+            break
+        words.append(a)
+    # The option terminator is consumed by the builtin, so leaving it in
+    # command position would name `--` as the command and hide the real one.
+    if words and words[0] == "--":
+        words = words[1:]
+    return " ".join(words) if words else None
+
+
+def _carrier_payloads(tokens):
+    """Every payload a carrier in this segment will run.
+
+    A segment holds several command words whenever it holds a compound
+    construct, so reading only the first missed `if true; then eval 'git push';
+    fi` as readily as it missed the bare spelling.
+    """
+    tokens = _word_break(tokens)
+    for i in command_word_indices(tokens):
+        # None is already a deny in `git_segment_verdict`; nothing to re-enter.
+        if i is None:
+            return
+        payload = _carrier_payload(tokens, i)
+        if payload is not None:
+            yield payload
 
 # git global flags that take a value as the NEXT token
 GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
@@ -1580,16 +1619,14 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0) -> str |
             reason = write_segment_verdict(tokens, segment)
             if reason:
                 return reason
-        payload = _shell_c_payload(tokens)
-        if payload is None:
-            continue
-        if depth >= MAX_SHELL_DEPTH:
-            return (f"nested shell `-c` past depth {MAX_SHELL_DEPTH} — denied, "
-                    "because what it runs cannot be shown permitted. Report "
-                    "BLOCKED to the orchestrator.")
-        reason = command_verdict(payload, write_confined, depth + 1)
-        if reason:
-            return reason
+        for payload in _carrier_payloads(tokens):
+            if depth >= MAX_SHELL_DEPTH:
+                return (f"nested shell payload past depth {MAX_SHELL_DEPTH} — "
+                        "denied, because what it runs cannot be shown "
+                        "permitted. Report BLOCKED to the orchestrator.")
+            reason = command_verdict(payload, write_confined, depth + 1)
+            if reason:
+                return reason
     return None
 
 
