@@ -414,6 +414,25 @@ def downstream_of(root):
 # never start — and resolution plus acyclicity, which is all this file checked before, both hold
 # for that graph. Measured: a seal blocked_by 17 failed round-1 QA twins, reported GREEN.
 # Retain failed records in history; block on their REPLACEMENT reruns instead.
+# A COMPLETE NODE WHOSE BLOCKER NEVER RAN. `blocked_by` is the ONLY ordering primitive, so a node
+# finishing ahead of it means either the edge was never real or the work landed out of order — and
+# both are invisible everywhere else: the blocker graph is acyclic, every id resolves, and each node
+# read alone looks fine. Measured: two droplets sat `complete` on a `pending` blocker whose own
+# acceptance was still unmet, so the ordering the seal relies on had silently not happened.
+_STARTED = ("in_progress", "complete")
+for nid, n in nodes.items():
+    if n.get("status") not in ("complete",):
+        continue
+    for dep in n.get("blocked_by", []):
+        d = nodes.get(dep)
+        if d is not None and d.get("status") not in _STARTED and d.get("status") != "failed":
+            ran = "recorded no outcome" if not d.get("outcome") else "never passed"
+            problems.append(
+                f"{nid}: is COMPLETE while blocked_by {dep!r}, which is still "
+                f"{d.get('status')!r} and {ran} — the edge did not order anything. On a SEAL "
+                f"blocker this is the DL-212 barrier: no builder may complete before the seal "
+                f"passes")
+
 for nid, n in nodes.items():
     # A node that is ITSELF terminal was never going to start, so a dead blocker under it strands
     # nothing. Firing here demands a replacement rerun for work that was correctly abandoned.
