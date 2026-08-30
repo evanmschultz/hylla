@@ -508,6 +508,65 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
+  // The seam names an id alongside a coordinate; every test built on it inherits
+  // that pairing, so it is asserted directly rather than through a consumer.
+  test("seam pick coordinates resolve to the ids the seam named", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+
+    const candidates = await page.evaluate(
+      () =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.getVisiblePointCandidates(
+          "foldable",
+        ) ?? [],
+    );
+    expect(candidates.length).toBeGreaterThan(0);
+
+    let hoverHits = 0;
+    let idMatches = 0;
+    let childMatches = 0;
+    for (const target of candidates) {
+      await page.mouse.move(target.x, target.y);
+      await awaitHoverPick(page);
+      const hovered = await page.evaluate(
+        () =>
+          (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
+          null,
+      );
+      if (hovered === null) continue;
+      hoverHits += 1;
+      if (hovered === target.id) idMatches += 1;
+      const stillFoldable = await page.evaluate(
+        (id) =>
+          (window as unknown as CosmosWindow).__hyllaCosmos?.hasChildren(id) ??
+          false,
+        target.id,
+      );
+      if (stillFoldable) childMatches += 1;
+    }
+    await page.screenshot({
+      path: `.playwright-mcp/md-41-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+    const measured = `viewport=${testInfo.project.name} candidates=${candidates.length} hoverHits=${hoverHits} idMatches=${idMatches} childMatches=${childMatches}`;
+    console.log(measured);
+    await testInfo.attach("seam-pick-resolution", {
+      body: measured,
+      contentType: "text/plain",
+    });
+
+    expect(hoverHits).toBeGreaterThan(0);
+    expect(idMatches).toBe(hoverHits);
+    expect(childMatches).toBe(candidates.length);
+  });
+
   test("keyboard fold control collapses and expands the selected subtree", async ({
     page,
   }, testInfo) => {

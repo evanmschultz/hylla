@@ -29,8 +29,14 @@ const MOBILE_DETAIL_QUERY = "(max-width: 767px)";
 /** Same-pixel tolerance for the point a double-click gesture is still aimed at;
  * matches the drift a browser already tolerates within one double-click. */
 const PICK_OWNERSHIP_PX = 8;
-/** Bounds real-mouse verification after Cosmos GPU-samples visible/topmost points. */
+/** Bounds the DEV pick seam's real-mouse verification list. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
+/** Fractions of a point's own pick radius probed for an unoccluded cursor spot. */
+const PICK_PROBE_RINGS = [0, 0.35, 0.6] as const;
+const PICK_PROBE_DIRECTIONS = 12;
+/** Keeps a probe off a neighbouring disc's edge, where sub-pixel cursor
+ * quantization decides the pick. */
+const PICK_PROBE_CLEARANCE_PX = 1.5;
 const DEV_RENDERER_GENERATION_KEY = "__hyllaNextRendererGeneration";
 let nextModuleRendererGeneration = 1;
 
@@ -73,6 +79,14 @@ interface CameraProbe {
   completedAt: number | null;
   durationMs: number | null;
   userDriven: boolean;
+}
+
+/** One drawn point in canvas-relative screen space, with its own pick radius. */
+interface DrawnPoint {
+  index: number;
+  x: number;
+  y: number;
+  radius: number;
 }
 
 type Rgba = [number, number, number, number];
@@ -644,20 +658,90 @@ export function GraphCanvas({
         )
           return [];
         const bounds = host.getBoundingClientRect();
+        const positions = cosmos.getPointPositions();
+        // Cosmos hover keeps the LAST point whose own screen radius covers the
+        // cursor, and points draw in ascending index order, so the highest index
+        // wins every overlap. Descending order therefore reaches the addressable
+        // points first.
+        const drawn: DrawnPoint[] = [];
+        let cell = 1;
+        for (let index = currentInput.total - 1; index >= 0; index -= 1) {
+          if (!(currentInput.pointSizes[index] > 0)) continue;
+          const spaceX = positions[index * 2];
+          const spaceY = positions[index * 2 + 1];
+          if (!Number.isFinite(spaceX) || !Number.isFinite(spaceY)) continue;
+          const [x, y] = cosmos.spaceToScreenPosition([spaceX, spaceY]);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          // Cosmos hover-tests half the drawn diameter, and spaceToScreenRadius
+          // doubles its argument before applying the same zoom clamp.
+          const radius = cosmos.spaceToScreenRadius(
+            (cosmos.getPointRadiusByIndex(index) ?? 0) / 2,
+          );
+          if (!Number.isFinite(radius)) continue;
+          if (radius > cell) cell = radius;
+          drawn.push({ index, x, y, radius });
+        }
+        // Cell >= the widest occluding reach keeps the 3x3 lookup exhaustive.
+        cell += PICK_PROBE_CLEARANCE_PX;
+        const buckets = new Map<string, DrawnPoint[]>();
+        const keyAt = (x: number, y: number): string =>
+          `${Math.floor(x / cell)}:${Math.floor(y / cell)}`;
+        for (const point of drawn) {
+          const key = keyAt(point.x, point.y);
+          const bucket = buckets.get(key);
+          if (bucket === undefined) buckets.set(key, [point]);
+          else bucket.push(point);
+        }
+        const overdrawn = (
+          point: DrawnPoint,
+          x: number,
+          y: number,
+        ): boolean => {
+          const column = Math.floor(x / cell);
+          const row = Math.floor(y / cell);
+          for (let dx = -1; dx <= 1; dx += 1) {
+            for (let dy = -1; dy <= 1; dy += 1) {
+              const bucket = buckets.get(`${column + dx}:${row + dy}`);
+              if (bucket === undefined) continue;
+              for (const other of bucket) {
+                if (other.index <= point.index) continue;
+                if (
+                  Math.hypot(other.x - x, other.y - y) <
+                  other.radius + PICK_PROBE_CLEARANCE_PX
+                )
+                  return true;
+              }
+            }
+          }
+          return false;
+        };
+        // The center is preferred but a later-drawn point may cover it, so the
+        // point's own disc is probed until a cursor position resolves back to it.
+        const addressable = (point: DrawnPoint): [number, number] | null => {
+          for (const ring of PICK_PROBE_RINGS) {
+            const reach = point.radius * ring;
+            for (let step = 0; step < PICK_PROBE_DIRECTIONS; step += 1) {
+              const angle = (step / PICK_PROBE_DIRECTIONS) * Math.PI * 2;
+              const x = point.x + Math.cos(angle) * reach;
+              const y = point.y + Math.sin(angle) * reach;
+              if (!overdrawn(point, x, y)) return [x, y];
+              if (ring === 0) break;
+            }
+          }
+          return null;
+        };
         const candidates: { id: string; x: number; y: number }[] = [];
-        // Cosmos resolves one currently visible point per screen-space sampling
-        // cell on the GPU. Unlike scanning every CPU position, these entries
-        // reflect the live camera and the renderer's draw-order winner.
-        const sampledPoints = cosmos.getSampledPointPositionsMap();
-        for (const [index, position] of sampledPoints) {
+        for (const point of drawn) {
           if (candidates.length >= DEV_PICK_CANDIDATE_LIMIT) break;
-          const id = currentInput.indexToId[index];
           if (
-            id === undefined ||
-            visiblePointIndex(currentInput, id) !== index ||
-            !graph.hasNode(id)
+            point.x < bounds.width * 0.18 ||
+            point.x > bounds.width * 0.72 ||
+            point.y < bounds.height * 0.25 ||
+            point.y > bounds.height * 0.78
           )
             continue;
+          const id = currentInput.indexToId[point.index];
+          if (id === undefined || !graph.hasNode(id)) continue;
           const matches =
             requirement === "foldable"
               ? graph.getNodeAttribute(id, "hasChildren")
@@ -668,15 +752,13 @@ export function GraphCanvas({
                       visiblePointIndex(currentInput, neighbor) !== undefined,
                   );
           if (!matches) continue;
-          const [x, y] = cosmos.spaceToScreenPosition(position);
-          if (
-            x >= bounds.width * 0.18 &&
-            x <= bounds.width * 0.72 &&
-            y >= bounds.height * 0.25 &&
-            y <= bounds.height * 0.78
-          ) {
-            candidates.push({ id, x: bounds.x + x, y: bounds.y + y });
-          }
+          const cursor = addressable(point);
+          if (cursor === null) continue;
+          candidates.push({
+            id,
+            x: bounds.x + cursor[0],
+            y: bounds.y + cursor[1],
+          });
         }
         return candidates;
       },
