@@ -110,3 +110,8 @@ app/.playwright-mcp/
 .codex/*.sqlite-wal
 .codex/installation_id
 .codex/.sandbox_migration
+
+# Transient fixtures the cascade suites mint and remove in a finally. Tracking one
+# means any suite run deletes a tracked file.
+docs/cascades/*_fixture
+docs/cascades/outward_symlink_fixture

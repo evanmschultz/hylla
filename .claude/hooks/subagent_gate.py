@@ -198,6 +198,13 @@ def _mask_substitutions(command: str):
     SINGLE quotes suppress both forms, so that text never executes and is left
     alone: denying inert text teaches agents to route around the gate. Double
     quotes suppress NEITHER.
+
+    `>(` and `<(` are the same idea with a different sigil — the body is a full
+    command bash runs, so `cat >(git push)` reached `git_segment_verdict` as the
+    command word `cat`. Double quotes DO suppress these two, unlike `$(`.
+    The sigil is consumed with the body: leaving the `>` behind would name no
+    target and deny as a dangling redirect, which is the wrong reason and makes
+    `diff <(git status) x` — a read the persona may run — unusable.
     """
     out, bodies, i, n, dq = [], [], 0, len(command), False
     while i < n:
@@ -220,6 +227,10 @@ def _mask_substitutions(command: str):
             out.append(" ")
         elif c == "`":
             body, i = _backtick_body(command, i + 1)
+            bodies.append(body)
+            out.append(" ")
+        elif command[i:i + 2] in (">(", "<(") and not dq:
+            body, i = _substitution_body(command, i + 2)
             bodies.append(body)
             out.append(" ")
         else:

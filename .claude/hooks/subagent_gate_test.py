@@ -741,6 +741,39 @@ CASES = [
     # Parens break a word only where a shell accepts them. An interior `(` is a
     # bash syntax error, so breaking there denies text that never runs.
     ("parens inside a quoted argument", "rg -n 'fn foo()' crates/", PLAN, "ALLOW"),
+    # `>(cmd)` and `<(cmd)` RUN cmd — bash-verified, the body touched a file.
+    # The outer command word hid it, so the mutation arrived as `cat`/`diff`.
+    ("write process substitution runs its body — RED-BEFORE/GREEN-AFTER",
+     "cat >(git push)", BUILD, "DENY"),
+    ("read process substitution runs its body — RED-BEFORE/GREEN-AFTER",
+     "diff <(git push) /tmp/a", BUILD, "DENY"),
+    ("gh mutation inside a process substitution",
+     "cat >(gh pr merge 1)", BUILD, "DENY"),
+    ("nested inside a shell payload",
+     'bash -c "diff <(git commit -m x) /tmp/a"', BUILD, "DENY"),
+    # A read-only body must resolve on its OWN merits. Refusing an ordinary
+    # idiom is how a gate gets routed around instead of fixed.
+    ("read-only body stays allowed", "diff <(git status) /tmp/a", BUILD, "ALLOW"),
+    ("read-only body stays allowed for a write-confined persona",
+     "diff <(git log --oneline) /tmp/a", PLAN, "ALLOW"),
+    ("two read bodies in one command",
+     "diff <(cat crates/a) <(cat crates/b)", PLAN, "ALLOW"),
+    ("a non-git body is not a redirection target",
+     "cat >(cat) /tmp/a", BUILD, "ALLOW"),
+    # Confinement reaches the body, and names the body's own target.
+    ("a write inside a process substitution is still a write",
+     "tee >(cat > crates/x.rs)", PLAN, "DENY"),
+    # Double quotes suppress process substitution — bash-verified, the body did
+    # not run. Denying inert text teaches agents to route around the gate.
+    ("a double-quoted >( is data", 'echo ">(git push)"', BUILD, "ALLOW"),
+    ("a single-quoted <( is data", "echo '<(git push)'", BUILD, "ALLOW"),
+    # `>&`/`&>`/`2>&1` are one character from `>(` and must not move.
+    ("fd duplication is not a process substitution",
+     "git log 2>&1 | head", BUILD, "ALLOW"),
+    ("&> is not a process substitution",
+     "cargo build &> /tmp/out", BUILD, "ALLOW"),
+    (">& is not a process substitution",
+     "cargo build >& /tmp/out", BUILD, "ALLOW"),
 ]
 
 # A `tool_input` that is not a mapping raises inside the decision path, which
