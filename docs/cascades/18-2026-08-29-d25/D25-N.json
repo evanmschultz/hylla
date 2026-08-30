@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-P1B"
+    "D25-P1B",
+    "D25-A"
   ],
   "paths": [
     "crates/hylla-runtime/src/lib.rs",
@@ -49,7 +50,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(run::)'. Report the SELECTED test names AND the count; a zero-selection run is a FAILED run, never a pass. A bare -E 'test(run)' is REFUSED here: it is already GREEN today on three unrelated tests while crates/hylla-runtime/src/run.rs does not exist, so a builder writing no oracle at all would get a pass.",
+    "RECONCILIATION, ONE run at closeout after the children are complete, because acceptance is an end-to-end conjunction no child observes alone: a declared workflow definition read out of settings.db executes through the real hylla_workflow::Engine, its agent step spawns through the real hylla_harness::WorkflowAgentSpawner, and the audit row is READ BACK from audit.db by the id AgentOutcome returned. A returned RunReport is a success report, not evidence; assert on the row.",
+    "INERT-CHANGE CHECK on the same run: crates/hylla-runtime/src/lib.rs:39 is today pub mod run {} -- empty braces -- so the reconciliation above must be shown to FAIL against the pre-build tree and pass after. A composition that is never entered satisfies nothing.",
+    "SERIALIZER, named because it is invisible from the file lists: every droplet under this drop, under D25-A and under D25-N2 runs -p hylla-runtime against the ONE gate target dir, so none of them are concurrent. D25-N is blocked_by D25-A, D25-N1 is blocked_by D25-A3c, and D25-N2 is blocked_by D25-N1."
   ],
   "unknowns": [],
   "seams": [
@@ -62,6 +66,12 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T15:00:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "validation_plan was a bare -p hylla-runtime with no filter, no selection report and no reconciliation, so the acceptance clause requiring a promoted audit row read back had no observer in this node. Replaced: a narrowed test(run::) filter with selected names reported -- a bare test(run) is GREEN today on three unrelated tests while crates/hylla-runtime/src/run.rs does not exist -- plus a one-run reconciliation asserting the returned AgentOutcome id and the audit row id are the same value, plus an inert-change check against lib.rs:39 pub mod run being empty braces today. blocked_by gained D25-A: this drop and the admit drop both run -p hylla-runtime on the one gate dir and were unordered."
+    }
+  ],
   "outcome": null
 }

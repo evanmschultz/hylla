@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the production tool inventory has a producer, and the runtime only enforces it",
-  "objective": "R3d makes an EMPTY pin list a typed refusal, which is right -- crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an empty one pins NOTHING and is turned into SchemaDrift by validate(&merged, upstream) at crates/hylla-harness/src/gate.rs:669, and verify_authority_pins recompiles from the same slice and confirms the empty set successfully. But that refusal is then IN FORCE for every production path ordered behind it, and nothing produces a real inventory: crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp. DL-176 ruled the pin in-process in hylla-runtime; the manifest contradicts the ruling. RULED, consistent with HYLLA \u00a71 -- Hylla enforces declarations, it does not source them: the CALLER supplies the inventory and the resolver takes it as an ARGUMENT, exactly the channel R3b uses for task_text. hylla-cli already carries hylla-mcp (Cargo.toml:29), so the producer is reachable there with no new dependency on hylla-runtime. This keeps the MCP dependency out of the wiring layer and keeps the runtime a pure enforcer.",
+  "objective": "SCOPE, stated here because this record's paths and crates fields are EMPTY and node.py exposes no write for them: this droplet edits crates/hylla-runtime/src/routes.rs ONLY, in crate hylla-runtime, and adds no dependency line. R3d makes an EMPTY pin list a typed refusal, which is right -- crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an empty one pins NOTHING and is turned into SchemaDrift by validate(&merged, upstream) at crates/hylla-harness/src/gate.rs:669, and verify_authority_pins recompiles from the same slice and confirms the empty set successfully. That refusal is then IN FORCE for every production path ordered behind it, so an inventory must be OBTAINABLE and it must be PASSED. The two halves have different owners and this node is only the second: D25-R3f adds the public schema-bearing producer in hylla-mcp, because crates/hylla-mcp/src/lib.rs visible_router_tools and combined_tool_router are private and crates/hylla-mcp/src/view.rs visible_tools returns ToolSpec with no input schema; THIS node makes the resolver take the inventory as an ARGUMENT and enforce it. crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp, and DL-176's 'in-process in hylla-runtime' cannot be read as 'sourced by hylla-runtime' without a manifest change nobody ruled. RULED, consistent with HYLLA section 1 -- Hylla enforces declarations, it does not source them: the CALLER supplies the inventory, exactly the channel R3b uses for task_text, and hylla-cli already carries hylla-mcp so the producer is reachable there with no new dependency on hylla-runtime. This keeps the MCP dependency out of the wiring layer and keeps the runtime a pure enforcer.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -35,5 +35,36 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-30T15:00:00Z",
+      "by": "planner-repair",
+      "basis": "The recorded zeros were the refutation: a build droplet claiming the resolver takes the inventory as an argument while recording no production work. The work is one signature change plus the pass-through on crates/hylla-runtime/src/routes.rs, the same file and the same seam D25-R3b threads task_text through, so the shape is known rather than estimated. paths and crates remain EMPTY on this record and node.py exposes no write for them -- that half is BLOCKED on tooling, and the scope is stated in the objective instead.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 55,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 20
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 55
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

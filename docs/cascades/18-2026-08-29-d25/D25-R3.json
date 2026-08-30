@@ -23,9 +23,9 @@
     "hylla-harness"
   ],
   "acceptance": [
-    "THE ORACLE: with a real settings.db holding a declared route for agent_type summarizer, resolving summarizer yields an AgentRoute; DELETING that row and resolving summarizer again returns a typed RuntimeError naming the agent_type. Same database, same call, one row removed - the deletion is the falsifier and the pair is one observation.",
-    "GUARD: the refusal names the agent_type and no row content. An agent_type came from the definition and is safe to echo; a stored route field is not.",
-    "THE DECOY ROWS ARE A TEST OBLIGATION, NOT A MIGRATION PROPERTY. The test MUST itself call crates/hylla-settings/src/harness.rs:250 seed_default_harness_profiles() so that profiles named claude, codex and omp exist BEFORE the resolver runs -- migrate.rs never calls it, and against an empty harness_profiles table this guard passes without discriminating, because a first-row-wins or fall-back-to-claude resolver ALSO fails when there is nothing to fall back to. With the decoys seeded the guard is genuinely failable: a resolver that silently substitutes one of the three goes green only if it is broken. so profiles named claude, codex and omp are PRESENT in the real fixture -- a resolver written as first-row-wins, or as fall-back-to-claude, would silently succeed, and this clause is what turns that red. A clause forbidding the resolver to REACH crates/hylla-settings/src/harness.rs:409 default_profiles cannot fail: it is a private fn in another crate."
+    "THE ORACLE: with a real settings.db holding a declared route for agent_type summarizer, resolving summarizer yields an AgentRoute; DELETING that row and resolving summarizer again returns a typed RuntimeError naming the agent_type. Same database, same call, one row removed -- the success half proves the row IS read, the deletion is the falsifier, and the pair is ONE observation. REFUTING OBSERVATION: the second resolve returning Ok, or a deletion test that passes against a resolver which never reads the row.",
+    "GUARD, may only say NO: the refusal names the agent_type and no row content. An agent_type came from the definition and is safe to echo; a stored route field is not. REFUTING OBSERVATION: any route field value rendered in the error.",
+    "GUARD, may only say NO: the resolver does not substitute a harness profile it was not told to use. THE DECOY ROWS ARE A TEST OBLIGATION, NOT A MIGRATION PROPERTY -- the test MUST itself call crates/hylla-settings/src/harness.rs:250 seed_default_harness_profiles() so profiles named claude, codex and omp exist BEFORE the resolver runs. Nothing in migration calls it and neither does crates/hylla-cli/src/cmd/common.rs open_settings_db; the only production callers are crates/hylla-fe-api/src/bin/devserver.rs:517 and app/src-tauri/src/hylla.rs:344. Against an EMPTY harness_profiles table this guard passes without discriminating, because a first-row-wins or fall-back-to-claude resolver ALSO fails when there is nothing to fall back to. With the decoys seeded a resolver that silently substitutes one of the three goes green only if it is broken. REFUTING OBSERVATION: the guard passing against an unseeded table. A clause forbidding the resolver to REACH crates/hylla-settings/src/harness.rs:416 default_profiles cannot fail -- it is a private fn in another crate -- so it is not one."
   ],
   "context_blocks": [
     {
@@ -41,7 +41,19 @@
       "label": "the AgentRoute docstring stating a wiring crate resolves everything from settings.db up front"
     },
     {
+      "ref": "crates/hylla-settings/src/harness.rs:382",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "a CorruptRow construction inside row_to_profile - NOT default_profiles"
+    },
+    {
       "ref": "crates/hylla-settings/src/harness.rs:409",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "updated_at inside row_to_profile - NOT default_profiles; cited so a later round does not re-cite it as the decoy source"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:416",
       "anchor_state": "existing",
       "kind": "code",
       "label": "default_profiles - private fn returning the three compiled default profiles"
@@ -50,13 +62,7 @@
       "ref": "crates/hylla-settings/src/harness.rs:253",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the seed loop that puts default_profiles() rows into every migrated settings.db"
-    },
-    {
-      "ref": "crates/hylla-settings/src/harness.rs:382",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "a CorruptRow construction inside row_to_profile - NOT default_profiles"
+      "label": "the seed loop INSIDE seed_default_harness_profiles (:250) - an explicitly called method; no migration and no CLI open_settings_db invokes it"
     }
   ],
   "sizing": {
@@ -66,8 +72,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(routes)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: make the resolver fall back to a compiled default AgentRoute when the lookup misses. The deleted-row case MUST FAIL by returning Ok. Revert before reporting."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'. Report the SELECTED test names AND the count; nextest test() is a substring match on the full test name and selects nothing silently, so a zero-selection run is a FAILED run, never a pass.",
+    "FIXTURE PRECONDITION, reported: the test calls crates/hylla-settings/src/harness.rs:250 seed_default_harness_profiles() and asserts three rows exist BEFORE the resolver runs. Without it the profile guard passes vacuously against an empty table.",
+    "FALSIFIER, RUN IT AND OBSERVE RED: make the resolver fall back to a compiled default AgentRoute when the lookup misses. The deleted-row case MUST FAIL by returning Ok. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: make the resolver take the first harness_profiles row when the named profile is absent. With the decoys seeded the profile guard MUST redden; against an unseeded table it would not, which is why the precondition above is part of the plan and not colour."
   ],
   "unknowns": [],
   "seams": [],

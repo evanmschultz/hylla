@@ -10,6 +10,57 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
+**🔴 THE WORKSPACE DOES NOT COMPILE, AND THAT IS THE GLOBAL SERIALIZER. NOTHING PUSHES UNTIL IT IS
+GREEN** — HYLLA.md §2.1 gates every push on `GATE_RESULT: PASS`, and the gate cannot run red.
+
+`cargo check --workspace --all-targets --all-features` reports ONE error, captured at
+`docs/evidence/EB_RED_WORKSPACE_CARGO_CHECK.txt` with its HEAD and dirty-tree state:
+`crates/hylla-ingest/src/content_runtime.rs:174` — `error[E0063]: missing field `batch` in
+initializer of `GuardConfig``. A second site, `crates/hylla-mcp/src/tools/concepts.rs:909`, is the
+same shape and is MASKED behind the first: `hylla-mcp` depends on `hylla-ingest`
+(`crates/hylla-mcp/Cargo.toml:21`), so it cannot report until `hylla-ingest` compiles. Both are
+two-field literals against a three-field struct — `GuardConfig` carries `batch: BatchLimits`
+(`crates/hylla-llm/src/guard.rs:58`), and `:44-46` is a `compile_fail` doctest denying `Default`,
+so neither site closes with `..Default::default()`. **These are the only two: `rg 'GuardConfig\s*\{'`
+returns 39 literal sites and every containing file except those two is already modified in the
+working tree.**
+
+**THE WORK IS UNCOMMITTED AND PARTIAL, NOT ABSENT.** 13 modified files, +402/-12 across them, the
+bulk being `guard.rs` at 322 insertions and 4 deletions. `EB-B4` owns it and is `in_progress`.
+
+**⚠ THE SEAL IS UNPASSED AND IS ALREADY IN BREACH — the next session inherits this, not a clean
+barrier.** `EB-SEAL` is `pending`; `EB-B4` is `in_progress` behind it with two of its own blockers,
+`EB-B3a` and `EB-B11`, still `pending`. DL-212 makes the seal unconditional and prospective, so the
+correct reading is that work crossed it and the record says so rather than hiding it. `EB-SEAL`'s
+proof and falsification records disagree; a further falsification round is owed before any NEW
+builder is dispatched.
+
+**THE ORDERED CHAIN THAT CLOSES IT** (`docs/cascades/03-2026-08-10-emb-batch/`; `blocked_by` is the
+authority — re-derive it, never trust this line):
+`EB-B1a → B1b → B1c → B1d → B1e → B11 → B4 → B6 → B8 → EB-CONF-GREEN`, with `EB-B3a` on a lane
+independent of the B1 chain, joining at `B4` — it sits under the same seal barrier, so "independent"
+means of that chain only. `B6` owns `content_runtime.rs:174`; `B8` owns `concepts.rs:909` and
+declares crates `hylla-concept` + `hylla-mcp`. `EB-CONF-GREEN`'s oracle is that same `cargo check`
+at zero errors of any kind.
+The chain is serial because `batch` must resolve from a DECLARATION — HYLLA.md §1's first rule
+forbids a compiled constant a user cannot override, so `B6` may not hardcode a value.
+**⚠ `EB-B1a`..`EB-B1d` are chained only TRANSITIVELY while `B1a↔B1c`, `B1a↔B1d` and `B1b↔B1d` each
+share `crates/hylla-config/src/models.rs` with no direct edge. §5.5 requires PAIRWISE ordering for
+a shared file. Recorded below as EB-3 and still open — the chain above is the dispatch order, not a
+clean bill.**
+
+**THE ORDERING WAS WEDGED ON A NETWORK FETCH. IT IS REORDERED; THE EDGES CARRY IT.** `B8` no longer
+lists `B10`, and `B10` now lists `EB-CONF-GREEN`. The wedge was: `B10` blocks on `EB-P2`, and
+`EB-P2` needs a live Ollama route — installed at `/opt/homebrew/bin/ollama`, but `~/.ollama/models`
+is 0 B, so the global serializer sat behind an outward registry download.
+**THE SAFETY ARGUMENT IS STRICT ORDERING, NOT FILE DISJOINTNESS.** The original edge existed because
+`B8` compiles `hylla-ingest` TRANSITIVELY while `B10` may be mid-change to it — a hazard that
+disjoint `paths` does not address, and the one CLAUDE.md names as never co-scheduling a builder
+mutating a crate with an agent running that crate's suite. Placing `B10` strictly after
+`EB-CONF-GREEN` removes the concurrency itself. **`B10` still also blocks on `EB-B5` (`pending`) and
+`EB-B6`** — the reorder discharges none of those. Pulling an embedding model is an outward action
+needing the developer's say-so (HYLLA.md §12) and is not required to reach green.
+
 **`hylla capability mint` SHIPS AND IS PROBED END TO END.** It prints a bare uuid to stdout and
 persists only its SHA-256. Executed probe evidence: `docs/evidence/CM_P1_MINT_PROBE.txt`,
 `CM_P1_MINT_STDOUT.bin` (37 bytes — uuid plus newline, no prefix, no quotes, no JSON) and
@@ -269,8 +320,9 @@ dependents — under clippy's `result_large_err` budget.
 into contiguous index ranges. `max_batch_tokens` is `NonZeroUsize`, so a zero aggregate budget is
 unrepresentable and the planner can neither loop forever nor degrade to a silently unlimited batch —
 locked by a `compile_fail` doctest, which **nextest does not run** (§2.1's `step doctests` does).
-Production callers: **NONE**. The `hylla-ingest` batch-fatal path measured under `emb-batch` is
-unchanged.
+**IT IS NOW WIRED IN PRODUCTION**: `crates/hylla-llm/src/guard.rs:160` calls
+`plan_batches(&counts, config.batch)` and `:165` reads `config.batch.max_batch_tokens.get()`, both
+above the `#[cfg(test)]` boundary at `:343`. That wiring is part of `EB-B4`'s uncommitted changeset.
 
 **`.claude/hooks/subagent_gate.py`'s REDIRECT SCANNER NO LONGER CRASHES ON A DANGLING OPERATOR.**
 `_redirections` tests lookahead by TUPLE membership, never substring (`:218-231`): an empty
@@ -382,8 +434,10 @@ too: this is a PROMPT-SHAPE limit, not a capability one.
   checks: whether `allowWrite` ADDS to or REPLACES the default, and whether a shell write into
   `.claude/` is actually refused.
 
-**DO NOT START, and say so if asked:** `seal-migrate`, `tooling`, `emb-batch`, `t0-eviction`,
-`pdfcaps`. All have open work; none blocks the product goal.
+**DO NOT START, and say so if asked:** `seal-migrate`, `tooling`, `t0-eviction`, `pdfcaps`. All
+have open work; none blocks the product goal.
+**`emb-batch` IS THE EXCEPTION AND IS NOW THE PRIORITY** — its `EB-B4` changeset is what leaves the
+workspace uncompilable, so it gates every push. See §0-START's opening block.
 
 **READ FIRST, in order:** `docs/consolidation/R1_CODE_REALITY.md` (the anchor — findings 1 and 2 are
 this work's subject) · `docs/consolidation/PLAN.md` Part 2 (the wider orphan map) · this file's
@@ -547,15 +601,14 @@ clause 2 corrected against DL-231 · 23 bad `context_block` anchors repointed ·
 RESOLVES `context_blocks[].ref` (whole-file by existence, line refs bounds-checked).
 
 **STILL OPEN, emb-batch:**
-- **EB-1 (BLOCKING)** — the `EB-B4` `GuardConfig` field addition orphans ~11 required edits across 7
-  files **no node owns**. Production sites are THREE (`content_runtime.rs:174`, `concepts.rs:908`,
-  `common.rs:329`), not the four `EB-B4` claims; the rest are test literals outside every node's
-  `paths` (`hylla-ingest/tests/embedding_pipeline.rs`, `pipeline/vector_apply_retry_tests.rs`,
-  `pipeline/checkpoint_digest.rs`, `embedding.rs`, `pipeline.rs`, `hylla-concept/tests/*`). A builder
-  bounded by `paths` cannot make the workspace compile.
-- **EB-2 (BLOCKING)** — `EB-B8` asserts `prefilter.rs:312` is production. It is TEST code
-  (`#[cfg(test)]` `:299`, `mod tests` `:300`). `hylla-concept` has ZERO production `GuardConfig`
-  constructions. Acceptance clause 2 is unsatisfiable there.
+- **EB-1 — CLOSED, and it was wrong on its own terms.** It named `common.rs:329` as a third
+  production site; `rg 'GuardConfig|EmbedGuard' crates/hylla-cli/src/cmd/common.rs` exits 1 with
+  ZERO matches, so no such site exists. Production sites are TWO, `content_runtime.rs:174` and
+  `concepts.rs:909` — the `:908` above is off by one. Every test literal it listed as orphaned is
+  now inside `EB-B4`'s declared `paths`, so no edit is unowned.
+- **EB-2 — CLOSED.** `EB-B8` no longer asserts `prefilter.rs:312`; `prefilter.rs` was dropped from
+  its paths and its acceptance names `:220`. The underlying observation stands and is worth keeping:
+  `hylla-concept` has ZERO production `GuardConfig` constructions.
 - **EB-3 (BLOCKING, Sol)** — three sibling pairs share `crates/hylla-config/src/models.rs` with NO
   direct `blocked_by`: `B1a↔B1c`, `B1a↔B1d`, `B1b↔B1d`. Transitive chaining is not the pairwise
   ordering §5.5 requires.

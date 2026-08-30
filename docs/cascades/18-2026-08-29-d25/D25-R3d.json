@@ -32,16 +32,16 @@
       "label": "AgentRoute.pin_tools - live tools/list ToolDefs validate confirms pins against"
     },
     {
-      "ref": "crates/hylla-harness/src/gate.rs:600-645",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "compile_authority_overlay - iterates the supplied slice, so an empty slice pins nothing and errors nowhere"
-    },
-    {
       "ref": "crates/hylla-harness/src/lib.rs:37-41",
       "anchor_state": "existing",
       "kind": "code",
       "label": "the re-export making ToolDef nameable from hylla-runtime without hylla-mcp"
+    },
+    {
+      "ref": "crates/hylla-harness/src/gate.rs:600-645",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "compile_authority_overlay - :620 iterates the supplied slice so an empty one pins NOTHING; it does NOT error here, but :669 validate(&merged, upstream) then raises SchemaDrift, so the refusal exists and only its DIAGNOSIS is wrong"
     }
   ],
   "sizing": {

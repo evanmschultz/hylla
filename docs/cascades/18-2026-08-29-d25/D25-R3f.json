@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-SEAL"
+    "D25-SEAL",
+    "D25-R3b"
   ],
   "paths": [
     "crates/hylla-mcp/src/view.rs",
