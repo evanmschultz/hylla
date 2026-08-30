@@ -14,7 +14,6 @@
     "EB-B1a",
     "EB-B1b",
     "EB-B1c",
-    "EB-B1d",
     "EB-B1e",
     "EB-B1f",
     "EB-B1g"
@@ -75,6 +74,11 @@
       "ts": "2026-08-12",
       "author": "orchestrator",
       "body": "CONTEXT_BLOCK ANCHORS REPOINTED to the real DL heading lines (DL-227 :7723, DL-228 :7776, DL-231 :7908, DL-232 :7958, DL-233 :7996). Every one of these was written by the ORCHESTRATOR and every one was wrong: :8062 was PAST EOF (file is 8038 lines), :7965 landed inside DL-232's body while labelled DL-228, :8028 landed inside DL-233's body while labelled DL-232, :7727 was a blank line, :7906 was DL-230's falsifiable line. Found by the seal proof lanes, not by the author. ROOT CAUSE WAS A GATE GAP, now closed: check_nodes.py validated that anchor_state was a legal STRING and never RESOLVED context_blocks[].ref, so a past-EOF anchor returned GREEN. The checker's own comment claimed these refs got 'the same bar' as prose refs; the code never implemented it. Resolution is now enforced - whole-file refs by existence, line refs by bounds."
+    },
+    {
+      "ts": "2026-08-30T07:36:23Z",
+      "author": "orchestrator",
+      "body": "RETARGETED FROM EB-B1d TO EB-B1c. B1d is terminal FAILED, so blocking on it made this node permanently unstartable -- a blocker that can never clear is a deadlock, not an ordering. EB-B1c absorbed B1d's seam and is the live replacement."
     }
   ],
   "outcome": null

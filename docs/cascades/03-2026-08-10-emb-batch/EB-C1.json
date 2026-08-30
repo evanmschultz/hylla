@@ -12,12 +12,9 @@
   "blocked_by": [
     "EB-B1a-build-qa-falsification",
     "EB-B1a-build-qa-proof",
-    "EB-B1b-build-qa-falsification",
     "EB-B1b-build-qa-proof",
     "EB-B1c-build-qa-falsification",
     "EB-B1c-build-qa-proof",
-    "EB-B1d-build-qa-falsification",
-    "EB-B1d-build-qa-proof",
     "EB-B1e-build-qa-falsification",
     "EB-B1e-build-qa-proof",
     "EB-B1f-build-qa-falsification",
@@ -60,7 +57,8 @@
     "EB-B4c-build-qa-proof",
     "EB-B4c-build-qa-falsification",
     "EB-B1h-build-qa-proof",
-    "EB-B1h-build-qa-falsification"
+    "EB-B1h-build-qa-falsification",
+    "EB-B1b-build-qa-falsification-r2"
   ],
   "paths": [
     "docs/evidence/",

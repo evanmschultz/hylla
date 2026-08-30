@@ -16,6 +16,7 @@
 //!   (§1.1.25 PER-MODEL THRESHOLDS is a hard product invariant: different
 //!   embedding/judge models have different score distributions).
 
+pub mod batch_budget;
 pub mod cascade;
 pub mod data_dir;
 pub mod git_identity;
@@ -28,6 +29,7 @@ pub mod providers;
 pub mod thresholds;
 pub mod weights;
 
+pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};

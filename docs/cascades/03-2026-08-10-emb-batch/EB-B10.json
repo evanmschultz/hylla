@@ -14,7 +14,8 @@
     "EB-B6",
     "EB-B5",
     "EB-P2",
-    "EB-CONF-GREEN"
+    "EB-CONF-GREEN",
+    "EB-B1h"
   ],
   "paths": [
     "crates/hylla-llm/src/guard.rs",

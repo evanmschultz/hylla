@@ -1,0 +1,37 @@
+{
+  "id": "EB-B1b-build-qa-falsification-r2",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification r2 for EB-B1b, after the drift sites are owned",
+  "objective": "Round 1 REFUTED EB-B1b for leaving four hand-copied inventories stale across two crates, two of them hermeticity locks. EB-B1h now owns all four. Re-grade B1b's contract -- the reported set equals the read set -- with those repairs landed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1h"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "No constant anywhere restates the leaf inventory or its count in a form that can drift. REFUTING OBSERVATION: any remaining hand-copied leaf list; or an absent-case test that still passes with HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS set in the environment."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the environment probe, do not merely read the lists: set the env var and confirm the hermetic assertion FIRES. A list that looks right is not evidence that it locks."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

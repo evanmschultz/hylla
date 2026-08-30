@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B1d",
   "objective": "Attack EB-B1d to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. to_layer_pairs emits a MAX_BATCH_TOKENS PinnedLeaf Inferred pair ONLY when the field is Some, mirroring crates/hylla-config/src/models.rs:442-447. Failing case: an unset field emits a guessed leaf, which the docstring at crates/hylla-config/src/models.rs:405-408 forbids.\n  2. The round-trip invariant holds for the new leaf. A validate-accepted setting carrying a batch budget flattens through Layer from_typed_pairs at crates/hylla-config/src/layers.rs:123 into a cascade, and resolve_algo_model reads back the SAME integer with Env provenance. Failing case: the projected key case-folds or delimiter-splits to a different keypath than crates/hylla-config/src/models.rs:509 style resolution reads.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B1d"
@@ -44,7 +44,18 @@
       "ts": "2026-08-30T04:39:36Z",
       "author": "orchestrator",
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
+    },
+    {
+      "ts": "2026-08-30T07:36:23Z",
+      "author": "orchestrator",
+      "body": "SUPERSEDED WITH ITS TARGET. EB-B1d was folded into EB-B1c because its premise -- a field on AlgoModelSetting -- was owned by no node after my read/write split. A twin cannot grade a target that will never build, and blocking on a terminal FAILED node makes this node unstartable. EB-B1c carries the merged contract and its own twins grade it."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPERSEDED",
+    "evidence": [
+      "SUPERSEDED. SUPERSEDED WITH ITS TARGET. EB-B1d was folded into EB-B1c because its premise -- a field on AlgoModelSetting -- was owned by no node after my read/write split. A twin cannot grade a target that will never build, and blocking on a terminal FAILED node makes this node unstartable. EB-B1c carries the merged contract and its own twins grade it."
+    ],
+    "ts": "2026-08-30T07:36:23Z"
+  }
 }

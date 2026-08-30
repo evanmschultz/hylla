@@ -61,7 +61,9 @@ pub fn plan_batches(counts: &[usize], limits: BatchLimits) -> BatchPlan {
         // A non-empty open batch may close; an empty one always takes the item,
         // which is what makes an over-budget item a singleton instead of a drop.
         if i > start {
-            let fits_tokens = sum.saturating_add(count) <= budget;
+            // A total too large to represent is within NO budget; saturating
+            // here would clamp it to a value that compares as fitting.
+            let fits_tokens = sum.checked_add(count).is_some_and(|total| total <= budget);
             let fits_items = limits
                 .max_batch_items
                 .is_none_or(|max| i - start < max.get());
@@ -71,7 +73,9 @@ pub fn plan_batches(counts: &[usize], limits: BatchLimits) -> BatchPlan {
                 sum = 0;
             }
         }
-        sum = sum.saturating_add(count);
+        // An open batch already proved its total representable, and a batch that
+        // just closed restarts from zero — so the fallback is the fresh item.
+        sum = sum.checked_add(count).unwrap_or(count);
     }
     if start < counts.len() {
         plan.push(start..counts.len());
@@ -114,7 +118,10 @@ mod tests {
 
     #[test]
     fn plan_partitions_exactly_and_respects_budget() {
-        let table: [PartitionCase; 7] = [
+        let table: [PartitionCase; 8] = [
+            // Running total overflows: unrepresentable is not within budget, so
+            // the pair splits rather than clamping to a total that "fits".
+            (&[usize::MAX, 1], usize::MAX, None, &[(0, 1), (1, 2)]),
             (&[2, 99, 3], 10, None, &[(0, 1), (1, 2), (2, 3)]),
             (&[], 10, None, &[]),
             (&[3], 10, None, &[(0, 1)]),

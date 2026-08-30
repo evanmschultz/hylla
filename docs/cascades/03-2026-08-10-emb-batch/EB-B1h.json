@@ -5,20 +5,26 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "a hand-copied leaf inventory in a test drifts from the production join",
-  "objective": "EB-B1b widened MODEL_ENTRY_LEAF_FIELDS from seven leaves to eight, and three TEST-MODULE sites in crates/hylla-cli/src/cmd/common.rs hand-copy the old set. They are green today only because hylla-ingest does not compile; they go RED the moment it does. BYTE-VERIFIED: :375 const VECTORLESS_DIAGNOSTIC hand-copies the seven leaf names into an expected message that :474 compares against vectorless_diagnostic(), whose production join at :188 now yields eight; and :476 asserts keys.len() == 8 where the bare key plus eight leaves is 9. PRODUCTION IN THIS FILE IS CLEAN -- it joins dynamically and hand-copies nothing -- so this is a test that restates a contract instead of reading it, which is the class that passes for the wrong reason and then fails for the right one at the worst moment. THE REPAIR IS NOT 'CHANGE 8 TO 9'. A test that hand-copies an inventory will drift again on the next leaf. Derive the expectation from MODEL_ENTRY_LEAF_FIELDS so the next widening cannot silently desynchronise it.",
+  "title": "four hand-copied inventories drift from the production set they restate",
+  "objective": "EB-B1b widened MODEL_ENTRY_LEAF_FIELDS from seven leaves to eight, and three TEST-MODULE sites in crates/hylla-cli/src/cmd/common.rs hand-copy the old set. They are green today only because hylla-ingest does not compile; they go RED the moment it does. BYTE-VERIFIED: :375 const VECTORLESS_DIAGNOSTIC hand-copies the seven leaf names into an expected message that :474 compares against vectorless_diagnostic(), whose production join at :188 now yields eight; and :476 asserts keys.len() == 8 where the bare key plus eight leaves is 9. PRODUCTION IN THIS FILE IS CLEAN -- it joins dynamically and hand-copies nothing -- so this is a test that restates a contract instead of reading it, which is the class that passes for the wrong reason and then fails for the right one at the worst moment. THE REPAIR IS NOT 'CHANGE 8 TO 9'. A test that hand-copies an inventory will drift again on the next leaf. Derive the expectation from MODEL_ENTRY_LEAF_FIELDS so the next widening cannot silently desynchronise it. SCOPE WIDENED BY A CROSS-FAMILY LENS, and the two new sites are WORSE than the first two because they are HERMETICITY locks rather than message assertions. crates/hylla-cli/src/cmd/common.rs:382 HERMETIC_ENV_NAMES: [&str; 10] and crates/hylla-ingest/src/content_runtime.rs:309 HERMETIC_ENV_NAMES: [&str; 8] each list the bare key plus seven leaves and OMIT HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS. content_runtime.rs's own docstring at :306-308 states these are the leaves that 'would inject a REAL declaration into a fixture cascade and silently falsify an absent case' -- so the list no longer covers the case it exists to prevent, and a test asserting ABSENCE can pass while the environment supplies the value. That is a test passing for the WRONG REASON, which is the worst failure mode a test has, because nothing reports it. ALL FOUR SITES ARE THE SAME DEFECT: a constant restating a set instead of reading it. Derive every one from MODEL_ENTRY_LEAF_FIELDS.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1b"
+    "EB-B1b",
+    "EB-B6"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/common.rs"
+    "crates/hylla-cli/src/cmd/common.rs",
+    "crates/hylla-ingest/src/content_runtime.rs"
   ],
-  "crates": [],
+  "crates": [
+    "hylla-cli",
+    "hylla-ingest"
+  ],
   "acceptance": [
     "THE TEST EXPECTATION IS DERIVED FROM MODEL_ENTRY_LEAF_FIELDS, NOT HAND-COPIED, and the suite is green against the current eight-leaf inventory. REFUTING OBSERVATION: any leaf name or count written as a literal in the test module that a future widening would leave stale -- including changing 8 to 9 and stopping there, which reproduces the defect one leaf later.",
-    "GUARD, may only say NO: production in this file is UNCHANGED. REFUTING OBSERVATION: any edit outside #[cfg(test)] -- the production join at :188 is already correct and this droplet has no business touching it."
+    "GUARD, may only say NO: production in this file is UNCHANGED. REFUTING OBSERVATION: any edit outside #[cfg(test)] -- the production join at :188 is already correct and this droplet has no business touching it.",
+    "BOTH HERMETIC-ENV LOCKS COVER EVERY LEAF, DERIVED NOT HAND-COPIED, so an absent-case test cannot pass while the environment declares the value. REFUTING OBSERVATION: setting HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS in the process environment and watching an absent-case test still pass -- run that, do not merely read the list."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,6 +42,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T07:37:56Z",
+      "author": "orchestrator",
+      "body": "WIDENED FROM TWO SITES TO FOUR AND ORDERED AFTER EB-B6. The cross-family lens found two hermeticity locks the proof lens did not; both were byte-verified before this edit. Ordered after B6 for two reasons: content_runtime.rs is B6's file, and these tests cannot RUN until the workspace compiles, so grading them earlier would be reading rather than measuring."
+    }
+  ],
   "outcome": null
 }

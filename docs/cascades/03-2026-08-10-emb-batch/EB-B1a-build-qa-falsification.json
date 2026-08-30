@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B1a",
   "objective": "Attack EB-B1a to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A TOML fixture declaring models.embed_content.max_batch_tokens resolves through a REAL Cascade and Layer into ModelEntry.max_batch_tokens as Some Resolved u64 carrying the DECLARING layer provenance, in the style of the fixture at crates/hylla-config/src/models.rs:696-711. Failing case: the value resolves but reports Provenance Default when a file or env layer supplied it.\n  2. A declared zero or negative value is a typed loud ConfigError naming the exact keypath and the value, mirroring the non-positive cap arm test at crates/hylla-config/src/models.rs:836. Failing case: zero resolves to Some and reaches a caller as a batch budget.\n  3. An ABSENT key leaves the field None and is NOT an error at this layer. DL-227 part 2 rules out the required-key arm, so resolve_algo_model MUST keep resolving for every algo that declares no batch budget. Failing case: an existing fixture such as crates/hylla-config/src/models.rs:724 starts failing because the new leaf became mandatory.\n  4. No compiled number is introduced in crates/hylla-config/src/models.rs. Failing case: an integer literal appears in this file as a batch-budget default or sentinel.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1a"
@@ -48,5 +48,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "Sol HIGH cross-family. Raw docs/evidence/EB_B1AB_SOL_FALSIFICATION.jsonl.\nHONEST LIMIT SOL STATED ITSELF: both its pinned cargo gates stopped before compilation on an EPERM against /private/tmp/hylla-gate/debug/.cargo-build-lock -- a concurrent builder held it. So these verdicts are BYTE-derived, with no product evidence from a run of its own. The orchestrator supplied the run evidence separately: 146/146 on hylla-config.\n\nEB-B1a: SUPPORTED. Three named attacks, all failed against bytes.\n1. FABRICATED DEFAULT: resolve_optional at models.rs:541-558 leaves absence as None (:759-765) with no numeric fallback or sentinel anywhere on the path. The first rule holds -- no compiled constant the operator cannot override.\n2. PROVENANCE NOT TRACKING THE DECLARING LAYER: production copies r.provenance verbatim (models.rs:551-555) and the oracle asserts the exact env provenance through an owned Layer::from_pairs (:885-900), so the oracle can actually catch the defect it names.\n3. NON-POSITIVE: keyed InvalidCap at :541-549, verified by key AND value at :904-914, with <= 0 covering negatives as well as zero.\nIt also confirmed models.rs was byte-stable at 2f52c679 throughout, so no concurrent-edit artefact contaminated the reading -- the exact hazard it was warned about."
+    ],
+    "ts": "2026-08-30T07:37:56Z"
+  }
 }
