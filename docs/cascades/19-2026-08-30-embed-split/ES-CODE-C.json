@@ -14,8 +14,9 @@
     "ES-SEAL"
   ],
   "paths": [
-    "crates/hylla-ingest/tests/fixtures/code_split/oversized_rust.rs",
-    "crates/hylla-ingest/tests/code_split.rs"
+    "crates/hylla-ingest/src/builder/code_split.rs",
+    "crates/hylla-ingest/tests/code_split.rs",
+    "crates/hylla-ingest/tests/fixtures/code_split/oversized_rust.rs"
   ],
   "crates": [
     "hylla-ingest"

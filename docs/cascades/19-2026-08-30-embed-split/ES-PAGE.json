@@ -153,7 +153,7 @@
       "note": "THE DECLARED-TOKENIZER TOKEN OFFSET SURFACE: crates/hylla-llm/src/token_counter.rs TokenCounter grows a token OFFSET surface under ES-BOUND ORACLE 1 CHILD OFFSET; at HEAD it exposes only count (:85) and tokenizer_name (:91). ES-PAGE CONSUMES that surface as an injected parameter and adds nothing to it. Without offsets the ORACLE 3 token-boundary snap and the RULING R7c ACTUAL prefix length the ORACLE 5 subtraction takes are both undecidable, and a snap assertion written over a bare count cannot go red. OWNER ES-BOUND; consumed here over the existing blocked_by ES-BOUND edge."
     }
   ],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [

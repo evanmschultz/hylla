@@ -17,7 +17,8 @@
     "ES-CODE-OVERLAP",
     "ES-CODE-SIZE",
     "ES-CODE-SIZE-TOK",
-    "ES-CODE-SNAP"
+    "ES-CODE-SNAP",
+    "ES-CODE-C"
   ],
   "paths": [
     "crates/hylla-doc/src/split.rs",

@@ -18,7 +18,8 @@
     "ES-CODE-SIZE-TOK",
     "ES-CODE-SNAP",
     "ES-PAGE-ID-STABLE",
-    "ES-PAGE-ID-COLLIDE"
+    "ES-PAGE-ID-COLLIDE",
+    "ES-CODE-C"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs",
