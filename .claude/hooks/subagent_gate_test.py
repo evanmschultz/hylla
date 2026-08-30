@@ -487,6 +487,41 @@ CASES = [
     ("versioned python cannot claim the node-writer exemption",
      f"python3.13 -B .claude/skills/cascade/node.py set docs/cascades/x "
      "--id A --field status --value complete", PLAN, "DENY"),
+    # --- the pin is satisfied by a path python never RUNS. `-c` and `-m`
+    # replace the script with caller-supplied code while the pinned path rides
+    # along as an inert operand, and clustering hides the spelling: `-Bc` is
+    # `-c`, `-mevil` is `-m`. Executed bypass — the gate ALLOWED
+    # `python3 -Bc <pathlib write> .claude/skills/cascade/node.py` for a
+    # write-confined QA persona, and CPython runs the payload.
+    # RED-BEFORE / GREEN-AFTER.
+    ("clustered -Bc with the pinned path trailing — THE EXECUTED BYPASS",
+     "python3 -Bc 'import pathlib;pathlib.Path(\"/tmp/x\").write_text(\"x\")' "
+     ".claude/skills/cascade/node.py", QAF, "DENY"),
+    ("clustered -Bc claiming the validator exemption",
+     "python3 -Bc 'pass' .claude/skills/cascade/check_nodes.py", PLAN, "DENY"),
+    ("clustered -Bc claiming a suite exemption",
+     "python3 -Bc 'pass' .claude/hooks/subagent_gate_test.py", QAF, "DENY"),
+    ("-m runs the module, not the pinned path",
+     "python3 -m evilmod .claude/skills/cascade/node.py", PLAN, "DENY"),
+    ("-m clustered with the pinned path trailing",
+     "python3 -mevilmod .claude/skills/cascade/node.py", PLAN, "DENY"),
+    ("-m after -B with the pinned path trailing",
+     "python3 -B -m evilmod .claude/skills/cascade/node.py", PLAN, "DENY"),
+    ("wrapped clustered -Bc cannot launder the pin either",
+     "command python3 -Bc 'pass' .claude/skills/cascade/node.py",
+     PLAN, "DENY"),
+    ("stdin script with the pinned path trailing",
+     "python3 - .claude/skills/cascade/node.py", PLAN, "DENY"),
+    ("the pinned path as an OPTION VALUE is not the program",
+     "python3 -X .claude/skills/cascade/node.py", PLAN, "DENY"),
+    # The exemptions must still EXECUTE: breaking any of these makes the node
+    # unexecutable by the persona it is assigned to.
+    ("node writer under a longer option cluster — GREEN/GREEN control",
+     "python3 -BE .claude/skills/cascade/node.py set docs/cascades/x --id A "
+     "--field status --value complete", PLAN, "ALLOW"),
+    ("validator with no options at all — GREEN/GREEN control",
+     "python3 .claude/skills/cascade/check_nodes.py docs/cascades/x",
+     PLAN, "ALLOW"),
     ("versioned perl", "perl5.34 -e 'open(F,\">\",\"/tmp/x\")'", PLAN, "DENY"),
     ("versioned ruby", "ruby2.7 -e 'File.write(\"/tmp/x\",1)'", PLAN, "DENY"),
     ("versioned shell -c", "bash5.2 -c 'cat > /tmp/x'", PLAN, "DENY"),

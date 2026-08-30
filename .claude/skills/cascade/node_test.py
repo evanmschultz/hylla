@@ -2,9 +2,15 @@
 
 A writer that accepts everything is a file write with extra steps.
 
+The fixture is SYNTHESIZED, never a live cascade directory. A suite copying one
+asserts on state nobody owns: an orchestrator reparenting a twin corpus-wide moves
+the record into conformance and reddens the writer's suite, a verdict about the
+sweep rather than about node.py. Both operands are minted here and live only in a
+tempdir, so nothing under docs/cascades/ is read and nothing survives the run.
+
     python3 -B .claude/skills/cascade/node_test.py
 """
-import json, pathlib, shlex, shutil, subprocess, sys, tempfile
+import json, pathlib, shlex, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -12,7 +18,65 @@ NODE, CHECK = HERE / "node.py", HERE / "check_nodes.py"
 GATE = REPO / ".claude" / "hooks" / "subagent_gate.py"
 # The gate's exemption pins a repo-relative path, so the round-trip must use it.
 NODE_REL = ".claude/skills/cascade/node.py"
-SRC = REPO / "docs" / "cascades" / "00-2026-08-09-pdfcaps"
+
+
+def _rec(**kw):
+    """A schema-complete record; <kw> overrides. Defaults carry NO file:line prose.
+
+    Every key the checker knows is present, so a case's assertion turns on the field
+    it names rather than on a neighbouring rule the corpus happens to trip.
+    """
+    r = {"id": None, "cascade": "fx", "parent": None, "structural_type": "droplet",
+         "kind": "build", "lens": None, "title": "fixture node",
+         "objective": "A synthesized node for the writer's own suite.",
+         "status": "pending", "risky": False, "blocked_by": [], "paths": [],
+         "crates": [], "context_blocks": [],
+         "acceptance": ["The writer accepts or refuses exactly as this case names."],
+         "sizing": {"prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0},
+         "validation_plan": ["run the writer's own suite and read the verdict token"],
+         "unknowns": [], "seams": [], "require_children_complete": False,
+         "target_id": None, "qa_phase": None, "comments": [], "outcome": None}
+    r.update(kw)
+    return r
+
+
+FIXTURE = {
+    "cascade": _rec(id="PC", structural_type="cascade", kind="plan",
+                    title="Fixture cascade root"),
+    "PC-SEAL": _rec(id="PC-SEAL", structural_type="confluence", kind="seal",
+                    title="Seal: planning closed",
+                    blocked_by=["PC-plan-qa-proof", "PC-plan-qa-falsification"]),
+    # THE BLOCKER THE UNBLOCK CASES RETRACT, and the reason this fixture cannot be a live
+    # record: check_nodes.py REFUSES a plan-QA twin that carries one, so the corpus is right
+    # to hold none and the retraction still needs something to retract.
+    "PC-plan-qa-proof": _rec(id="PC-plan-qa-proof", kind="qa-proof", target_id="PC",
+                             qa_phase="plan", blocked_by=["PC"],
+                             title="Plan-QA proof of the fixture"),
+    "PC-plan-qa-falsification": _rec(
+        id="PC-plan-qa-falsification", kind="qa-falsification", target_id="PC",
+        qa_phase="plan", title="Plan-QA falsification of the fixture"),
+    "PC-P0": _rec(id="PC-P0", parent="PC", kind="probe",
+                  title="Control probe, ordered before planning closes"),
+    "PC-B1": _rec(id="PC-B1", parent="PC", blocked_by=["PC-SEAL", "PC-P0"],
+                  title="Fixture builder 1"),
+    "PC-B2": _rec(id="PC-B2", parent="PC", blocked_by=["PC-SEAL"],
+                  title="Fixture builder 2"),
+}
+
+
+def pristine_text(stem) -> str:
+    """The record's bytes as build_fixture laid them down — node.py's own rendering.
+
+    Matching `save()` is what lets a REFUSED case assert byte-identity: any other
+    spelling would differ from an accepted write for formatting reasons alone.
+    """
+    return json.dumps(FIXTURE[stem], indent=2) + "\n"
+
+
+def build_fixture(dst):
+    dst.mkdir(parents=True)
+    for stem in FIXTURE:
+        (dst / f"{stem}.json").write_text(pristine_text(stem))
 
 
 def run(dst, *argv):
@@ -24,7 +88,7 @@ def run(dst, *argv):
 def case(label, expect, *argv, after=None, pre=None, out_has=None, out_lacks=None):
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
-        shutil.copytree(SRC, dst)
+        build_fixture(dst)
         if pre:
             prc, pout = run(dst, *pre)
             if prc:
@@ -63,7 +127,7 @@ def accusations(dst) -> set:
 def baseline() -> set:
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
-        shutil.copytree(SRC, dst)
+        build_fixture(dst)
         return accusations(dst)
 
 
@@ -82,12 +146,12 @@ def solely_resolved(needle):
 def untouched_except_blockers(nid):
     """Every field but blocked_by is byte-identical to the pristine fixture record."""
     def check(dst):
-        was = json.loads((SRC / f"{nid}.json").read_text())
+        was = json.loads(pristine_text(nid))
         now = node(dst, nid)
         keys = list(now)
         was.pop("blocked_by")
         now.pop("blocked_by")
-        return was == now and keys == list(json.loads((SRC / f"{nid}.json").read_text()))
+        return was == now and keys == list(json.loads(pristine_text(nid)))
     return check
 
 
@@ -131,7 +195,7 @@ def metachar_prose_survives_amendment() -> bool:
     label = "metachar prose survives gate + shell + amendment of both fields"
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
-        shutil.copytree(SRC, dst)
+        build_fixture(dst)
         q, nid = shlex.quote, "PC-B12"
         cmds = [
             f"python3 -B {NODE_REL} create {q(str(dst))} --id {nid} --cascade pdfcaps"
@@ -235,8 +299,7 @@ R = [
     case("re-blocking an EXISTING edge is REFUSED, never silently collapsed", "REFUSE",
          "block", "--id", "PC-B1", "--on", "PC-P0",
          out_has="PC-B1 is already blocked_by 'PC-P0'",
-         after=lambda d: (d / "PC-B1.json").read_text()
-         == (SRC / "PC-B1.json").read_text()),
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
     # Removing an edge and re-adding it is an ordering REPAIR. Reading the re-add as a
     # duplicate would make the graph append-only in practice, which is the state `unblock`
     # exists to escape.
@@ -263,7 +326,7 @@ R = [
          "unblock", "--id", "PC-B1", "--on", "PC-B2",
          pre=("block", "--id", "PC-B1", "--on", "PC-B2"),
          after=lambda d: node(d, "PC-B1")["blocked_by"] ==
-         json.loads((SRC / "PC-B1.json").read_text())["blocked_by"]),
+         FIXTURE["PC-B1"]["blocked_by"]),
 
     # --- create ---
     case("create refuses an existing id (no silent overwrite)", "REFUSE",

@@ -433,22 +433,69 @@ EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER) + EXEMPT_SUITES
 REPO_CWD = ""
 
 
-def _is_validator_run(cmd: str, args) -> bool:
-    """True only for a pinned exempt script — never a copy of one.
+# Options after which python runs something OTHER than a script file, and the
+# wider set whose value may be a separate word. Taken from CPython's own option
+# table, so this is closed by the LANGUAGE rather than by spelling — the open
+# complement that sinks a name denylist does not exist here.
+PY_EXEC_OPTS = "cm"
+PY_VALUE_OPTS = "cmWX"
+PY_VALUE_LONG = frozenset({"--check-hash-based-pycs"})
 
-    A SUFFIX match was exploitable: the persona may legally write under
-    docs/cascades/, so it could create
-    docs/cascades/z/.claude/skills/cascade/check_nodes.py and then execute it
-    as arbitrary code. Resolve to one absolute realpath and compare equal.
+
+def _python_script_operand(args):
+    """The path python will RUN, or None when it will run something else.
+
+    The pin buys nothing against `-c` or `-m`: both replace the script with
+    caller-supplied code while the pinned path rides along as an inert operand
+    that still satisfies a realpath equality. So the question has to be
+    POSITIONAL — what does the interpreter execute — not whether the path is
+    present. Clustering is why the spelling cannot be matched either: `-Bc` is
+    `-c`, and `-mevil` is `-m`.
+
+    A misparse in EITHER direction loses the operand and the caller denies, so
+    the exemption can only ever shrink from an option this does not know.
+    """
+    i, n = 0, len(args)
+    while i < n:
+        a = args[i]
+        i += 1
+        if not a.startswith("-") or len(a) < 2:
+            # A bare `-` is stdin: code arriving off a pipe, never a path.
+            return None if a == "-" else a
+        if a.startswith("--"):
+            name, eq, _ = a.partition("=")
+            if name in PY_VALUE_LONG and not eq:
+                i += 1
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch in PY_EXEC_OPTS:
+                return None
+            if ch in PY_VALUE_OPTS:
+                if k == len(a) - 1:
+                    i += 1
+                break
+    return None
+
+
+def _is_validator_run(cmd: str, args) -> bool:
+    """True only when python RUNS a pinned exempt script — never a copy of one.
+
+    A SUFFIX match is exploitable: the persona may legally write under
+    docs/cascades/, so it can create
+    docs/cascades/z/.claude/skills/cascade/check_nodes.py and execute it as
+    arbitrary code. Resolve to one absolute realpath and compare equal.
+
+    A lone extra script stays refused even though it is only an argument to the
+    pinned one, because nothing here can know what that script does with it.
     """
     if os.path.basename(cmd) not in ("python", "python3"):
         return False
-    if any(a == "-c" or (a.startswith("-c") and len(a) > 2) for a in args):
+    if len([a for a in args if a.strip("'\"").endswith(".py")]) != 1:
         return False
-    pys = [a for a in args if a.strip("'\"").endswith(".py")]
-    if len(pys) != 1:
+    script = _python_script_operand(args)
+    if script is None:
         return False
-    target = os.path.realpath(os.path.join(REPO_CWD, pys[0].strip("'\"")))
+    target = os.path.realpath(os.path.join(REPO_CWD, script.strip("'\"")))
     return any(target == os.path.realpath(os.path.join(REPO_CWD, s))
                for s in EXEMPT_SCRIPTS)
 
