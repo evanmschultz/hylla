@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "TG-F24",
+    "TG-F21",
     "TG-SEAL"
   ],
   "paths": [

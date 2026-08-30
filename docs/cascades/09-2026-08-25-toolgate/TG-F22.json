@@ -10,14 +10,15 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
+    "TG-F15",
     "TG-F20",
-    "TG-SEAL",
+    "TG-F25",
+    "TG-F6",
     "TG-M1a",
+    "TG-M2",
     "TG-R1a",
     "TG-R1b",
-    "TG-F6",
-    "TG-M2",
-    "TG-F15"
+    "TG-SEAL"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
