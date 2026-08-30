@@ -1,0 +1,44 @@
+{
+  "id": "MV-R1",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a public cargo feature makes the test double reachable from production",
+  "objective": "TWO NODES CLAIM THE INGEST TEST DOUBLE IS UNREACHABLE FROM PRODUCTION AND IT IS NOT. crates/hylla-ingest/Cargo.toml:43-44 declares `test-doubles` as a PUBLIC cargo feature and crates/hylla-ingest/src/lib.rs:32-34 gates `pub mod testing` on it, so any consumer that enables the feature links the double into a production build. MV-B4-e1 and MV-B4-e1a both assert the opposite. HYLLA.md section 8 requires product primitives to live in production modules and forbids a test-only alternate implementation standing in for one -- a double reachable by feature flag is the inverse hazard: production code that is only supposed to exist in tests. THE FORK IS REAL AND MUST BE DECIDED, NOT PAPERED OVER: either the feature stops being publicly enablable, or the claim is corrected everywhere it appears. Do not close this by editing the acceptance prose alone -- that is the defect this cascade keeps repeating.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-SEAL",
+    "MV-B4-e1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/Cargo.toml",
+    "crates/hylla-ingest/src/lib.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The reachability claim and the bytes AGREE. Either `test-doubles` cannot be enabled by an external consumer, or no node asserts unreachability. REFUTING OBSERVATION: `cargo build -p hylla-ingest --features test-doubles` linking `hylla_ingest::testing` while any record still claims the module is unreachable from production.",
+    "GUARD, may only say NO: the in-repo test paths that legitimately use the double keep working. REFUTING OBSERVATION: a test that used FixedEmbedder failing to compile after the change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive EVERY cited path and line before acting -- they are hints, not facts, and several citations in this cascade have already drifted.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the assertion, mutate so it no longer holds, confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Restore and verify by hash.",
+    "THE WORKSPACE IS RED at crates/hylla-ingest/src/content_runtime.rs:174. If a clause needs a green suite, report BLOCKED-by-red-workspace rather than editing outside your paths or faking the run."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

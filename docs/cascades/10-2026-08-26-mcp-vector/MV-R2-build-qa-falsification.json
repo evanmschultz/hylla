@@ -1,0 +1,37 @@
+{
+  "id": "MV-R2-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R2",
+  "objective": "Grade the shipped bytes of MV-R2 against its own acceptance. This node exists because a cross-family lens REFUTED the original claim; the repair must be checked against bytes, not against the repair's own account of itself.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2's acceptance is met by the shipped code, and the defect it names is gone from the bytes rather than only from the record. REFUTING OBSERVATION: the record updated while the production bytes still carry the defect -- repairing prose and leaving the executable half is the most repeated defect in this project."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path and line. Confirm the falsifier was EXECUTED and went RED, distinguished from a crash on BOTH signals: case count unchanged and zero tracebacks."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

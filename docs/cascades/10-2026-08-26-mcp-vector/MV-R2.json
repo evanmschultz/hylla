@@ -1,0 +1,40 @@
+{
+  "id": "MV-R2",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "two droplets share one acceptance array so at least one is graded wrongly",
+  "objective": "MV-B4-e2'S ACCEPTANCE ARRAY IS BYTE-IDENTICAL TO MV-B4-e1'S while their objectives describe different work, so at least one node is graded against a contract that is not its own -- found independently by both lenses. MV-B4-e2.json:9 names three observables that appear in NO clause: attaching runtimes, inverting the head case, and adding the zero-eligible sibling. An INERT migration satisfies the array as written (DL-242). The work itself shipped -- crates/hylla-ingest/src/pipeline.rs:2635-2651, :2680-2717, :2799 -- so this is a record defect, and the repair is to give MV-B4-e2 the contract its own objective already states.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-B4-e2's acceptance states ITS OWN observables and no other node shares the array. REFUTING OBSERVATION: any acceptance clause byte-identical across two droplets; or a clause an INERT change satisfies.",
+    "GUARD, may only say NO: MV-B4-e1's contract is unchanged by this repair. REFUTING OBSERVATION: e1's array mutating to accommodate e2."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive EVERY cited path and line before acting -- they are hints, not facts, and several citations in this cascade have already drifted.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the assertion, mutate so it no longer holds, confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Restore and verify by hash.",
+    "THE WORKSPACE IS RED at crates/hylla-ingest/src/content_runtime.rs:174. If a clause needs a green suite, report BLOCKED-by-red-workspace rather than editing outside your paths or faking the run."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

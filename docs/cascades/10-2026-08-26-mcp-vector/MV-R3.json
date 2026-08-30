@@ -1,0 +1,40 @@
+{
+  "id": "MV-R3",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "three oracles cannot be discharged as written and must be rewritten",
+  "objective": "THREE SEPARATE CLAUSES ARE UNFALSIFIABLE AS WRITTEN, each in a different way, and all three were byte-verified by the cross-family lens. MV-B5b requires a compile-RED prestate that NEVER EXISTED: LiveFeApi::new kept one argument and the runtime wiring is a builder method (crates/hylla-fe-api/src/api.rs:313-319, :362-375). A before-state that is unreproducible in principle cannot be discharged by any post-hoc twin. MV-B5h prescribes a mutation that CANNOT GO RED: deleting the early return merely reaches another pre-write refusal at crates/hylla-fe-api/src/api.rs:526-536, and the node's own record reports the mutant green and keeps the clause anyway. MV-V-e's oracle is ONE-DIRECTIONAL AND SLACK -- documented-implies-live plus a floor of names.len() >= 20 (crates/hylla-mcp/src/lib.rs:1286-1302) -- so REMOVING a real documented name leaves it GREEN, which is the regression it exists to catch. A floor is not a set comparison. EACH NEEDS AN ORACLE THAT CAN ACTUALLY FAIL, not softened prose.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each of the three clauses names an observable that CAN be false, and the mutation that makes it false is stated and has been EXECUTED going red. REFUTING OBSERVATION: a clause whose prescribed mutation leaves the suite green; a clause requiring a prestate that cannot be reconstructed; an oracle that is a floor or a one-directional implication where a set comparison is what the claim needs.",
+    "GUARD, may only say NO: no clause is weakened to make it dischargeable. REFUTING OBSERVATION: a rewrite that an INERT change satisfies -- that trades one unfalsifiable clause for another."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive EVERY cited path and line before acting -- they are hints, not facts, and several citations in this cascade have already drifted.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the assertion, mutate so it no longer holds, confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Restore and verify by hash.",
+    "THE WORKSPACE IS RED at crates/hylla-ingest/src/content_runtime.rs:174. If a clause needs a green suite, report BLOCKED-by-red-workspace rather than editing outside your paths or faking the run."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,45 @@
+{
+  "id": "MV-R4",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a correction violating its own constraint, and a gate omitting the profile it needs",
+  "objective": "TWO NARROW RECORD-VERSUS-BYTES CONTRADICTIONS, both byte-verified by both lenses. MV-B4-e4 clause 3 FORBIDS referencing a decision number, and the replacement production comment at crates/hylla-cli/src/cmd/ingest.rs:263-269 reads 'the contentless ingest DL-161 explicitly permits' -- the correction landed outside its own constraint. HYLLA.md section 8 bans DL references as narrative in source precisely because Hylla INGESTS this repo and agents generate summaries from these bytes, so the graph learns our changelog instead of our system. MV-B5j's stated gate omits --cargo-profile release while the lock at crates/hylla-fe-api/src/api.rs:2026-2033 observes a compiled-out guard ONLY under that profile, so a debug_assert! downgrade passes the declared default-profile gate -- the exact regression the lock exists to catch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-SEAL",
+    "MV-B4-e4",
+    "MV-B4-e4d",
+    "MV-D-b3c"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The production comment carries its justification without naming a decision number, and the declared gate runs the profile its lock depends on. REFUTING OBSERVATION: any DL reference as narrative surviving in crates/hylla-cli/src/cmd/ingest.rs; or the MV-B5j gate still omitting --cargo-profile release while the lock needs it.",
+    "GUARD, may only say NO: the comment still says WHY, and the lock still fails on a real downgrade. REFUTING OBSERVATION: the comment reduced to restating what the code does, which section 8 bans just as firmly."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive EVERY cited path and line before acting -- they are hints, not facts, and several citations in this cascade have already drifted.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the assertion, mutate so it no longer holds, confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Restore and verify by hash.",
+    "THE WORKSPACE IS RED at crates/hylla-ingest/src/content_runtime.rs:174. If a clause needs a green suite, report BLOCKED-by-red-workspace rather than editing outside your paths or faking the run."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
