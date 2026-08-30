@@ -14,7 +14,8 @@
     "ES-DECL",
     "ES-BOUND",
     "ES-CODE",
-    "ES-P1"
+    "ES-P1",
+    "ES-PROV"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs",

@@ -3,7 +3,13 @@
   "lens": null,
   "status": "pending",
   "target_id": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T05:14:00Z",
+      "author": "planner",
+      "body": "THIS NODE NOW DISCHARGES A NAMED PARENT CLAUSE, AND THE CLAUSE WAS NOT INVENTED TO JUSTIFY IT. Before this round PC-B6 composed into NOTHING: its only positive outcome is retiring stale prose, and no clause of the cascade root required that result, which directly falsifies the seal leaf-composition requirement. RESOLUTION CHOSEN: add the parent contract rather than re-scope the node out of the seal.\n\nWHY THAT IS THE HONEST CHOICE AND NOT A POST-HOC JUSTIFICATION. The obligation is CREATED BY THIS CASCADE OWN WIRING, in a file the cascade already lists in its paths. crates/hylla-config/src/pdf_gate.rs:35 says Until hylla-doc consumes this cascade and :151 repeats it; :20 promises a follow-up that can map each .value into that plain struct. PC-B3 and PC-B5 land exactly that follow-up, so the cascade itself turns three true statements into false ones, in the exact file a reader consults for the caps contract. A cascade that ships a file whose docstring contradicts its own code has not closed; HYLLA.md section 8 makes that a hard rule and names the reason - Hylla INGESTS this repo, so the poisoned docstring becomes a poisoned summary. The routing already existed as cascade unknowns entry 2, which named PC-B6 by id; what was missing was lifting it from an UNKNOWN into an acceptance clause, and an unknown routed to a leaf but never lifted is precisely why this leaf dangled.\n\nTHE ALTERNATIVE WAS REJECTED FOR A STRUCTURAL REASON, not a preference. Re-scoping PC-B6 as work the seal does not gate on cannot be done while it remains a child of PC: the seal is a WHOLE-TREE sweep, so an ungated child is an orphan by another name, and dropping the node would lose a tracked obligation that no other node discharges.\n\nNO EDIT TO THIS RECORD WAS NEEDED. Its ORACLE - rg for the phrase consumes this over crates/hylla-config/src/pdf_gate.rs returns ZERO - is already the exact observable the new parent clause names, and its two-hit baseline is re-derived at HEAD: :35 and :151. Its second clause, the a follow-up guard over the module doc at :17-23, is likewise re-derived - the phrase sits at :20.\n\nSCHEDULING UNCHANGED AND RE-CHECKED. This node is the only node in the cascade whose paths name crates/hylla-config/src/pdf_gate.rs, and its narrowest command, cargo nextest run -p hylla-config, is shared with no sibling command in the tree. It blocks on PC-C1, which blocks on the whole spine, so it runs alone regardless."
+    }
+  ],
   "outcome": null,
   "id": "PC-B6",
   "parent": "PC",
