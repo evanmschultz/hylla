@@ -9,7 +9,9 @@
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: audit.db currently has ZERO reachable writers and three wired MCP query tools read a permanently empty database. This droplet adds the READ side admission needs: a lineage type and a lookup by capability hash. It also corrects a now-false write-only-by-design docstring on the audit db. The ancestry field stays a RAW string - nothing decodes it in this slice, and pretending otherwise would be scope creep.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TS-A1"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -31,7 +33,13 @@
   "require_children_complete": false,
   "target_id": "TS-A1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [

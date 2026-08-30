@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-plan-qa-proof-r7",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A",
+  "parent": "TP-2",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

@@ -1,7 +1,7 @@
 {
   "id": "MD-34-build-qa-falsification",
   "cascade": "mv-defects",
-  "parent": "MD-34",
+  "parent": "MD",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "Grade a two-line comment repair. The rule: HYLLA \u00a78 bans DL numbers as narrative in source because Hylla ingests this repo and such comments poison the summaries they feed; the sweep of pre-existing sites is roadmap RM24 and only TOUCHED material conforms now. Confirm the two sites from commit 4b1cbe8d no longer name a DL number, that each still carries a WHY a reader can resolve without the decision log, that the other nine references in the file are untouched, and that no executable line changed. RUN the rg oracle -- a green suite proves nothing about comment text.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-34"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "MD-34",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

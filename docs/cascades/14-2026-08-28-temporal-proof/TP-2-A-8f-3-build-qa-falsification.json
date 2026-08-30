@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-8f-3-build-qa-falsification",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A-8f-3",
+  "parent": "TP-2-A-8f",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "Grade the DELIVERED diff for TP-2-A-8f-3 on real bytes and real test output, never the builder's account of either. TWO PRIOR ROUNDS OF THIS SEGMENT DIED ON UNOBSERVABLE ASSERTIONS, so the first thing to establish is that the test actually observes the persisted review_due row through a real ingest, and would go red if the frontier never reached the pipeline. A test that passes because it reads back what it wrote, or that asserts a struct holds a value, repeats the defect that killed the previous family. Then re-derive every cited file:line, re-derive the sizing independently since it has drifted two to three times on most nodes measured here, and confirm each falsifier was EXECUTED, went red for the property it claims, and was restored with the restoration proven.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-A-8f-3"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -35,6 +37,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-8f-3",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

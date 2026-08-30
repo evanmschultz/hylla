@@ -9,7 +9,9 @@
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: THE ONE UNMET CRASH-RECOVERY LEG of the three HYLLA.md section 1 requires. GDD-WAL is real and ingest checkpointing is real; enrichment is not. Byte-verified: rg over hylla-enrich for durable, resume and recover each return ZERO across the whole crate. The contract is that the ready feed re-emits ONLY incomplete nodes on restart and NEVER re-spends tokens on summaries already done. INVESTIGATE BEFORE BUILDING - the first question is whether completion is ALREADY durable by virtue of the summary being persisted on the node, in which case the ready predicate may simply need to consult it and no new store is needed. Answer that first and report it; a new durable store that duplicates state the graph already holds would be a worse design than the gap.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-ENRICH"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -31,7 +33,13 @@
   "require_children_complete": false,
   "target_id": "MP-ENRICH",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [

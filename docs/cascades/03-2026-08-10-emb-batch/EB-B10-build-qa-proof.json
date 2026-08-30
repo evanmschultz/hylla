@@ -1,7 +1,7 @@
 {
   "id": "EB-B10-build-qa-proof",
   "cascade": "emb-batch",
-  "parent": "EB-B10",
+  "parent": "EB",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Grade detection of a SILENT EXTERNAL cap -- one where the provider returns 200 and our pipeline has no reason to complain. The failure to hunt is detection shipped on an UNMEASURED premise: confirm the live probe was actually EXECUTED and its raw result recorded, including if it contradicted the spec. A fixture built to match documented behaviour nobody observed is a fixture modelling an ASSUMED contract, which HYLLA section 3 forbids as sole evidence. Also check that no compiled provider policy crept in under cover of a safety fix.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "EB-B10"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "EB-B10",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:00Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

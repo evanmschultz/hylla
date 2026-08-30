@@ -1,7 +1,7 @@
 {
   "id": "T0-D2-a-build-qa-falsification-r2",
   "cascade": "t0-eviction",
-  "parent": "T0-D2-a",
+  "parent": "T0-D2",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "GRADE THE CLAUSE REPAIRS, not the shipped code -- the code was attacked by a cross-family lens and its central property held: the five-arm UNION at crates/hylla-storage-libsql/src/apply.rs:1613-1623 OR-EXTENDS and narrows nothing, the contract survivor stays spared, and the range algebra is exact under BINARY collation. What was refuted was the RECORD. Each of these three droplets carried an acceptance clause that was false about its own code, and every clause has now been rewritten to claim only what the bytes support, with the overclaimed half named and routed to a tracked defect. YOUR QUESTION: does each rewritten clause still carry a refuting observation that can actually fire, or did the repair buy honesty by making the clause unfalsifiable? That failure mode is live here -- one repair in this cascade replaced a false occurrence count with a BROKEN COMMAND, twice, because --glob '!*test*' filters filenames and cannot see cfg(test) blocks. Re-derive every command a clause prescribes by RUNNING it.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "T0-D2-a"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,7 +34,13 @@
   "require_children_complete": false,
   "target_id": "T0-D2-a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

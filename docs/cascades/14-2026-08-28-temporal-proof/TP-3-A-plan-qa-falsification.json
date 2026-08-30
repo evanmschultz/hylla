@@ -1,7 +1,7 @@
 {
   "id": "TP-3-A-plan-qa-falsification",
   "cascade": "temporal-proof",
-  "parent": "TP-3-A",
+  "parent": "TP-3",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -35,6 +35,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    },
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
     }
   ],
   "outcome": {

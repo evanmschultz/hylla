@@ -9,7 +9,9 @@
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: SOL REFUTED THE RESTART PROOF AT MAJOR, and the counterexample is a real token-re-spend hole. With eligible nodes A and B in a dependency CYCLE - A depends on B and B depends on A - where A is already enriched and B is not, readiness marks A satisfied, but the SCC unit is not FULLY satisfied so ready() emits ALL unit members, A included. The final projection strips only policy-INELIGIBLE ids, never already-ENRICHED ones. So A is re-offered and its tokens may be spent again - exactly the harm the crash-recovery contract exists to prevent. The shipped restart test used an ACYCLIC fixture and structurally could not see this.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-SCC"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,7 +34,13 @@
   "require_children_complete": false,
   "target_id": "MP-SCC",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

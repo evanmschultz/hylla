@@ -7,7 +7,7 @@
   "lens": null,
   "title": "compound command syntax walks past the git rule",
   "objective": "git_segment_verdict reads the command word at .claude/hooks/subagent_gate.py:457, and a compound construct puts something else there. Measured ALLOW from cas_rs_build: (git push); { git push; }; if true; then git push; fi; for f in x; do git push; done. The control git push & still DENIES. The opening paren, brace, then and do each become the command word and none of them is git. THESE ARE NOT ADVERSARIAL CONSTRUCTS. A builder writing an ordinary loop over branches trips this by accident, which makes it both a boundary hole and a correctness hazard for honest agents.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-SEAL",
@@ -46,5 +46,11 @@
       "body": "PATHS AND CRATES WERE EMPTY ON A BUILD DROPLET, filled by the orchestrator before dispatch. This is not tidiness: check_nodes.py's concurrent-write detector finds two siblings sharing a file by comparing declared paths, so an empty list SILENTLY DISABLES the detector for this node against every sibling. The same defect was found on EB-B3a and EB-B10 in another cascade and filling them immediately exposed five real collisions that had been invisible."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit 581d85a0. Suite 229 -> 261, exit 0.\n\nTHE MECHANISM IS THE POINT, and it is not a keyword denylist. subagent_gate.py:655\ncommand_word_indices tracks WHERE THE PARSER IS EXPECTING A COMMAND, rather than skipping a list of\nnamed prefixes -- which is why nestings nobody handed the builder resolve too. :615 SHELL_KEYWORDS is\nhonoured ONLY in command position, the shell's own rule, and that is what keeps `grep -r git .` an\nargument rather than a command. :622 CMD_POS_PUNCT and :625 _word_break exist because `(` and `)` are\nmetacharacters that break a word wherever a shell accepts one, while shlex splits on whitespace only\n-- so `(git push)` arrived as the single command word `(git`. :703 git_segment_verdict now iterates\nEVERY command word in a segment; :718 holds the unchanged per-command logic.\n\nFALSIFIER EXECUTED AND RED, THEN RESTORED, and its breadth is the evidence: reverting to the\nsingle-index read gave exit 1, 245 ok / 16 FAIL, ALL 261 CASES EXECUTED -- a red suite, explicitly not\na crash. The four measured constructs allowed again plus TWELVE more of the same family: while-do,\nuntil-do, else, elif, a case arm, a function definition, subshell-in-loop-body, brace group after &&,\n((...)), ! git push, time (git push), and gh pr merge in a loop. Restored to 261/261.\n\nORDINARY SEPARATORS STILL SPLIT, asserted in BOTH directions so a construct hole was not traded for a\nseparator hole: `git status | head` ALLOW against `echo x | git commit -F -` DENY; `cargo build && git\nlog` ALLOW against `cargo build && git push` DENY; `ls; git status` ALLOW against `ls; git commit -m x`\nDENY. Read-only git allows inside subshell, brace group, for-do and if-then. `git push &` still denies.\n\nTHE OVER-REACH THE EXISTING SUITE CAUGHT, and why fixtures must never be adjusted to fit: the first\n_word_break split on EVERY paren, which denied `echo $(git push)` -- a case the suite pins as inert.\nVerified against real bash that the string is a SYNTAX ERROR (exit 2), so git push never runs and\nbreaking there invents a construct. Narrowed to opening parens, closing parens and the name() suffix.\n\nTWO ADJACENT FAMILIES LEFT OPEN AND NAMED RATHER THAN QUIETLY SKIPPED, both pre-existing: `&` is not a\nsegment separator, so `cat x & git push` is missed (the `git push &` control denies only because git is\nalready first); and process substitution `cat >(git push)` glues the paren behind `>`.\nAll verdicts read from stdout JSON permissionDecision, never the exit code. Injection refused."
+    ],
+    "ts": "2026-08-30T03:56:28Z"
+  }
 }

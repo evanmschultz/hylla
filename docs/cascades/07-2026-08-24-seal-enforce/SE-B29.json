@@ -1,0 +1,42 @@
+{
+  "id": "SE-B29",
+  "cascade": "seal-enforce",
+  "parent": "SE-SEAL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the writer must refuse a duplicate blocker, not just tolerate it",
+  "objective": "node.py's `block` SILENTLY WRITES A DUPLICATE blocked_by ENTRY, and the malformed record is born there. SE-B24 made the READER correct -- check_nodes.py now collapses blockers to a set so a duplicate no longer reports a false CYCLE -- but tolerating malformed input on read is not the same as not minting it. Both halves belong: the checker must tolerate what already exists on disk, the writer must stop producing more. THIS IS NOT HYPOTHETICAL: the orchestrator calls `node.py block` in loops throughout a session, including bulk passes that re-add edges without checking whether they already exist, which is exactly how a duplicate arrives. REFUSE, DO NOT SILENTLY DEDUPE -- and the distinction is the whole design. A silent dedupe makes the symptom vanish while a script that wrote the same edge twice learns nothing and keeps doing it. A refusal tells the caller its model of the graph is wrong. That is the same fail-loud principle HYLLA applies to the product: surface the real error rather than papering over it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B24"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A SECOND `block` WRITING AN EDGE THAT ALREADY EXISTS IS REFUSED with a message naming both ids, and the record is UNCHANGED on disk. REFUTING OBSERVATION: the duplicate being written; or being silently collapsed with a success exit, which teaches the caller nothing.",
+    "GUARD, may only say NO: a genuinely NEW edge still writes. REFUTING OBSERVATION: any first-time block refused -- that would break every ordering call in the cascade and get the change reverted.",
+    "GUARD, may only say NO: `unblock` then `block` still works. REFUTING OBSERVATION: an edge that was removed and re-added being refused as a duplicate, which would make ordering repairs impossible."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py, count reported DIFFERENTIALLY against its own re-derived baseline. FALSIFIER, MUST BE EXECUTED AND GO RED: revert the refusal and confirm the duplicate is written again. A CRASH IS NOT A RED SUITE -- distinguish them on the traceback count AND the case count, since a crash aborts collection and reports FEWER cases. NEVER mutate a real cascade record; node.py's suite allocates a TemporaryDirectory and fixtures belong there. Then confirm all 19 real directories still validate unchanged."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

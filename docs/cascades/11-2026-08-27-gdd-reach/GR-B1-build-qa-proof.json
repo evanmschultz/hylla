@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: BYTE-VERIFIED BLOCKER, citations re-derived and qualified. HyllaServer::lsp_gate is called on every code-landing GDD leg - crates/hylla-mcp/src/tools/gdd.rs:2450, :2591 and :2862 - and it refuses through McpError::LspUnavailable, whose message and machine tag are at crates/hylla-mcp/src/error.rs:173 and :238. The registry API already EXISTS and is complete in crates/hylla-settings/src/lsp.rs:137; what is missing is any PRODUCTION caller of lsp_set, the only hit being inside a cfg(test) block. There is no `hylla lsp` subcommand. So GDD on code is structurally unreachable and dogfooding the product goal is impossible.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "GR-B1"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,7 +34,13 @@
   "require_children_complete": false,
   "target_id": "GR-B1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": {
     "verdict": "superseded",
     "evidence": [

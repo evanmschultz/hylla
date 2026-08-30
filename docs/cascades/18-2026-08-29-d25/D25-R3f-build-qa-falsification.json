@@ -1,7 +1,7 @@
 {
   "id": "D25-R3f-build-qa-falsification",
   "cascade": "d25",
-  "parent": "D25-R3f",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "Grade the hop the whole D25-R chain was missing. The failure to hunt is a producer that exists but is not REACHABLE from production code outside hylla-mcp, or one that is a second hand-maintained list wearing a derivation's clothes. Compile a call site in hylla-cli yourself; a green test inside hylla-mcp proves nothing about cross-crate reachability, which is the whole claim. Report the nextest SELECTED COUNT -- zero selected is a failed run.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-R3f"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "D25-R3f",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

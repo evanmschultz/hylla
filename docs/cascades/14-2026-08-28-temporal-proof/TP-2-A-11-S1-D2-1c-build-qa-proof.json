@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-11-S1-D2-1c-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A-11-S1-D2-1c",
+  "parent": "TP-2-A-11-S1-D2-1",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Grade a rustdoc narrowing. The doc required a payload-version bump whenever the receipt's vocabulary grows; a sibling correctly refuses to bump for an additive defaulted field, because the version is tested BEFORE decode and a bump would reject in-flight checkpoints. Confirm the narrowed text scopes the rule to interpretation-changing wire enum variants, that the constant is untouched, that only comment lines changed, and that the falsifier was RUN -- bumping the constant must redden the resume tests.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-A-11-S1-D2-1c"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D2-1c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

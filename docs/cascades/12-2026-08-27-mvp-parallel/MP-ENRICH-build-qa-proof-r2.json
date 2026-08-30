@@ -9,7 +9,9 @@
   "objective": "ROUND 2, matching the falsification round that already refuted this node -- read that record first. A refuting verdict IS the verdict, so grade the REMEDIATION, not the original claim. Where the finding was a record defect rather than a code defect, say so plainly: the question is whether the record now claims only what this node's OWN DIFF delivered, checked with git show at its own SHA, not whether the current tree happens to behave correctly.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-ENRICH"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "MP-ENRICH",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

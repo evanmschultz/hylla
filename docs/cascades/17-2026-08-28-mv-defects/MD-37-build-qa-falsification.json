@@ -1,7 +1,7 @@
 {
   "id": "MD-37-build-qa-falsification",
   "cascade": "mv-defects",
-  "parent": "MD-37",
+  "parent": "MD",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "Grade the third leg of a credential disclosure whose first two legs are already closed. The specific trap: a fixture that is refused on LENGTH rather than on character class steps around the equality leg entirely and reproduces the blind spot instead of the bug -- check the fixture is inside the bound and identifier-shaped. Check the oracle drives the REAL migration against real on-disk libsql rather than constructing the error value directly. Check the zero-mutation guard can actually go red. And confirm the existing label helper was REUSED rather than a second redaction rule invented.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-37"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -33,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "MD-37",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

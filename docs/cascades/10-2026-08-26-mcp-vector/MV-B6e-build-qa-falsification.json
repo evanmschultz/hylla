@@ -9,7 +9,9 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: DEVELOPER RULING 2026-08-27, SUPERSEDING THE ORCHESTRATOR RULING MV-B6d WAS BUILT ON: fail-loud is the ethos and a superseded checkpoint hard-fails in EVERY state, finalized included. MV-B6d loosened the readability gate so a FINALIZED row at an older payload version hydrates and is cleaned by the ordinary terminal-row replacement; that state-based carve-out is REVERSED. The bump direction MV-B6a shipped stays untouched - an old reader still hard-fails on a new row rather than degrading a whole report through the serde-other Unknown arm. What changes is the new-reader-old-row direction: it refuses instead of tolerating. THE CONSEQUENCE IS ACCEPTED AND MUST NOT BE HIDDEN: every artifact holding a pre-upgrade finalized checkpoint fails its next ingest until an operator acts, and our own dogfood corpus is plausibly among them. A hard failure is only fail-LOUD if the operator can act on it, so the typed error must name the artifact, the superseded version, the current version, and the remedy. A bare unsupported that strands a corpus with no stated way out is fail-OBSCURE and does not satisfy this droplet.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-B6e"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -33,7 +35,13 @@
   "require_children_complete": false,
   "target_id": "MV-B6e",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": {
     "verdict": "superseded",
     "evidence": [

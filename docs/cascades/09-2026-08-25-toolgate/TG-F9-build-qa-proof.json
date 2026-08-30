@@ -1,7 +1,7 @@
 {
   "id": "TG-F9-build-qa-proof",
   "cascade": "toolgate",
-  "parent": "TG-F9",
+  "parent": "TG",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Grade a fix to the CAPABILITY BOUNDARY. The specific failure to hunt here is a fix that buys the deny by making ordinary flags deny -- that repeals TG-F3's clause 2, and a gate agents route around protects nothing. Drive the hook with real payloads rather than reading it; read the stdout permissionDecision, never the exit code. Cover LAST-spec and ALL-spec commands both. Confirm the named falsifier was RUN and went red.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TG-F9"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "TG-F9",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

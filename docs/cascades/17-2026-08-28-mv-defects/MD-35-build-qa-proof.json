@@ -1,7 +1,7 @@
 {
   "id": "MD-35-build-qa-proof",
   "cascade": "mv-defects",
-  "parent": "MD-35",
+  "parent": "MD",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Grade a credential-disclosure fix whose original test was PADDED to miss the defect. The door: declaration_label echoes any at-most-MAX_LEN identifier-charset string verbatim into a rendered error, and the shipped fixture appended ten bytes to a 58-byte credential so it exceeded the bound and got redacted. Confirm the falsifier was RUN and went RED with the UNPADDED value before the fix; that an ordinary label still renders verbatim by equality, not containment; and that the rustdoc no longer calls a 58-byte opaque value short. Check all four renderings AND the source() chain -- closing Display alone is not closing it.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-35"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "MD-35",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

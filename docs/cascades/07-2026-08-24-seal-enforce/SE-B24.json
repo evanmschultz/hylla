@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a duplicate blocker must not read as a cycle",
   "objective": "The Kahn pass miscounts a REPEATED entry in blocked_by. indeg increments once per OCCURRENCE while the drain tests membership once, so the count can never reach zero and the node -- plus everything downstream of it -- is reported as a CYCLE that does not exist. Reproduced by listing one seal twice on each builder in a scratch cascade: 'CYCLE: only 6 of 26 nodes topologically ordered'. WHY IT MATTERS MORE THAN IT LOOKS: blocked_by is the ONLY ordering primitive in the method, records are hand-edited and script-edited constantly, and a duplicate is the single most plausible slip either produces. The diagnosis it yields -- a cycle -- points at the graph's SHAPE, so whoever reads it goes hunting for a circular dependency that is not there. A wrong diagnosis costs more than a missing one. Measured today: ZERO records currently carry a duplicate, so this is latent rather than active, and the fix is cheap while nothing depends on the broken behaviour.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-SEAL",
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit f6b1bd04. Suite 111 -> 113, exit 0.\n\nDIRECTION OF THE BUG ESTABLISHED RATHER THAN ASSUMED, and it is the safer of the two: FALSE POSITIVE.\ncheck_nodes.py:86-87 incremented indeg once per OCCURRENCE in blocked_by, while the drain at :92-93\ntested MEMBERSHIP -- one decrement. A duplicate leaves an in-degree that can never reach zero, so the\nnode and its whole downstream set report CYCLE on an acyclic graph. Nothing decremented twice, so no\nreal cycle was ever masked. The dangerous direction does not occur.\n\nPRE-FIX REPRO EXECUTED, and the cost is that two different faults are indistinguishable: a duplicate on\nan acyclic graph and a genuine cycle emit the BYTE-IDENTICAL diagnosis, so a reader cannot tell a typo\nfrom a loop. Post-fix on the same scratch at the same instant: duplicate -> NONE, control -> NONE, real\ncycle -> CYCLE, real cycle carrying a duplicate -> CYCLE. No false negative traded in.\n\nFIX at :83-97 -- blockers collapse to a per-node SET used for BOTH the in-degree and the drain, so the\ntwo halves finally read the same structure. Parallel edges change no reachability, so a real cycle\ncannot hide; a self-blocking id still yields an in-degree that never drains.\n\nFALSIFIER EXECUTED AND RED, THEN RESTORED: reverting ONLY the in-degree half to per-occurrence counting\ngave 112/113 with the duplicate case failing. Case count stayed 113 and tracebacks stayed 0 -- red\nsuite, not a crash. The GUARD case correctly stayed GREEN under that mutation, which is what proves it\nis a guard and not a restatement of the oracle.\n\nSWEEP OVER ALL 19 DIRECTORIES, BEFORE AND AFTER, IDENTICAL: total_problems 104, cycle_lines 0 in both.\nZERO real records carry a duplicate today, so the defect was LATENT -- the fix moves no live count, and\nsaying so is the honest framing rather than claiming a repair of something visible.\n\nCARRIED RECOMMENDATION, out of scope and NOT edited: node.py's `block` should REFUSE a duplicate rather\nthan silently dedupe, because the checker fix makes the READER correct while the WRITE PATH is where a\nmalformed record is born -- and node.py block is being called in loops throughout this session. Minted\nas SE-B29."
+    ],
+    "ts": "2026-08-30T03:56:28Z"
+  }
 }

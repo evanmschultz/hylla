@@ -1,7 +1,7 @@
 {
   "id": "SE-B23-build-qa-falsification-r2",
   "cascade": "seal-enforce",
-  "parent": "SE-B23",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "REPLACEMENT RERUN. The round-1 falsification twin REFUTED its target and is terminal (DL-212); this node is what the closeout blocks on instead. Read the failed twin's outcome.evidence first -- it names exactly what was refuted and by which executed experiment -- then grade the REMEDIATED state, not the original claim. DO NOT RE-LITIGATE THE REFUTATION. It stands. Your question is whether the remediation droplet closed it, and whether closing it broke anything that previously worked. Drive the artefact; a verdict from reading the source is not evidence on either of these surfaces. If the persona gate refuses you an experiment the grading needs -- python3 on a non-pinned path is the known case -- say so and name it a blocker rather than substituting a weaker probe. That substitution is precisely how the defect being remediated here survived its first review.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SE-B23"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "SE-B23",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

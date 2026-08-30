@@ -1,7 +1,7 @@
 {
   "id": "EB-B3a-build-qa-falsification",
   "cascade": "emb-batch",
-  "parent": "EB-B3a",
+  "parent": "EB",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "Grade the overflow fix. The defect was that saturating_add clamps an overflowing running total to usize::MAX, which then compares as within a usize::MAX budget, so the planner emitted one range whose true sum exceeded the declared aggregate. Confirm the falsifier row was RUN and went RED before the fix, that ordinary inputs are untouched, and that no new compiled bound entered the module.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "EB-B3a"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -32,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "EB-B3a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:58:00Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    }
+  ],
   "outcome": null
 }

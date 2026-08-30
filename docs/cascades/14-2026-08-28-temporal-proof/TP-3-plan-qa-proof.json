@@ -1,7 +1,7 @@
 {
   "id": "TP-3-plan-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-3",
+  "parent": "TP",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -35,6 +35,11 @@
       "ts": "2026-08-28",
       "author": "qa-proof",
       "body": "RE-RUN. Verdict REFUTED, new findings. F2 correction holds - hylla-storage-libsql dev-deps are exactly hylla-test-support, tempfile, pretty_assertions at Cargo.toml:22-25, hylla-mcp carries hylla-storage-libsql and hylla-test-support at Cargo.toml:49-50 and owns resolve_git_hash_range at tools/resolve.rs:298, so the move is correct. TP-3-A is byte-accurate - partial unique index at schema.rs:149-151, full-artifact scan walked in Rust at mapping.rs:97-114, 11 Storage sites across 9 crates of which 4 are production counting the trait declaration, and DefaultOnlyStore at traits.rs:2638 under cfg test at :2389 makes the falsifier real. BLOCKING - crates/hylla-storage/src/traits.rs is edited by TP-2-A-2, TP-2-A-3, TP-3-A-2, TP-3-D2a, TP-3-D2b and TP-3-D2e with NO blocked_by between the TP-2 and TP-3 legs, and crates/hylla-storage-libsql/src/lib.rs is edited by both TP-2-A-2 and TP-3-A-2 the same way. TP-SEAL's enumeration lists only TP-3-A versus TP-3-D2 on traits.rs and misses both. MEDIUM - TP-3-A-2's claim that no legal cut exists is refuted by its own cascade, TP-2-A-2 to TP-2-A-3 uses a temporary trait default then deletes it, which here cuts to traits.rs plus libsql lib.rs then traits.rs plus the two mcp forwarders, both inside budget with the identical end state and no transient red. Separately TP-2-A-3 is NOT over budget as recorded at 1 symbol 14 prod LOC 3 prod files, but its paths omit the seven test impl sites that deleting the default forces to change, which TP-3-A-2 does enumerate. Node already terminal failed so no outcome write was possible"
+    },
+    {
+      "ts": "2026-08-30T03:58:18Z",
+      "author": "orchestrator",
+      "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
     }
   ],
   "outcome": {
