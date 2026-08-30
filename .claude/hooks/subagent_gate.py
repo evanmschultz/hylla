@@ -472,8 +472,9 @@ EXEMPT_SUITES = (
     ".claude/hooks/subagent_gate_test.py",
 )
 EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER) + EXEMPT_SUITES
-# Repo root, from the hook payload. Set in main(); used to resolve each
-# exemption to ONE absolute path.
+# The command's own directory, from the hook payload. Set in main(). Resolves
+# the CANDIDATE only — it is where the shell will look — never the pinned set,
+# which answers to REPO_ROOT.
 REPO_CWD = ""
 
 
@@ -518,6 +519,20 @@ def _is_validator_run(cmd: str, args) -> bool:
     docs/cascades/z/.claude/skills/cascade/check_nodes.py and execute it as
     arbitrary code. Resolve to one absolute realpath and compare equal.
 
+    TWO ANCHORS, DELIBERATELY DIFFERENT — this is the whole warrant. The pinned
+    set resolves against REPO_ROOT because the payload cwd is client-supplied
+    and cannot be the authority for the one file this grants arbitrary execution
+    to. The candidate resolves against that cwd because it is the anchor the
+    SHELL will use. Joining BOTH sides to the same client value compares
+    spellings: the equality then holds wherever the cwd points, so the shell runs
+    the planted copy while the gate reads the pinned one.
+
+    Existence is required because realpath invents a path for a file that is not
+    there, so a name alone would otherwise satisfy the equality.
+
+    A relative candidate under an unknown cwd is undecidable and fails closed;
+    the absolute pinned path stays available from anywhere.
+
     A lone extra script stays refused even though it is only an argument to the
     pinned one, because nothing here can know what that script does with it.
     """
@@ -528,8 +543,13 @@ def _is_validator_run(cmd: str, args) -> bool:
     script = _python_script_operand(args)
     if script is None:
         return False
-    target = os.path.realpath(os.path.join(REPO_CWD, script.strip("'\"")))
-    return any(target == os.path.realpath(os.path.join(REPO_CWD, s))
+    script = script.strip("'\"")
+    if not os.path.isabs(script) and not REPO_CWD:
+        return False
+    target = os.path.realpath(os.path.join(REPO_CWD, script))
+    if not os.path.exists(target):
+        return False
+    return any(target == os.path.realpath(os.path.join(REPO_ROOT, s))
                for s in EXEMPT_SCRIPTS)
 
 
@@ -732,7 +752,10 @@ def write_segment_verdict(tokens, segment: str,
                     f"write node records, `python3 -B {VALIDATOR} <dir>` to "
                     "validate them, and their suites plus this gate's: "
                     + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
-                    + ". Each must be the pinned path — a copy is not exempt. "
+                    + ". Each must be the pinned path — a copy is not exempt, "
+                    "and the path is resolved from THIS command's directory, so "
+                    f"from anywhere but {REPO_ROOT} name it absolutely: "
+                    f"`python3 -B {REPO_ROOT}/{VALIDATOR} <dir>`. "
                     "Run `node.py --help` for the subcommands. Report BLOCKED "
                     "to the orchestrator if none of these covers what you "
                     "need.")
@@ -1177,7 +1200,8 @@ def main() -> int:
         if not raw.strip():
             return 0
         hook_input = json.loads(raw)
-        # The payload is the authority for the validator exemption.
+        # Where the shell will resolve a relative path. Not an authority: the
+        # exempt scripts are pinned against REPO_ROOT.
         cwd = hook_input.get("cwd") or cwd
         if hook_input.get("hook_event_name") != "PreToolUse":
             return 0

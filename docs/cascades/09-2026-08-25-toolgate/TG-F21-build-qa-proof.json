@@ -1,0 +1,40 @@
+{
+  "id": "TG-F21-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "TG-F21 build-QA proof",
+  "objective": "Is the claim supported? TG-F21 closed an ARBITRARY-CODE-EXECUTION hole in the boundary that confines every subagent: _is_validator_run joined BOTH sides of its realpath equality to the client-supplied REPO_CWD, so the comparison was satisfied by the STRING and a persona could execute a file it had legally written under WRITE_ROOT.\n\nTHE SUBTLETY THAT MUST SURVIVE YOUR REVIEW, because the obvious fix is WRONG: anchoring BOTH sides on REPO_ROOT does NOT close it -- a relative spelling from a cascade cwd would resolve to the real pinned script in the gate while the shell executed <cwd>/.claude/..., so the gate approves one file and the shell runs another. The shipped fix is ASYMMETRIC: pinned side on REPO_ROOT, candidate on the payload cwd, plus os.path.exists as defense-in-depth. Verify the asymmetry is intact and has not been 'tidied' into symmetry.\n\nATTACK THE GUARD AS HARD AS THE FIX. Over-tightening here would leave every persona unable to write any cascade record, which is worse than the hole. Confirm the sanctioned validator and node.py writes still run from the repo root AND by absolute path from a cascade cwd.\n\nNOTE the record's literal falsifier was DENIED by the permission classifier (it re-introduces the hole) and the builder substituted two equivalents. If you cannot run it either, say so -- do NOT route around it with a shell write vector.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F21"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The exploit input DENIES and every sanctioned invocation still ALLOWS, both verified by driving the real gate with real hook stdin rather than by reading the predicate."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py -- report the differential count; FEWER cases is a CRASH, not a red suite. Baseline is 399. Do not modify the hook: every agent passes through it on every tool call."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F21",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

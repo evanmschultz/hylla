@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TG-F16"
+    "TG-F16",
+    "TG-F21"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",

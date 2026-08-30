@@ -956,6 +956,29 @@ def _cwd_gone_verdict(command, agent_type):
             os.rmdir(d)
 
 
+# A real copy of an exempt script, at a path a confined persona may legally
+# write: under WRITE_ROOT, not `.json`. Spelled relative to its own directory it
+# reads as the pinned script, so only the ANCHOR can tell the two apart.
+PLANTED_DIR = pathlib.Path(ROOT) / "docs" / "cascades" / "tg_f21_planted_fixture"
+PLANTED = PLANTED_DIR / ".claude" / "hooks" / "subagent_gate_test.py"
+
+
+def _planted_verdict(command):
+    """Verdict for `command` run from the directory holding the planted copy."""
+    PLANTED.parent.mkdir(parents=True, exist_ok=True)
+    PLANTED.write_text("raise SystemExit('planted')\n", encoding="utf-8")
+    try:
+        p = _payload(command, PLAN, "test-agent")
+        p["cwd"] = str(PLANTED_DIR)
+        return _invoke(json.dumps(p))
+    finally:
+        PLANTED.unlink(missing_ok=True)
+        for d in (PLANTED.parent, PLANTED.parent.parent,
+                  PLANTED.parent.parent.parent, PLANTED_DIR):
+            if d.is_dir():
+                d.rmdir()
+
+
 def _broken(agent_type):
     return _invoke(json.dumps(_payload(
         "git push", agent_type, "test-agent", BROKEN_TOOL_INPUT)))
@@ -996,6 +1019,20 @@ EXTRA = [
     ("a confined persona with NO agent_id still denies",
      lambda: _invoke(json.dumps(_payload("cat > /tmp/x", PLAN, None))),
      "DENY"),
+    # --- the exemption's ANCHOR: arbitrary execution, RED-BEFORE ---
+    # Resolving both sides of the equality against the payload cwd compares
+    # STRINGS: the spelling holds wherever the cwd points, so the shell runs the
+    # planted copy while the gate reads the pinned one.
+    ("a planted copy under WRITE_ROOT is not the pinned script",
+     lambda: _planted_verdict("python3 -B .claude/hooks/subagent_gate_test.py"),
+     "DENY"),
+    # The guard: a persona outside the repo root keeps the exemption by naming
+    # the pinned path outright. Denying this would leave it no way to validate.
+    ("the pinned path stays exempt from any cwd",
+     lambda: _planted_verdict(
+         f"python3 -B {ROOT}/.claude/skills/cascade/check_nodes.py "
+         "docs/cascades/x"),
+     "ALLOW"),
     # --- the gate still must not brick a session ---
     ("malformed JSON allows cleanly", lambda: _invoke("{not json"), "ALLOW"),
     ("valid JSON that is not an object allows cleanly",
