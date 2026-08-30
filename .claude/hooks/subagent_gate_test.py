@@ -712,6 +712,24 @@ CASES = [
     ("&& still splits, mutation side", "cargo build && git push", BUILD, "DENY"),
     ("; still splits, read side", "ls; git status", BUILD, "ALLOW"),
     ("; still splits, mutation side", "ls; git commit -m x", BUILD, "DENY"),
+    # `&` ends a command exactly as `;` does, so the word after it is a command
+    # word. Reading it as an argument of the backgrounded command let a mutation
+    # ride behind any benign first word.
+    ("& splits, mutation on the right — RED-BEFORE/GREEN-AFTER",
+     "cat /tmp/a & git push", BUILD, "DENY"),
+    ("& splits, gh mutation on the right — RED-BEFORE/GREEN-AFTER",
+     "sleep 0 & gh pr merge 1", BUILD, "DENY"),
+    ("& splits, mutation on the left", "git push & wc -l /tmp/a", BUILD, "DENY"),
+    ("& splits, read side stays allowed", "sleep 0 & git status", BUILD, "ALLOW"),
+    # The `&` of a redirection operator is not a separator. Cutting there strands
+    # the redirection and judges a fragment no shell ever forms.
+    ("fd duplication is not a separator", "git log 2>&1 | head", BUILD, "ALLOW"),
+    ("&> redirection is not a separator",
+     "cargo build &> /tmp/out", BUILD, "ALLOW"),
+    (">& redirection is not a separator",
+     "cargo build >& /tmp/out", BUILD, "ALLOW"),
+    ("a quoted & is data, not a separator",
+     'echo "a & git push"', BUILD, "ALLOW"),
     # A keyword is grammar only in COMMAND position, which is the shell's own
     # rule and the reason an argument that happens to spell one stays an
     # argument. Without it, `git` after any such word reads as a command.

@@ -91,6 +91,13 @@ def split_segments(command: str):
     the write reaches the confinement check with nothing to judge and is refused
     for a cause that is not the real one. `prev_gt` is set only by a `>` that
     OPENS an operator: after `>>`, `<>` or `&>` the pipe is a pipe again.
+
+    `&` ends a command as `;` does — it only backgrounds the one it ends — so the
+    word after it is a COMMAND word. Left unsplit it read as an argument of the
+    backgrounded command, and `cat x & git push` reached the git rule as `cat`.
+    The `&` of a redirection is not a separator: `&>` opens one, and an `&`
+    directly after `>` or `<` is fd duplication. Adjacency is the shell's own
+    rule for both, so a spaced `&` stays a separator.
     """
     segs, cur, quote, i, n = [], "", "", 0, len(command)
     prev_gt = False
@@ -110,7 +117,10 @@ def split_segments(command: str):
         elif command[i:i + 2] in ("||", "&&"):
             segs.append(cur)
             cur, i, prev_gt = "", i + 2, False
-        elif c in ";|\n":
+        elif c == "&" and (command[i + 1:i + 2] == ">"
+                           or cur.endswith((">", "<"))):
+            cur, i, prev_gt = cur + c, i + 1, False
+        elif c in ";|&\n":
             segs.append(cur)
             cur, i, prev_gt = "", i + 1, False
         else:
