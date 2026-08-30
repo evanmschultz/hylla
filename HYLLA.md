@@ -367,8 +367,8 @@ fi
 **A PER-CRATE COMMAND IS BLIND TO THE DEVSERVER BIN, AND THAT HAS BROKEN THE BUILD TWICE.**
 `crates/hylla-fe-api/Cargo.toml:47-49` gates it `required-features = ["devserver"]`, so
 `cargo check -p hylla-fe-api --all-targets` compiles CLEAN without it and
-`cargo nextest run -p hylla-fe-api` runs 44 tests while skipping all 16 of its own. Only
-`--all-features` builds it: 60 tests. It also holds the workspace's ONLY exhaustive `match` over
+`cargo nextest run -p hylla-fe-api` runs 45 tests while skipping all 18 of its own. Only
+`--all-features` builds it: 63 tests. It also holds the workspace's ONLY exhaustive `match` over
 `SettingsError` (`devserver.rs:623`) — every other reference is rustdoc or a single-arm test. So a
 droplet adding a `SettingsError` variant validates `-p hylla-settings`, sees green, and lands E0004
 on whoever next runs `--all-features`. **Any droplet adding an enum variant to a crate the devserver
