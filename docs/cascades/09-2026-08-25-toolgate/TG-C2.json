@@ -44,6 +44,8 @@
     "TG-F23-build-qa-proof",
     "TG-F24-build-qa-falsification",
     "TG-F24-build-qa-proof",
+    "TG-F25-build-qa-falsification",
+    "TG-F25-build-qa-proof",
     "TG-F3-build-qa-falsification-r2",
     "TG-F3-build-qa-proof-r2",
     "TG-F4-build-qa-falsification",
