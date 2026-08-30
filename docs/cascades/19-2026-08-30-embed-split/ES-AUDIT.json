@@ -12,7 +12,9 @@
   "blocked_by": [
     "ES-ACC",
     "ES-FE",
-    "ES-SEAL"
+    "ES-SEAL",
+    "ES-P1-build-qa-proof",
+    "ES-P1-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs",

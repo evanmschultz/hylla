@@ -7,11 +7,9 @@
   "lens": "proof",
   "title": "ES-BOUND plan-QA proof r8",
   "objective": "Is the claim supported? TARGET ES-BOUND, ROUND 8.\n\nTHIS ARM: Reference arm for the sweep -- zero reds reclassified, zero guards promoted. Its seams array was EMPTY while ES-PAGE named it as OWNER of the shared surface; the mirror has now been written with producer token_counter.rs:85 and consumer/wire split.rs:89/:86. VERIFY those three refs resolve and that the mirror is byte-faithful to ES-PAGE's.\n\nROUND 8 IS TARGETED REMEDIATION OF NAMED BLOCKERS PLUS DECOMPOSITION -- it is NOT another whole-tree re-grade of segment wording. Round 7's headline measurement was that headered BLOCKING stayed FLAT at 32 across rounds 6 and 7 while 20 rulings landed and were verified. The findings were NOT repeats. The diagnosed cause was that rule-class rulings were landing UNEVENLY across arms -- an arm lagging its siblings generated blockers that read as new defects but were the same ruling missing in a second place. Round 8 applied them as SWEEPS with mechanical cross-arm verification.\n\nGRADE THE REMEDIATION, NOT THE PROSE. Your job is to check that the sweep actually landed on THIS arm and landed CORRECTLY -- not to re-litigate wording that round 7 already passed.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. An ORACLE is a clause an INERT change FAILS. A GUARD is satisfied by an inert change and can only say NO. A clause carrying its OWN production falsifier AND its own assertion set is a SECOND oracle and must SPLIT. A required RED must MUTATE PRODUCTION with the assertion FIXED -- an entry that edits a fixture, zeroes a declaration, or rewrites an assertion while LABELLED A RED is mislabelled and belongs in the CONTROL set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. A record asserting that ANOTHER record LACKS something acquires maintenance debt the moment that gap closes -- hunt stale absence claims; several have already been found in this cascade. Counts are TELEMETRY, never a veto. If you cannot verify something, say UNVERIFIED and why.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "ES-BOUND"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [],
@@ -29,5 +27,11 @@
   "target_id": "ES-BOUND",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "PROOF LENS, ROUND 8. Tool-call audit pending per-agent; every lens reported graphify-first, no cargo run (read-only lane, shared build lock), and no git mutation.\n\nREFUTED. The sceptical pass on 'zero reclassifications' HELD -- all seven production mutations mutate production with assertions fixed, the guard classification is correct, and the R12 variant argument was re-executed by hand against bytes and is exactly right. The seam refs all three resolve.\n\nBUT THE SEAM MIRROR IS BYTE-FAITHFUL AND THEREFORE ARM-FALSE, which is the sharpest lesson of the round. The orchestrator's sweep directive said 'byte-identical to ES-PAGE', and literal compliance imported FOUR statements false on THIS record: it names ES-PAGE as the consumer while this entry's own consumer_ref is split.rs:89; it says the arm ADDS NOTHING to the surface while this arm's leading ORACLE 1 ADDS it; it cites an ORACLE 5 that does not exist here; and it asserts an 'existing blocked_by ES-BOUND edge' that is a SELF-EDGE this record elsewhere proves would CYCLE. THE STRUCTURED HALF WAS RE-POINTED AND THE SEMANTIC HALF WAS NOT -- and the validator is green because it only checks that three refs are present and resolve. A MIRROR DIRECTIVE MUST SAY 'MIRROR THE SUBSTANCE, RE-POINT THE ARM', never 'byte-identical'.\n\nBLOCKING FOR DISPATCH: the DECOMPOSITION half of round 8 did not land -- ZERO child records exist for CHILD OFFSET/OVERLAP/SNAP/SIZE, while the objective and R38 both require children to exist and be gradable before any builder."
+    ],
+    "ts": "2026-08-30T20:27:21Z"
+  }
 }

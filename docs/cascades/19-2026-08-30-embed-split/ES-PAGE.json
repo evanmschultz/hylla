@@ -12,7 +12,9 @@
   "blocked_by": [
     "ES-BOUND",
     "ES-DECL",
-    "ES-P1"
+    "ES-P1",
+    "ES-P1-build-qa-proof",
+    "ES-P1-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-ingest/src/builder/chunk.rs",

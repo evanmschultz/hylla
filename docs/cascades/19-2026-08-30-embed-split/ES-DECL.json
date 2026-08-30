@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "ES-P1",
-    "ES-PROV"
+    "ES-PROV",
+    "ES-P1-build-qa-proof",
+    "ES-P1-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs",

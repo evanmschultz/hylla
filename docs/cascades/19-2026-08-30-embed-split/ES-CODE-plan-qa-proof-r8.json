@@ -7,11 +7,9 @@
   "lens": "proof",
   "title": "ES-CODE plan-QA proof r8",
   "objective": "Is the claim supported? TARGET ES-CODE, ROUND 8.\n\nTHIS ARM: Heaviest remediation. Three guards carrying their own red were promoted to ORACLES (minimum, overlap, losslessness); the CHILD B sub-plan was dissolved and the child count went 3 -> 7; a FOURTH RED was deleted and its clause is now a guard; overlap emission and token snap were split; the R11/R21 either-member quantifier was widened to both incident pairs. Its objective's five-observable enumeration named a packing-shape clause THAT DOES NOT EXIST and was corrected to three. Its seams array was empty and now records the shared surface with a PLANNED consumer -- code_split.rs does not exist yet. RE-DERIVE the child set and check every promoted oracle really fails an inert change.\n\nROUND 8 IS TARGETED REMEDIATION OF NAMED BLOCKERS PLUS DECOMPOSITION -- it is NOT another whole-tree re-grade of segment wording. Round 7's headline measurement was that headered BLOCKING stayed FLAT at 32 across rounds 6 and 7 while 20 rulings landed and were verified. The findings were NOT repeats. The diagnosed cause was that rule-class rulings were landing UNEVENLY across arms -- an arm lagging its siblings generated blockers that read as new defects but were the same ruling missing in a second place. Round 8 applied them as SWEEPS with mechanical cross-arm verification.\n\nGRADE THE REMEDIATION, NOT THE PROSE. Your job is to check that the sweep actually landed on THIS arm and landed CORRECTLY -- not to re-litigate wording that round 7 already passed.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. An ORACLE is a clause an INERT change FAILS. A GUARD is satisfied by an inert change and can only say NO. A clause carrying its OWN production falsifier AND its own assertion set is a SECOND oracle and must SPLIT. A required RED must MUTATE PRODUCTION with the assertion FIXED -- an entry that edits a fixture, zeroes a declaration, or rewrites an assertion while LABELLED A RED is mislabelled and belongs in the CONTROL set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. A record asserting that ANOTHER record LACKS something acquires maintenance debt the moment that gap closes -- hunt stale absence claims; several have already been found in this cascade. Counts are TELEMETRY, never a veto. If you cannot verify something, say UNVERIFIED and why.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "ES-CODE"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [],
@@ -29,5 +27,11 @@
   "target_id": "ES-CODE",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "PROOF LENS, ROUND 8. Tool-call audit pending per-agent; every lens reported graphify-first, no cargo run (read-only lane, shared build lock), and no git mutation.\n\nREFUTED, two BLOCKING. The three promoted oracles were each verified to genuinely fail an inert change, all eight required REDs mutate production with assertions fixed, and C1-C5 are correctly quarantined as CONTROLS -- the round-8 work that WAS done is sound.\n\nBLOCKING 1: CHILD A CARRIES TWO ORACLES AND THE COUNT IS EIGHT, NOT SEVEN -- the record refutes its own headline. acceptance[0] states it outright, that naming the sizing gate is AN EXTRA ASSERTION NOT A LABEL. validation_plan[2] and [3] give two independent production falsifiers over two independent assertion sets, and [3] keeps every cut on a declared boundary BY CONSTRUCTION so the cut assertion stays green while sizing reddens. That is verbatim the R34/DL-242 test this very round used to dissolve CHILD B -- applied to the three guards and NOT to CHILD A. Aggravating: the sizing half has NO NAMED TEST, which is a DL-242 builder BLOCKED. ES-PAGE already carries token sizing as its own child, so ES-CODE is the arm that LAGGED THE SWEEP R38 mandates.\n\nBLOCKING 2: TWO REQUIRED REDS FORWARD-REFERENCE ASSERTIONS THAT DO NOT EXIST YET under this record's own serial order. CHILD SNAP (3rd) requires the CHILD SIZE (4th) assertion to fail with it and runs on the fixture CHILD SIZE mandates; CHILD SIZE (4th) requires the CHILD LOSSLESS (6th) assertion to fail. The record's own vp[12] requires each child to build and lint clean ALONE, so as written both report BLOCKED or the builder invents a self-serving stand-in.\n\nALSO: the ORCHESTRATOR'S OWN seam write was wrong -- consumer_ref and wire_ref named crates/hylla-doc/src/code_split.rs while every other field says crates/hylla-ingest/src/builder/code_split.rs, and this record explicitly rules a hylla-doc home requires a manifest change builders NEVER make. CORRECTED, along with the boilerplate note that named the wrong arm."
+    ],
+    "ts": "2026-08-30T20:27:21Z"
+  }
 }

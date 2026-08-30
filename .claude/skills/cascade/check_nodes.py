@@ -207,6 +207,20 @@ def require_twins(nid, phase, why):
                             f"{blockers!r} — its target already exists on disk, and the "
                             f"blocker is what closes the seal cycle (DL-236)")
 
+# The rule above derives the UNSUFFIXED twin id, so a rerun twin (`-r8`) never reached it and
+# could carry a blocker unchallenged. That is not cosmetic: the seal must block on every plan-QA
+# twin, so a twin blocking on its own target closes a 2-CYCLE the moment the seal's own pair is
+# wired — which is exactly how a whole cascade became unorderable.
+for nid, n in sorted(nodes.items()):
+    if n.get("qa_phase") != "plan" or not str(n.get("kind", "")).startswith("qa"):
+        continue
+    blockers = n.get("blocked_by") or []
+    if blockers:
+        problems.append(
+            f"{nid}: plan-QA twin must carry NO blocked_by, got {blockers!r} — the seal blocks "
+            f"on every plan-QA twin, so a twin blocking on its own target makes the seal's pair "
+            f"a 2-cycle and the cascade unorderable (DL-236)")
+
 # PLAN-QA: required on every planner node the moment it exists (§5.3). It gates descent, so it
 # cannot be deferred — a plan with no plan-QA may not spawn children at all.
 for nid, n in nodes.items():
@@ -521,10 +535,31 @@ for _nid, _n in nodes.items():
 # `probe` droplet that names a file can edit it exactly as a `build` droplet can. Restricting
 # this to `kind == "build"` let an audit droplet sharing a file with a build droplet pass
 # unflagged. QA twins are handled separately below, against their target's scope.
-_WRITER_KINDS = ("build", "audit", "probe", "human-verify", "research", "retro")
+#
+# A SEGMENT counts too. It does not edit anything itself, but its children INHERIT its scope, so
+# a segment ordered behind a target without that target's twins puts its future children in the
+# same collision. Ancestor/descendant pairs are excluded below — a parent overlapping its own
+# child is the normal case, not a contention.
+_WRITER_KINDS = ("build", "audit", "probe", "human-verify", "research", "retro", "plan")
 _shares = {}
+
+
+def _ancestors(nid):
+    seen, cur = set(), nodes.get(nid, {}).get("parent")
+    while cur and cur not in seen:
+        seen.add(cur)
+        cur = nodes.get(cur, {}).get("parent")
+    return seen
+
+
+def _kin(a, b):
+    return b in _ancestors(a) or a in _ancestors(b)
+
+
 for _nid, _n in nodes.items():
-    if _n.get("kind") not in _WRITER_KINDS or _n.get("structural_type") != "droplet":
+    if _n.get("kind") not in _WRITER_KINDS:
+        continue
+    if _n.get("structural_type") == "cascade":
         continue
     # A `failed` droplet is TERMINAL and will never dispatch, so it cannot contend for a file. It
     # also cannot be ordered against: blocking a live node on a failed one is separately refused as
@@ -538,7 +573,7 @@ for _path, _owners in sorted(_shares.items()):
         continue
     for _i, _a in enumerate(sorted(_owners)):
         for _b in sorted(_owners)[_i + 1:]:
-            if _b in downstream_of(_a) or _a in downstream_of(_b):
+            if _b in downstream_of(_a) or _a in downstream_of(_b) or _kin(_a, _b):
                 continue
             problems.append(
                 f"{_a} and {_b}: both build {_path!r} with NO blocker between them — "
@@ -568,7 +603,8 @@ for _path, _twins in sorted(_twin_writers.items()):
         for _twin, _tgt in sorted(_twins):
             if _writer == _tgt:
                 continue
-            if _twin in downstream_of(_writer) or _writer in downstream_of(_twin):
+            if (_twin in downstream_of(_writer) or _writer in downstream_of(_twin)
+                    or _kin(_writer, _tgt)):
                 continue
             problems.append(
                 f"{_writer} and {_twin}: both write {_path!r} with NO blocker between them — "

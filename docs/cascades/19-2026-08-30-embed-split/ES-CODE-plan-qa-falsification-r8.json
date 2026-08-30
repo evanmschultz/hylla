@@ -7,11 +7,9 @@
   "lens": "falsification",
   "title": "ES-CODE plan-QA falsification r8",
   "objective": "Can the claim be false? TARGET ES-CODE, ROUND 8.\n\nTHIS ARM: Heaviest remediation. Three guards carrying their own red were promoted to ORACLES (minimum, overlap, losslessness); the CHILD B sub-plan was dissolved and the child count went 3 -> 7; a FOURTH RED was deleted and its clause is now a guard; overlap emission and token snap were split; the R11/R21 either-member quantifier was widened to both incident pairs. Its objective's five-observable enumeration named a packing-shape clause THAT DOES NOT EXIST and was corrected to three. Its seams array was empty and now records the shared surface with a PLANNED consumer -- code_split.rs does not exist yet. RE-DERIVE the child set and check every promoted oracle really fails an inert change.\n\nROUND 8 IS TARGETED REMEDIATION OF NAMED BLOCKERS PLUS DECOMPOSITION -- it is NOT another whole-tree re-grade of segment wording. Round 7's headline measurement was that headered BLOCKING stayed FLAT at 32 across rounds 6 and 7 while 20 rulings landed and were verified. The findings were NOT repeats. The diagnosed cause was that rule-class rulings were landing UNEVENLY across arms -- an arm lagging its siblings generated blockers that read as new defects but were the same ruling missing in a second place. Round 8 applied them as SWEEPS with mechanical cross-arm verification.\n\nGRADE THE REMEDIATION, NOT THE PROSE. Your job is to check that the sweep actually landed on THIS arm and landed CORRECTLY -- not to re-litigate wording that round 7 already passed.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. An ORACLE is a clause an INERT change FAILS. A GUARD is satisfied by an inert change and can only say NO. A clause carrying its OWN production falsifier AND its own assertion set is a SECOND oracle and must SPLIT. A required RED must MUTATE PRODUCTION with the assertion FIXED -- an entry that edits a fixture, zeroes a declaration, or rewrites an assertion while LABELLED A RED is mislabelled and belongs in the CONTROL set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. A record asserting that ANOTHER record LACKS something acquires maintenance debt the moment that gap closes -- hunt stale absence claims; several have already been found in this cascade. Counts are TELEMETRY, never a veto. If you cannot verify something, say UNVERIFIED and why.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "ES-CODE"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [],
@@ -29,5 +27,11 @@
   "target_id": "ES-CODE",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY LENS (Sol HIGH, headless codex), round 8. Raw capture promoted to docs/evidence/ES_R8_SOL_ES_CODE.jsonl.\n\nALL TEN ARMS WERE GRADED BY SOL AND ALL TEN CAME BACK REFUTED. Under DL-212 a refuting verdict IS the verdict, so every arm is refuted regardless of the Opus proof lens's own result -- and on SEVEN of these ten the proof lens returned SUPPORTED. THAT DIVERGENCE IS THE POINT OF RUNNING TWO FAMILIES: a same-family pass would have sealed seven arms that an independent lens refutes.\n\nTHIS ARM'S FULL VERDICT FOLLOWS VERBATIM.\n\nVERDICT: REFUTED\n\n1. BLOCKING \u2014 `ES-CODE.json:185-186` \u2014 CHILD A carries two independent production falsifiers/assertions: fixed-window cuts leave token sizing green; character sizing leaves cut membership green. Split CUT and TOKEN-SIZE; the derived count is at least eight children.\n\n2. BLOCKING \u2014 `ES-CODE.json:30,33` \u2014 promoted OVERLAP and MINIMUM are universal over emitted pairs/fragments; inert HEAD emits none, so both pass vacuously despite claiming inert failure. Require explicit multi-fragment/non-exempt witnesses in each oracle.\n\n3. BLOCKING \u2014 `ES-CODE.json:189` \u2014 CHILD SIZE red (d) detects discard only through CHILD LOSSLESS, which is downstream and unavailable when SIZE builds. Move this mutation to LOSSLESS or add a SIZE-owned assertion.\n\n4. BLOCKING \u2014 `record.field parent == \"ES-CODE\"` \u2014 zero child records exist; the seven-child decomposition and its real `blocked_by` edges exist only in prose, while `ES-CODE.json:209` leaves `require_children_complete=false`. Materialize the corrected children and enforce completion.\n\n5. BLOCKING \u2014 `ES-CODE.json:183` \u2014 the proposed chain orders successors only behind predecessor builds, not predecessor build-QA twins. The live instance is `ES-WIRE.json:12-23` versus `ES-P1-build-qa-{proof,falsification}.json:12-18,35-36`; both twins inherit overlapping paths and rerun mutations. Order successors behind both twins and serialize twin writers.\n\n6. SUBSTANTIVE \u2014 `ES-CODE.json:34,191` \u2014 \u201cneither proptest nor quickcheck appears in any crate manifest\u201d is false: `app/src-tauri/Cargo.toml:79` declares `proptest = \"1\"`. Narrow the claim to `hylla-ingest` or remove it."
+    ],
+    "ts": "2026-08-30T20:29:50Z"
+  }
 }

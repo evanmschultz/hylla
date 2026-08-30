@@ -7,11 +7,9 @@
   "lens": "falsification",
   "title": "ES-WIRE plan-QA falsification r8",
   "objective": "Can the claim be false? TARGET ES-WIRE, ROUND 8.\n\nTHIS ARM: Now owns the plain-origin-row fold-out as its own ORACLE F, asserted over the ChangeSet node list AFTER the fold and BEFORE apply. Its N2 item is RULED AND CLOSED. Its blocked_by was widened to six arms, which is what makes the root's co-owner set pairwise direct. Verify ORACLE F is reachable at the stated pipeline point.\n\nROUND 8 IS TARGETED REMEDIATION OF NAMED BLOCKERS PLUS DECOMPOSITION -- it is NOT another whole-tree re-grade of segment wording. Round 7's headline measurement was that headered BLOCKING stayed FLAT at 32 across rounds 6 and 7 while 20 rulings landed and were verified. The findings were NOT repeats. The diagnosed cause was that rule-class rulings were landing UNEVENLY across arms -- an arm lagging its siblings generated blockers that read as new defects but were the same ruling missing in a second place. Round 8 applied them as SWEEPS with mechanical cross-arm verification.\n\nGRADE THE REMEDIATION, NOT THE PROSE. Your job is to check that the sweep actually landed on THIS arm and landed CORRECTLY -- not to re-litigate wording that round 7 already passed.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. An ORACLE is a clause an INERT change FAILS. A GUARD is satisfied by an inert change and can only say NO. A clause carrying its OWN production falsifier AND its own assertion set is a SECOND oracle and must SPLIT. A required RED must MUTATE PRODUCTION with the assertion FIXED -- an entry that edits a fixture, zeroes a declaration, or rewrites an assertion while LABELLED A RED is mislabelled and belongs in the CONTROL set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. A record asserting that ANOTHER record LACKS something acquires maintenance debt the moment that gap closes -- hunt stale absence claims; several have already been found in this cascade. Counts are TELEMETRY, never a veto. If you cannot verify something, say UNVERIFIED and why.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "ES-WIRE"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [],
@@ -29,5 +27,11 @@
   "target_id": "ES-WIRE",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY LENS (Sol HIGH, headless codex), round 8. Raw capture promoted to docs/evidence/ES_R8_SOL_ES_WIRE.jsonl.\n\nALL TEN ARMS WERE GRADED BY SOL AND ALL TEN CAME BACK REFUTED. Under DL-212 a refuting verdict IS the verdict, so every arm is refuted regardless of the Opus proof lens's own result -- and on SEVEN of these ten the proof lens returned SUPPORTED. THAT DIVERGENCE IS THE POINT OF RUNNING TWO FAMILIES: a same-family pass would have sealed seven arms that an independent lens refutes.\n\nTHIS ARM'S FULL VERDICT FOLLOWS VERBATIM.\n\nVERDICT: REFUTED\n\n1. BLOCKING \u2014 `ES-WIRE.json:12`; `ES-P1-build-qa-proof.json:15,35`; `ES-P1-build-qa-falsification.json:15,36` \u2014 Both ES-P1 build-QA twins inherit `pipeline.rs`/`report.rs` and mandate executed defect mutations, hence are writers. They and ES-WIRE become runnable after ES-P1 and may mutate overlapping production concurrently. Add both twin IDs to `ES-WIRE.blocked_by` and serialize them in the lane map.\n\n2. SUBSTANTIVE \u2014 `ES.json:93` \u2014 The executable \u201cre-derived live\u201d lane map still lists only five ES-WIRE predecessors, omitting `ES-PROV`, contradicting `ES-WIRE.json:12` and the acknowledged six-arm edge at `ES.json:240`. Add `ES-PROV` and the build-QA-twin ordering above. ORACLE F itself is reachable over local `cs.nodes` between `pipeline.rs:1114` and its move into apply at `:1297`."
+    ],
+    "ts": "2026-08-30T20:29:50Z"
+  }
 }
