@@ -1,0 +1,43 @@
+{
+  "id": "EB-R3a-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EB-R3a build-QA falsification",
+  "objective": "Can the claim be false? TARGET EB-R3a: Cascade::standard gets an injectable env layer so its defaults-file-env depth is executable\n\nTHE TARGET'S OWN ACCEPTANCE ARRAY, which is the contract you grade -- not a summary of it:\n  [0] a test resolves ONE key declared in all three of default_toml, the file layer and an injected Layer::from_pairs env layer through standard_with_env and gets the env value with Provenance::Env; resolving a second key declared only in default_toml and the file gets the file value with Provenance::File -- one resolution seam, both depths, no process-env mutation\n  [1] Cascade::standard is exactly standard_with_env(default_toml, file_path, Layer::from_env()), so every existing caller is unchanged in behaviour and the existing env-mutating test at cascade.rs:216-242 still passes untouched\n\nTHE DEFECT CLASS THIS CASCADE KEEPS SHIPPING, and what you must attack first: a definition asset exported but never PUSHED into a production cascade. It shipped once as a hard MissingKey that killed `hylla ingest`, invisible to a clean `cargo check --workspace --all-features` AND to three separate SUPPORTED proof verdicts, because every test built its own cascade and none exercised the production builder. A cross-family lens then found the SECOND instance on a live MCP path. A planning pass enumerated every production Cascade site and found NO THIRD -- verify that enumeration rather than trusting it.\nTWO NEAR-MISSES ARE CLEARED AND MUST NOT BE RE-REPORTED AS DEFECTS: crates/hylla-mcp/src/lib.rs:411 Cascade::new() resolves weights only, and crates/hylla-mcp/src/tools/ingest.rs:697 Cascade::standard(\"\", None) resolve_optionals only doc.pdfium_lib_path so no BATCH definition is owed there (its PDF-gate definition is owned separately by cascade 00-pdfcaps PC-B5). Same shape, no consequence.\nALWAYS pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, or -gate-tauri for the app crate. NEVER mktemp -d (DL-167). app/src-tauri is EXCLUDED from the workspace and the devserver bin is gated required-features=[\"devserver\"] -- `cargo check --workspace --all-features` sees NEITHER, and both have shipped breaks behind a green run.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-R3a"
+  ],
+  "paths": [
+    "crates/hylla-config/src/cascade.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "The single assertion the droplet rests on is named, and it is shown whether an INERT change satisfies it (DL-241/DL-242).",
+    "Layer precedence, where the droplet touches it, is verified against the PRODUCTION builder. An oracle that constructs its own cascade, or amends one after the production builder returns, cannot detect an inverted production push and is REFUTED on arrival.",
+    "Every cited path, symbol and line in the target record is re-derived; this cascade has already carried citations to code that does not exist."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Name the mutation that reintroduces the defect and the test it must break, then RUN it and report the real red output. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero is a FAILED run, never a pass."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-R3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

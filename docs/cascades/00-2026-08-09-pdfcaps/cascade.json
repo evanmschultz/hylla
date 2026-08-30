@@ -3,7 +3,13 @@
   "lens": null,
   "status": "pending",
   "target_id": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T09:08:51Z",
+      "author": "orchestrator",
+      "body": "RE-VERIFIED AT HEAD 0f12f2c3 by an accept-vs-control audit (HYLLA.md \u00a712: an absence claim needs a control). Control token WEIGHTS_DEFAULTS_TOML resolves SIX production Layer::defaults pushes (hylla-cli/src/cmd/common.rs:74, hylla-fe-api/src/api.rs:37, hylla-mcp/src/lib.rs:413, app/src-tauri/src/hylla.rs:221 and :497, hylla-fe-api/src/bin/devserver.rs:70), so the method finds pushes when they exist. PDF_GATE_DEFAULTS_TOML resolves ZERO production pushes: every hit is the definition (hylla-config/src/pdf_gate.rs:38), the re-export (lib.rs:41), or a push inside the cfg(test) mod opened at pdf_gate.rs:119. resolve_pdf_gate_caps likewise has ZERO PRODUCTION callers. The null is NO PRODUCTION CONSUMER, never \"no bytes\" -- the const, the resolver and eight unit tests all exist.\n\nCONSEQUENCE IS NOT A CRASH, and this cascade should not be sequenced as if it were. hylla-doc/src/loader.rs:165 calls gate() against the COMPILED PdfGateCaps::default() over the MAX_* consts at gate.rs:38-61, and hylla-doc/Cargo.toml carries no hylla-config dep, so the cascade is unreachable from there and MissingKey can never fire. Ingest WORKS; it enforces compiled ceilings and SILENTLY DISCARDS any declared doc.pdf_gate.* key. That is a first-rule violation plus a NO SILENT CAPS violation, not an outage.\n\nCONTRAST WITH THE EMB-BATCH CASE, because the shapes look identical and the urgency is not: resolve_max_batch_tokens SAT ON the ingest path, so the same missing-push defect was a hard MissingKey that killed the ingest command outright. Here the resolver is never called at all, so nothing goes red and nothing fails loud -- which is precisely why it survived undetected.\n\nALREADY-OWNED: no droplet minted. PC-B2 owns the CLI push, PC-B5 the MCP push (Cascade::standard(\"\", None) currently ships an EMPTY defaults layer), PC-B3 the production resolver call, PC-B1 the compiled-default removal. Coverage has no hole."
+    }
+  ],
   "outcome": null,
   "id": "PC",
   "parent": null,

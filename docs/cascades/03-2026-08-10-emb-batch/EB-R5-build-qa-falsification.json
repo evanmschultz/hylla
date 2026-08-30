@@ -1,0 +1,39 @@
+{
+  "id": "EB-R5-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EB-R5 build-QA falsification",
+  "objective": "Can the claim be false? EB-R5 must retain a PRIMARY-SOURCE capture for the embed-batch definition numbers (300000 max_batch_tokens, 2048 max_batch_items) at docs/evidence/EB_R1_BATCH_LIMITS_CAPTURE.md. The defect it closes: EB-R1's outcome cites scratchpad/EB-R1-findings.md, WHICH DOES NOT EXIST -- no scratchpad/ directory exists at repo root -- and nothing under docs/evidence/ is a matching capture; the only files there containing 300000 are seal falsification transcripts QUOTING EB-R1's own prose, which is the same source, not a second one. The numbers are present in a shipped user-editable definition asset (crates/hylla-config/src/batch_budget.rs:32-36) and are currently UNCHECKABLE. ATTACK THE OBVIOUS FAILURE: a capture transcribed from EB-R1.json or from a seal transcript rather than obtained from the vendor, which would launder the same unverified number into an evidence file and make it look checked.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-R5"
+  ],
+  "paths": [
+    "docs/evidence/EB_R1_BATCH_LIMITS_CAPTURE.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Both numbers are readable inside a VERBATIM quoted primary-source block carrying its URL and access date; neither is transcribed from a cascade record or a seal transcript."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Verify by reading the capture and independently resolving the cited URL. No cargo; this node shares test scope with no sibling."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-R5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

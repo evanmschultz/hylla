@@ -1,0 +1,41 @@
+{
+  "id": "EB-B13-build-qa-falsification-r2",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EB-B13 build-QA falsification, round 2",
+  "objective": "RERUN replacing EB-B13-build-qa-falsification, which is FAILED and therefore TERMINAL -- it can never start, and EB-C1 blocking on it wedged closeout for the whole cascade.\n\nRound 1 refuted on two grounds. F1: the Tauri precedence test appends a file layer AFTER calling production build_cascade (app/src-tauri/src/hylla.rs:600-601), so last-push-wins makes the assertion hold whatever order production used -- an oracle that cannot fail for the reason it exists. NOW OWNED BY EB-R3c. F2: the claim 'both remaining production cascades' was false while the MCP concepts cascade stayed unseeded -- NOW OWNED BY EB-R2. Grade EB-B13's own live contract; the proof twin found the production code CORRECT on both surfaces, so a blanket refutation would be as wrong as the original blanket claim.\n\nGRADE THE RECORD AS IT STANDS NOW. A recurring defect in this cascade is a twin that reproduces a superseded contract: the target is repaired, the twin is not, and the twin then refutes something that no longer exists. Read the target's CURRENT acceptance array before grading anything.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B13"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every clause of the target's CURRENT acceptance array is graded individually, each quoted from the live record and given a file:line verdict against real bytes.",
+    "No finding is reported against a site now owned by a successor droplet (EB-R2, EB-R3c, EB-R4b, EB-R4c); those are cross-referenced, never re-owned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path, symbol and line. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero is a FAILED run, never a pass. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, or -gate-tauri for the app crate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B13",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

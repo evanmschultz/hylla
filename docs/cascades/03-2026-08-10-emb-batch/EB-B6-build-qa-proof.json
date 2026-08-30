@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B6",
   "objective": "Grade EB-B6 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE GuardConfig CONSTRUCTED AT crates/hylla-ingest/src/content_runtime.rs:174 CARRIES BOTH BATCH LIMITS, EACH TRACED TO THE RESOLVED DECLARATION FOR THE CONTENT-EMBEDDING ALGO. REFUTING OBSERVATION: a literal in either field; a value taken from a different algo's entry; or either field sourced from anything other than the resolved ModelEntry.\n  2. GUARD, may only say NO: crates/hylla-ingest compiles. REFUTING OBSERVATION: any E0063 at this site surviving the droplet. The OTHER production site, crates/hylla-mcp/src/tools/concepts.rs:909, is EB-B8's and may still be red at this droplet's close -- the workspace-wide assertion belongs to EB-CONF-GREEN, which is blocked by both.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B6"
@@ -47,5 +47,14 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 SUPPORTED. Re-derived: the GuardConfig literal is crates/hylla-ingest/src/content_runtime.rs:236, NOT :174 (the brief hint is stale; :174 is now mid-rustdoc). batch: BatchLimits at :247-250. max_batch_tokens :248 = batch_bound(tokens.value, BATCH_TOKENS_KEYS) where tokens := resolve_max_batch_tokens(cascade, entry) at :225. max_batch_items :249 = items, from entry.max_batch_items at :231-235. BOTH trace to the SAME borrowed entry; no literal, no second algo. The sole production caller resolve_content_embedding_runtime:305 binds entry := resolve_provider_model(cascade, EMBED_CONTENT_ALGO).model at :309-310 and passes it at :344, so the algo is embed_content by construction.",
+      "CLAUSE 2 (guard) SUPPORTED. Target plan step 1 EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast --status-level fail. Summary: 345 tests run: 345 passed, 3 skipped. Zero E0063. Step 2 (cargo check -p hylla-ingest) is subsumed: nextest compiled and RAN the crate, which is strictly stronger than check (HYLLA.md section 11).",
+      "FIRST-RULE SWEEP over the batch resolution path: rg -e 300000 -e 300_000 -e 2048 across crates/ and app/src-tauri/src. Every batch-domain hit is either crates/hylla-config/src/batch_budget.rs:34-35 (the TOML asset) or inside #[cfg(test)] -- content_runtime.rs:613-614 (mod tests opens :355), models.rs:785,802,948,1010,1018,1047 (mod tests opens :765), concepts.rs:2407,2672 (mod tests opens :1010). models.rs:14-15 is a module-rustdoc TOML example, not a compiled fallback. Non-batch hits (hylla-harness timeout_ms, app OSC_MAX, watch lease cap) are other domains. hylla-llm BatchLimits (batch.rs:35-41) has NO Default impl, so every construction must supply the value -- compile-enforced.",
+      "SIZING RE-DERIVED from git show 8f305d4b --numstat: content_runtime.rs 172+/26-. Split by hunk position against mod tests at :355 -- prod ~76 added (largely rustdoc + two ContentRuntimeError variants), test ~97. Planner sizing block is all zeros. Telemetry only, not a finding (DL-241)."
+    ],
+    "ts": "2026-08-30T10:05:00Z"
+  }
 }

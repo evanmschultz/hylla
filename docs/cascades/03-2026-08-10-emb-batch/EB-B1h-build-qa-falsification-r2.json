@@ -1,0 +1,42 @@
+{
+  "id": "EB-B1h-build-qa-falsification-r2",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EB-B1h build-QA falsification, round 2",
+  "objective": "RERUN replacing EB-B1h-build-qa-falsification, which is FAILED and therefore TERMINAL -- it can never start, and EB-C1 blocking on it wedged closeout for the whole cascade.\n\nRound 1 refuted on three grounds. F1: hand-copied hermetic inventories survive at app/src-tauri/src/hylla.rs:556-568 and crates/hylla-fe-api/src/bin/devserver.rs -- NOW OWNED BY EB-R4b and EB-R4c. Note the correction that came out of it: only TWO of the four env names derive from MODEL_ENTRY_LEAF_FIELDS; the HYLLA_EMBEDDINGS__BATCH__ pair belongs to the [embeddings.batch] namespace in the definition asset and cannot be derived from that array, so an acceptance claiming a single-source derivation is overstated. F2: the twins graded ONE CLI expectation against a three-clause three-file contract (EB-B1h.json:26-29). F3: the ambient-env probes were declared BYTE-ONLY after .cargo-build-lock EPERM. THE EXECUTED PROBE HAS SINCE BEEN RUN by the proof lens: exactly 34 hermetic locks fired across the three files (16 cli, 14 ingest, 4 tauri), denominators unchanged, zero compile aborts. A later planning pass re-derived the repo-wide occurrence count as 30 across 8 files, NOT the 36 earlier relayed -- re-derive it yourself rather than adopting either number.\n\nGRADE THE RECORD AS IT STANDS NOW. A recurring defect in this cascade is a twin that reproduces a superseded contract: the target is repaired, the twin is not, and the twin then refutes something that no longer exists. Read the target's CURRENT acceptance array before grading anything.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1h"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs",
+    "crates/hylla-cli/src/cmd/common.rs",
+    "crates/hylla-ingest/src/content_runtime.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every clause of the target's CURRENT acceptance array is graded individually, each quoted from the live record and given a file:line verdict against real bytes.",
+    "No finding is reported against a site now owned by a successor droplet (EB-R2, EB-R3c, EB-R4b, EB-R4c); those are cross-referenced, never re-owned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path, symbol and line. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero is a FAILED run, never a pass. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate, or -gate-tauri for the app crate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

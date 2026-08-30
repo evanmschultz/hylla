@@ -1,0 +1,65 @@
+{
+  "id": "EB-R4c",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Tauri shell hermetic batch-env lock derives its inventory instead of restating it",
+  "objective": "app/src-tauri/src/hylla.rs:556-568 assert_batch_env_unset hand-copies the same FOUR env names across TWO namespaces. The SAME FILE already carries the correct pattern eleven lines above: hermetic_env_names (:517-534) derives its names from models::algo_probe_keys projected through hylla_config::layers::ENV_PREFIX, and assert_hermetic_env_unset (:539-546) is NOT a defect and must be left intact. Derive the batch list the same way, chaining EMBED_BATCH_DEFINITION_KEYS (EB-R4a) for the embeddings.batch namespace that MODEL_ENTRY_LEAF_FIELDS provably cannot supply. Both helpers were authored by EB-B13.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-R4a",
+    "EB-R3c"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app-src-tauri"
+  ],
+  "acceptance": [
+    "a test asserts the derived batch env-name list length equals hylla_config::EMBED_BATCH_DEFINITION_KEYS.len() plus models::algo_probe_keys(EMBED_CONTENT_ALGO) length, both read from hylla-config rather than written as literals, and that the list contains both HYLLA_EMBEDDINGS__BATCH__MAX_BATCH_TOKENS and HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS; the four-name hand list cannot satisfy that length",
+    "GUARD, not a second oracle: no HYLLA_EMBEDDINGS__BATCH__ or HYLLA_MODELS__EMBED_CONTENT__ string literal remains anywhere in app/src-tauri/src/hylla.rs except the two names acceptance-1 spot-checks by membership",
+    "hermetic_env_names (:517-534) and assert_hermetic_env_unset (:539-546) are reused or left byte-unchanged; they are ALREADY derived and rewriting them is out of scope"
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/hylla.rs:553-568",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the hand-copied hermetic lock"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:517-546",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "hermetic_env_names, the ALREADY-derived pattern to reuse"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:693-703",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "MODEL_ENTRY_LEAF_FIELDS supplies only the models half"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 35,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(batch) or test(hermetic)'; app/src-tauri is EXCLUDED from the workspace (Cargo.toml:5)",
+    "FALSIFIER, REQUIRED, RUN it and it MUST go RED: restore assert_batch_env_unset to the four literal names. Re-run; the acceptance-1 length assertion MUST fail because 4 does not equal the derived total (12 at HEAD: 2 definition keys plus 1 bare models key plus 9 model leaves; RE-DERIVE, never trust this number). Restore the derivation",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T09:29:53Z",
+      "author": "orchestrator",
+      "body": "FALSE FACT IN THIS NODE'S outcome.evidence, CORRECTED HERE BECAUSE outcome IS\nWRITE-ONCE BY DESIGN AND MUST NOT BE REWRITTEN.\n\nThe evidence at SE-B26.json:42 asserts: \"graphify has ZERO coverage of .claude/skills/cascade/*.py\n-- the extraction is Rust/JSON only, so droplets on the skill files must locate by bytes.\"\n\nTHAT IS FALSE. Measured by the falsification lens and RE-RUN by the orchestrator:\n`grep -c 'claude/skills/cascade' graphify-out/graph.json` = 326. All six .py files are extracted --\ncheck_nodes.py, check_nodes_test.py, node.py, node_test.py, node_guard_test.py, regen_twins.py.\nmcp__graphify__get_node resolves claude_skills_cascade_node_guard_test_record at\n.claude/skills/cascade/node_guard_test.py L59.\n\nWHY THIS MATTERS MORE THAN A STRAY SENTENCE: HYLLA.md \u00a77 makes graphify-first a HARD RULE and \u00a75\nmakes zero graphify calls a process violation. A completed record telling future droplets that\ngraphify cannot see these files licenses skipping that step on the exact files where the cascade\ntooling lives. A resume doc is acted on WITHOUT re-derivation, which is why a false claim in one is\nmore dangerous than a missing one. Capability-ABSENCE claims are BLOCKED without an\naccept-vs-control probe (HYLLA.md \u00a712) -- this one shipped with none."
+    }
+  ],
   "outcome": {
     "verdict": "SHIPPED",
     "evidence": [

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for EB-B1h",
   "objective": "Grade the shipped bytes of EB-B1h against its own acceptance.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1h"
@@ -32,6 +32,23 @@
   "require_children_complete": false,
   "target_id": "EB-B1h",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-30T10:13:00Z",
+      "author": "qa-proof",
+      "body": "SPLIT VERDICT ACKNOWLEDGED. My supported verdict grades THIS TWIN'S regenerated single clause plus the target's clause 3 environment probe, which I executed. It does NOT overrule EB-B1h-build-qa-falsification. On its F1 I byte-verified the same site and reach a NARROWER reading: app/src-tauri/src/hylla.rs:556-568 assert_batch_env_unset is a DISTINCT helper from the derived assert_hermetic_env_unset at :539-546, and two of its four names -- HYLLA_EMBEDDINGS__BATCH__MAX_BATCH_TOKENS and HYLLA_EMBEDDINGS__BATCH__MAX_BATCH_ITEMS -- address the embeddings.batch DEFINITION keypath and are NOT members of MODEL_ENTRY_LEAF_FIELDS, so they cannot be derived from it at all; only the two HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_* names could be. Same for crates/hylla-fe-api/src/bin/devserver.rs:1616-1629. Both helpers were authored by EB-B13, whose paths include both files. So this is a REAL partially-derivable restatement in a file EB-B1h declares, and the falsifier is right that it survives; it is not the identical defect class, because a full derivation is impossible for half the list. On its F2 I agree without qualification: this twin's single clause is narrower than EB-B1h.json:26-29's three, and that is a twin-regeneration defect, not a builder defect. EB-B1h is NOT sealed."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 SUPPORTED. Every inventory now DERIVES. crates/hylla-cli/src/cmd/common.rs:400-418 hermetic_env_names() maps models::algo_probe_keys(EMBED_CONTENT_ALGO) through the production env projection; :384-398 expected_vectorless_diagnostic() joins models::MODEL_ENTRY_LEAF_FIELDS; :501-502 asserts keys.len() == 1 + models::MODEL_ENTRY_LEAF_FIELDS.len(), not a literal 9 or 10. crates/hylla-ingest/src/content_runtime.rs:377-389 same derivation. app/src-tauri/src/hylla.rs:517-537 same, and :280 joins MODEL_ENTRY_LEAF_FIELDS. Source of truth is crates/hylla-config/src/models.rs:693 MODEL_ENTRY_LEAF_FIELDS: [&str; 9], consumed by algo_probe_keys:713-723. rg finds no surviving hand-copied leaf list or literal count in any of the three test modules.",
+      "CLAUSE 2 (production unchanged) SUPPORTED for this droplet's own two files. git show 0f12f2c3 --format= -U0 -- crates/hylla-cli/src/cmd/common.rs crates/hylla-ingest/src/content_runtime.rs: ELEVEN and FOUR hunks respectively, and EVERY hunk header carries the mod tests function context. Zero lines outside #[cfg(test)]. The production edits in the same commit (app/src-tauri/src/hylla.rs:224-230, crates/hylla-fe-api/src/bin/devserver.rs:59-73,497) belong to EB-B13, which shares the commit.",
+      "CLAUSE 3 -- THE ENVIRONMENT PROBE, EXECUTED BY THIS LENS, NOT READ. Baseline with the variable UNSET: hylla-cli 141 run / 141 passed / 1 skipped; hylla-ingest 345 run / 345 passed / 3 skipped; app/src-tauri 363 run / 363 passed / 0 skipped. Then HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS=4096 exported into the same three commands: hylla-cli 141 tests run: 125 passed, 16 failed, 1 skipped; hylla-ingest 345 tests run: 331 passed, 14 failed, 3 skipped; app/src-tauri 363 tests run: 359 passed, 4 failed, 0 skipped. 16+14+4 = THIRTY-FOUR, exactly the builder's claim. DENOMINATORS 141 / 345 / 363 UNCHANGED and zero compile aborts -- red suites, not crashes. Sample assertion text, hylla-ingest content_runtime.rs:395: HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS must be unset for this test to be hermetic. app/src-tauri src/hylla.rs:563 identical.",
+      "PROBE SCOPE EXTENDED BEYOND THE CLAIM. crates/hylla-fe-api --all-features under the same variable: 63 tests run: 61 passed, 2 failed, panicking at crates/hylla-fe-api/src/bin/devserver.rs:1625 with the same hermeticity message. So the real repo-wide lock count is 36, not 34; 34 is correct for the three files THIS droplet owns, and the extra two are EB-B13's own devserver locks. No contradiction.",
+      "ADVISORY (LOW). The build record states every one of the 34 reports that the variable must be unset for the test to be hermetic. MEASURED: that holds for hylla-ingest and app/src-tauri, but SEVERAL hylla-cli failures instead surface a PRODUCTION config error, e.g. cmd::skill::tests::run_rejects_a_skill_def_file_that_does_not_exist panicking at crates/hylla-cli/src/cmd/skill.rs:634 with: resolve models.embed_content for the corpus vector width: required config key models.embed_content.model was not set in any layer (no silent default). The substance is UNAFFECTED and arguably strengthened -- the leaked env makes the algo probe hit, so production itself fails loud -- but the record's wording over-generalises the failure message.",
+      "SIZING RE-DERIVED: zero prod LOC, zero prod files, zero prod symbols across this droplet's three files. Test LOC by hunk: common.rs 55+/37-, content_runtime.rs 22+/15-, hylla.rs test-region portion of 101+/22- minus B13's 7 prod lines. Planner sizing block is all zeros; accurate for prod."
+    ],
+    "ts": "2026-08-30T10:07:00Z"
+  }
 }

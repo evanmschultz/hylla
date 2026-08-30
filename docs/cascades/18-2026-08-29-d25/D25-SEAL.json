@@ -17,11 +17,11 @@
     "D25-N2-plan-qa-proof-r3",
     "D25-N2-plan-qa-falsification-r3",
     "D25-plan-qa-proof-r5",
-    "D25-plan-qa-falsification-r5",
     "D25-R-plan-qa-proof-r5",
-    "D25-R-plan-qa-falsification-r5",
     "D25-S-plan-qa-proof-r5",
-    "D25-S-plan-qa-falsification-r5"
+    "D25-plan-qa-falsification-r6",
+    "D25-R-plan-qa-falsification-r6",
+    "D25-S-plan-qa-falsification-r6"
   ],
   "paths": [],
   "crates": [],

@@ -1,0 +1,42 @@
+{
+  "id": "D25-R-plan-qa-falsification-r6",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-R plan-QA falsification, round 6",
+  "objective": "RERUN replacing D25-R-plan-qa-falsification-r5, which is FAILED and therefore terminal and can never start -- D25-SEAL blocked on it and was wedged. Round 5 returned 3 REFUTED / 0 SUPPORTED across all three planners, a FULL SPLIT against a proof lens that returned SUPPORTED on all three. Re-grade the CURRENT records. For every round-5 finding, decide REPAIRED or STILL LIVE against real bytes; a repair landing in PROSE while the executable half (paths, crates, validation_plan) stays unchanged is NOT repaired -- that exact defect was itself a round-5 finding (D25-S F2) and it occurred INSIDE the repair pass. Hunt for repairs of that shape first.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every round-5 finding for this planner is individually graded REPAIRED or STILL LIVE, citing the record field and the real bytes that decide it.",
+    "Any clause repaired only in prose while its executable half (paths, crates, validation_plan, blocked_by) was left unchanged is reported STILL LIVE."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path, symbol and line; round-5 explicitly re-derived its baselines rather than inheriting them and that is the standard. State a production-caller inventory, never a bare absence claim (HYLLA.md \u00a712)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED, round 6. Sol HIGH cross-family, raw capture scratchpad/d25_r6.jsonl.\n3 REFUTED / 0 SUPPORTED -- IDENTICAL TO ROUND 5, and that is the finding.\n\nONE round-5 item was repaired across all three planners: D25-R F3, the empty paths/crates on\nD25-R3e. THAT IS THE ONE FIELD THE ORCHESTRATOR HAND-PATCHED BY EDITING JSON DIRECTLY. Every\nfinding whose repair required `paths`, `crates` or `unknowns` came back STILL LIVE.\n\nROOT CAUSE, AND IT IS TOOLING, NOT DILIGENCE: node.py is the ONLY write path for these records --\nits own docstring says agents hold no file-write tool and cannot redirect into docs/cascades/.\nSETTABLE (node.py:39) = status, title, objective, risky, require_children_complete. AMENDABLE\n(:45) = acceptance, validation_plan. `paths`, `crates`, `unknowns` and `seams` appear in NEITHER,\nso they are UNREACHABLE, not merely forbidden. A repair pass that needs them CANNOT make the edit\nand falls back to the one field it can write: prose. That is precisely the repair-in-prose defect\nround 5 named, and the mechanism guarantees its recurrence.\nThis is already owned by SM-B4 (docs/cascades/08-2026-08-24-seal-migrate/SM-B4.json), which\ndiagnosed it independently and notes the sharper consequence: an EMPTY `paths` DISABLES the\nconcurrent-write detector for every sibling, so the ordering rule silently stops applying.\nSM-B4 is blocked_by SM-B1a/SM-B1b/SM-B1c, all pending.\n\nDO NOT DISPATCH ANOTHER D25 REPAIR PASS UNTIL SM-B4 LANDS. Two rounds have now produced nearly\nidentical findings; a third would too, for a mechanical reason.\n\nF1 STILL LIVE -- D25-R1.validation_plan[4] (D25-R1.json:62) still delegates \"either name ... or\nsplit\" to the builder, with no lock-mode-only falsifier and no concurrent-writer observer.\nResolving DL-241/DL-242 is the planner's job.\nF2 STILL LIVE -- D25-R3f.paths now reaches the CLI, but validation_plan[1] (D25-R3f.json:40) only\nOBTAINS a schema, while D25-R3e.paths (:16-20) owns runtime enforcement. The parent's\nvalidation_plan[3] (D25-R.json:63) cannot assign the missing BUILD hop, and D25.unknowns[4]\n(D25.json:45) still says plainly that NOBODY feeds the inventory to the resolver. Recording the\ngap was mistaken for closing it.\nF3 REPAIRED -- executable fields now carry it: D25-R3e.paths = [\"crates/hylla-runtime/src/routes.rs\"]\nand crates = [\"hylla-runtime\"] (D25-R3e.json:16-20). This is the ONE repair that landed, and it\nlanded only because the orchestrator bypassed node.py to write it."
+    ],
+    "ts": "2026-08-30T09:28:09Z"
+  }
+}

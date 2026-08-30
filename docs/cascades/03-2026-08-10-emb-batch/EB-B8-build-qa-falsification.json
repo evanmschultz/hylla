@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B8",
   "objective": "Attack EB-B8 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A prefilter run whose summaries exceed the declared aggregate budget issues more than one provider request and returns one index-preserving outcome per concept, asserted with a recording embedder double.\n  2. The batch budget at the ONE production construction site crates/hylla-mcp/src/tools/concepts.rs:909 traces to the declared per-model entry for the concept embedding algo, NOT to a literal and NOT to the ingest algo entry. Failing case: a hardcoded number, or the wrong algo key.\n  3. The existing TooLong partition behaviour at crates/hylla-concept/src/analogy/prefilter.rs:220 is unchanged: over-cap concepts still become reported fallbacks and siblings still rank.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B8"
@@ -48,5 +48,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED by Sol (HIGH, cross-family). ORCHESTRATOR BYTE-VERIFIED FINDING 1 AT HEAD 0f12f2c3 -- it is real, it is production, and it is the SECOND INSTANCE of the exact defect shape this cascade already shipped once.\n\nF1. build_embed_guard constructs a FRESH cascade and pushes ONLY the caller-supplied models_toml (crates/hylla-mcp/src/tools/concepts.rs:921-922), then resolves the batch bound from it (:949). EMBED_BATCH_DEFAULTS_TOML is never pushed. Production reaches this through hylla_link_corpus (:757-762). Its own test asserts absent bounds fail MissingKey rather than resolving through the shipped definition (:2449-2463), and the docstring at :911-914 CODIFIES that fail-loud as intended -- which is precisely how it survived a clean workspace check and three proof lenses. It contradicts DL-227: an absent value resolves through the shipped DEFINITION to a concrete value. The CLI, Tauri and devserver surfaces now do exactly that; this MCP surface does not, so the same declaration succeeds on one surface and hard-fails on another.\n\nF2. Both build-QA twins reproduce a REMOVED, stale three-clause acceptance (EB-B8-build-qa-proof.json:17, EB-B8-build-qa-falsification.json:17), so they grade a contract the primary record no longer carries."
+    ],
+    "ts": "2026-08-30T09:13:16Z"
+  }
 }

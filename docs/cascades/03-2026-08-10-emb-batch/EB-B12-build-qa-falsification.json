@@ -1,0 +1,46 @@
+{
+  "id": "EB-B12-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EB-B12 build-QA falsification",
+  "objective": "Can the claim be false? Target claims the CLI cascade pushes the shipped embed-batch definition layer. Grade the PRIMARY record's full acceptance array, never a single clause. Re-derive every cited line. The defect class this cascade already shipped once is a definition asset exported but never pushed into a PRODUCTION cascade, invisible to a clean workspace check and to three proof lenses; attack for a THIRD instance rather than confirming the two known ones.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "EB-B12"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/common.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every clause of the target's acceptance array is graded individually, with the clause quoted and a file:line verdict against real bytes.",
+    "Layer precedence is verified against the PRODUCTION builder, not a cascade the test constructs or amends after calling it; an oracle that appends a layer after build_cascade returns cannot detect an inverted production push and is REFUTED."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Name the mutation that reintroduces the defect and the test it must break; a green suite is also what an INERT change produces."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED by Sol (HIGH, cross-family). Attacked CLI precedence, provenance, production reachability and literals. Defaults push before the file and env layers (crates/hylla-cli/src/cmd/common.rs:69-83) and reverse resolution makes file/env win (crates/hylla-config/src/cascade.rs:54-60), so a declaration beats the definition and reports its own layer. Real ingest reaches the resolver (crates/hylla-cli/src/cmd/ingest.rs:272-276) and the production smoke oracle calls run (:620, :644) rather than a test-local cascade -- which is the exact property whose absence let the original regression through. No compiled batch number at the push site."
+    ],
+    "ts": "2026-08-30T09:13:06Z"
+  }
+}

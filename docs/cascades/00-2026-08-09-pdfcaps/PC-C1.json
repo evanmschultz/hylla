@@ -3,7 +3,13 @@
   "lens": null,
   "status": "pending",
   "target_id": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T09:08:21Z",
+      "author": "orchestrator",
+      "body": "CITATION DRIFT -- RE-DERIVE BEFORE ANY BUILDER DISPATCH (HYLLA.md \u00a712: line numbers from any source are hints). Semantics all still hold at HEAD 0f12f2c3; only offsets moved. hylla-config/src/lib.rs re-export :37 -> :41 (cited by PC-P0 leg C and PC-C1). hylla-cli/src/cmd/ingest.rs resolve_doc_loader :466-488 -> :559-575, bind_at now :567 (PC-B3). hylla-mcp/src/tools/ingest.rs resolve_doc_loader :505-521 -> :696-705, Cascade::standard(\"\", None) :513 -> :697, bind_at :519 -> :703 (PC-B5). VERIFIED EXACT and unmoved: crates/hylla-ingest/tests/builder_doc.rs:311 (PC-B1), pdf_gate.rs:108 and the cfg(test) boundary at :119 (PC-P0)."
+    }
+  ],
   "outcome": null,
   "id": "PC-C1",
   "parent": "PC",

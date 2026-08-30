@@ -3,7 +3,13 @@
   "lens": null,
   "status": "pending",
   "target_id": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T09:08:21Z",
+      "author": "orchestrator",
+      "body": "THIS IS THE ONLY THING BLOCKING THE CASCADE, and it needs a developer ruling. PC-B3, PC-B4 and PC-B5 all carry PC-FORK in blocked_by, and PC-SEAL clause 2 forbids any builder running before it is ruled. Option A adds a hylla-doc -> hylla-config dependency edge; Option C mirrors a private helper per caller. Re-confirmed unruled at HEAD 0f12f2c3."
+    }
+  ],
   "outcome": null,
   "id": "PC-FORK",
   "parent": "PC",

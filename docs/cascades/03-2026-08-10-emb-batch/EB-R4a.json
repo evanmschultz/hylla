@@ -1,0 +1,78 @@
+{
+  "id": "EB-R4a",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla-config exports the embeddings.batch definition key inventory",
+  "objective": "The two embeddings.batch keypaths are restated as private consts in two modules: TOKENS_KEY (crates/hylla-config/src/batch_budget.rs:39) and BATCH_ITEMS_DEFINITION_KEY (crates/hylla-config/src/models.rs:496). Neither is a models.ALGO leaf, so MODEL_ENTRY_LEAF_FIELDS (crates/hylla-config/src/models.rs:693-703, RE-DERIVED as 9 entries) provably CANNOT supply them. The hermetic locks in devserver.rs and hylla.rs need a UNION of two namespaces, not one array; that is why option (b), deriving only the model-leaf half, is REJECTED here, and why this droplet exists rather than a clause bolted onto EB-R4b/EB-R4c. Export the two keypaths plus an EMBED_BATCH_DEFINITION_KEYS inventory from crates/hylla-config/src/lib.rs (alongside the EMBED_BATCH_DEFAULTS_TOML re-export at crates/hylla-config/src/lib.rs:32) and collapse both private consts onto them, so the repair single-sources rather than adding a THIRD restatement.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-R3a",
+    "EB-B1e",
+    "EB-B11",
+    "EB-B1a",
+    "EB-B1b",
+    "EB-B1c"
+  ],
+  "paths": [
+    "crates/hylla-config/src/batch_budget.rs",
+    "crates/hylla-config/src/models.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "a test parses EMBED_BATCH_DEFAULTS_TOML through Layer::defaults and asserts its flattened key set equals EMBED_BATCH_DEFINITION_KEYS exactly, in both directions: no key in the shipped definition absent from the inventory and none in the inventory absent from the definition",
+    "batch_budget.rs TOKENS_KEY and models.rs BATCH_ITEMS_DEFINITION_KEY are the exported consts themselves, or are deleted in favour of them, so the file carries no second spelling of either keypath and every existing use site (batch_budget.rs:59, :62, :172, :187, :210 and models.rs:606, :607, RE-DERIVE) reads the single source",
+    "EMBED_BATCH_DEFINITION_KEYS and the two named consts are re-exported from crates/hylla-config/src/lib.rs so hylla-fe-api and app/src-tauri can read the inventory without a private-module reach"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/batch_budget.rs:39",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "private TOKENS_KEY"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:496",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "private BATCH_ITEMS_DEFINITION_KEY"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:693-703",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "MODEL_ENTRY_LEAF_FIELDS, nine leaves, none of them embeddings.batch"
+    },
+    {
+      "ref": "crates/hylla-config/src/lib.rs:32",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "existing batch_budget re-export site"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 14,
+    "test_loc": 22,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(batch)'",
+    "FALSIFIER, REQUIRED, RUN it and it MUST go RED: rename max_batch_items to max_batch_count inside the EMBED_BATCH_DEFAULTS_TOML body (crates/hylla-config/src/batch_budget.rs:32-36) WITHOUT touching EMBED_BATCH_DEFINITION_KEYS. Re-run; the acceptance-1 set-equality test MUST fail naming the drifted key on both sides. Restore",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-config --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
