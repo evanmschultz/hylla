@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-falsification-r6",
+  "cascade": "pdfcaps",
+  "parent": "pdfcaps",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "PC-SEAL plan-QA falsification round 6",
+  "objective": "Can the claim be false? TARGET PC-SEAL, ROUND 6.\n\nFIVE ROUNDS AND THIRTY-SEVEN FINDINGS PRECEDE YOU. READ ALL TEN PRIOR VERDICTS IN FULL FIRST, field\noutcome.evidence: PC-plan-qa-{proof,falsification}-r5, then -r4, -r3, -r2, and the unsuffixed\nround-1 pair. Rounds 4 AND 5 were both SPLIT VERDICTS -- proof SUPPORTED, falsification REFUTED -- and\nper DL-212 the refutation is the verdict both times, so the seal has not cleared.\n\nTHE ONE BLOCKING REPAIR OWED, and the orchestrator has ADJUDICATED it with its own measurement\nbecause the two lenses disagreed. THE CONSTANT GUARD CAN BE EVADED BY NAMING A CONSTANT WITH THE\nCARVED PREFIX. Both lenses were factually right and differed on the conclusion: the proof lens\nestablished that the negative lookbehind is INERT, because the underscore before the cap name is a\nword character so the plain word boundary ALREADY excludes the env-key literal; the cross-family lens\nestablished that a constant carrying that prefix therefore EVADES, and executed a two-line evasion.\nThe orchestrator ran both patterns against all three shapes and confirms the evasion. So the guard's\nstated justification is false AND its catching power is genuinely reduced: a compiled cap alias named\nwith the prefix -- trivially under a cfg attribute -- is invisible to the guard that exists to catch\nexactly that. VERIFY THE REPAIR DOES NOT REST ON A LEADING WORD BOUNDARY AT ALL, and that it still\nadmits the env-key literals it was carved for.\n\nALSO OWED. A BLOCKING seam between the two conversion nodes: one tests the width variant only by\nCONSTRUCTING IT DIRECTLY while the other uses exclusively IN-RANGE values and asserts only the\nassociated type, so NO CLAUSE PROVES A FAILED NARROWING ACTUALLY CONSTRUCTS THAT VARIANT WITH THE\nCORRECT FIELD AND VALUE -- mapping every overflow to some other variant, or cross-wiring its fields,\npasses every executable oracle in both nodes. A BLOCKING composition defect: the seal cannot claim\nleaf acceptance composes into the cascade outcome while a known silent branch is recorded as an owed\ngap and the parent's acceptance stays unqualified -- a child cannot narrow the parent contract.\nThree MINORs: a live context block enumerating seven callers where there are eight, which the\nprevious amendment wrongly declared refuted after checking two OTHER lists; three mandated run\ncommands whose filters select ZERO tests at HEAD, an undeclared naming constraint rather than a false\ngreen; and a falsifier whose red is unattributable because it mandates a whole-crate build failure\nwithout requiring the error to name the oracle's binding site.\n\nPC-B7 HAS NOW BEEN UPHELD TWICE, the second time with an argument that CONCEDED the cross-family\npoint and then showed the implied split is ILLEGAL under DL-242, since the remaining sibling would be\na TryFrom with no associated Error. If you still disagree, you must answer THAT argument specifically\nrather than restating the observable count.\n\nTHE ORCHESTRATOR'S OWN RECORDS ARE IN SCOPE AND NOT SELF-CERTIFYING. Check EVERY twin for a\nrestatement of its target's contract in acceptance, validation_plan OR objective, and that each\ntwin's paths match its target's. Both were defects in earlier rounds and both are now reported\nrepaired.\n\nDL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, one an inert\nchange SATISFIES is a GUARD; COUNTS ARE TELEMETRY AND NEVER A VETO. SILENCE is this cascade's failure\nmode. GREEN-BY-SKIP: the pdfium tests are ignore-gated. RE-DERIVE every cited path, symbol and line.\nPin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d.\n\nOpen with `PC-SEAL: REFUTED|SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
