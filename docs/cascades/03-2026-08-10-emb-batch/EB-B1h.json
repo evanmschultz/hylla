@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "four hand-copied inventories drift from the production set they restate",
-  "objective": "EB-B1b widened MODEL_ENTRY_LEAF_FIELDS from seven leaves to eight, and three TEST-MODULE sites in crates/hylla-cli/src/cmd/common.rs hand-copy the old set. They are green today only because hylla-ingest does not compile; they go RED the moment it does. BYTE-VERIFIED: :375 const VECTORLESS_DIAGNOSTIC hand-copies the seven leaf names into an expected message that :474 compares against vectorless_diagnostic(), whose production join at :188 now yields eight; and :476 asserts keys.len() == 8 where the bare key plus eight leaves is 9. PRODUCTION IN THIS FILE IS CLEAN -- it joins dynamically and hand-copies nothing -- so this is a test that restates a contract instead of reading it, which is the class that passes for the wrong reason and then fails for the right one at the worst moment. THE REPAIR IS NOT 'CHANGE 8 TO 9'. A test that hand-copies an inventory will drift again on the next leaf. Derive the expectation from MODEL_ENTRY_LEAF_FIELDS so the next widening cannot silently desynchronise it. SCOPE WIDENED BY A CROSS-FAMILY LENS, and the two new sites are WORSE than the first two because they are HERMETICITY locks rather than message assertions. crates/hylla-cli/src/cmd/common.rs:382 HERMETIC_ENV_NAMES: [&str; 10] and crates/hylla-ingest/src/content_runtime.rs:309 HERMETIC_ENV_NAMES: [&str; 8] each list the bare key plus seven leaves and OMIT HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS. content_runtime.rs's own docstring at :306-308 states these are the leaves that 'would inject a REAL declaration into a fixture cascade and silently falsify an absent case' -- so the list no longer covers the case it exists to prevent, and a test asserting ABSENCE can pass while the environment supplies the value. That is a test passing for the WRONG REASON, which is the worst failure mode a test has, because nothing reports it. ALL FOUR SITES ARE THE SAME DEFECT: a constant restating a set instead of reading it. Derive every one from MODEL_ENTRY_LEAF_FIELDS.",
+  "objective": "EB-B1b widened MODEL_ENTRY_LEAF_FIELDS from seven leaves to eight, and three TEST-MODULE sites in crates/hylla-cli/src/cmd/common.rs hand-copy the old set. They are green today only because hylla-ingest does not compile; they go RED the moment it does. BYTE-VERIFIED: :375 const VECTORLESS_DIAGNOSTIC hand-copies the seven leaf names into an expected message that :474 compares against vectorless_diagnostic(), whose production join at :188 now yields eight; and :476 asserts keys.len() == 8 where the bare key plus eight leaves is 9. PRODUCTION IN THIS FILE IS CLEAN -- it joins dynamically and hand-copies nothing -- so this is a test that restates a contract instead of reading it, which is the class that passes for the wrong reason and then fails for the right one at the worst moment. THE REPAIR IS NOT 'CHANGE 8 TO 9'. A test that hand-copies an inventory will drift again on the next leaf. Derive the expectation from MODEL_ENTRY_LEAF_FIELDS so the next widening cannot silently desynchronise it. SCOPE WIDENED BY A CROSS-FAMILY LENS, and the two new sites are WORSE than the first two because they are HERMETICITY locks rather than message assertions. crates/hylla-cli/src/cmd/common.rs:382 HERMETIC_ENV_NAMES: [&str; 10] and crates/hylla-ingest/src/content_runtime.rs:309 HERMETIC_ENV_NAMES: [&str; 8] each list the bare key plus seven leaves and OMIT HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS. content_runtime.rs's own docstring at :306-308 states these are the leaves that 'would inject a REAL declaration into a fixture cascade and silently falsify an absent case' -- so the list no longer covers the case it exists to prevent, and a test asserting ABSENCE can pass while the environment supplies the value. That is a test passing for the WRONG REASON, which is the worst failure mode a test has, because nothing reports it. ALL FOUR SITES ARE THE SAME DEFECT: a constant restating a set instead of reading it. Derive every one from MODEL_ENTRY_LEAF_FIELDS. SIXTH AND SEVENTH SITES, handed over by EB-B11 which widened the inventory again, [&str; 8] -> [&str; 9] at models.rs:693 for max_batch_items. Two PROSE sites now claim eight: app/src-tauri/src/hylla.rs:504 and crates/hylla-cli/src/cmd/common.rs:178. Neither breaks a compile -- both external consumers join dynamically -- which is exactly why they rot quietly. THE INVENTORY HAS NOW WIDENED TWICE IN ONE SESSION AND BROKEN SEVEN RESTATEMENTS ACROSS THREE FILES. That is the argument for deriving rather than restating, and it is why this droplet's acceptance forbids simply updating the numbers.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,10 +14,12 @@
     "EB-B6"
   ],
   "paths": [
+    "app/src-tauri/src/hylla.rs",
     "crates/hylla-cli/src/cmd/common.rs",
     "crates/hylla-ingest/src/content_runtime.rs"
   ],
   "crates": [
+    "app/src-tauri",
     "hylla-cli",
     "hylla-ingest"
   ],
@@ -47,6 +49,11 @@
       "ts": "2026-08-30T07:37:56Z",
       "author": "orchestrator",
       "body": "WIDENED FROM TWO SITES TO FOUR AND ORDERED AFTER EB-B6. The cross-family lens found two hermeticity locks the proof lens did not; both were byte-verified before this edit. Ordered after B6 for two reasons: content_runtime.rs is B6's file, and these tests cannot RUN until the workspace compiles, so grading them earlier would be reading rather than measuring."
+    },
+    {
+      "ts": "2026-08-30T07:46:39Z",
+      "author": "orchestrator",
+      "body": "SCOPE WIDENED AGAIN, to seven sites across three files, after EB-B11 widened the inventory a second time. The pattern is now measured rather than suspected: every widening breaks every restatement. app/src-tauri/src/hylla.rs joins this node's paths -- its hermetic env list was already correct after EB-B1b, but its prose count is now stale."
     }
   ],
   "outcome": null

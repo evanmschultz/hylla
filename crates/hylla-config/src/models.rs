@@ -12,6 +12,7 @@
 //! reasoning_effort = "low"          # low|medium|high|xhigh (optional)
 //! max_input_tokens = 8192           # embedding algos only (optional)
 //! max_batch_tokens = 300000         # embedding algos only (optional)
+//! max_batch_items = 2048            # embedding algos only (optional)
 //! embedding_dim = 1536              # embedding algos only (optional; vector index width)
 //! tokenizer = "cl100k_base"         # embedding algos only (optional)
 //! fallback_policy = "resummarize"   # resummarize|split|reject (optional)
@@ -34,6 +35,10 @@
 //!   PER-ITEM `.max_input_tokens` cap in the operator's error. Absence stays a
 //!   genuine `None` at this layer; the shipped definition, not this file,
 //!   supplies the concrete budget.
+//! - `.max_batch_items` ≤ 0 = [`ConfigError::InvalidCap`], keyed the same way.
+//!   Absence falls through to the shipped `embeddings.batch` definition here
+//!   (DL-227), so the item bound reaches a planner without a compiled default —
+//!   the number stays in an operator-editable asset.
 //! - `.embedding_dim` ≤ 0 = [`ConfigError::InvalidEmbeddingDim`] (the vector
 //!   index width is a fixed parameter, no `0 = unset`). Optional at the cascade
 //!   layer (non-embedding algos carry none); an algo KNOWN to embed reads it via
@@ -209,6 +214,17 @@ pub struct ModelEntry {
     /// consumer that reads either for the other's purpose is wrong by
     /// construction.
     pub max_batch_tokens: Option<Resolved<u64>>,
+    /// Embedding AGGREGATE per-request ITEM count (`> 0`), embedding algos only.
+    /// Binds where [`Self::max_batch_tokens`] does not: many small items exhaust
+    /// a provider's array limit long before its token budget, so a planner
+    /// reading only the token axis emits over-long requests.
+    ///
+    /// Unlike every sibling leaf, absence here is NOT the end of the lookup: the
+    /// shipped `embeddings.batch` definition answers, so an operator who
+    /// declares nothing still gets a concrete bound rather than an unbounded
+    /// request (DL-227). `None` therefore means neither the declaration NOR the
+    /// definition layer was present — an honestly unconfigured cascade.
+    pub max_batch_items: Option<Resolved<u64>>,
     /// Vector-index dimensionality (`1..=u32::MAX`), embedding algos only, if
     /// configured. Stored as [`NonZeroU32`] — the EXACT type the storage adapter
     /// `configure_embedding_dim` consumes (`F32_BLOB(n)`, dim = parameter never a
@@ -473,6 +489,30 @@ impl AlgoModelSetting {
     }
 }
 
+/// Algo-independent keypath of the shipped batch-item bound
+/// ([`crate::EMBED_BATCH_DEFAULTS_TOML`]). Outside the `models.*` family on
+/// purpose: a defaults layer seeding `models.<algo>.*` would make every install
+/// look configured to [`algo_probe_keys`].
+const BATCH_ITEMS_DEFINITION_KEY: &str = "embeddings.batch.max_batch_items";
+
+/// Gate a resolved cap at `> 0`, naming the exact keypath that broke.
+///
+/// Keyed rather than algo-keyed because a batch bound may arrive from either the
+/// per-model leaf or the shared definition, and the operator must be told which.
+fn positive_cap(raw: Resolved<i64>, key: &str) -> Result<Resolved<u64>, ConfigError> {
+    if raw.value <= 0 {
+        return Err(ConfigError::InvalidCap {
+            key: key.to_owned(),
+            value: raw.value,
+        });
+    }
+    Ok(Resolved {
+        // Positive i64 -> u64 is total and lossless.
+        value: raw.value as u64,
+        provenance: raw.provenance,
+    })
+}
+
 /// Resolve the `models.<algo_id>` table for one algorithm, fail-loud.
 ///
 /// Order matters: the canonical algorithm-id gate runs before constructing or
@@ -557,6 +597,17 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         })
         .transpose()?;
 
+    // Per-model declaration first, shipped definition second: the number itself
+    // is never in this file, so an operator can always override it.
+    let items_key = format!("models.{algo_id}.max_batch_items");
+    let max_batch_items = match cascade.resolve_optional::<i64>(&items_key)? {
+        Some(declared) => Some(positive_cap(declared, &items_key)?),
+        None => cascade
+            .resolve_optional::<i64>(BATCH_ITEMS_DEFINITION_KEY)?
+            .map(|r| positive_cap(r, BATCH_ITEMS_DEFINITION_KEY))
+            .transpose()?,
+    };
+
     let embedding_dim = cascade
         .resolve_optional::<i64>(&format!("models.{algo_id}.embedding_dim"))?
         .map(|r| {
@@ -623,6 +674,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         reasoning_effort,
         max_input_tokens,
         max_batch_tokens,
+        max_batch_items,
         embedding_dim,
         tokenizer,
         fallback_policy,
@@ -630,7 +682,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
     })
 }
 
-/// The EIGHT leaf fields a `models.<algo_id>` table can carry, in the exact
+/// The NINE leaf fields a `models.<algo_id>` table can carry, in the exact
 /// order [`ModelEntry`] declares them.
 ///
 /// Single-sourced so every consumer that must NAME what it probed (the
@@ -638,21 +690,22 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
 /// the FE devserver) reports the SAME inventory this crate actually reads —
 /// a hand-copied list in a consumer would drift into a claim wider or narrower
 /// than the probe set (§1.1.22 no vaguer-than-provable reporting).
-pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 8] = [
+pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 9] = [
     "model",
     "reasoning_effort",
     "max_input_tokens",
     "max_batch_tokens",
+    "max_batch_items",
     "embedding_dim",
     "tokenizer",
     "fallback_policy",
     "margin",
 ];
 
-/// The EXACT nine cascade keys that decide whether `models.<algo_id>` is
+/// The EXACT ten cascade keys that decide whether `models.<algo_id>` is
 /// configured AT ALL: the BARE key first (so a legacy scalar routes into
 /// [`resolve_algo_model`]'s loud migrate error rather than reading as absence)
-/// followed by the eight [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
+/// followed by the nine [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
 ///
 /// Fails loud with [`ConfigError::InvalidAlgoId`] BEFORE constructing any
 /// keypath — a non-canonical id would address a different family than
@@ -730,6 +783,7 @@ mod tests {
             reasoning_effort = "high"
             max_input_tokens = 8192
             max_batch_tokens = 300000
+            max_batch_items = 2048
             embedding_dim = 1536
             tokenizer = "cl100k_base"
             fallback_policy = "split"
@@ -746,6 +800,7 @@ mod tests {
         );
         assert_eq!(entry.max_input_tokens.as_ref().unwrap().value, 8192);
         assert_eq!(entry.max_batch_tokens.as_ref().unwrap().value, 300_000);
+        assert_eq!(entry.max_batch_items.as_ref().unwrap().value, 2048);
         assert_eq!(entry.tokenizer.as_ref().unwrap().value, "cl100k_base");
         assert_eq!(
             entry.fallback_policy.as_ref().unwrap().value,
@@ -763,6 +818,9 @@ mod tests {
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.max_input_tokens.is_none());
         assert!(entry.max_batch_tokens.is_none());
+        // No declaration AND no definition layer in this cascade: honestly
+        // unconfigured, never a compiled bound conjured from nowhere.
+        assert!(entry.max_batch_items.is_none());
         assert!(entry.embedding_dim.is_none());
         assert!(entry.tokenizer.is_none());
         assert!(entry.fallback_policy.is_none());
@@ -911,6 +969,92 @@ mod tests {
                     if key == "models.embed.max_batch_tokens" && value == 0
             ),
             "zero budget must fail loud naming the batch keypath, got {err:?}"
+        );
+    }
+
+    /// Cascade carrying the shipped batch definition under an undeclared algo.
+    fn defined_cascade(declaration: &str) -> Cascade {
+        let mut c = cascade_of(crate::EMBED_BATCH_DEFAULTS_TOML);
+        c.push(Layer::defaults(declaration).expect("valid declaration toml"));
+        c
+    }
+
+    #[test]
+    fn declared_max_batch_items_reaches_the_entry_with_its_declaring_layer() {
+        let mut c = defined_cascade("[models.embed_content]\nmodel = \"a/b\"\n");
+        c.push(Layer::from_pairs(
+            vec![(
+                "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_ITEMS".to_owned(),
+                "64".to_owned(),
+            )]
+            .into_iter(),
+        ));
+        let items = resolve_algo_model(&c, "embed_content")
+            .unwrap()
+            .max_batch_items
+            .expect("declared item bound");
+        assert_eq!(items.value, 64);
+        assert_eq!(
+            items.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_ITEMS".to_owned())
+        );
+    }
+
+    #[test]
+    fn absent_max_batch_items_resolves_through_the_shipped_definition() {
+        let c = defined_cascade("[models.embed_content]\nmodel = \"a/b\"\n");
+        let items = resolve_algo_model(&c, "embed_content")
+            .unwrap()
+            .max_batch_items
+            .expect("definition answers an undeclared algo");
+        assert_eq!(items.value, 2048);
+        assert_eq!(items.provenance, Provenance::Default);
+    }
+
+    #[test]
+    fn editing_the_definition_asset_changes_the_bound_that_arrives() {
+        // The HARDCODES-NOTHING oracle: the value tracks the asset, so no
+        // unoverridable constant can be hiding behind the resolved number.
+        let edited = crate::EMBED_BATCH_DEFAULTS_TOML.replace("2048", "7");
+        let mut c = cascade_of(&edited);
+        c.push(Layer::defaults("[models.embed_content]\nmodel = \"a/b\"\n").unwrap());
+        assert_eq!(
+            resolve_algo_model(&c, "embed_content")
+                .unwrap()
+                .max_batch_items
+                .expect("edited definition answers")
+                .value,
+            7
+        );
+    }
+
+    #[test]
+    fn non_positive_max_batch_items_is_a_loud_keyed_invalid_cap() {
+        let c = defined_cascade("[models.embed]\nmodel = \"a/b\"\nmax_batch_items = 0\n");
+        let err = resolve_algo_model(&c, "embed").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::InvalidCap { ref key, value }
+                    if key == "models.embed.max_batch_items" && value == 0
+            ),
+            "zero item bound must name the model keypath, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn non_positive_definition_item_bound_is_a_loud_keyed_invalid_cap() {
+        let c = cascade_of(&crate::EMBED_BATCH_DEFAULTS_TOML.replace("2048", "-3"));
+        let mut c = c;
+        c.push(Layer::defaults("[models.embed]\nmodel = \"a/b\"\n").unwrap());
+        let err = resolve_algo_model(&c, "embed").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::InvalidCap { ref key, value }
+                    if key == "embeddings.batch.max_batch_items" && value == -3
+            ),
+            "a broken definition must name the definition keypath, got {err:?}"
         );
     }
 
@@ -1399,11 +1543,11 @@ mod tests {
 
     // --- E4C-1B0F: the promoted shared optional-width resolver ---------------
 
-    /// The canonical inventory is the BARE key first, then the eight leaves in
+    /// The canonical inventory is the BARE key first, then the nine leaves in
     /// [`ModelEntry`] order — the exact set [`resolve_optional_embedding_dim`]
     /// probes and every consumer names in its absence diagnostic.
     #[test]
-    fn algo_probe_keys_are_the_bare_key_plus_eight_leaves() {
+    fn algo_probe_keys_are_the_bare_key_plus_nine_leaves() {
         let keys = algo_probe_keys("embed_content").unwrap();
         assert_eq!(
             keys,
@@ -1413,6 +1557,7 @@ mod tests {
                 "models.embed_content.reasoning_effort",
                 "models.embed_content.max_input_tokens",
                 "models.embed_content.max_batch_tokens",
+                "models.embed_content.max_batch_items",
                 "models.embed_content.embedding_dim",
                 "models.embed_content.tokenizer",
                 "models.embed_content.fallback_policy",
