@@ -1135,11 +1135,9 @@ mod tests {
     /// is protected elsewhere.
     ///
     /// ORACLE = the advertised inventory, both arms: `registry::REGISTRY` (the
-    /// committed surface, `planned` entries included) and the live router. The
-    /// crate-graph half — `hylla-mcp` carries no dependency edge on `hylla-runtime`
-    /// — is NOT assertable from here: naming `hylla_runtime` is a compile error,
-    /// not a failing assertion, and a compile error is no oracle. A grep would be
-    /// no oracle either.
+    /// committed surface, `planned` entries included) and the live router. This
+    /// grades SPELLING only, so it cannot stand alone — the reachability half is
+    /// [`no_dependency_path_reaches_the_minting_crate`], which no rename evades.
     ///
     /// Registry↔router PARITY cannot stand in for this: it grades agreement, and a
     /// mint added to both sides keeps it green.
@@ -1174,6 +1172,100 @@ mod tests {
         assert!(
             callable.is_empty(),
             "mint-shaped tool callable through the router: {callable:?}"
+        );
+    }
+
+    /// Crate owning `mint_and_record_root`. A tool can only mint if `hylla-mcp`
+    /// reaches this crate — at ANY depth, under any tool name.
+    const MINTING_CRATE: &str = "hylla-runtime";
+
+    /// Resolved package -> direct dependencies, read from the workspace lockfile.
+    /// Lockfile over manifest: names are post-resolution, so a `package = "…"`
+    /// alias cannot hide an edge, and dev/build edges are carried too.
+    fn locked_dependency_graph() -> std::collections::BTreeMap<String, Vec<String>> {
+        let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+        let text = std::fs::read_to_string(&lock)
+            .unwrap_or_else(|e| panic!("read {}: {e}", lock.display()));
+
+        let mut graph = std::collections::BTreeMap::new();
+        let mut package: Option<String> = None;
+        let mut deps: Vec<String> = Vec::new();
+        let mut in_deps = false;
+        for line in text.lines() {
+            let line = line.trim_end();
+            if in_deps {
+                if line == "]" {
+                    in_deps = false;
+                    continue;
+                }
+                // `"name"` or `"name version (source)"`.
+                let entry = line.trim().trim_matches(|c| c == '"' || c == ',');
+                if let Some(name) = entry.split_whitespace().next() {
+                    deps.push(name.to_string());
+                }
+            } else if line == "[[package]]" {
+                if let Some(name) = package.take() {
+                    graph.insert(name, std::mem::take(&mut deps));
+                }
+                deps.clear();
+            } else if let Some(rest) = line.strip_prefix("name = \"") {
+                package = rest.strip_suffix('"').map(str::to_string);
+            } else if line == "dependencies = [" {
+                in_deps = true;
+            }
+        }
+        if let Some(name) = package {
+            graph.insert(name, deps);
+        }
+        graph
+    }
+
+    /// Transitive closure of `root` over `graph`.
+    fn crates_reachable_from(
+        graph: &std::collections::BTreeMap<String, Vec<String>>,
+        root: &str,
+    ) -> std::collections::BTreeSet<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut queue = std::collections::VecDeque::from([root.to_string()]);
+        while let Some(name) = queue.pop_front() {
+            for dep in graph.get(&name).into_iter().flatten() {
+                if seen.insert(dep.clone()) {
+                    queue.push_back(dep.clone());
+                }
+            }
+        }
+        seen
+    }
+
+    /// MCP-cannot-mint stated as the fact that makes it true: no path in the
+    /// resolved crate graph runs from `hylla-mcp` to [`MINTING_CRATE`], so no
+    /// handler can call `mint_and_record_root` however it is spelled. The name
+    /// filter above grades spelling; deny-by-name is not a boundary, and an
+    /// oracle keyed on a name is that same error one level up.
+    ///
+    /// GUARDS against a vacuous pass: the lockfile must parse, the minting crate
+    /// must still exist under that name, and the closure must run past depth one.
+    #[test]
+    fn no_dependency_path_reaches_the_minting_crate() {
+        let graph = locked_dependency_graph();
+        assert!(
+            graph.contains_key(MINTING_CRATE),
+            "{MINTING_CRATE} absent from the lockfile: oracle dead, re-point it at the mint's crate"
+        );
+
+        let reachable = crates_reachable_from(&graph, "hylla-mcp");
+        assert!(
+            reachable.contains("hylla-model"),
+            "lockfile parse or BFS broken: a direct dependency is not reached"
+        );
+        assert!(
+            reachable.contains("bage"),
+            "BFS stops at depth one: a transitive dependency is not reached"
+        );
+
+        assert!(
+            !reachable.contains(MINTING_CRATE),
+            "hylla-mcp reaches {MINTING_CRATE}: a tool can now call the mint under ANY name"
         );
     }
 
