@@ -23,10 +23,10 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 0,
-    "prod_loc": 0,
-    "test_loc": 0,
-    "prod_files": 0
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 45,
+    "prod_files": 1
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm. FALSIFIER, must be RUN and go RED before the fix and GREEN after: add the [usize::MAX, 1] row to the table expecting two ranges, and watch it fail against the shipped saturating_add. A green suite alone proves nothing here -- the seven existing rows all have budgets no larger than 100 and cannot reach the overflow boundary."
@@ -41,6 +41,11 @@
       "ts": "2026-08-30T01:36:26Z",
       "author": "orchestrator",
       "body": "paths was EMPTY on a build droplet whose oracle mutates the batch.rs table. An empty paths is INVISIBLE to the concurrent-write detector (check_nodes.py), and detecting two siblings writing one file is the field's whole stated purpose -- so an empty one silently disables collision detection for every sibling rather than merely being untidy."
+    },
+    {
+      "ts": "2026-08-30T05:02:40Z",
+      "author": "orchestrator",
+      "body": "SEAL PROOF LENS R2: sizing read 0/0/0/0 on a node that does real work, and DL-152 makes stating it the PLANNER's duty precisely so the builder never authors its own number. Set from the record: two saturating_add sites at crates/hylla-llm/src/batch.rs:64 and :74 move to checked arithmetic, plus one table row. A count is telemetry and never a veto (DL-241); the finding was the SILENCE."
     }
   ],
   "outcome": null

@@ -1,0 +1,41 @@
+{
+  "id": "EB-SEAL-plan-qa-proof-r8",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "seal proof lens round 8 for emb-batch",
+  "objective": "Whole-tree seal proof sweep, round 8 -- the counterpart round 8 F5 found missing.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Leaf acceptance composes into the cascade outcome and the ordering reaches a compiling workspace."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Whole-tree sweep per CASCADE_METHODOLOGY 5.5, every cited byte re-derived."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "SUPPORTED, with two residuals, both now repaired. Opus proof lens. This CLOSES round 8's F5 --\nthe missing proof counterpart. Rounds 4 through 8 ran on a single cross-family lens; this is the\nfirst proof record since round 3, and the gap is recorded rather than papered over.\n\nWHAT IT VERIFIED, each against real bytes. Leaf acceptance composes into the root's three clauses\nwith every clause owned: c1 -> EB-C1 verbatim including the DL-192 count(node_id) prohibition; c2 ->\nthe B1 chain plus B11/B4/B6/B8, both legal declaration sources present; c3 -> EB-B7, asserting on\ncorpus state rather than error text. The blocker graph is acyclic and, more importantly, FORCED:\ncrates/hylla-mcp/Cargo.toml:21 depends on hylla-ingest and crates/hylla-cli/Cargo.toml:29 on\nhylla-mcp, so B8 genuinely cannot compile ahead of B6. The edges now state what compilation already\nrequired. Both E0063 sites re-derived exact -- content_runtime.rs:174-185 and concepts.rs:909-914,\ntwo-field literals against a three-field GuardConfig whose third member is batch: BatchLimits at\nguard.rs:58, with a compile_fail doctest at :44-46 killing Default.\n\nIT ENDORSED THE B9 SPLIT-VERDICT DECISION ON ITS OWN REASONING, not mine: the seal exists to stop a\nbuilder being dispatched against an unsound contract, and this red row names no unsound contract --\nit names obsolete verdicts against a contract that no longer exists, with a live replacement pair\nalready minted and correctly blocked so it cannot grade pre-build bytes. It attached a condition I\nhad already met and it verified: EB-C1 blocks closeout on both r2 twins, so the tree cannot CLOSE\nwith the split undischarged. It also gave the better argument for refusing to teach the checker a\nre-scope discharge -- the exemption would be authored by the same actor whose work is under review,\nso it would be self-served, and a visible red is auditable where a self-served waiver is not.\n\nRESIDUAL R1, MODERATE, REPAIRED -- AND THE LENS UNDERCOUNTED IT. EB-B10 was invited by its own\nobjective to \"decide and STATE how the signal crosses that seam\" with traits.rs in its paths, while\nEmbedder impls live outside its scope. The lens named THREE. rg finds TWELVE across SIX crates, NINE\noutside this node's two. A required method strands the builder on BLOCKED-by-sibling-WIP inside the\nred window and stalls B8 and CONF-GREEN behind it; a DEFAULTED method is worse, reproducing HYLLA\nsection 11's recorded trap exactly -- green check, red CI, every double silently answering \"no\ntruncation\". Repaired as a GUARD across objective, acceptance AND validation_plan together, with\ntraits.rs REMOVED from paths so the forbidden edit is not invited. The acceptance stays reachable:\nthe usage block is discarded INSIDE openai_compat.rs:189, so reported-versus-sent prompt tokens\ncompare at the adapter, before the signal is lost.\n\nRESIDUAL R2, MINOR, REPAIRED. EB-B3a carried sizing 0/0/0/0 on a node that moves two saturating_add\nsites (batch.rs:64, :74) to checked arithmetic. DL-152 makes stating sizing the planner's duty\nprecisely so the builder never authors its own number; a count is telemetry and never a veto\n(DL-241), so the finding was the SILENCE, and the lens framed it that way correctly.\n\nUNKNOWN ROUTED UPWARD AND STILL OPEN: EB-P2 has never run and no Ollama route was reachable. EB-B10\nblocks on it, so if P2 must report BLOCKED, B10 stalls and B8 and CONF-GREEN stall behind it. The\ntree has no alternate route past P2 and this record does not invent one.\n\nAUDIT: 45 file ops, 8 bash, 2 graphify, ZERO git mutations, ZERO out-of-scope. It reported its own\ntwo permission-refused cd attempts unprompted rather than routing around them, and volunteered that\nno out-of-prompt instruction preferring shell tools was received."
+    ],
+    "ts": "2026-08-30T05:03:20Z"
+  }
+}

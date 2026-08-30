@@ -13,7 +13,8 @@
     "EB-plan-qa-proof",
     "EB-plan-qa-falsification",
     "EB-B1-plan-qa-proof",
-    "EB-B1-plan-qa-falsification"
+    "EB-B1-plan-qa-falsification",
+    "EB-SEAL-plan-qa-proof-r8"
   ],
   "paths": [],
   "crates": [],
@@ -38,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T05:04:12Z",
+      "author": "orchestrator",
+      "body": "Wired to the round-8 proof twin. The checker refused a seal that was not blocked on a lens I had just recorded -- correct: a partial seal opens while a lens is still live, and the whole point of rounds 4 through 8 running single-lens was that nothing structural stopped it."
+    }
+  ],
   "outcome": null
 }
