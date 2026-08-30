@@ -35,6 +35,7 @@ import re
 import sys
 import traceback
 from pathlib import Path
+from typing import NamedTuple
 
 # Read-only git subcommands subagents may run.
 GIT_READONLY = frozenset({
@@ -247,7 +248,9 @@ def _shell_c_payload(tokens):
     was measured passing.
     """
     i = _effective_cmd_index(tokens)
-    if i >= len(tokens) or os.path.basename(tokens[i]) not in SHELL_CMDS:
+    # None is already a deny elsewhere; there is no payload to re-enter.
+    if i is None or i >= len(tokens) or os.path.basename(
+            tokens[i]) not in SHELL_CMDS:
         return None
     args = tokens[i + 1:]
     for k, a in enumerate(args):
@@ -661,6 +664,8 @@ def write_segment_verdict(tokens, segment: str,
     """
     mechanism = root == MECHANISM_ROOT
     i = _effective_cmd_index(tokens)
+    if i is None:
+        return UNNAMEABLE_CMD_DENY
     if i >= len(tokens):
         return None
     cmd = os.path.basename(tokens[i])
@@ -767,13 +772,115 @@ def split_tokens(segment: str):
         return None  # unparseable → caller denies if it mentions git
 
 
-# Transparent launchers: `command git commit` runs git. Skipping only VAR=val
-# left every one of these a hole straight through the §6 orchestrator-only-git
-# rule. Their own flags are skipped too, so `timeout 5 git push` resolves to git.
-WRAPPERS = frozenset({
-    "command", "builtin", "exec", "nohup", "time", "env", "xargs",
-    "sudo", "doas", "nice", "ionice", "stdbuf", "setsid", "timeout",
-})
+class _Wrapper(NamedTuple):
+    """One transparent launcher's option grammar.
+
+    `values`/`long_values` are the options whose VALUE is a separate word. Which
+    is the whole point: a wrapper is transparent only where the gate can say
+    which words are options, which are option VALUES, and which is the command.
+    Skipping every `-*` word instead made a flag's value the command word, so
+    `timeout -s cat 5 git notes list` resolved to `cat` and the git that
+    followed was never in command position again.
+
+    `operand` is the ONE positional word a wrapper consumes before the command,
+    and it must MATCH — a wrapper whose operand does not look like its own
+    grammar is running something this gate cannot name.
+    """
+    flags: str
+    values: str
+    long_flags: frozenset
+    long_values: frozenset
+    operand: object = None
+
+
+_DURATION = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+
+# ALLOWLIST, the same shape as PY_SAFE_OPTS and for the same reason: an option
+# nobody anticipated must SHRINK authority. An unmodelled option is UNPROVABLE,
+# so the chain resolves to no command word and the segment is refused rather
+# than resolved to whichever word happened to land in that slot.
+WRAPPER_GRAMMARS = {
+    "command": _Wrapper("pvV", "", frozenset(), frozenset()),
+    "builtin": _Wrapper("", "", frozenset(), frozenset()),
+    "exec": _Wrapper("cl", "a", frozenset(), frozenset()),
+    "nohup": _Wrapper("", "", frozenset(), frozenset()),
+    "time": _Wrapper("p", "", frozenset({"--portability"}), frozenset()),
+    "env": _Wrapper("iv0", "uC",
+                    frozenset({"--ignore-environment", "--null", "--debug"}),
+                    frozenset({"--unset", "--chdir"})),
+    "nice": _Wrapper("0123456789", "n", frozenset(),
+                     frozenset({"--adjustment"})),
+    "ionice": _Wrapper("t", "cnpPu", frozenset({"--ignore"}),
+                       frozenset({"--class", "--classdata", "--pid",
+                                  "--pgid", "--uid"})),
+    "stdbuf": _Wrapper("", "ioe", frozenset(),
+                       frozenset({"--input", "--output", "--error"})),
+    "setsid": _Wrapper("cfw", "", frozenset({"--ctty", "--fork", "--wait"}),
+                       frozenset()),
+    "timeout": _Wrapper("fpv", "sk",
+                        frozenset({"--foreground", "--preserve-status",
+                                   "--verbose"}),
+                        frozenset({"--signal", "--kill-after"}), _DURATION),
+}
+
+# Launchers that are NOT transparent, whatever their options say.
+# `xargs` takes its trailing arguments from STDIN, so `echo notes list | xargs
+# git` runs `git notes list` while argv holds a bare `git` the git rule reads as
+# harmless. `sudo`/`doas` run under another identity and their `-e`/`-i`/`-s`
+# forms replace the program outright. Neither can be resolved from argv, and a
+# command word that cannot be determined is refused, never guessed.
+REFUSED_WRAPPERS = frozenset({"xargs", "sudo", "doas"})
+
+UNNAMEABLE_CMD_DENY = (
+    "the command this segment would run cannot be determined, so it is denied: "
+    "either a launcher option this gate does not model, or a launcher "
+    "(`xargs`, `sudo`, `doas`) whose command comes from stdin or another "
+    "identity. An unprovable command word is refused rather than guessed. Run "
+    "the command directly. Report BLOCKED to the orchestrator if it cannot be "
+    "spelled without the launcher."
+)
+
+
+def _skip_wrapper(tokens, i: int):
+    """Index past the wrapper at `i` — its options, their values, its operand —
+    or None when the grammar does not cover what is there."""
+    g = WRAPPER_GRAMMARS[os.path.basename(tokens[i])]
+    i += 1
+    n = len(tokens)
+    while i < n:
+        t = tokens[i]
+        if ENV_ASSIGN.match(t):
+            i += 1
+            continue
+        if not t.startswith("-") or t == "-":
+            break
+        if t == "--":
+            i += 1
+            break
+        if t.startswith("--"):
+            name, eq, _ = t.partition("=")
+            if name in g.long_values:
+                i += 1 if eq else 2
+                continue
+            if name in g.long_flags:
+                i += 1
+                continue
+            return None
+        # A short option's value is the rest of its token, or the next word when
+        # the option is the token's last character — the getopt rule.
+        step = 1
+        for k, ch in enumerate(t[1:], 1):
+            if ch in g.values:
+                step = 2 if k == len(t) - 1 else 1
+                break
+            if ch not in g.flags:
+                return None
+        i += step
+    if g.operand is not None:
+        if i >= n or not g.operand.match(tokens[i]):
+            return None
+        i += 1
+    return i
 
 
 # Words the shell parser consumes itself instead of executing. Closed by the
@@ -841,7 +948,14 @@ def command_word_indices(tokens):
             at_cmd = tokens[i] in CMD_POS_PUNCT
             i += 1
             continue
-        k = i + _effective_cmd_index(tokens[i:])
+        k = _effective_cmd_index(tokens[i:])
+        if k is None:
+            # Yielded, not raised: the caller owns the deny message, and a
+            # silent `return` here would read as "no command word — nothing to
+            # judge", which is the failure this arm exists to end.
+            yield None
+            return
+        k += i
         if k >= n:
             return
         if tokens[k] in CMD_POS_PUNCT or tokens[k] in SHELL_KEYWORDS:
@@ -851,20 +965,25 @@ def command_word_indices(tokens):
         i, at_cmd = k + 1, False
 
 
-def _effective_cmd_index(tokens) -> int:
-    """First index that is a real command: past VAR=val, wrappers and their flags."""
+def _effective_cmd_index(tokens):
+    """First index the shell reads as the command — past VAR=val and every
+    launcher — or None when no word can be shown to be it.
+
+    None is a VERDICT, not a miss: callers deny. Returning an index regardless
+    is what put an option's value in command position.
+    """
     i = 0
     while i < len(tokens):
         if ENV_ASSIGN.match(tokens[i]):
             i += 1
             continue
-        if os.path.basename(tokens[i]) in WRAPPERS:
-            i += 1
-            # a wrapper's own flags and their values are not the command
-            while i < len(tokens) and (tokens[i].startswith("-")
-                                       or ENV_ASSIGN.match(tokens[i])
-                                       or tokens[i].isdigit()):
-                i += 1
+        name = os.path.basename(tokens[i])
+        if name in REFUSED_WRAPPERS:
+            return None
+        if name in WRAPPER_GRAMMARS:
+            i = _skip_wrapper(tokens, i)
+            if i is None:
+                return None
             continue
         break
     return i
@@ -879,6 +998,8 @@ def git_segment_verdict(tokens) -> str | None:
     """
     tokens = _word_break(tokens)
     for i in command_word_indices(tokens):
+        if i is None:
+            return UNNAMEABLE_CMD_DENY
         reason = _git_command_verdict(tokens, i)
         if reason:
             return reason

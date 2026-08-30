@@ -425,6 +425,73 @@ CASES = [
     ("nested command builtin git", "command builtin git commit -m x", BUILD, "DENY"),
     ("wrapper with env assign", "FOO=1 command git commit -m x", BUILD, "DENY"),
     ("xargs git commit", "xargs git commit", BUILD, "DENY"),
+    # --- the gate must know WHERE the command word is. Both holes below were
+    # measured ALLOWING against the real hook, suspect-versus-control.
+    # RED-BEFORE / GREEN-AFTER.
+    #
+    # `xargs` takes its trailing arguments from stdin, so argv holds a bare
+    # `git` the git rule reads as harmless while the subcommand arrives down the
+    # pipe. The write arm has the same shape: `tee` with zero argv targets.
+    ("xargs takes the subcommand from stdin — THE MEASURED BYPASS",
+     "echo notes list | xargs git", BUILD, "DENY-UNNAMEABLE"),
+    ("xargs stdin bypass, refuting observation from the node",
+     "echo push | xargs git", BUILD, "DENY-UNNAMEABLE"),
+    ("xargs stdin bypass under a write-confined persona",
+     "echo push | xargs git", PLAN, "DENY-UNNAMEABLE"),
+    ("xargs hides a write target from the confinement arm",
+     "echo /etc/zzz | xargs tee", PLAN, "DENY-UNNAMEABLE"),
+    ("xargs is refused even wrapping a read", "xargs git log", BUILD,
+     "DENY-UNNAMEABLE"),
+    # A value-taking option's VALUE became the command word, so the real command
+    # was never in command position again.
+    ("a wrapper flag's value became the command word — THE MEASURED BYPASS",
+     "timeout -s cat 5 git notes list", BUILD, "DENY"),
+    ("the same hole under the unconfined persona the write arm never covers",
+     "env -u FOO git notes list", BUILD, "DENY"),
+    ("long option with a separate value", "env --unset FOO git push", BUILD,
+     "DENY"),
+    ("long option with an attached value", "env --unset=FOO git push", BUILD,
+     "DENY"),
+    ("timeout kill-after value", "timeout -k 5 30 git push", BUILD, "DENY"),
+    ("timeout signal value", "timeout -s TERM 5 git push", BUILD, "DENY"),
+    ("nice adjustment value", "nice -n 5 git push", BUILD, "DENY"),
+    ("ionice class value", "ionice -c 2 git push", BUILD, "DENY"),
+    ("exec argv0 value", "exec -a x git push", BUILD, "DENY"),
+    ("end-of-options marker still reaches the command",
+     "env -u FOO -- git push", BUILD, "DENY"),
+    # An option the grammar does not model, and an operand that is not the
+    # wrapper's own, are UNPROVABLE — the allowlist shrinks authority on the
+    # spelling nobody anticipated instead of skipping it.
+    ("an unmodelled wrapper option is refused",
+     "timeout --zzz 5 git status", BUILD, "DENY-UNNAMEABLE"),
+    ("an unmodelled short option is refused", "env -Q git status", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("a missing duration operand is refused", "timeout git status", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("env -S carries its own command string", "env -S 'git push' git status",
+     BUILD, "DENY-UNNAMEABLE"),
+    ("sudo runs under another identity", "sudo git status", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("doas likewise", "doas git status", BUILD, "DENY-UNNAMEABLE"),
+    # GUARD: the modelled forms must still resolve to the command they wrap, so
+    # a read stays a read. A wrapper that denies everything is not a fix.
+    ("timeout signal value on a read", "timeout -s TERM 30 git log", BUILD,
+     "ALLOW"),
+    ("timeout fractional duration", "timeout 1.5m git log", BUILD, "ALLOW"),
+    ("timeout flag with no value", "timeout --foreground 5 git log", BUILD,
+     "ALLOW"),
+    ("env unset on a read", "env -u FOO git status", BUILD, "ALLOW"),
+    ("env ignore-environment on a read", "env -i git status", BUILD, "ALLOW"),
+    ("nice adjustment on a read", "nice -n 5 git log", BUILD, "ALLOW"),
+    ("stdbuf attached value on a read", "stdbuf -oL git log", BUILD, "ALLOW"),
+    ("setsid on a read", "setsid git status", BUILD, "ALLOW"),
+    ("timeout on cargo for a write-confined persona",
+     "timeout 30 cargo nextest run", PLAN, "ALLOW"),
+    ("env assignment before cargo for a write-confined persona",
+     "env FOO=1 cargo check", PLAN, "ALLOW"),
+    ("wrapped write inside the cascade root still allowed",
+     "timeout 5 cat > docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN,
+     "ALLOW"),
     # wrappers must stay transparent for legitimate reads
     # the node writer is the ONLY write path; a copy of it is not
     ("node writer allowed",
@@ -992,6 +1059,11 @@ try:
             # being out of scope. Sharing one message with DANGLING would hide
             # which rule fired.
             ok = got == "DENY" and "write outside" in reason
+        elif expected == "DENY-UNNAMEABLE":
+            # An unprovable command word must deny for THAT reason. Sharing the
+            # verdict with the internal-failure handler would let a crash in the
+            # option parser satisfy the very cases that parser exists to answer.
+            ok = got == "DENY" and "cannot be determined" in reason
         elif expected == "DENY-RECORD":
             # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
             # reason and send the agent hunting a path bug it does not have, so
