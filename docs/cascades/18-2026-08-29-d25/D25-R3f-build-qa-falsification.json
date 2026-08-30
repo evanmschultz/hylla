@@ -1,0 +1,37 @@
+{
+  "id": "D25-R3f-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R3f",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for D25-R3f",
+  "objective": "Grade the hop the whole D25-R chain was missing. The failure to hunt is a producer that exists but is not REACHABLE from production code outside hylla-mcp, or one that is a second hand-maintained list wearing a derivation's clothes. Compile a call site in hylla-cli yourself; a green test inside hylla-mcp proves nothing about cross-crate reachability, which is the whole claim. Report the nextest SELECTED COUNT -- zero selected is a failed run.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A hylla-cli call site compiles and obtains real input schemas",
+    "The inventory is derived from the router, with the parity falsifier run red",
+    "Scope gating is preserved; no tool is widened"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Build the cross-crate call site yourself and report the selected test count. FALSIFIER for this twin's own work: add a router tool without touching the producer's source and confirm parity reddens."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R3f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

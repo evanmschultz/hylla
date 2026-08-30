@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "the production tool inventory has a producer, and the runtime only enforces it",
-  "objective": "R3d makes an EMPTY pin list a typed refusal, which is right -- crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an empty one pins NOTHING and errors nowhere, and verify_authority_pins recompiles from the same slice and confirms the empty set successfully. But that refusal is then IN FORCE for every production path ordered behind it, and nothing produces a real inventory: crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp. DL-176 ruled the pin in-process in hylla-runtime; the manifest contradicts the ruling. RULED, consistent with HYLLA \u00a71 -- Hylla enforces declarations, it does not source them: the CALLER supplies the inventory and the resolver takes it as an ARGUMENT, exactly the channel R3b uses for task_text. hylla-cli already carries hylla-mcp (Cargo.toml:29), so the producer is reachable there with no new dependency on hylla-runtime. This keeps the MCP dependency out of the wiring layer and keeps the runtime a pure enforcer.",
+  "objective": "R3d makes an EMPTY pin list a typed refusal, which is right -- crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an empty one pins NOTHING and is turned into SchemaDrift by validate(&merged, upstream) at crates/hylla-harness/src/gate.rs:669, and verify_authority_pins recompiles from the same slice and confirms the empty set successfully. But that refusal is then IN FORCE for every production path ordered behind it, and nothing produces a real inventory: crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp. DL-176 ruled the pin in-process in hylla-runtime; the manifest contradicts the ruling. RULED, consistent with HYLLA \u00a71 -- Hylla enforces declarations, it does not source them: the CALLER supplies the inventory and the resolver takes it as an ARGUMENT, exactly the channel R3b uses for task_text. hylla-cli already carries hylla-mcp (Cargo.toml:29), so the producer is reachable there with no new dependency on hylla-runtime. This keeps the MCP dependency out of the wiring layer and keeps the runtime a pure enforcer.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-R3d"
+    "D25-R3d",
+    "D25-R3f"
   ],
   "paths": [],
   "crates": [],

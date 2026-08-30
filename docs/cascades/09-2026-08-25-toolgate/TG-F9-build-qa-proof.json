@@ -1,0 +1,37 @@
+{
+  "id": "TG-F9-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG-F9",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for TG-F9",
+  "objective": "Grade a fix to the CAPABILITY BOUNDARY. The specific failure to hunt here is a fix that buys the deny by making ordinary flags deny -- that repeals TG-F3's clause 2, and a gate agents route around protects nothing. Drive the hook with real payloads rather than reading it; read the stdout permissionDecision, never the exit code. Cover LAST-spec and ALL-spec commands both. Confirm the named falsifier was RUN and went red.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A dash-leading destination denies for LAST-spec AND ALL-spec commands",
+    "The named falsifier was EXECUTED and went red",
+    "Every ordinary flag usage still allows, and _confined is untouched"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the delta against 182. FALSIFIER for this twin's own work: construct a dash-destination payload yourself, and separately a plain flag payload, and confirm the verdicts split the way the droplet claims."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

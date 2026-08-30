@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for TG-F3",
   "objective": "Grade a fix to the CAPABILITY BOUNDARY every subagent in this project runs behind. A false pass here is worse than a missing rule, because the method treats the gate as the thing that makes 'git is orchestrator-only' true rather than merely stated. THE TRAP: every one of these holes existed because a NAME or a SPELLING stood in for a capability. A fix that enumerates one more spelling has reproduced the defect. Ask whether the new mechanism is structural -- would it hold against a spelling nobody has thought of yet? Run every named falsifier yourself against the real gate, and check the usability guards as hard as the oracle: a gate people route around protects nothing.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "TG-F3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "SUPPORTED. The CLASS is closed, not more instances -- which was the whole question,\nsince TG-R1a was correctly graded SUPPORTED for closing the lone-dash SYMPTOM and the class survived it.\ngit show 020c7b40 deletes the predicate outright rather than extending it, so no dash test remains for a\nspelling to slip past.\nBoth named refuting observations now DENY, executed: `printf x > -x` and `printf x > -crates.rs`.\nTEN SPELLINGS NOBODY HANDED THE BUILDER, none present in the suite, all executed, all DENY: `> -x/y`;\nbackslash-escaped `> \\-x/y`; double-quoted `> \"-x/y\"` (the suite only has single quotes); glued fd append\n`2>>-x/y`; `&>-x/y`; `<>-x/y`; `> ---/y`; spaced `>& -x/y`; `3>&-x/y`; and `> -d/a.json`, which correctly\nreturns the NODE-RECORD reason rather than the generic one.\nGuard direction confirmed LIVE, not merely by suite: `rg -n` returned hits, `mkdir -p docs/cascades/...`\nran clean, `cp -r ... nope nope2` produced CP'S OWN error rather than a gate deny, `printf ok > /dev/null`\nexecuted. Suite adds rm -rf, tee -a, touch -a ALLOW. 182/182, exit 0; case-tuple count 138 -> 182.\nSizing drift reported against the recorded 0/0/0/0: actual prod_symbols 1 (_confined), +7/-2, test +40/-1,\nprod_files 1. Reported telemetry, never a veto (DL-241/242)."
+    ],
+    "ts": "2026-08-30T00:11:00Z"
+  }
 }

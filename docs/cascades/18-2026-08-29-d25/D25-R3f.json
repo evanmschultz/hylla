@@ -1,0 +1,39 @@
+{
+  "id": "D25-R3f",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a public producer for the live schema-bearing tool inventory",
+  "objective": "THE FIRST COMPOSITION HOP HAS NO OWNER, and everything behind it is unreachable. Production CLI code cannot obtain the live schema-bearing tool inventory, because the only two enumerators that carry schemas are PRIVATE: visible_router_tools at crates/hylla-mcp/src/lib.rs:667 and combined_tool_router at :642, both plain `fn`. The one public route, view::visible_tools (crates/hylla-mcp/src/view.rs:21), returns &'static ToolSpec, whose fields are wire_name, summary, category, mutating and authority class -- NO INPUT SCHEMA (crates/hylla-mcp/src/registry.rs:103-117). hylla-cli depends on hylla-mcp but NOT on rmcp (crates/hylla-cli/Cargo.toml:25). ORCHESTRATOR BYTE-VERIFIED ALL FOUR FACTS after Sol raised them; they are not taken on report. CONSEQUENCE: a production caller has exactly three moves and every one is refused. Pass an empty inventory -- D25-R3d rejects it, and crates/hylla-harness/src/gate.rs:669 turns it into SchemaDrift. Fabricate names and schemas -- that violates the first rule, HARDCODES NOTHING. Add an unplanned public producer -- which is what this droplet exists to make planned. D25-R3e claims 'the production tool inventory has a producer' while recording paths [], crates [], and zero production LOC; it tests only that the RESOLVER ACCEPTS an inventory argument, never that one can be OBTAINED. A resolver with no reachable producer is a seam deferral, which the seal exists to catch. SCOPE: this droplet owns ONLY the public producer and its schema fidelity. Route resolution stays D25-R3e's; the empty-inventory refusal stays D25-R3d's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "PRODUCTION CODE OUTSIDE hylla-mcp CAN OBTAIN THE LIVE SCHEMA-BEARING INVENTORY THROUGH A PUBLIC API, and the schemas it yields are the ones the router actually serves. REFUTING OBSERVATION: a caller in hylla-cli unable to reach an input schema without adding an rmcp dependency or naming a tool literally.",
+    "GUARD, may only say NO: the inventory is DERIVED from the router, never a second hand-maintained list. REFUTING OBSERVATION: a tool present in one and absent from the other. A parallel list is the hardcode the first rule forbids, and it would drift silently.",
+    "GUARD, may only say NO: scope gating still applies. REFUTING OBSERVATION: the public producer returning a tool that visible_router_tools would have withheld for the same ScopeBinding -- a producer that widens authority is worse than no producer."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(view) + test(registry)' AND a call site compiled from hylla-cli, because the whole claim is cross-crate reachability and a test inside hylla-mcp cannot observe it. REPORT THE SELECTED COUNT: nextest test() is a SUBSTRING match on the full test name including module path and SELECTS NOTHING SILENTLY when it matches nothing -- a run selecting zero is a failed run, not a pass. FALSIFIER, MUST BE RUN AND GO RED: add a tool to the router and NOT to whatever the public producer reads; confirm the parity guard reddens. Then, for the scope guard, request the inventory under a ScopeBinding that denies a tool and confirm it is absent. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate (DL-167); never mktemp -d."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

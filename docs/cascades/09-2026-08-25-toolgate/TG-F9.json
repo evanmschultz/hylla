@@ -1,0 +1,40 @@
+{
+  "id": "TG-F9",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a dash-leading write destination in argument position is unjudged",
+  "objective": "write_segment_verdict at .claude/hooks/subagent_gate.py:425 drops every dash-word before choosing a target -- targets = [a for a in args if a == '-' or not a.startswith('-')] -- so for a LAST-spec command the SOURCE is judged and the DESTINATION never is. MEASURED BY THE BUILD-QA PROOF LENS AND RE-EXECUTED INDEPENDENTLY BY THE ORCHESTRATOR, as a confined cas_rs_qa_proof persona, reading the stdout permissionDecision: 'mv docs/cascades/09-2026-08-25-toolgate/nope -x/y' ALLOWS; 'cp -r docs/cascades/09-2026-08-25-toolgate -x/y' ALLOWS; 'mkdir -p -evil' ALLOWS. THE CONTROL PROVES IT IS DASHNESS AND NOT PATH-EXISTENCE: the same mv with destination '/tmp/y' DENIES, naming the target. So a confined persona can write a dash-named tree at the repo root. THIS IS EXACTLY THE CLASS TG-F3 CLOSED, ONE FUNCTION AWAY. TG-F3 fixed redirection position by deleting the dash heuristic from _confined and leaving flagness to the callers, on the reasoning that the callers can see position. This caller sees position and still gets it wrong, because in argument position dash-words are BOTH flags and, occasionally, destinations. THE HARD PART, AND WHY THIS IS NOT A ONE-LINE REVERT: TG-F3's own acceptance clause 2 MANDATES dropping dash-words in argument position, and it is right to -- a gate that denies 'cp -r' or 'rg -n' is unusable and gets routed around, which is strictly worse than this bypass. The fix must therefore distinguish a FLAG from a DESTINATION per command, not re-classify all dash-words. Bounded blast radius: the write cannot reach crates/, only a dash-named path the shell will interpret oddly.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A DASH-LEADING WRITE DESTINATION IS JUDGED, AND DENIES WHEN UNCONFINED. REFUTING OBSERVATION: 'mv docs/cascades/<dir>/nope -x/y' allowing from a confined persona -- it allows today, and so do 'cp -r <in-scope> -x/y' and 'mkdir -p -evil'.",
+    "GUARD, may only say NO: ordinary flag usage still ALLOWS. REFUTING OBSERVATION: 'cp -r', 'rg -n', 'mkdir -p', 'rm -rf', 'tee -a' or 'touch -a' newly denying. TG-F3's acceptance clause 2 mandates the flag-drop and this droplet may not repeal it -- a gate that refuses working commands is routed around, which costs more than the bypass it closed.",
+    "GUARD, may only say NO: the redirection path TG-F3 fixed is untouched. REFUTING OBSERVATION: any change to _confined, or a redirect case in the suite changing its verdict."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py -- report the count DIFFERENTIALLY against the 182 baseline, not just the absolute number. FALSIFIER, MUST BE RUN AND GO RED: drive all three measured payloads above as a confined persona and confirm DENY where they ALLOW today; then drive the full guard set and confirm every one still ALLOWS. Read the verdict from the stdout permissionDecision JSON, NEVER the exit code, which is 0 in both directions and has produced repeated false measurements here. The payload needs hook_event_name=PreToolUse plus agent_id and agent_type or the hook short-circuits before your code and the harness reports a false green. Cover BOTH spec shapes: LAST (mv, cp) and ALL (mkdir). A fix that only handles LAST leaves mkdir open."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification round 4 for D25-S",
   "objective": "ROUND 4 on the D25 assembly plan. Read this node's recorded outcome FIRST -- round 3 refuted it and the repairs are IN the record, so grade the REPAIR rather than re-deriving the original finding. Four things were fixed and each is now a claim to test: the per-invocation task_text channel moved from the routes map to step_key, because crates/hylla-harness/src/workflow.rs:268 looks up by agent_type alone and two nodes may share a type; D25-R3d was re-aimed at a DISTINGUISHABLE typed error, because crates/hylla-harness/src/gate.rs:669 already refuses an empty inventory via lagom and the old mutation could not tell the new refusal from the old; the harness-profile decoy rows became a TEST OBLIGATION rather than a false claim about migration; and the production ToolDef producer was promoted from acceptance prose to D25.unknowns with D25-R3e owning it. THE DISCRIMINATING QUESTION for this round: is every oracle the acceptance names actually EXECUTED by the validation plan, and does each guard only say NO?",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "D25-S",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "Sol HIGH cross-family, round 4. Raw JSONL docs/evidence/D25_R4_SOL_FALSIFICATION.jsonl.\n\nTHE DECISIVE FINDING, BYTE-VERIFIED INDEPENDENTLY BY THE ORCHESTRATOR: the production schema-bearing\nToolDef producer has no owner, and it is the FIRST composition hop, so everything behind it is\nunreachable. visible_router_tools is private at crates/hylla-mcp/src/lib.rs:667 and\ncombined_tool_router is private at :642 -- both plain `fn`, not `pub fn`. The only public route,\nview::visible_tools (view.rs:21), returns &'static ToolSpec, whose fields are wire_name, summary,\ncategory, mutating and authority class -- NO INPUT SCHEMA (registry.rs:103-117). hylla-cli depends on\nhylla-mcp but not on rmcp. So production CLI code has three options and all three are refused: pass an\nempty inventory, which D25-R3d rejects; fabricate names and schemas, which violates the hardcode guard;\nor add an unplanned public producer. D25-R3e claims 'the production tool inventory has a producer' while\nrecording paths [], crates [] and zero production LOC.\n\nSECOND: NO PARENT ACCEPTANCE HAS AN EXECUTABLE OBSERVER IN ITS OWN NODE. D25.json:30 is literally\n\"validation_plan\": []; D25-R and D25-S carry sub-plan prose only. Across all nineteen parent clauses the\n'exact command in target node' column is None for every row. Each delegated filter may pass -- or select\nNOTHING -- without any parent command establishing the promised end-to-end conjunction. THIS IS THE\nRECURRING FINDING, now roughly its ninth appearance: an oracle the validation plan never executes.\n\nNEXTEST SELECTION UNKNOWN, and Sol refused to manufacture counts: every cargo invocation failed on\n/private/tmp/hylla-gate/debug/.cargo-build-lock with Operation not permitted, because sibling agents held\nthe gate dir. As NON-GRADING telemetry from cached binaries: settings test(routes) selects 0, CLI\ntest(enrich) selects 0, runtime test(run::) selects 0. A run selecting zero is a FAILED run, not a pass.\n\nD25-S SPECIFIC: THE PROFILE-DECOY REPAIR DID NOT LAND. D25-S3c still claims 'harness.rs:253 seeds\ndefault_profiles() rows into every migrated settings.db' (D25-S3c.json:27). The bytes say otherwise:\nseed_default_harness_profiles is an EXPLICITLY CALLED method at harness.rs:250; the CLI's\nopen_settings_db merely opens the DB (common.rs:131); migration creates prompt_templates and never\ninvokes profile seeding. So on a raw migrated DB the table is EMPTY, and both the correct\nmissing-profile refusal AND a broken fallback-to-claude resolver fail for the same reason -- the guard\npasses VACUOUSLY. D25-R3 carries the repaired test obligation; D25-S3c does not.\nANCHOR DRIFT: D25-S1c's context label calls line 197 'the registry entry point this binding calls' while\nits own acceptance forbids production prompts::lookup -- and line 197 really is the compiled-registry\nlookup, so the label and the acceptance contradict each other."
+    ],
+    "ts": "2026-08-30T00:13:23Z"
+  }
 }

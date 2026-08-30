@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the forms close without breaking ordinary commands",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: One REGRESSION and three live write vectors, all reproduced by an executed old-vs-new gate comparison. The regression: a quoted `&>` ARGUMENT is matched as an operator after quote-removal and denied. The vectors: an operator glued to a word is invisible because shlex yields a single token; bash read-write redirection is unclassified; and a bare `-` target is treated as a flag by the confinement check. Also correct the overclaim that all fd-duplication forms are recognised - the spaced and fd-move forms are not. RE-DERIVE every line; this file moved twice today.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-R1a"
@@ -39,5 +39,11 @@
   "target_id": "TG-R1a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "SUPPORTED. Opus build-QA proof lens, EXECUTED against the live hook.\nMEASUREMENT SHAPE, and it is the interesting part: the lens is itself a write-confined cas_* persona, so\n`python3 -B <gate>` is refused to it and it could not build a standalone driver. It therefore made EVERY\nBash call a live gate payload -- real PreToolUse with agent_id/agent_type, verdict read from the stdout\npermissionDecision the harness surfaces as the deny reason. Exit codes were never the oracle. All write\ntargets used a nonexistent -x/ parent so a case failing open could not land bytes; no -x file exists.\nObserved: `printf \"%s\\n\" \"&>\"` ALLOW (quoted operator is data); `rg -n --no-heading '>' ...` ALLOW;\n`printf x>-x/y` DENY; `printf x>docs/cascades/nonexistent-dir/notes.txt` ALLOW and reached the shell (the\ncontrol that proves the deny above is confinement, not path-existence); `printf x <>-x/y` DENY with its\nown control ALLOW; `printf x 2>& 1` and `printf x 3>&1-` both ALLOW and executed, so fd forms are\nclassified rather than walked back. Suite 182/182, exit 0.\nCommit mapping byte-verified from git log: TG-R1a = 92d8e66e, hook +69/-42, test +32. Case-tuple count\n92d8e66e -> 120.\nCLAUSE 6 RED-BEFORE IS UNKNOWN AND THE LENS SAID SO RATHER THAN GUESSING: re-executing the pre-92d8e66e\ngate needs python3 on a non-exempt path, which the gate denies to this persona. The GREEN-AFTER half is\nexecuted above; the RED half rests on the orchestrator's recorded old-vs-new probe and was not reproduced.\nSizing drift reported, not a veto (DL-241): planner said 50 prod LOC, actual +69/-42.\nClause 4's bare-dash case is superseded and strengthened by TG-F3 removing the heuristic outright."
+    ],
+    "ts": "2026-08-30T00:11:00Z"
+  }
 }
