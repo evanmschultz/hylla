@@ -323,8 +323,82 @@ CONFINED_TOOLS = frozenset({
     "graphify", "cargo", "rustc", "rustup", "pnpm",
     # Their targets are argv positions, path-checked below.
 }) | frozenset(MUTATING_CMDS)
-# In-place editors — mutate without a redirection token.
-INPLACE_EDIT = re.compile(r"(?:^|\s)-i(?:\.\w+)?(?:\s|$)")
+# `mv` REMOVES its source, so a source inside the repo is mutated however the
+# destination reads. Consulted only where the question is whether the repo is
+# mutated at all; where the question is where a WRITE LANDS, the destination
+# stands alone.
+REMOVES_SOURCE = frozenset({"mv"})
+
+# In-place editors — they mutate without a redirection token, so the edited path
+# has to be read out of argv. Keyed BY COMMAND because `-i` means in-place only
+# to a command that has such a flag: to `rg` and `grep` it is case-insensitive
+# matching, and a pattern that cannot tell which command it is looking at reads
+# the most common read in the repo as a write.
+#
+# Values: short options whose value swallows the rest of its token, so an `i`
+# after one is data rather than a flag. Digits are skipped instead of listed —
+# `perl -0777pi` is one cluster and breaking at the `0` would miss the `i`.
+INPLACE_VALUE_OPTS = {"sed": "ef", "perl": "eEFIMm"}
+# Options supplying the SCRIPT. Absent, the first operand is the script rather
+# than a file, and confining `s/a/b/` would read every edit as a repo write.
+INPLACE_SCRIPT_CHARS = {"sed": "ef", "perl": "eE"}
+INPLACE_SCRIPT_LONG = {"sed": frozenset({"--expression", "--file"}),
+                       "perl": frozenset()}
+INPLACE_LONG = frozenset({"--in-place"})
+
+
+def _inplace_scan(cmd: str, args):
+    """(edits_in_place, file_operands) for `cmd`, or (False, []) if it cannot.
+
+    Operand extraction is what makes the verdict answerable: without it the flag
+    alone has to stand for the write, which refuses scratch work outside the
+    repository the arm has no claim on.
+
+    A short option's value is the rest of its token, or the next word when the
+    option is the token's last character — the getopt rule both commands follow.
+    """
+    value_opts = INPLACE_VALUE_OPTS.get(cmd)
+    if value_opts is None:
+        return False, []
+    script_chars = INPLACE_SCRIPT_CHARS[cmd]
+    in_place = script_given = False
+    operands = []
+    i, n, opts_done = 0, len(args), False
+    while i < n:
+        a = args[i]
+        i += 1
+        if opts_done or not a.startswith("-") or len(a) < 2:
+            # An empty word is BSD `-i`'s zero-length suffix, never a file.
+            if a:
+                operands.append(a)
+            continue
+        if a == "--":
+            opts_done = True
+            continue
+        if a.startswith("--"):
+            name, eq, _ = a.partition("=")
+            if name in INPLACE_LONG:
+                in_place = True
+            if name in INPLACE_SCRIPT_LONG[cmd]:
+                script_given = True
+                if not eq:
+                    i += 1
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch == "i":
+                in_place = True
+                break
+            if ch.isdigit():
+                continue
+            if ch in value_opts:
+                if ch in script_chars:
+                    script_given = True
+                if k == len(a) - 1:
+                    i += 1
+                break
+    if operands and not script_given:
+        operands = operands[1:]
+    return in_place, operands
 
 # The ONE interpreter exemption. QA and planner nodes carry
 # `check_nodes.py <cascade-dir>` in their own `validation_plan`, so a blanket
@@ -543,9 +617,10 @@ def write_segment_verdict(tokens, segment: str,
                     "needed written.")
 
     if mechanism:
-        # No argv position holds the edited path for every in-place editor, so
-        # the write cannot be located and is refused on the flag alone.
-        if INPLACE_EDIT.search(" ".join(args)):
+        in_place, edited = _inplace_scan(cmd, args)
+        # No operand means the edited path is not visible in argv — a glob or a
+        # variable — so containment is unprovable and the arm FAILS CLOSED.
+        if in_place and (not edited or any(_confined(t, root) for t in edited)):
             return MECHANISM_DENY
     elif cmd not in CONFINED_TOOLS and not _is_validator_run(cmd, args):
         return (f"`{cmd}` is not on the planner/QA allowlist, so it is refused. "
@@ -560,14 +635,17 @@ def write_segment_verdict(tokens, segment: str,
                 "Run `node.py --help` for the subcommands. Report BLOCKED to "
                 "the orchestrator if none of these covers what you need.")
 
-    if cmd == "sed" and INPLACE_EDIT.search(" ".join(args)):
+    # Confined-arm rule, and it names its own persona: the mechanism arm decides
+    # in-place edits above, on the operand, and must not answer with a root the
+    # personas it serves have no business under.
+    if not mechanism and cmd == "sed" and _inplace_scan(cmd, args)[0]:
         return (f"in-place edit (`{cmd} -i`) denied for planner/QA personas "
                 f"(DL-211). Writes are confined to {WRITE_ROOT}/.")
 
     spec = MUTATING_CMDS.get(cmd)
     if spec:
         targets = [a for a in args if a == "-" or not a.startswith("-")]
-        if spec == "LAST":
+        if spec == "LAST" and not (mechanism and cmd in REMOVES_SOURCE):
             targets = targets[-1:]
         for t in targets:
             if mechanism:

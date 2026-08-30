@@ -730,6 +730,51 @@ UNITS = [
     # A target the arm cannot see cannot be shown to miss the repo.
     ("a redirection with no visible target fails closed",
      "printf x >", True),
+
+    # `mv` REMOVES its source, so a repo file leaves the repo whatever the
+    # destination reads. Inspecting the destination alone permitted it.
+    ("mv OUT of the repo removes a repo file",
+     "mv crates/hylla-model/src/lib.rs /tmp/lib.rs", True),
+    ("mv between scratch paths touches no repo file",
+     "mv /tmp/a /tmp/b", False),
+
+    # Combined and long in-place forms. A literal `-i` pattern saw none of them.
+    ("perl -pi clusters the in-place flag",
+     "perl -pi -e s/a/b/ crates/hylla-model/src/lib.rs", True),
+    ("perl --in-place is the long spelling of the same edit",
+     "perl --in-place -e s/a/b/ crates/hylla-model/src/lib.rs", True),
+    ("sed -ni clusters the in-place flag",
+     "sed -ni '' -e s/a/b/ crates/hylla-model/src/lib.rs", True),
+    ("sed -Ei clusters the in-place flag",
+     "sed -Ei '' -e s/a/b/ crates/hylla-model/src/lib.rs", True),
+    ("perl -0777pi survives a digit cluster",
+     "perl -0777pi -e s/a/b/ crates/hylla-model/src/lib.rs", True),
+
+    # The out-of-repository counterparts. Refusing these makes the arm unusable
+    # for scratch work it has no claim on, which is how a gate gets routed
+    # around rather than fixed.
+    ("perl -pi wholly outside the repo", "perl -pi -e s/a/b/ /tmp/x.txt", False),
+    ("perl --in-place wholly outside the repo",
+     "perl --in-place -e s/a/b/ /tmp/x.txt", False),
+    ("sed -i wholly outside the repo", "sed -i '' -e s/a/b/ /tmp/x.txt", False),
+    ("sed -ni wholly outside the repo", "sed -ni '' -e s/a/b/ /tmp/x.txt", False),
+    ("sed -Ei wholly outside the repo", "sed -Ei '' -e s/a/b/ /tmp/x.txt", False),
+
+    # `-i` is case-insensitive matching to a command with no in-place flag, and
+    # these are among the most common commands any lens runs.
+    ("rg -i is a read, not an edit", "rg -i policy crates", False),
+    ("grep -i is a read, not an edit",
+     "grep -i policy crates/hylla-model/src/lib.rs", False),
+
+    # The script operand is not a file. Dropping it is what lets the operand
+    # check answer at all: `s/a/b/` resolves under the repo root.
+    ("sed with no -e drops the script operand, not the file",
+     "sed -i '' s/a/b/ /tmp/x.txt", False),
+    ("sed with no -e still sees the repo file",
+     "sed -i '' s/a/b/ crates/hylla-model/src/lib.rs", True),
+    # An operand-less in-place edit cannot be shown to miss the repo.
+    ("an in-place edit with no visible operand fails closed",
+     "sed -i '' -e s/a/b/", True),
 ]
 
 fails = 0
