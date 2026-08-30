@@ -3576,6 +3576,7 @@ dependencies = [
  "async-trait",
  "camino",
  "hylla-blob-fs",
+ "hylla-config",
  "hylla-model",
  "hylla-storage",
  "image",
