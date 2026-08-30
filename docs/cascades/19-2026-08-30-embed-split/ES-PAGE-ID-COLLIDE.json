@@ -1,0 +1,57 @@
+{
+  "id": "ES-PAGE-ID-COLLIDE",
+  "cascade": "embed-split",
+  "parent": "ES-PAGE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Byte-identical page chunks under one page mint distinct ids via a colliding-set ordinal alone",
+  "objective": "ONE SEAM: COLLISION RESOLUTION for the content anchor. A content-anchored id that satisfies stability still COLLIDES on two siblings carrying identical text, so the rule must NAME its collision resolution, and EXACTLY ONE disambiguator is permitted and it is SCOPED rather than corpus-positional: when and ONLY when two siblings under the SAME ID-CHAIN PARENT anchor identically, an occurrence ordinal over THAT COLLIDING SET ALONE is appended. RULING R2b FIXES THE REFERENT: the ID-CHAIN PARENT on this arm is the PAGE NODE whose segment chain the chunk id extends, built as [file, page-index] at crates/hylla-ingest/src/builder/docload.rs:158 and passed as page_segments at :175-183; here it coincides with the containment parent since the page node is also the Contains source (crates/hylla-ingest/src/builder/chunk.rs:175), whereas on ES-XFORM the two DIFFER and the id-chain reading is binding. NEITHER ARM MAY READ SAME PARENT AS THE CONTAINMENT PARENT. THE ACCEPTED RESIDUAL (RULING R2d): inserting a BYTE-IDENTICAL chunk upstream within the same page DOES shift every downstream colliding member ordinal - the minimal residual of the only permitted disambiguator, not a defect to design around, because content that differs anchors differently and never joins the set. Repeated boilerplate in extracted page text - running headers, footers, licence blocks - produces byte-identical page chunks routinely, so this is a real input. RISKY: the disambiguator is part of the UPSERT IDENTITY of every already-ingested paper chunk. THIS DROPLET IS THE COUNTERPART OF ES-XFORM ORACLE E, which ES-XFORM minted as its own droplet blocked_by its ORACLE B droplet for the same reason - there is nothing to disambiguate until the anchor exists - and the two are graded on SUBSTANCE, never on wording (RULINGS R23, R30).",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-PAGE-ID-STABLE"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-PAGE ORACLE 8 verbatim as the binding clause: two siblings under the SAME ID-CHAIN PARENT that anchor identically mint DISTINCT ids, and the ONLY permitted disambiguator is an occurrence ordinal over THAT COLLIDING SET ALONE. THE COLLIDING-SET ORDINAL IS STABLE UNDER EVERY NON-COLLIDING INSERT. THE BYTE-IDENTICAL UPSTREAM INSERT SHIFTING DOWNSTREAM COLLIDING MEMBERS IS THE ACCEPTED RESIDUAL AND IS NOT A REFUTATION (RULING R2d). At HEAD there is no anchor and no disambiguator - crates/hylla-ingest/src/builder/chunk.rs:169 mints a bare enumeration index - so an INERT change fails this. REFUTING OBSERVATION: a bare content hash with no named collision resolution; a disambiguator whose value changes when a NON-colliding sibling is inserted upstream; a corpus-positional ordinal; or a colliding set scoped to the containment parent where that differs from the id-chain parent."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:158-178",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_page_chunks - page_segments chain, chunk-n minting, and the Contains edge at :175"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:155-186",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "page_segments is [file, page-index] at :158 - the id-chain parent on this arm"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 150,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names.",
+    "REQUIRED RED, THREE PRODUCTION MUTATIONS, ASSERTIONS FIXED. (a) BARE ANCHOR, NO DISAMBIGUATOR: strip the colliding-set ordinal so the last segment is the bare content anchor. On the fixture carrying two byte-identical chunks under the SAME page the ids-differ assertion MUST fail, reporting the duplicate id. Restore and re-run green. (b) CORPUS-POSITIONAL DISAMBIGUATOR: replace the colliding-set ordinal with an ordinal over ALL siblings under the page rather than over the COLLIDING SET ALONE, then run the NON-COLLIDING UPSTREAM INSERT fixture; the disambiguator-stable-under-non-colliding-insert assertion MUST fail. Restore and re-run green. THIS MUTATION GOES GREEN AND THE RUN IS FAILED IF THE FIXTURE IS INADEQUATE, AND THE INADEQUACY IS SPECIFIC AND LIKELY: crates/hylla-ingest/src/builder/chunk.rs:214-217 starts a new chunk only when the declared minimum is ALREADY MET and adding the paragraph WOULD CROSS the resolved packing maximum, so an inserted upstream paragraph can PACK INTO the existing chunk, leave the emitted chunk COUNT unchanged, leave every corpus-positional ordinal unmoved, and let the mutant pass. CONTROL C8 IS WHAT ESTABLISHES THAT THE INSERT INCREASES THE EMITTED CHUNK COUNT AHEAD OF THE COLLIDING SET; without C8 green this red proves nothing. (c) THE SCOPE CHECK: scope the colliding set to the CONTAINMENT parent computed independently of the id chain; on this arm the two coincide (the page node is also the Contains source, chunk.rs:175), so the mutation MUST instead scope the set to the ARTIFACT so byte-identical chunks on a DIFFERENT page join it - the set-scoped-to-the-id-chain-parent assertion MUST fail. Restore and re-run green. THE SAME THREE REDS RUN AT ES-XFORM ORACLE E with the ORIGIN as the id-chain parent, where the id-chain parent and the containment parent DIFFER (SPEC.md:295), and a SUBSTANTIVE divergence between the two suites is itself the refutation.",
+    "CONTROLS, NOT REDS, RUN ONCE AND REPORTED BY NAME. (C7) COLLIDING-CASE ADEQUACY: assert the fixture contains two byte-identical chunks under ONE page, a BYTE-IDENTICAL chunk inserted UPSTREAM within that page - the accepted RULING R2d residual, kept as a RESIDUAL-BEHAVIOUR control and NEVER as the fixture for red (b) - and byte-identical chunks on TWO DIFFERENT pages, so reds (a) and (c) and the residual each have a case to fire on. (C8) THE NON-COLLIDING UPSTREAM INSERT, which red (b) rests on entirely: assert the inserted paragraph anchors DIFFERENTLY from every existing chunk so it never joins a colliding set (RULING R2d); AND assert the insert INCREASES THE EMITTED CHUNK COUNT AHEAD OF THE COLLIDING SET, reporting the count before and after. Size the inserted paragraph and those ahead of the colliding set so the crossing at chunk.rs:214-217 actually occurs.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

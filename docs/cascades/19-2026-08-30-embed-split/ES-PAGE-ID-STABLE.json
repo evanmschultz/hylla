@@ -1,0 +1,70 @@
+{
+  "id": "ES-PAGE-ID-STABLE",
+  "cascade": "embed-split",
+  "parent": "ES-PAGE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A page chunk id does not change when non-colliding content is inserted upstream in the same page",
+  "objective": "ONE SEAM: the TERMINAL SEGMENT of the page chunk id. At HEAD crates/hylla-ingest/src/builder/chunk.rs:169 mints format chunk-{n} from the enumeration index, so an upstream insert renumbers every downstream id - the shape SPEC.md:290 rejects by name. The terminal segment becomes a CONTENT-DERIVED ANCHOR of that chunk own text, composed into the chain through crates/hylla-ingest/src/builder/ids.rs build_id (:74, already used at chunk.rs:172). RISKY, AND THE REASON IS DATA SAFETY RATHER THAN SIZE: a chunk id is the UPSERT IDENTITY under which an already-ingested corpus re-ingests, so a wrong scheme does not fail loud - it orphans every existing chunk node of every ingested paper and mints a parallel set beside it. THE NON-COLLIDING QUALIFIER IS BINDING: ES-PAGE ORACLE 8 accepts the byte-identical upstream insert as the declared residual of the colliding-set ordinal, so a fixture whose inserted paragraph anchors identically to an existing chunk would REDDEN A CONFORMING BUILD and the two clauses would be jointly unsatisfiable. THE SHARED ID RULE IS CO-OWNED WITH ES-XFORM ORACLE B and is graded on SUBSTANCE, never on wording (RULINGS R23, R30). THE ORDERED CHUNK INDEX IS SPLIT STATE, NOT IDENTITY (RULING R2c): it may persist as a field and must NEVER enter the id. NO SECTION TIER MAY BE INVENTED - page_segments is [file, page-index] at crates/hylla-ingest/src/builder/docload.rs:158 and SPEC.md:303 records nothing beyond per-page text extraction exists; the SPEC.md:274 INV-083 chain is a HALF-CITE whose own terminal segment is the bare enumeration this droplet refutes, and DES-120 wins on precedence. COLLISION RESOLUTION IS NOT THIS DROPLET - it is CHILD ID-COLLIDE, which is blocked_by this one because there is nothing to disambiguate until the anchor exists.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-PAGE-INGRESS"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-PAGE ORACLE 7 verbatim as the binding clause: a page chunk id does NOT change when NON-COLLIDING content is inserted UPSTREAM WITHIN THE SAME PAGE, and the id last segment is a CONTENT-DERIVED ANCHOR of that chunk own text rather than an enumeration index. An INERT change fails this (crates/hylla-ingest/src/builder/chunk.rs:169). An insertion in a DIFFERENT page is NOT this observable - it does not renumber and a positional scheme passes it. REFUTING OBSERVATION: a last segment derived from the enumeration index; or any downstream id changing under an upstream NON-COLLIDING same-page insert.",
+    "MECHANICAL SOURCE-LEVEL GATE, DELIBERATELY NOT A RED, AND THE REASON IS RE-DERIVED RATHER THAN ASSERTED: the chain MUST be composed through crates/hylla-ingest/src/builder/ids.rs build_id (:74-80) and never hand-joined, evidenced by SOURCE INSPECTION of the diff. A RED IS UNWRITABLE HERE: build_id only replays its segments through NodeIdBuilder, and NodeIdBuilder::build (crates/hylla-model/src/ids.rs:69-76) pushes a separator and the segment with NO sanitisation, NO escaping and NO normalisation, so a FAITHFUL HAND-JOIN IS BYTE-IDENTICAL and no assertion over the emitted nodes can distinguish the two; a builder handed such a red must report BLOCKED under DL-242. WHAT THE GATE BUYS: every producer stays on one construction path, so a future change to id composition reaches this segment automatically instead of silently diverging from a hand-rolled copy. ES-XFORM classifies the identical requirement identically and a SUBSTANTIVE divergence is the refutation."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:158-178",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_page_chunks positional chunk-n minting, composed through build_id at :172"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/ids.rs:69-80",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_id replays segments through NodeIdBuilder - the only public well-formed NodeId path"
+    },
+    {
+      "ref": "crates/hylla-model/src/ids.rs:69-76",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeIdBuilder::build is literal separator-plus-segment - why the hand-join red is unwritable"
+    },
+    {
+      "ref": "SPEC.md:274-275",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "INV-083 hierarchical chunk ids, determinism gate - a half-cite on its terminal segment"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names.",
+    "REQUIRED RED, ONE PRODUCTION MUTATION, ASSERTION FIXED: mint the chunk segment from the enumeration index exactly as crates/hylla-ingest/src/builder/chunk.rs:169 does, then re-run the fixture that inserts a NON-COLLIDING paragraph UPSTREAM WITHIN THE SAME PAGE. The id-stability assertion MUST fail on every downstream chunk. Restore and re-run green. THE FORMER HAND-JOIN RED IS STRUCK AND RECAST AS THE MECHANICAL SOURCE-LEVEL GATE IN ACCEPTANCE: it is unwritable because a faithful hand-join is byte-identical to build_id output.",
+    "CONTROLS, NOT REDS, RUN ONCE AND REPORTED BY NAME. (C8) THE NON-COLLIDING UPSTREAM INSERT, and BOTH halves are load-bearing: assert the inserted paragraph anchors DIFFERENTLY from every existing chunk so it never joins a colliding set (RULING R2d); AND assert the insert INCREASES THE EMITTED CHUNK COUNT AHEAD OF THE OBSERVED IDS, reporting the count before and after. THE SECOND HALF IS THE ONE AN EARLIER SHAPE OMITTED: crates/hylla-ingest/src/builder/chunk.rs:214-217 starts a new chunk only when the minimum is ALREADY MET and adding the paragraph WOULD CROSS the maximum, so an upstream paragraph can PACK INTO the existing chunk, leave the emitted count unchanged, leave every positional id unmoved, and let a positional implementation stay GREEN - a FALSE PASS. Size the inserted paragraph and those ahead of it so the crossing actually occurs.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

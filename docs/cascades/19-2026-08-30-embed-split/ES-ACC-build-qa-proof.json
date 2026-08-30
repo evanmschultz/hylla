@@ -10,12 +10,23 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ES-ACC"
+    "ES-ACC",
+    "ES-CODE-CUT",
+    "ES-CODE-LOSSLESS",
+    "ES-CODE-MIN",
+    "ES-CODE-OVERLAP",
+    "ES-CODE-SIZE",
+    "ES-CODE-SIZE-TOK",
+    "ES-CODE-SNAP"
   ],
   "paths": [
+    "crates/hylla-doc/src/split.rs",
+    "crates/hylla-ingest/src/builder/code_split.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
     "crates/hylla-ingest/tests/embedding_pipeline.rs"
   ],
   "crates": [
+    "hylla-doc",
     "hylla-ingest"
   ],
   "acceptance": [
@@ -30,13 +41,21 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Name the mutation that reintroduces the defect and the test it must break, then RUN it and report the real red output. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
+    "THIS TWIN IS A WRITER, NOT A READER, AND ITS FOOTPRINT IS DECLARED HERE SO THE SEAL'S OVERLAP CHECK CAN SEE IT: re-running ES-ACC's required REDs mutates THREE PRODUCTION FILES AND THREE SYMBOLS - pack (crates/hylla-doc/src/split.rs:179, RE-DERIVE), the code splitter ES-CODE mints at crates/hylla-ingest/src/builder/code_split.rs, and the fragment-insertion site inside IngestPipeline::ingest_with_publication (crates/hylla-ingest/src/pipeline.rs:669, let prepared at :1135 reaching cs.nodes through plan_content_embeddings at :1138-1143, RE-DERIVE). A twin whose footprint is inherited silently from its target is invisible to a paths intersection, which is how two same-file collision pairs survived nine rounds in a sibling cascade. RUNS SERIALLY AHEAD OF ES-ACC-build-qa-falsification, which mutates the SAME three files in the SAME -p hylla-ingest lane; the direct edge is what orders them.",
+    "RE-RUN EACH OF ES-ACC'S THREE REQUIRED REDS AND REPORT THE REAL RED OUTPUT, restoring after each: RED 1 pack returns only the first fragment; RED 2 pack stops prepending the overlap prefix with the declaration left nonzero; RED 3 the code splitter ignores the declared per-kind minimum and emits at finest CST-leaf granularity. LANE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test embedding_pipeline --no-fail-fast. Report SELECTED test names - nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run. NEVER mktemp -d (DL-167).",
+    "GRADE THE TARGET'S CONTROL SET SEPARATELY AND DO NOT ACCEPT A CONTROL AS A RED: ES-ACC labels CONTROL A (fixture placement moved) and CONTROL B (declared overlap zeroed) as fixture-adequacy controls because neither mutates a production symbol. Verify each is RUN, verify neither is counted toward the required-RED set, and verify the observable each supports is carried by a required RED - placement by RED 1, overlap by RED 2. A control standing in for a red leaves the observable ungraded, which is the defect this separation exists to prevent. AT THIS TWIN'S END git status MUST show ZERO modified files under crates/ and app/, reported and not assumed - every mutation above is apply-observe-restore."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": "ES-ACC",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T21:07:00Z",
+      "author": "planner",
+      "body": "OWED, FIELD HAS NO WRITER, ROUTED TO THE ORCHESTRATOR. This twin re-runs ES-ACC required REDs, which mutate production, so it is a WRITER and its paths must declare that footprint rather than inherit it silently. Owed entries, in order: crates/hylla-doc/src/split.rs, crates/hylla-ingest/src/builder/code_split.rs, crates/hylla-ingest/src/pipeline.rs, crates/hylla-ingest/tests/embedding_pipeline.rs. crates gains hylla-doc. Identical array owed on ES-ACC-build-qa-falsification and on ES-ACC itself. code_split.rs does not exist at HEAD - ES-CODE mints it."
+    }
+  ],
   "outcome": null
 }

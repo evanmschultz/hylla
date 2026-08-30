@@ -1,0 +1,84 @@
+{
+  "id": "ES-CODE-MIN",
+  "cascade": "embed-split",
+  "parent": "ES-CODE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Every emitted code fragment meets the DECLARED per-kind minimum in tokens",
+  "objective": "ONE SEAM, ONE ORACLE: THE DECLARED PER-KIND MINIMUM. Every emitted code fragment carries at least one COMPLETE declared-level construct and measures at or above the DECLARED per-kind minimum fragment size in TOKENS. THE MINIMUM IS A DECLARED LEAF PER RULING R8(a), minted by ES-DECL in TOKENS alongside the per-kind budget under the same keypath family and the same R5 layering, and CONSUMED HERE AS AN INJECTED PARAMETER. THE KEYPATH FAMILY IS THE ONE ES-DECL ORACLE B-MIN NAMES AND NO OTHER MAY BE INVENTED: embeddings.kind_minimum.default for the definition-supplied default and embeddings.kind_minimum.by_kind.<kind-segment> for a per-kind declaration - the SAME family and the SAME layering as embeddings.kind_budget.default and embeddings.kind_budget.by_kind.<kind-segment>, and DELIBERATELY OUTSIDE models.* because algo_probe_keys (crates/hylla-config/src/models.rs:713-723) decides configured-at-all by probing the EXISTENCE of any models.<algo>.* key, so a definition layer seeded there would make every install look configured and SILENTLY IGNORE the declaration (crates/hylla-config/src/batch_budget.rs:10-16). THE COMPILED CHARACTER MINIMUM RETIRES WITH THE OTHER COMPILED CHUNK DEFAULTS: the FIELD is crates/hylla-ingest/src/builder/chunk.rs:47 target_min_chars inside the struct opened at :43, and the compiled 500 is at :65 inside the impl Default running :59-69. A compiled minimum in this diff, or any fallback to that constant, refutes the droplet and violates the HYLLA.md first rule - Hylla hardcodes nothing and enforces the declaration. WHY THIS ORACLE EXISTS: a CST-leaf shredding satisfies fit plus boundary membership while destroying queryability, which is the failure DL-246 says arithmetic cannot see. RE-DERIVE every line before writing.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-CODE-SIZE",
+    "ES-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/code_split.rs",
+    "crates/hylla-ingest/tests/fixtures/code_split/oversized_rust.rs",
+    "crates/hylla-ingest/tests/code_split.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE. Every emitted code fragment carries at least one COMPLETE declared-level construct and measures at or above the DECLARED per-kind minimum fragment size in TOKENS, read from the injected declared leaf and from no compiled constant. NAMED ASSERTION: code_split::every_fragment_meets_the_declared_minimum in crates/hylla-ingest/tests/code_split.rs. TWO EXEMPTIONS, BOTH REQUIRED AND NEITHER A SOFTENING: the LAST fragment, because whatever remains at the end is emitted with nothing left to pack and may legitimately land under the minimum; and the RULING R7(a) CARVED-OUT fragment, which is over the limit by definition. A universally quantified form without them would go RED on a conforming packer. WITNESS REQUIREMENT, WITHOUT WHICH THIS UNIVERSAL PASSES VACUOUSLY ON AN EMPTY EMISSION: the assertion first requires AT LEAST ONE NON-EXEMPT emitted fragment - neither the LAST nor a carved-out one; a run reporting zero non-exempt fragments is a FAILED run, never a green. AN INERT CHANGE FAILS THIS: at HEAD no code packer exists and rg over crates/ and app/src-tauri/src for code_split, CodeSplit and split_code returns ZERO. REFUTING OBSERVATION: a fragment that is a bare token, a lone delimiter, or a run below the declared minimum; a compiled minimum anywhere in this diff; a fallback to crates/hylla-ingest/src/builder/chunk.rs:47 target_min_chars whose compiled 500 is at :65; or a green run reporting zero graded fragments.",
+    "GUARD, can only say NO: THE MINIMUM IS ADDRESSED AT THE ES-DECL KEYPATH FAMILY AND NO OTHER. REFUTING OBSERVATION: a keypath under models.*, which algo_probe_keys (crates/hylla-config/src/models.rs:713-723) would read as configured-at-all and silently ignore (crates/hylla-config/src/batch_budget.rs:10-16); or any family other than embeddings.kind_minimum.default and embeddings.kind_minimum.by_kind.<kind-segment>.",
+    "GUARD, can only say NO: EVERY FRAGMENT ADVANCES BY AT LEAST ONE WHOLE DECLARED-LEVEL CONSTRUCT OF NEW CONTENT BEYOND ITS OVERLAP PREFIX, AND IT CARRIES NO MANDATED RED (RULING R34 as swept by R38) because the flush-as-soon-as-the-base-is-non-empty mutation ALSO reddens THIS droplet minimum assertion and is therefore not a DISTINCT falsifier. All three arms strike it. REFUTING OBSERVATION: a fragment whose non-overlap remainder is empty or carries no complete declared-level construct - under a LARGE declared overlap a fragment whose PREFIX ALONE carries a complete construct and clears the token minimum satisfies the cut, minimum and overlap clauses while advancing about ONE TOKEN. THE DEGENERATE PAIR IS FORECLOSED UPSTREAM BY RULING R10 IN THE ES-DECL RESOLVER; this packer is handed a VALIDATED TRIPLE and MUST NOT re-derive, re-validate or clamp either relation.",
+    "GUARD, can only say NO: EVERY PRIOR ASSERTION STAYS GREEN. code_split::emitted_fragments_fit_effective_limit_including_overlap, code_split::overlap_prefix_begins_at_a_token_boundary, code_split::adjacent_code_fragments_share_the_declared_overlap, code_split::fragment_sizing_is_token_based and code_split::boundaries_are_declared_level_bage_nodes are re-run here as named regressions and MUST all stay green on the unmutated run.",
+    "GUARD, can only say NO: THIS DROPLET PERSISTS NOTHING (RULING R3) AND DOES NOT TOUCH crates/hylla-doc/src/split.rs. REFUTING OBSERVATION: a Storage type, an apply() call, a write of split state, or any edit to split.rs."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:47",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "target_min_chars FIELD - struct header :43, compiled 500 at :65 inside impl Default :59-69; the constant R8(a) retires"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:713-723",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "algo_probe_keys reads EXISTENCE of any models.<algo>.* key as configured-at-all - why the minimum lives outside models.*"
+    },
+    {
+      "ref": "crates/hylla-config/src/batch_budget.rs:10-16",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the silently-ignored-declaration hazard the keypath family avoids"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:8825-8828",
+      "anchor_state": "existing",
+      "kind": "decision",
+      "label": "DL-246 AND THE PIECES MUST BE SEARCHABLE NOT MERELY SMALL - why shredding is a failure"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/code_split.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the minimum-flush branch of the packer"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 65,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(code_split) --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. NOT DISJOINT from any ES-CODE sibling; blocked_by ES-CODE-SIZE is what orders it. NEVER mktemp -d (DL-167).",
+    "REQUIRED RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED: make the packer read a COMPILED minimum of one token instead of the injected declared per-kind minimum, and re-run code_split::every_fragment_meets_the_declared_minimum with the assertion untouched; the minimum assertion MUST fail on a fixture whose finest declared-level boundaries would otherwise shred. Restore and re-run green. THE MUTATION IS THE PACKER READ, NEVER THE DECLARED VALUE - lowering a declaration is a declaration change and proves nothing. The fixture declaration MUST satisfy BOTH RULING R10 relations; budget 1000 with minimum 500 and overlap 400 is the shape to use. If the child reads a compiled constant instead, including any fallback to crates/hylla-ingest/src/builder/chunk.rs:47 target_min_chars with its compiled 500 at :65 in the impl Default at :59-69, the red is meaningless and the run is FAILED.",
+    "THE FORMER ADVANCE-GUARD RED IS STRUCK AND MUST NOT BE RESTORED (RULING R34 as swept by R38): its mutation - flush as soon as the base is non-empty - ALSO reddens THIS assertion, so it was never a DISTINCT falsifier, and a guard carrying its own falsifier is a second oracle under DL-242. ES-BOUND struck the same red for the same reason and ES-PAGE mirrors it.",
+    "WITNESS CHECK, PART OF THE SAME RUN: the unmutated run MUST report at least one graded NON-EXEMPT fragment - neither the LAST fragment nor a RULING R7(a) carved-out one. Zero graded fragments is a FAILED run.",
+    "REGRESSIONS, NOT REDS: the five prior named assertions re-run unmutated MUST all stay green.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings; then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. This droplet MUST build and lint clean ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

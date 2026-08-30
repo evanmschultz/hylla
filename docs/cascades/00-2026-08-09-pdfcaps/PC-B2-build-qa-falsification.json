@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PC-B2"
+    "PC-B2",
+    "PC-B2-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs"

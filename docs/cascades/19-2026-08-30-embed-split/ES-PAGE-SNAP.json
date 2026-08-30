@@ -1,0 +1,57 @@
+{
+  "id": "ES-PAGE-SNAP",
+  "cascade": "embed-split",
+  "parent": "ES-PAGE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The overlap prefix begins at a declared-tokenizer token boundary at or before the target",
+  "objective": "ONE SEAM: WHERE the shared run BEGINS. The prefix starts at a TOKEN boundary of the declared tokenizer, the nearest one AT OR BEFORE the declared-count target, so it never begins mid-token. HEAD scans FORWARD to the first whitespace (crates/hylla-ingest/src/builder/chunk.rs:289 overlap_tail, scan at :293) and then TRIMS (:295, :297, :302), which is a WORD boundary over CHARS and is not a token boundary, and a trimmed run is not an exact suffix. NO COARSER BOUNDARY MAY BE IMPOSED (RULING R8b): a token boundary and nothing stronger, because SPEC.md:292 asks for a token-boundary snap and nothing more. Paragraph alignment is an obligation on chunk CUTS, graded by the parent paragraph guard; conflating the two made another arm clauses jointly unsatisfiable. THE SNAP IS DECIDED AGAINST THE ES-BOUND TOKEN OFFSET SURFACE, never a count-only counter: a boundary assertion written over a bare count CANNOT GO RED. THIS DROPLET ALSO LANDS THE RULING R11 AND R21 EXCLUSION IN THE ASSERTION QUANTIFIER ITSELF - both incident pairs of a carved-out single-indivisible-unit chunk are excluded, not just the successor pair - and it asserts on the CHILD OVERLAP generated sweep as well as the fixed fixtures.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-PAGE-OVERLAP"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-PAGE ORACLE 3 verbatim as the binding clause: the shared run BEGINS AT A TOKEN BOUNDARY of the declared tokenizer, the nearest one AT OR BEFORE the declared-count target. THE QUANTIFIER, WHICH THIS CLAUSE STATES IN ITS OWN WORDS AND WHICH GOVERNS CHILD OVERLAP TOO (RULINGS R11 and R21): every adjacent pair of emitted page chunks EXCEPT ANY PAIR EITHER OF WHOSE MEMBERS IS A CARVED-OUT SINGLE-INDIVISIBLE-UNIT CHUNK. BOTH INCIDENT PAIRS ARE EXCLUDED - the pair where the carved-out chunk is the SUCCESSOR and the pair where it is the PREDECESSOR - because R11 says the assertion SKIPS that chunk and skipping excludes every pair it belongs to; a SUCCESSOR-ONLY exclusion is NARROWER THAN THE RULING and is itself a refuting observation. ES-CODE carries the field-identical either-member form and a divergence is the refutation. THE EVIDENCE DOMAIN IS THE UNION of the named fixtures and EVERY case of the CHILD OVERLAP generated sweep. An INERT change fails this: crates/hylla-ingest/src/builder/chunk.rs:293 scans forward to the first whitespace. REFUTING OBSERVATION: a run beginning MID-TOKEN; a prefix widened to the enclosing paragraph boundary; a prefix PREPENDED to a carved-out chunk; an adjacency assertion that FAILS on a pair containing such a chunk instead of SKIPPING it; a successor-only exclusion."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:284-304",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "overlap_tail word snap and trim, the shipped behaviour being replaced"
+    },
+    {
+      "ref": "SPEC.md:287-292",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 token cap, token overlap, paragraph alignment"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 50,
+    "test_loc": 170,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names and the sweep SEED.",
+    "REQUIRED RED, TWO PRODUCTION MUTATIONS, ASSERTIONS FIXED. (a) Replace the token-boundary snap with the shipped overlap_tail forward-scan-to-whitespace (crates/hylla-ingest/src/builder/chunk.rs:289, scan :293, trims :295, :297, :302). The begins-at-a-token-boundary assertion MUST fail on a fixture where a declared-tokenizer token spans a whitespace-free run, and the exact-suffix half MUST fail on the trim. Restore and re-run green. (b) THE R11 AND R21 EXCLUSION, A PRODUCTION MUTATION: on the carve-out fixture CONTROL C3 proves well-shaped, PREPEND an overlap prefix to the single-indivisible-unit chunk. The NO-PREFIX-ON-A-CARVED-OUT-CHUNK assertion MUST fail. Restore and re-run green with that chunk carrying NO prefix and BOTH incident pairs skipped. THE ADJACENCY ASSERTION MUST STAY GREEN ON THE UNMUTATED RUN AND MUST SKIP THE CARVED-OUT CHUNK ON BOTH PAIRS: if the unmutated run reports either pair as a violation, the quantifier was written universal or successor-only, R21 did not land, and the run is FAILED. BOTH MUTATIONS MUST ALSO GO RED AGAINST THE CHILD OVERLAP SWEEP, whose carve-out-position axis is what makes the exclusion cases appear at all. NO COARSER SNAP (RULING R8b) IS GRADED IN THE SAME ASSERTION AND NOT AS A SEPARATE RED: on a fixture whose overlap target falls mid-paragraph the prefix MUST begin at a TOKEN boundary and MUST NOT be widened to the paragraph boundary.",
+    "CONTROLS, NOT REDS, RUN ONCE AND REPORTED BY NAME. (C2) fixture adequacy: assert at least one declared-tokenizer token of the fixture spans a whitespace-free run, so a word snap and a token snap give DIFFERENT starts; and assert the overlap target of at least one pair falls MID-PARAGRAPH. (C3) carve-out fixture shape (RULING R21): assert the fixture places ordinary paragraphs BOTH BEFORE AND AFTER the single over-limit paragraph, so that chunk is genuinely a SUCCESSOR in one pair and a PREDECESSOR in another - a fixture placing it FIRST never makes it a successor and the exclusion is never exercised. (C5) exclusion width: rewrite the adjacency quantifier as SUCCESSOR-ONLY and confirm it goes red on the predecessor pair of the CONFORMING build. IT EDITS AN ASSERTION AND IS THEREFORE A CONTROL.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -10,18 +10,32 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ES-AUDIT"
+    "ES-AUDIT",
+    "ES-AUDIT-build-qa-proof",
+    "ES-CODE-LOSSLESS",
+    "ES-CODE-MIN",
+    "ES-CODE-OVERLAP",
+    "ES-CODE-SIZE",
+    "ES-CODE-SIZE-TOK",
+    "ES-CODE-SNAP",
+    "ES-PAGE-ID-STABLE",
+    "ES-PAGE-ID-COLLIDE"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs",
+    "crates/hylla-config/src/batch_budget.rs",
+    "crates/hylla-cli/src/cmd/common.rs",
     "crates/hylla-doc/src/split.rs",
     "crates/hylla-ingest/src/embedding.rs",
     "crates/hylla-ingest/src/pipeline.rs",
-    "crates/hylla-ingest/src/builder",
+    "crates/hylla-ingest/src/builder/chunk.rs",
+    "crates/hylla-ingest/src/builder/docload.rs",
+    "crates/hylla-ingest/src/builder/code_split.rs",
     "crates/hylla-model/src/node.rs"
   ],
   "crates": [
     "hylla-config",
+    "hylla-cli",
     "hylla-doc",
     "hylla-ingest",
     "hylla-model"
@@ -39,13 +53,21 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Name the mutation that reintroduces the defect and the test it must break, then RUN it and report the real red output. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
+    "GRADE BY READING, AND RUN BEHIND ES-AUDIT-build-qa-proof: both twins run an apply-observe-revert experiment on the SAME definition asset in the SAME -p hylla-config lane, so they are two transient writers of one file and the direct edge is what orders them. THIS TWIN MUST NOT LEAVE A PRODUCTION DIFF, AND THE REASON IS ITS TARGET'S OWN CONTRACT: ES-AUDIT is kind=audit and its acceptance carries a GUARD that ZERO PRODUCTION BYTES CHANGE, refuted by any modified file under crates/ or app/ in the diff at audit end. A landed required RED here would record the very diff it is grading, so the builder-template mutation clause does not apply to this target. ATTACK THE ENUMERATION INSTEAD, which is where an audit actually fails: hunt a boundary-deciding value introduced by this cascade that the table OMITS - a const, a Default impl, a fallback arm, a min() operand - and hunt a row whose override evidence is ASSERTED rather than EXECUTED. An omitted row is the compiled-constant violation surviving the audit that existed to catch it.",
+    "RE-RUN THE TARGET'S OWN READ-ONLY COMMANDS AND REPORT SELECTED TEST NAMES: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast, and CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk) or test(content_runtime)' --no-fail-fast. nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run. NEVER mktemp -d (DL-167).",
+    "THE ONE PERMITTED EXPERIMENT IS APPLY-OBSERVE-REVERT, MIRRORING THE TARGET'S OWN FALSIFIER AND NEVER LEAVING A DIFF. THE TRANSIENT WRITER FOOTPRINT IS DECLARED SO THE SEAL'S OVERLAP CHECK CAN SEE IT, TWO FILES AND THREE SYMBOLS: EMBED_BATCH_DEFAULTS_TOML (crates/hylla-config/src/batch_budget.rs:32, RE-DERIVE), resolve_max_batch_tokens (:52) reading TOKENS_KEY (:39), and the push Layer::defaults(EMBED_BATCH_DEFAULTS_TOML) inside build_cascade (crates/hylla-cli/src/cmd/common.rs:69, push at :76, RE-DERIVE). Pick a value the table claims is declaration-overridable, remove its definition-layer push, observe whether the resolve fails LOUD with a typed keyed error or silently answers a compiled constant, and REVERT in the same step. A silent answer is a BLOCKING finding against the target. AT THIS TWIN'S END git status MUST show ZERO modified files under crates/ and app/, reported and never assumed."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": "ES-AUDIT",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T21:10:00Z",
+      "author": "planner",
+      "body": "OWED, FIELD HAS NO WRITER, ROUTED TO THE ORCHESTRATOR. This twin runs one apply-observe-revert experiment, so its transient footprint is two files: crates/hylla-config/src/batch_budget.rs and crates/hylla-cli/src/cmd/common.rs. Owed paths are the ES-AUDIT owed array as stated on that record, with the directory entry crates/hylla-ingest/src/builder replaced by chunk.rs, docload.rs and code_split.rs; crates gains hylla-cli. Identical array owed on ES-AUDIT-build-qa-proof."
+    }
+  ],
   "outcome": null
 }

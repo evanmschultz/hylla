@@ -1,0 +1,57 @@
+{
+  "id": "ES-PAGE-OVERLAP",
+  "cascade": "embed-split",
+  "parent": "ES-PAGE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Adjacent page chunks share at least the declared token overlap",
+  "objective": "ONE SEAM: the EMISSION of the shared run. Under a NONZERO declared token overlap, adjacent emitted page chunks share a non-empty run whose length is AT LEAST the declared token overlap. THIS DROPLET DOES NOT CARRY THE TOKEN-BOUNDARY PROPERTY - that is CHILD SNAP with its own production mutation and its own assertion, and a coarse-snap emitter goes GREEN here and RED there, which is the DL-242 evidence that emission and snapping are two seams. ES-BOUND proved the pair fails independently on the prose arm and ES-CODE splits it the same way; a merge is the divergence. AT LEAST, NEVER EXACTLY (RULING R7c): a snap to a boundary AT OR BEFORE the target makes the actual run at least the declared count, and an equality assertion is itself a refutation. THIS DROPLET ALSO INTRODUCES THE DETERMINISTIC SEEDED GENERATED SWEEP that bounds every universally quantified clause in this segment (RULING R22). THE SWEEP IS TEST INFRASTRUCTURE, NOT A SECOND ORACLE: it constructs cases, it asserts nothing this droplet oracle does not already assert, and every later sibling asserts ITS OWN invariant on the SAME generated cases. NO PROPERTY-TESTING CRATE IS AVAILABLE - crates/hylla-ingest/Cargo.toml:46-58 dev-dependencies carry neither proptest nor quickcheck, and the proptest at app/src-tauri/Cargo.toml:79 is in a WORKSPACE-EXCLUDED package that is no dependency route for hylla-ingest - so the generator is plain Rust inside the test target and a builder judging an external crate necessary REPORTS IT to the orchestrator and NEVER adds it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-PAGE-SIZE-TOK"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-PAGE ORACLE 2 verbatim as the binding clause: under a nonzero declared token overlap every adjacent pair of emitted page chunks shares a non-empty run of AT LEAST the declared token count, quantified over every adjacent pair EXCEPT any pair either of whose members is a carved-out single-indivisible-unit chunk (RULINGS R11 and R21). At HEAD the overlap is a CHARACTER count snapped FORWARD to the first whitespace and then TRIMMED (crates/hylla-ingest/src/builder/chunk.rs:289, trims :295, :297, :302, applied :240), so an INERT change fails this. THE EVIDENCE DOMAIN IS THE UNION of the named fixtures and EVERY case of the deterministic seeded generated sweep this droplet introduces; a fixed fixture alone is an ENUMERATED observation and does not discharge the clause. REFUTING OBSERVATION: adjacent chunks sharing nothing under a nonzero declared overlap; a run SHORTER than the declared token count; a run measured in characters or bytes; an equality assertion; or an acceptance run with no generated sweep."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:232-247",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pass 2 prepends the base-chunk tail"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:284-304",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "overlap_tail forward scan then trim, the character-tier snap being replaced"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 200,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names AND the sweep SEED; a zero-selection run is a FAILED run.",
+    "REQUIRED RED, TWO PRODUCTION MUTATIONS, ASSERTIONS FIXED. (a) With a nonzero declared overlap, make the pass-2 overlap branch a NO-OP so the emitted chunks are the pass-1 bases unchanged (crates/hylla-ingest/src/builder/chunk.rs:232-246); the adjacent-share assertion MUST fail, naming the observed shared-run length of zero against the declared token count. (b) THE RULING R7c DIRECTION CHECK: start the prefix at a token boundary AFTER the declared-count target instead of AT OR BEFORE it, so the ACTUAL run can fall SHORT; the AT-LEAST assertion MUST fail. Restore each and re-run green. MUTATION (a) MUST ALSO BE RUN AGAINST THE SWEEP AND THE SWEEP MUST GO RED UNDER IT. THE MUTATION IS ALWAYS THE IMPLEMENTATION, NEVER THE DECLARED VALUE: setting the declared overlap to zero is CONTROL C4 and is never a red.",
+    "THE SWEEP, DETERMINISTIC AND SEEDED, SEED REPORTED WITH THE RUN. Axes, at minimum: paragraph COUNT; per-paragraph token SIZE profiles including sizes that straddle the resolved packing maximum and sizes at and just under the declared minimum; declared OVERLAP WIDTH including zero and widths just under the declared minimum; CARVE-OUT POSITION - absent, first, middle, last, and two carved-out units in one page. EVERY generated declaration satisfies BOTH RULING R10 relations so the sweep never fabricates a declaration ES-DECL would refuse. ES-CODE carries the identical R22 obligation and a divergence between the two sweeps is the refutation.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

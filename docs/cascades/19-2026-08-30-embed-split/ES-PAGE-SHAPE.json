@@ -1,0 +1,50 @@
+{
+  "id": "ES-PAGE-SHAPE",
+  "cascade": "embed-split",
+  "parent": "ES-PAGE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Pass-one packing stays token-maximal and greedy against the resolved packing maximum",
+  "objective": "ONE SEAM: the FLUSH CONDITION. A paragraph starts a new chunk ONLY when the current chunk has already reached the DECLARED per-kind token MINIMUM AND adding it would cross the RESOLVED PACKING MAXIMUM - the shape at crates/hylla-ingest/src/builder/chunk.rs:214-217, which at HEAD is expressed in CHARACTERS against target_min_chars (:47) and target_max_chars (:52) with the paragraph weighed by chars().count() at :208. THIS DROPLET CARRIES EXACTLY ONE PROPERTY. NON-COMPOUNDING OVERLAP IS NOT HERE AND MUST NOT BE ADDED: :233-245 already indexes base[p] rather than the output vector, so it is INERT-SATISFIED, it is a parent GUARD wired by CHILD SIZE-TOK, and a clause an inert change satisfies cannot ride in a droplet whose oracle is inert-failing without becoming a second grading axis (DL-242). THE MAXIMALITY ASSERTION IS MEASURED AGAINST THE RESOLVED PACKING MAXIMUM AND NEVER AGAINST effective_limit: an assertion pinned to effective_limit goes red on a conforming packer that reserves room for its prefix and would re-mandate the CHILD SIZE counterexample. THE MINIMUM IS THE ES-DECL DECLARED LEAF (RULING R8a) on the keypath family ES-DECL ORACLE B-MIN names - embeddings.kind_minimum.default and embeddings.kind_minimum.by_kind.<kind-segment>, deliberately OUTSIDE models.* because algo_probe_keys at crates/hylla-config/src/models.rs:713-723 decides configured-at-all by probing the EXISTENCE of any models.<algo>.* key - never the compiled character minimum whose field is chunk.rs:47 with its compiled 500 at :65. THIS DROPLET GRADES THE FLUSH CONDITION ONLY and never a VALUE ES-DECL owns nor the DERIVATION of the maximum, which CHILD SIZE owns.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-PAGE-SIZE"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-PAGE ORACLE 5 verbatim as the binding clause: packing is TOKEN-MAXIMAL and GREEDY - a paragraph starts a new chunk only when the current chunk has already reached the declared per-kind token MINIMUM and adding it would cross the RESOLVED PACKING MAXIMUM. An INERT change fails this because the property asserted is TOKEN maximality against a DERIVED token maximum while HEAD is char-maximal against a COMPILED character constant: on the ES-PAGE ORACLE 1 divergent-count fixture a char-maximal packer takes a boundary a token-maximal packer under the same resolved packing maximum would not have taken. THE EVIDENCE DOMAIN IS THE UNION of the named fixtures and EVERY case of the CHILD OVERLAP generated sweep. REFUTING OBSERVATION: a boundary a maximal greedy packer under the SAME resolved packing maximum would not have taken; a flush below the declared minimum while paragraphs remain; or a maximality assertion pinned to effective_limit rather than to the resolved packing maximum."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:203-231",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pass 1 greedy packing and the flush condition at :214-217"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names and the sweep SEED.",
+    "REQUIRED RED, ONE PRODUCTION MUTATION, ASSERTION FIXED: flush the current chunk one paragraph EARLY while still inside the resolved packing maximum - the crates/hylla-ingest/src/builder/chunk.rs:214-217 flush condition. The maximal-greedy assertion MUST fail. Restore and re-run green. THE MUTATION MUST ALSO BE RUN AGAINST THE CHILD OVERLAP SWEEP AND THE SWEEP MUST GO RED UNDER IT, because maximality is universally quantified over paragraph sequences. THE FORMER NON-COMPOUNDING RED IS NOT HERE AND MUST NOT BE RESTORED TO THIS DROPLET: taking the prefix from the preceding EMITTED chunk rather than the preceding PASS-1 BASE chunk reddens an INERT-SATISFIED property (:233-245 already indexes base[p]), so it is a GUARD assertion wired by CHILD SIZE-TOK and re-run here. NOTE THE OVERLAP WITH THE STRUCK ADVANCE RED: this mutation is the same flush-early mutation the retrieval-advance guard once mandated, which is why that clause carries no DISTINCT falsifier and is a guard on all three arms.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

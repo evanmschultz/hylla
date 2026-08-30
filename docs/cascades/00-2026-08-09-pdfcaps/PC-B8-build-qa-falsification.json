@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PC-B8"
+    "PC-B8",
+    "PC-B8-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs"

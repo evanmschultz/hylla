@@ -1,0 +1,79 @@
+{
+  "id": "ES-PAGE-INGRESS",
+  "cascade": "embed-split",
+  "parent": "ES-PAGE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The declared page budget, minimum and overlap reach build_page_chunks and no compiled numeric default survives",
+  "objective": "ONE SEAM: the DECLARED-VALUE INGRESS from the runner doc route to the page packer. The page token BUDGET, the page token MINIMUM (RULING R8a) and the page token OVERLAP all arrive at build_page_chunks as RESOLVED DECLARED values, and NO compiled numeric default for any of the three survives anywhere on that path. HEAD compiles them at crates/hylla-ingest/src/builder/chunk.rs:59-69 impl Default for ChunkParams supplying 500, 1000 and 100 (:65-67); crates/hylla-ingest/src/builder/docload.rs:103-108 DocLoadBuilder::new installs ChunkParams::default() at :106; crates/hylla-ingest/src/runner.rs:164-165 invokes DocLoadBuilder::new with no resolved parameters; and crates/hylla-ingest/src/builder/docload.rs:175-183 passes that default into build_page_chunks. A MISSING declaration FAILS LOUD with the typed keyed error rather than falling back to a number the binary chose - HYLLA.md first rule, violated even when the value is the one we want. THE KEYPATH FAMILY IS THE ONE ES-DECL ORACLE B-MIN NAMES and no child may invent another: embeddings.kind_minimum.default and embeddings.kind_minimum.by_kind.<kind-segment>, the same family and the same R5 layering as embeddings.kind_budget.*, deliberately OUTSIDE models.* because algo_probe_keys (crates/hylla-config/src/models.rs:713-723) decides configured-at-all by probing the EXISTENCE of any models.<algo>.* key, so a definition layer seeded there would make every install look configured and silently ignore the declaration (crates/hylla-config/src/batch_budget.rs:10-16). RISKY: this droplet changes the ChunkParams and DocLoadBuilder::new signatures, which reach EVERY caller and are invisible to a per-crate command, so it runs the workspace all-features check before reporting green.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-PAGE-SHAPE"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs",
+    "crates/hylla-ingest/src/builder/docload.rs",
+    "crates/hylla-ingest/src/runner.rs",
+    "crates/hylla-ingest/tests/builder_doc.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-PAGE ORACLE 6 verbatim as the binding clause: the page token budget, the page token minimum and the page token overlap arrive at build_page_chunks as RESOLVED DECLARED values and NO compiled numeric default for any of the three survives on that path. THE OBSERVABLE IS END-TO-END ALONG THAT PATH: an operator declaration changes the chunking the runner doc route produces, and a MISSING declaration fails loud with the typed keyed error. An INERT change fails this. The declared TOKENIZER arrives on the same ingress and is the ES-BOUND token OFFSET surface, never a count-only stand-in; crates/hylla-ingest/Cargo.toml:38 already declares hylla-llm as a production dependency so no manifest edit is owed.",
+    "ACCOMPANYING OBLIGATIONS ON THIS SAME DROPLET, neither a rival oracle - each a build-QA finding if skipped. (a) TWO STALE DEPENDENCY ASSERTIONS RETIRE, and the two sites are DIFFERENT KINDS OF DOCSTRING: crates/hylla-ingest/src/builder/chunk.rs:23-24 sits inside the MODULE docstring running :1-26; crates/hylla-ingest/src/builder/docload.rs:97 sits inside a FIELD docstring on DocLoadBuilder.params running :93-98 - THERE IS NO MODULE DOCSTRING AT docload.rs:93. Both assertions are FALSIFIED at HEAD by crates/hylla-ingest/Cargo.toml:20, which declares the hylla-config path dependency, and chunk.rs:22 additionally carries dated provenance HYLLA.md section 8 bans in touched material. (b) A RUNNING END-TO-END INGRESS TEST LANDS IN crates/hylla-ingest/tests/builder_doc.rs and its name appears in the SELECTED list. THE FAKE LOADER MUST RETURN Ok AND THE runner.rs POINTER IS NOT ONE: crates/hylla-ingest/src/runner.rs:281 UnusedDocLoader impls DocLoader at :287 and its load (:289-295) returns Err(UnusedDocLoaderError) UNCONDITIONALLY at :294, its docstring :276-280 saying it is never invoked and exists only to instantiate the run_file L type parameter without pdfium - a PATTERN, never a usable fake, and a test that passes only because load returned Err has proved nothing. The test needs a loader returning Ok(hylla_doc::LoadedDoc) - crates/hylla-doc/src/loader.rs:83, fields raw, pages, gate_warnings at :86, :88, :92 - with at least one LoadedPage (:71, index, image, text at :73, :75, :77) whose text is the fixture, so DocLoadBuilder::build_file reaches crates/hylla-ingest/src/builder/docload.rs:175-183."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:101-116",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "DocLoadBuilder::new installs ChunkParams::default; with_params is the injection point"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/runner.rs:156-175",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "doc route invokes DocLoadBuilder::new with no resolved parameters"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/runner.rs:274-296",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "UnusedDocLoader returns Err unconditionally - a pattern, not a usable fake"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:71-93",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "LoadedPage and LoadedDoc, what an Ok-returning fake DocLoader must construct"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs:296-307",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the only build_page_chunks end-to-end test is ignore-attributed for pdfium"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 85,
+    "test_loc": 160,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk) or test(docload) or test(runner) or test(builder_doc)' --no-fail-fast. THE WIDER SELECTION IS REQUIRED because this droplet edits docload.rs and runner.rs. THE builder_doc TERM IS LOAD-BEARING: tests/builder_doc.rs names every test builder_doc_..., which chunk, docload and runner match NONE of, and docload.rs carries NO test module so test(docload) selects ZERO on its own. Measured HEAD selection: 9 builder::chunk::tests + 3 runner::tests + 4 builder_doc = 16, AND 16 IS NOT INGRESS EVIDENCE - tests/builder_doc.rs:307 is the only test driving build_file into build_page_chunks and it is ignore-attributed at :304 for native pdfium. The new RUNNING ingress test must appear in the SELECTED list.",
+    "REQUIRED RED, TWO PRODUCTION MUTATIONS, ASSERTIONS FIXED. (a) Restore impl Default for ChunkParams (crates/hylla-ingest/src/builder/chunk.rs:59-69) and have DocLoadBuilder::new install it again (crates/hylla-ingest/src/builder/docload.rs:106), leaving the resolved declaration unread by crates/hylla-ingest/src/runner.rs:164-165. BOTH the declared-value-reaches-the-runner assertion AND the missing-declaration-fails-loud assertion MUST fail. Restore and re-run green. (b) RULING R8a, THE DECLARED MINIMUM: keep the compiled character minimum - field at chunk.rs:47, compiled 500 at :65 - and have the packer read IT instead of the ES-DECL-resolved declared token minimum; the declared-minimum-reaches-the-packer assertion MUST fail. Restore and re-run green. A droplet that leaves any compiled numeric chunk default alive on this path has not satisfied the oracle, whatever the other assertions say. THIS MUTATION SET IS DISJOINT FROM THE CHILD SIZE-TOK MUTATION by construction - one mutates counting, the other the ingress.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. MANDATORY ON THIS DROPLET AND NOT OPTIONAL: the ChunkParams and DocLoadBuilder::new signature changes reach every caller, and a per-crate command is blind to the devserver bin (crates/hylla-fe-api/Cargo.toml:47-49 required-features).",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

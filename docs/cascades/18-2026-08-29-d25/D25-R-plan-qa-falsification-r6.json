@@ -1,7 +1,7 @@
 {
   "id": "D25-R-plan-qa-falsification-r6",
   "cascade": "d25",
-  "parent": "D25-R",
+  "parent": "D25",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",

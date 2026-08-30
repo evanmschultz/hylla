@@ -526,6 +526,35 @@ for _nid, _n in nodes.items():
                 f"settle it in the plan or make the node a sub-plan")
             break
 
+# A `paths` ENTRY THAT IS NOT ONE FILE BLINDS THE OVERLAP CHECK BELOW, which compares entries as
+# EXACT STRINGS. Two shapes do it, and both were measured on the real corpus:
+#
+#   COMMA-JOINED — one string holding several paths. The compare then matches only another record
+#   that joined the identical set in the identical order, so it effectively never fires. Measured:
+#   two droplets concurrently unblocked, both storing a comma-joined string, and `git show --stat`
+#   proves both wrote the same file. The checker saw nothing.
+#
+#   DIRECTORY — matches no sibling's FILE entry, so every file beneath it is unguarded. Flagged
+#   only where it claims WRITE scope: a QA record naming a docs directory is declaring what it
+#   READS, and a build droplet naming `app/src` is declaring a tree it may rewrite.
+for _nid, _n in sorted(nodes.items()):
+    _isqa = str(_n.get("kind", "")).startswith("qa")
+    for _p in _n.get("paths") or []:
+        if not isinstance(_p, str):
+            problems.append(f"{_nid}: paths entry is {type(_p).__name__}, not a string")
+            continue
+        if "," in _p:
+            problems.append(
+                f"{_nid}: paths entry {_p!r} holds a COMMA — the overlap check compares entries as "
+                f"exact strings, so several paths crammed into one string match no sibling and the "
+                f"file-collision rule silently never fires. Split into separate array elements")
+        elif not _isqa and "." not in _p.rsplit("/", 1)[-1] and (
+                _p.startswith("crates/") or _p.startswith("app/")):
+            problems.append(
+                f"{_nid}: paths entry {_p!r} is a DIRECTORY claiming write scope — it matches no "
+                f"sibling's file entry, so every file beneath it is invisible to the overlap check. "
+                f"Name the files this node actually writes")
+
 # TWO BUILDERS, ONE FILE, NO ORDER. Sibling droplets sharing a `paths` entry with no blocker
 # between them may dispatch CONCURRENTLY onto the same bytes: one overwrites the other, or each
 # runs the crate suite while the other is mid-edit and reads a tree neither authored. The seal
@@ -611,6 +640,33 @@ for _path, _twins in sorted(_twin_writers.items()):
                 f"{_twin} re-runs {_tgt}'s required REDs, which MUTATE PRODUCTION, so a twin is a "
                 f"WRITER and not a reader. Ordering {_writer} behind {_tgt} is not enough; order "
                 f"it behind {_tgt}'s build-QA twins too")
+
+# TWIN AGAINST TWIN. If a twin is a writer, then a TARGET'S OWN PAIR is two writers of one file
+# with nothing between them — and the rule above cannot see it, because it draws `_writer` from
+# `_shares`, which no `qa-*` kind ever enters. The doctrine was applied to successors and skipped
+# over the pair it most obviously covers.
+#
+# This is the one place the methodology says to run two nodes CONCURRENTLY ("run the node's
+# build-QA twins in parallel"), so the collision is scheduled BY DESIGN rather than by an omission.
+# Serializing the pair costs one edge and keeps every OTHER twin pair parallel; the alternative
+# that would restore full parallelism is per-twin filesystem isolation, which does not exist yet.
+for _path, _twins in sorted(_twin_writers.items()):
+    for _i, (_ta, _tgta) in enumerate(sorted(_twins)):
+        for _tb, _tgtb in sorted(_twins)[_i + 1:]:
+            # SAME TARGET only. A pair from two DIFFERENT targets is already covered: fencing
+            # each successor behind its predecessor's twins orders those targets, and the twins
+            # with them. Reporting every cross-target pair as well is O(n^2) over a shared file
+            # and measured in the thousands — noise that buries the one case nothing else sees.
+            if _tgta != _tgtb:
+                continue
+            if _tb in downstream_of(_ta) or _ta in downstream_of(_tb):
+                continue
+            same = " of the SAME target"
+            problems.append(
+                f"{_ta} and {_tb}: two build-QA twins{same} both write {_path!r} with NO blocker "
+                f"between them. Each re-runs a required RED, which MUTATES PRODUCTION, so they are "
+                f"two writers of one file running concurrently. Serialize the pair — the "
+                f"falsification twin blocked_by the proof twin")
 
 # A builder off the seal's downstream set can dispatch while a plan-QA lens is still open,
 # whatever else blocks it. Distance is irrelevant — a builder may inherit the barrier through

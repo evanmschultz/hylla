@@ -1,0 +1,83 @@
+{
+  "id": "ES-BOUND-OVERLAP",
+  "cascade": "embed-split",
+  "parent": "ES-BOUND",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD OVERLAP: split_prose emits the declared neighbour overlap between adjacent fragments",
+  "objective": "CHILD OVERLAP, SECOND of the four ES-BOUND children, blocked_by CHILD OFFSET because the OFFSET surface is the MECHANISM this oracle needs (RULING R12), not because the commands collide - CHILD OFFSET runs -p hylla-llm only. EMIT the declared neighbour overlap in crates/hylla-doc/src/split.rs so adjacent fragments SHARE content. WHAT IS MISSING AND IT IS THE SPEC.md:292 FAILURE NAMED VERBATIM: pack (crates/hylla-doc/src/split.rs:179, RE-DERIVE) joins units by BARE CONCATENATION at :190 and every unit lands in exactly one fragment (:182-194), so adjacent fragments share NOTHING. ONE SIGNATURE CHANGE TO split_prose (:86, RE-DERIVE) IS AUTHORIZED AND IT CARRIES TWO PARAMETER-LEVEL EDITS, BOTH THIS DROPLET WORK: (i) THE INJECTED COUNTING PARAMETER MUST CARRY TOKEN OFFSETS rather than the bare count it takes today (count_tokens: impl Fn(and str) -> usize, :89), and (ii) THE DECLARED NEIGHBOUR OVERLAP MUST ARRIVE AS A PARAMETER TOO, because hylla-doc must not read config (crates/hylla-doc/Cargo.toml:15 does dep hylla-config but crates/hylla-doc/src/split.rs:26-30 deliberately INJECTS instead) and the consume-the-triple guard makes a declared value read from anywhere but the injected parameter a REFUTING OBSERVATION. BOTH ARE AUTHORIZED; NOTHING ELSE ABOUT THE SIGNATURE MAY CHANGE. MECHANICAL CALL-SITE UPDATES FOLLOW BY CONSTRUCTION - Rust has no default arguments and every existing call site passes the count-only stand-in words (:208) - and they are EXPRESSLY PERMITTED, not a guard violation. PER RULINGS R7c AND R8b THE PREFIX IS AT LEAST THE DECLARED COUNT, NEVER EXACTLY IT, taken at a boundary AT OR BEFORE the target so it can only grow, and NO COARSER STRUCTURAL BOUNDARY MAY BE IMPOSED ON IT. WHAT ALREADY SHIPS AND MUST NOT BE REWRITTEN: split_prose is pure, total, deterministic, already token-based via the injected counter, already measures every candidate on its FULL concatenated text (:26-30, :186), already implements the SPEC.md:293 sentence-then-clause-then-keep-intact cascade (:91-132) and already partitions losslessly (:32-35). THE OVERLAP IS ADDITIVE - A PREPENDED PREFIX - NEVER A NEW PACKER. NOT IN SCOPE AND OWNED BY A NAMED SIBLING: the TOKEN-BOUNDARY property of the prefix start is CHILD SNAP; the reservation of the ACTUAL prefix inside the packing budget is CHILD SIZE; the offset surface itself is CHILD OFFSET; crates/hylla-doc/src/split.rs:21-24 is ES-CODE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-BOUND-OFFSET"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/split.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "ORACLE, OVERLAP EMISSION, ONE OBSERVABLE: prose split under a NONZERO declared token overlap yields adjacent fragments that SHARE content - fragment[i+1] BEGINS WITH A SUFFIX of fragment[i] measuring AT LEAST the declared token count, NEVER EXACTLY IT (RULINGS R7c and R8b). AN EQUALITY ASSERTION IS ITSELF A REFUTATION of this clause: at-or-before snapping yields equality only by coincidence. At HEAD pack (crates/hylla-doc/src/split.rs:179, RE-DERIVE) joins units by bare concatenation at :190 and every unit lands in exactly one fragment, so adjacent fragments share NOTHING and an INERT change FAILS this. SPEC.md:292 declared neighbour overlap; SPEC.md:297 owed gate adjacent_chunks_share_the_declared_overlap, PROSE ARM. REFUTING OBSERVATION: adjacent fragments sharing nothing under a nonzero declared overlap; a shared run measuring FEWER tokens than the declared count; or an assertion of EQUALITY with the declared count.",
+    "SUBTREE GUARD, can only say NO - THE AUTHORIZED SIGNATURE SCOPE: exactly TWO parameter-level edits to split_prose (crates/hylla-doc/src/split.rs:86-90, RE-DERIVE) are permitted - the injected counting parameter carries token OFFSETS, and the declared neighbour overlap arrives as a parameter - and NOTHING ELSE about the signature changes. REFUTING OBSERVATION: a third parameter; a changed return type; ProseSplit (:47) or its Exhausted variant (:61-65) reshaped; the SPEC.md:293 cascade at :91-132 rewritten rather than extended; or split_prose losing purity, totality or determinism.",
+    "SUBTREE GUARD, can only say NO: with a ZERO declared overlap the behaviour is byte-identical to HEAD, and no pre-existing test in the cfg(test) block at crates/hylla-doc/src/split.rs:199-312 (the attribute is :198, the mod tests item is :199, the file ends at :312; RE-DERIVE) CHANGES ITS ASSERTION OR ITS VERDICT. A MECHANICAL CALL-SITE OR SIGNATURE UPDATE IS EXPRESSLY PERMITTED AND IS NOT A REFUTATION - Rust has no default arguments and every existing call site passes the count-only stand-in words (:208), so the parameter change reaches all of them by construction. WHAT THIS GUARD FORBIDS is a repair that alters what an existing test CLAIMS or what it CONCLUDES. THE TWO IT PROTECTS MOST DIRECTLY are the exact struct-literal exhaustion assertions at :266-274 and :277-286, which is why RULING R12 withdraws the indivisible carve-out on this arm rather than reshaping ProseSplit::Exhausted. deterministic_and_lossless_on_unicode (:302) is the one a UTF-8-unsafe overlap slice breaks first.",
+    "SUBTREE GUARD, can only say NO - THIS DROPLET CONSUMES A VALIDATED TRIPLE AND OWNS NO VALIDATION OF IT. RULING R10 makes declaration validity a CONJUNCTION of two independent relations - the declared overlap STRICTLY LESS THAN the declared per-kind MINIMUM, AND the declared MINIMUM PLUS the declared OVERLAP AT MOST effective_limit - neither implying the other, both living ONCE, typed and fail-loud at resolution time, in the resolver ES-DECL owns. A consumer-side re-check is a SECOND VALIDATOR of a once-only rule. REFUTING OBSERVATION: a relational check on the declared triple anywhere in this diff; a clamped, coerced or silently zeroed overlap or minimum; a compiled minimum or any fallback to the retiring character minimum whose FIELD is crates/hylla-ingest/src/builder/chunk.rs:47 target_min_chars with its compiled 500 at :65 in the impl Default at :59-69; or a declared value read from anywhere but the injected parameter - which is why the overlap parameter is one of the two authorized signature edits and NOT a violation of this guard.",
+    "SUBTREE GUARD, can only say NO - THE RETRIEVAL ADVANCE BAR: every emitted fragment ADVANCES by at least one whole SEGMENT of NEW content beyond its overlap prefix - a SENTENCE segment where tier 1 packed it (SENTENCE_TERMS crates/hylla-doc/src/split.rs:39), a CLAUSE segment where tier 2 re-packed it (CLAUSE_TERMS :43). THE REFUTING OBSERVATION IS THE CLAUSE AND NOTHING WIDER: a fragment whose non-overlap remainder is EMPTY, or which carries no complete SENTENCE-or-CLAUSE segment of new content. A REMAINDER THAT IS ONE WHOLE SEGMENT BUT MEASURES FEWER TOKENS THAN THE DECLARED OVERLAP IS NOT A REFUTATION and must not be asserted as one - that is a STRICTER BAR than the clause and it fires on a LEGAL declaration, since RULING R10 admits any overlap strictly under the declared minimum and a short trailing clause segment can legitimately fall below it. IT CARRIES NO MANDATED PRODUCTION RED: the flush-early mutation ALSO reddens the emission assertion, so it is not a DISTINCT falsifier and cannot make this clause a second oracle under DL-242. NON-TERMINATION IS NOT A CONCERN AND MUST NOT BE ASSERTED: pack iterates a FINITE Vec of units (:182), so a zero-advance fragment yields an overlap-dominated emission, never an unbounded loop. THE UNIT IS ARM-SPECIFIC: this splitter has NO paragraph tier at all, only SENTENCE_TERMS (:39) and CLAUSE_TERMS (:43), whereas ES-PAGE states the same bar in PARAGRAPHS and ES-CODE in DECLARED-LEVEL CONSTRUCTS - same bar, different units, not drift.",
+    "SUBTREE GUARD, can only say NO - LOSSLESSNESS SURVIVES: the fragments content MINUS the overlap prefixes still partitions the input EXACTLY, in source order, nothing dropped, nothing duplicated outside a prefix (crates/hylla-doc/src/split.rs:32-35), and the SPEC.md:293 keep-intact exit is untouched - :125-131 returns ProseSplit::Exhausted (:47 enum, :61-65 variant) and emits NO fragment, so the original survives whole in the caller hands. REFUTING OBSERVATION: a character dropped, truncated or rewritten under a nonzero overlap. THE CHARACTER PRIOR ART TRIMS AND MUST NOT BE COPIED: overlap_tail (crates/hylla-ingest/src/builder/chunk.rs:289) snaps FORWARD to the first whitespace at :293 and then TRIMS at :295, :297 and :302, and a TRIMMED overlap is NOT an exact suffix, so copying that trim jointly breaks this guard AND the emission oracle. THE OBSERVATION IS COMPUTED OVER REMAINDERS MINUS PREFIXES, never over raw emitted content, since a nonzero overlap only DUPLICATES leading context and must never be counted as coverage. IT IS A GUARD HERE, NOT AN ORACLE, because the property SHIPS AND IS TEST-LOCKED - split_prose already partitions losslessly (:32-35) and deterministic_and_lossless_on_unicode (:302) already locks it - whereas the field-equivalent rule is an ORACLE on ES-PAGE and ES-CODE because their packers are rewritten or absent. Only the INSTRUMENT differs; a later lens must not read that as drift.",
+    "SUBTREE GUARD, can only say NO - FILE-REGION CARVE-OUT WITH ES-CODE, RULING R4: crates/hylla-doc/src/split.rs is claimed by ES-BOUND and by ES-CODE, and ES-CODE owns EXACTLY ONE REGION - the PROSE-TIER ONLY paragraph of the module docstring at :21-24, whose assertion that code nodes are never split DL-223 supersedes (SPEC.md:289). Everything else in that file is ES-BOUND. REFUTING OBSERVATION: this droplet editing crates/hylla-doc/src/split.rs:21-24."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:292",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "declared neighbour overlap is a RETRIEVAL property; a nonzero declared overlap yielding non-overlapping chunks is the named failure"
+    },
+    {
+      "ref": "SPEC.md:297",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "owed gate adjacent_chunks_share_the_declared_overlap"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:86-132",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "split_prose: correct cascade, overlap-less, count-only injection at :89"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:179-196",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pack: bare concatenation at :190, the zero-overlap site"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:282-304",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "overlap_tail: the CHARACTER prior art that TRIMS and must not be copied"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 52,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. THIS COMMAND AND THE FILE crates/hylla-doc/src/split.rs ARE SHARED WITH CHILD SNAP AND CHILD SIZE, so the three are SERIAL, not parallel: CHILD SNAP carries blocked_by ES-BOUND-OVERLAP and CHILD SIZE carries blocked_by ES-BOUND-SNAP. ES-CODE runs this SAME command and is blocked_by ES-BOUND, which is the recorded serializer for the shared file. This lane is also NOT disjoint from -p hylla-ingest (crates/hylla-ingest/Cargo.toml:16 deps hylla-doc), so no sibling may run the ingest suite while this droplet builds. NEVER mktemp -d (DL-167).",
+    "REQUIRED RED (a), MUST BE RUN AND GO RED ON LANE 1, PRODUCTION MUTATION WITH THE ASSERTION FIXED (RULINGS R20 and R35): with a NONZERO declared overlap in the fixture, make the overlap-emitting branch a NO-OP so pack returns the base fragments unchanged, and re-run WITH EVERY ASSERTION UNTOUCHED; the adjacent-share assertion MUST fail. That mutation reproduces the SPEC.md:292 named failure - converting the boundary rule to tokens while silently dropping the overlap. Restore and re-run green. THE ASSERTION, THE FIXTURE AND THE DECLARED VALUE MUST ALL STAY UNTOUCHED - a fixture edit or a declaration set to zero is a CONTROL, never a red (RULING R35).",
+    "REQUIRED RED (b), THE RULING R7c DIRECTION CHECK, MUST BE RUN AND GO RED ON LANE 1, PRODUCTION MUTATION WITH THE ASSERTION FIXED: start the prefix at a token boundary AFTER the declared-count target instead of AT OR BEFORE it, so the ACTUAL shared run can fall SHORT of the declared count; the AT-LEAST assertion MUST fail. Restore and re-run green. IT IS DECIDABLE ONLY BECAUSE CHILD OFFSET ALREADY LANDED: under a count-only injection the direction is unobservable. THE ASSERTION MUST NOT BE EDITED.",
+    "CONTROL C3, RULING R35 - LABELLED CONTROL, EXCLUDED FROM THE REQUIRED-RED SET, NEVER COUNTED AS A FALSIFIER, run once on LANE 1 and reported by name: ZERO-OVERLAP BYTE-IDENTITY. With the declared overlap set to ZERO the emitted fragments are byte-identical to HEAD. It is a CONTROL rather than a red precisely because it edits a DECLARED VALUE and mutates no production code; it makes the byte-identity guard observable and answers IS THE FIXTURE CAPABLE OF EXERCISING THE CLAUSE, which no production mutation can establish.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. RATIONALE, RE-DERIVED AND NARROWED: the split_prose signature change reaches NO wide caller set - rg over crates and app/src-tauri/src finds ZERO production callers outside crates/hylla-doc/src/split.rs and the only external reference is the re-export at crates/hylla-doc/src/lib.rs:22, which needs no edit. The check is kept because a per-crate command is blind to the devserver bin (crates/hylla-fe-api/Cargo.toml:47-49 required-features).",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE - a droplet that cannot build and lint clean by itself is refuted (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

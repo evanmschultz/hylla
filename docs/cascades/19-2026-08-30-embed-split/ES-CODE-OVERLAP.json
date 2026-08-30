@@ -1,0 +1,78 @@
+{
+  "id": "ES-CODE-OVERLAP",
+  "cascade": "embed-split",
+  "parent": "ES-CODE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Adjacent code fragments share the declared overlap, at least the declared token count",
+  "objective": "ONE SEAM, ONE ORACLE: OVERLAP EMISSION. Under a NONZERO declared overlap, adjacent code fragments SHARE A NON-EMPTY RUN whose length is AT LEAST the declared token count as measured by the declared TokenCounter - NEVER EXACTLY IT (RULINGS R7c and R8b). AN EQUALITY ASSERTION IS ITSELF A REFUTATION, because at-or-before snapping yields equality only by coincidence. THIS DROPLET DOES NOT CARRY THE TOKEN-BOUNDARY PROPERTY: where the prefix BEGINS is ES-CODE-SNAP, with its own production mutation and its own assertion. ES-BOUND proved the two fail INDEPENDENTLY - a coarse-snap emitter goes GREEN on emission and RED on the snap - so merging them is the divergence, not splitting them. WHY THIS MUST BE ASSERTED AND NOT ASSUMED: SPEC.md:292 names no kind exemption and SPEC.md:297 lists adjacent_chunks_share_the_declared_overlap as GATE-OWED, yet the only prior art in this crate is character-based (crates/hylla-ingest/src/builder/chunk.rs:39, :52, :56) and positional, so a ZERO-OVERLAP character-sized packing of syntactic units is exactly what lands if this is left implicit. THE DECLARED OVERLAP AND THE DECLARED PER-KIND MINIMUM ARRIVE AS A VALIDATED TRIPLE FROM THE ES-DECL RESOLVER, WHICH ALONE ENFORCES RULING R10 - (ONE) declared overlap STRICTLY LESS THAN declared minimum, AND (TWO) declared minimum PLUS declared overlap AT MOST effective_limit. This packer MUST NOT re-derive, re-validate, grade or CLAMP either relation. The fixture declaration must satisfy BOTH; budget 1000 with minimum 500 and overlap 400 is the shape to use. RE-DERIVE every line before writing.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-CODE-SIZE-TOK",
+    "ES-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/code_split.rs",
+    "crates/hylla-ingest/tests/fixtures/code_split/oversized_rust.rs",
+    "crates/hylla-ingest/tests/code_split.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE. Under a NONZERO declared overlap, ADJACENT emitted code fragments SHARE A NON-EMPTY RUN whose length is AT LEAST the declared token count measured by the declared TokenCounter, never exactly it. NAMED ASSERTION: code_split::adjacent_code_fragments_share_the_declared_overlap in crates/hylla-ingest/tests/code_split.rs. QUANTIFIER: EVERY ADJACENT PAIR OF EMITTED FRAGMENTS EXCEPT any pair either of whose members consists of a SINGLE INDIVISIBLE construct at the finest declared tier that ALONE exceeds effective_limit - BOTH INCIDENT PAIRS of such a fragment are excluded, successor and predecessor (RULINGS R11 and R21), and a successor-only exclusion is itself a REFUTING OBSERVATION. That carve-out is production ES-CODE-SIZE introduces, so at this droplet turn the exclusion is stated and vacuous; it is INSTANTIATED and graded there. WITNESS REQUIREMENT, WITHOUT WHICH THIS UNIVERSAL PASSES VACUOUSLY ON AN INERT TREE THAT EMITS NO PAIR AT ALL: the assertion first requires AT LEAST ONE graded non-exempt adjacent pair on the pinned fixture; a run reporting zero graded pairs is a FAILED run, never a green. AN INERT CHANGE FAILS THIS: at HEAD rg over crates/ and app/src-tauri/src for code_split, CodeSplit and split_code returns ZERO. REFUTING OBSERVATION: a zero-overlap split under a nonzero declared overlap; a shared run SHORTER than the declared token count; a shared run measured in CHARACTERS or bytes; an EQUALITY assertion; or a green run reporting zero graded pairs. SPEC.md:292, SPEC.md:297.",
+    "GUARD, can only say NO: THE DECLARED TRIPLE IS CONSUMED, NEVER RE-VALIDATED OR CLAMPED (RULING R10). REFUTING OBSERVATION: a relational check between the declared overlap and the declared minimum in this diff; a clamp, coercion, or silent reduction of either operand; a second effective_limit computation.",
+    "GUARD, can only say NO: EVERY FRAGMENT ADVANCES BY AT LEAST ONE WHOLE DECLARED-LEVEL CONSTRUCT OF NEW CONTENT BEYOND ITS OVERLAP PREFIX. IT CARRIES NO MANDATED RED (RULING R34 as swept by R38): the flush-as-soon-as-the-base-is-non-empty mutation ALSO reddens the ES-CODE-MIN assertion, so it is not a DISTINCT falsifier, and all three arms strike it. REFUTING OBSERVATION: a fragment whose non-overlap remainder is empty, or carries no complete declared-level construct - the split that does not split.",
+    "GUARD, can only say NO: THE CUT AND SIZING ASSERTIONS STAY GREEN. code_split::boundaries_are_declared_level_bage_nodes and code_split::fragment_sizing_is_token_based are re-run here as named regressions and MUST both stay green on the unmutated run.",
+    "GUARD, can only say NO: THIS DROPLET PERSISTS NOTHING (RULING R3) AND DOES NOT TOUCH crates/hylla-doc/src/split.rs. REFUTING OBSERVATION: a Storage type, an apply() call, a write of split state, or any edit to split.rs."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:292",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "declared token overlap, no kind exemption, snapped to a token boundary"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:56",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "overlap_chars - the CHARACTER-based prior art this must not copy"
+    },
+    {
+      "ref": "crates/hylla-llm/src/token_counter.rs:85",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "TokenCounter::count - the declared measure for the shared-run length"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/code_split.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the packer overlap branch"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 50,
+    "test_loc": 75,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(code_split) --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. NOT DISJOINT from any ES-CODE sibling; blocked_by ES-CODE-SIZE-TOK is what orders it. NEVER mktemp -d (DL-167).",
+    "REQUIRED RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED: with the declared overlap resolved to a nonzero token count, make the code overlap branch a NO-OP so the packer returns its base fragments unchanged; re-run code_split::adjacent_code_fragments_share_the_declared_overlap and the adjacent-share assertion MUST fail, naming the observed shared-run length of zero against the declared token count. Restore and re-run green. THE MUTATION IS THE NO-OP BRANCH, NEVER THE DECLARED VALUE: setting a declaration to zero is a CONTROL under RULING R35 and is C4 below, never a red. THIS RED IS DISJOINT FROM THE ES-CODE-SNAP RED BY CONSTRUCTION - a coarse-snap emitter goes GREEN here and RED there.",
+    "CONTROL C4, LABELLED CONTROL, NOT A RED (RULING R35), PRECISELY BECAUSE IT EDITS A DECLARED VALUE: with the declared overlap set to zero, adjacent fragments share nothing and the emitted-size bound still holds. NEVER reported as a falsifier.",
+    "WITNESS CHECK, PART OF THE SAME RUN: the unmutated run MUST report at least one graded non-exempt adjacent pair. A green run reporting zero graded pairs is a FAILED run, because a universal clause over an empty pair set is vacuous.",
+    "REGRESSIONS, NOT REDS: code_split::boundaries_are_declared_level_bage_nodes and code_split::fragment_sizing_is_token_based re-run unmutated MUST both stay green.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings; then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. This droplet MUST build and lint clean ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

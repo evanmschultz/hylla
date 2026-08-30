@@ -12,12 +12,23 @@
   "blocked_by": [
     "ES-WIRE",
     "ES-SEAL",
-    "ES-FE"
+    "ES-FE",
+    "ES-CODE-CUT",
+    "ES-CODE-LOSSLESS",
+    "ES-CODE-MIN",
+    "ES-CODE-OVERLAP",
+    "ES-CODE-SIZE",
+    "ES-CODE-SIZE-TOK",
+    "ES-CODE-SNAP"
   ],
   "paths": [
+    "crates/hylla-doc/src/split.rs",
+    "crates/hylla-ingest/src/builder/code_split.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
     "crates/hylla-ingest/tests/embedding_pipeline.rs"
   ],
   "crates": [
+    "hylla-doc",
     "hylla-ingest"
   ],
   "acceptance": [
@@ -66,10 +77,12 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test embedding_pipeline --no-fail-fast. Report SELECTED test names - a run selecting zero is a FAILED run. SHARED ingest lane, LAST in the chain behind ES-P1, ES-PAGE, ES-CODE, ES-XFORM and ES-WIRE. IT IS NOT CONCURRENT WITH ES-FE: crates/hylla-fe-api/Cargo.toml:21 depends on hylla-ingest, so the ES-FE lane compiles the crate this test exercises - hence blocked_by ES-FE. ES-WIRE has already RETIRED the two SplitDeferred lock tests in this file, so this droplet adds and does not fight them. NEVER mktemp -d (DL-167).",
-    "FALSIFIER, MUST BE RUN AND GO RED ON BOTH FIXTURES - THE MUTATION THAT REINTRODUCES THE DEFECT: make the split emit ONLY the first fragment and drop the remainder, the silent-truncation shape. Re-run; the non-first-fragment retrieval assertion MUST fail for the prose fixture AND the code fixture, because the passage no longer exists in any indexed node. Restore and re-run green. A green suite is also what an INERT change produces, so this red is the evidence, not the green.",
-    "SECOND REQUIRED RED: set the declared overlap to zero and place the passage so it STRADDLES a fragment boundary; the hit MUST be lost, demonstrating SPEC.md:292's claim that zero-overlap chunking loses exactly those hits. Restore the declared overlap.",
-    "THIRD REQUIRED RED, the retrieval-versus-arithmetic instrument for the code arm: lower the code fragment floor so the code fixture divides into single-construct-or-smaller fragments that still FIT the cap. The code retrieval assertion MUST fail while every token-arithmetic and boundary-membership assertion in ES-CODE stays green. Restore. Without this red nothing in the cascade distinguishes a working code split from a shredding one.",
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test embedding_pipeline --no-fail-fast. Report SELECTED test names - a run selecting zero is a FAILED run. SHARED ingest lane, LAST in the chain behind ES-P1, ES-PAGE, ES-CODE, ES-XFORM and ES-WIRE. IT IS NOT CONCURRENT WITH ES-FE: crates/hylla-fe-api/Cargo.toml:21 depends on hylla-ingest, so the ES-FE lane compiles the crate this test exercises - hence blocked_by ES-FE. ES-WIRE RETIRES the ONE SplitDeferred lock test in this file, split_fallback_defers_after_clean_reconcile_without_candidate_artifact_or_head (crates/hylla-ingest/tests/embedding_pipeline.rs:259-315, RE-DERIVE), so this droplet ADDS alongside and does not fight it. THIS NODE'S WRITER FOOTPRINT IS THREE PRODUCTION FILES AND THREE SYMBOLS, MUTATED AND RESTORED BY THE REQUIRED REDS BELOW: pack (crates/hylla-doc/src/split.rs:179, RE-DERIVE) for the prose arm, the code splitter ES-CODE mints at crates/hylla-ingest/src/builder/code_split.rs for the code arm, and the fragment-insertion site inside IngestPipeline::ingest_with_publication (crates/hylla-ingest/src/pipeline.rs:669, let prepared at :1135 reaching cs.nodes through plan_content_embeddings at :1138-1143, RE-DERIVE). Every unordered sibling touching those three files is a lane collision. NEVER mktemp -d (DL-167).",
+    "REQUIRED RED 1, PRODUCTION MUTATION WITH THE ASSERTION AND THE DECLARATION AND THE FIXTURE ALL FIXED, MUST BE RUN AND GO RED ON BOTH FIXTURES. MUTATION: in pack (crates/hylla-doc/src/split.rs:179) and in the code splitter, return only the FIRST fragment and drop the remainder - the silent-truncation shape. Re-run; the non-first-fragment retrieval assertion MUST fail for the prose fixture AND the code fixture, because the passage no longer exists in any indexed node. Restore and re-run green. A green suite is also what an INERT change produces, so this red is the evidence, not the green. THIS RED IS THE ONE THAT GRADES FRAGMENT DEPTH, so the placement CONTROL below leaves no observable ungraded.",
+    "REQUIRED RED 2, PRODUCTION MUTATION WITH THE ASSERTION AND THE DECLARATION AND THE FIXTURE ALL FIXED, MUST BE RUN AND GO RED. MUTATION: in pack (crates/hylla-doc/src/split.rs:179), with the declared overlap left NONZERO exactly as the settings row supplies it and the fixture untouched, stop prepending the overlap prefix while keeping every other property. Re-run against the straddling-passage fixture; the retrieval assertion MUST fail, because a passage spanning a fragment cut then exists WHOLE in no fragment. Restore. THIS RED IS WHAT GRADES THE OVERLAP MECHANISM, which is what SPEC.md:292 obliges; zeroing the declaration instead grades the config layer and is CONTROL B below.",
+    "REQUIRED RED 3, PRODUCTION MUTATION WITH THE ASSERTION AND THE DECLARATION AND THE FIXTURE ALL FIXED, the retrieval-versus-arithmetic instrument for the code arm, MUST BE RUN AND GO RED. MUTATION: in the code splitter at crates/hylla-ingest/src/builder/code_split.rs, with the declared per-kind minimum left exactly as ES-DECL resolves it, IGNORE that floor and emit at the finest CST-leaf granularity, so the code fixture divides into single-construct-or-smaller fragments that still FIT the cap. The code retrieval assertion MUST fail while every token-arithmetic and boundary-membership assertion in ES-CODE stays green. Restore. Without this red nothing in the cascade distinguishes a working code split from a shredding one. LOWERING THE DECLARED FLOOR IS NOT THIS RED and is not a red at all - a declared value is this node's INPUT, and a test that goes red on its own input has graded the declaration rather than the splitter.",
+    "CONTROL A, FIXTURE ADEQUACY, LABELLED AND EXPLICITLY EXCLUDED FROM THE REQUIRED-RED SET: move the distinctive passage's placement within the fixture and confirm the assertion tracks it - shallow placement lands it in fragment index 0 and the assertion no longer grades depth, deep placement lands it beyond the first cut. IT IS NOT A RED BECAUSE IT EDITS FIXTURE BYTES AND MUTATES NO PRODUCTION SYMBOL; it can only establish that the fixture genuinely exercises the depth the oracle claims. THE OBSERVABLE IT SUPPORTS IS GRADED BY REQUIRED RED 1, so nothing is left ungraded by this reclassification. Restore the deep placement.",
+    "CONTROL B, FIXTURE ADEQUACY, LABELLED AND EXPLICITLY EXCLUDED FROM THE REQUIRED-RED SET: set the declared overlap to zero and confirm the straddling passage is lost. IT IS NOT A RED BECAUSE IT ZEROES A DECLARATION RATHER THAN MUTATING PRODUCTION - a test that goes red on its own config input has graded the config layer, not the split, and an implementation that never emits an overlap at all passes it identically. What it DOES establish is that the fixture places the passage across a fragment cut. THE OBSERVABLE IT SUPPORTS IS GRADED BY REQUIRED RED 2, so nothing is left ungraded by this reclassification. Restore the declared overlap.",
     "LIVE TIER, run once and record the artifact: the same test with the OpenRouter-hosted openai/text-embedding-3-small route declared (HYLLA.md 8; Ollama is out of scope). Preserve the raw stdout under docs/evidence/ - a claimed measurement with no retained artifact is not evidence."
   ],
   "unknowns": [],
@@ -82,6 +95,11 @@
       "ts": "2026-08-30T18:40:10Z",
       "author": "orchestrator",
       "body": "TWO BYTE-FALSE CLAIMS CORRECTED, both about what the pipeline segment retires, both re-derived twice by independent lenses. FIRST: this record says that segment 'has already RETIRED the two SplitDeferred lock tests IN THIS FILE'. There is exactly ONE in that file. The other locks live in the embedding module and the report module, and one of those is a POLICY-SPLIT lock rather than a deferred-error lock at all -- so both the COUNT and the LOCATION were wrong, and a child trusting the count would look for a second retirement in a file that never had one. SECOND: a context block was labelled as the test 'this replaces', which CONTRADICTS this record's own statement that the droplet ADDS and does not fight the existing locks, and contradicts the pipeline segment's carve-out. The label now states the actual division: that segment RETIRES, this one ADDS, neither touches the other's region. A shared-file split recorded two different ways on the two sides is how a serializer gets lost."
+    },
+    {
+      "ts": "2026-08-30T20:41:18Z",
+      "author": "planner",
+      "body": "OWED, FIELD HAS NO WRITER, ROUTED TO THE ORCHESTRATOR. paths must become [\"crates/hylla-doc/src/split.rs\", \"crates/hylla-ingest/src/builder/code_split.rs\", \"crates/hylla-ingest/src/pipeline.rs\", \"crates/hylla-ingest/tests/embedding_pipeline.rs\"] and crates [\"hylla-doc\", \"hylla-ingest\"]. THE THREE PRODUCTION ENTRIES ARE FORCED BY THIS NODE'S OWN REQUIRED REDS, which mutate the prose packer, the code splitter and the fragment-insertion site with the assertion fixed; declaring only the test file defers the seam and makes every lane collision invisible to a paths intersection. crates/hylla-ingest/src/builder/code_split.rs does not exist at HEAD - ES-CODE mints it - so its anchor state is planned, never existing."
     }
   ],
   "outcome": null

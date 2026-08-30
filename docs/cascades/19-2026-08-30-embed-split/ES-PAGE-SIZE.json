@@ -1,0 +1,63 @@
+{
+  "id": "ES-PAGE-SIZE",
+  "cascade": "embed-split",
+  "parent": "ES-PAGE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Every emitted page chunk including its overlap prefix fits under effective_limit",
+  "objective": "ONE SEAM: the size of the EMITTED chunk, prefix INCLUDED, and the pass-one reservation that makes it fit. HEAD packs pass 1 up to the maximum (crates/hylla-ingest/src/builder/chunk.rs:214-217) and only THEN prepends the preceding base tail in pass 2 (:236-246, prefix :240, join :242), so an emitted chunk is base PLUS overlap and is bounded by budget-plus-overlap, never by budget. THE PRODUCT DEFECT THIS REMOVES: budget equals cap equals 8192, declared overlap 512, base packs to 8190, emitted chunk weighs 8702, the pre-flight guard rejects it and THAT NODE GETS NO VECTOR (DL-161, SPEC.md:297 F). THE MECHANISM IS THE RULING R6 DERIVED MAXIMUM AS REFINED BY R7c: the pass-one maximum is effective_limit MINUS THE ACTUAL overlap prefix length that chunk will carry, in tokens, computed inside the packer - never effective_limit itself, and never the DECLARED count. IT IS BIDIRECTIONAL AND BOTH DIRECTIONS ARE ONE OBSERVABLE: subtracting the declared count where the actual is larger is the R7c overrun; reserving a nonzero margin where the ACTUAL prefix length is ZERO shrinks a chunk nothing asked it to shrink and silently spends declared budget. Index 0 carries no prefix and every chunk under a zero declared overlap carries none, so for those the maximum IS effective_limit itself. THIS DROPLET IS ORDERED AFTER CHILD SNAP because before a real at-or-before snap exists actual and declared are indistinguishable and the subtraction mutation cannot go red. THE RULING R7a CARVE-OUT IS PART OF THIS ORACLE, NOT AN EXCEPTION TO IT: a single indivisible PARAGRAPH that alone exceeds effective_limit is EMITTED WHOLE, never truncated and never discarded, carries NO overlap prefix (R11, R21), and is EXCEPTED BY NAME rather than skipped. THIS SEGMENT PERSISTS NOTHING - the exhaustion state and the co-occurring persisted embedding_rejected are ES-WIRE and ES-PROV under RULING R3. THE DECLARATION-VALIDITY REJECTION IS ES-DECL AND IS NOT RE-DERIVED, RE-VALIDATED OR CLAMPED HERE; no consumer-side no-clamp assertion is owed and none may be added.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-PAGE-SNAP"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-PAGE ORACLE 4 verbatim as the binding clause: every EMITTED page chunk, measured in TOKENS of the declared tokenizer and INCLUDING its prepended overlap prefix, is at or under effective_limit (SPEC.md:294, resolved once by ES-DECL and consumed as a parameter), EXCEPT the RULING R7a single-indivisible-unit case, which is EMITTED WHOLE, carries NO prefix, and is excepted BY NAME. THE DERIVED MAXIMUM IS GRADED IN THE SAME CLAUSE AND IN BOTH DIRECTIONS: the pass-one maximum is effective_limit MINUS THE ACTUAL prefix length, so where the actual length is ZERO - index 0, and every chunk under a zero declared overlap - the maximum IS effective_limit itself and a packer reserving a nonzero margin there is a refuting observation. THE OBSERVABLE IS THE EMITTED VECTOR OF STRINGS, never the pass-1 base: assert the declared-tokenizer count of EVERY element INCLUDING index 0. THE EVIDENCE DOMAIN IS THE UNION of the named fixtures and EVERY case of the CHILD OVERLAP generated sweep. An INERT change fails this, and so does a correct-looking token conversion that packs the base to the limit. WHAT THIS QUANTIFIER CANNOT SEE: it ranges over EMITTED chunks, so a packer that STOPS EMITTING an ordinary chunk passes every element assertion - the parent LOSSLESSNESS guard assertion, wired by CHILD SIZE-TOK, is what says NO to a drop."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:203-247",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pass 1 packs to the maximum then pass 2 prepends - the overrun this oracle removes"
+    },
+    {
+      "ref": "SPEC.md:294",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "effective_limit = min(per-kind token budget, embedding effective cap)"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:413-419",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "shipped RUNNING keep-whole test the R7a carve-out must not break"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 220,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names and the sweep SEED.",
+    "REQUIRED RED, SIX PRODUCTION MUTATIONS, ASSERTIONS FIXED, EACH ALSO RUN AGAINST THE CHILD OVERLAP SWEEP WHICH MUST GO RED WITH IT. (a) Pack the pass-1 base against the FULL effective_limit and keep the pass-2 prefix - the HEAD shape, crates/hylla-ingest/src/builder/chunk.rs:214-217 then :236-246 - on the RULING R1 counterexample fixture; the emitted-token assertion MUST fail on at least one NON-FIRST chunk. THE FIXTURE MUST ASSERT EVERY EMITTED ELEMENT INCLUDING INDEX 0, the one element whose weight is base-only. (b) Pin the pass-one maximum to effective_limit itself rather than to effective_limit minus the ACTUAL prefix length; the derived-maximum assertion MUST fail under a nonzero declared overlap. (c) Keep the reservation but subtract the DECLARED overlap rather than the ACTUAL prefix length, on a fixture where the at-or-before TOKEN snap makes actual STRICTLY GREATER than declared - the R7c overrun; the assertion MUST fail. (f) THE OPPOSITE DIRECTION, A DISTINCT DEFECT CLASS: reserve the DECLARED overlap UNCONDITIONALLY, so a nonzero margin is reserved even where the ACTUAL prefix length is ZERO. Assert INDEX 0 under a nonzero declared overlap, and re-run under a declared overlap of zero where NO chunk carries a prefix. The zero-prefix packing-maximum assertion MUST fail, observed as a chunk emitted strictly under effective_limit while a further paragraph would have fitted. WHY (f) IS OWED SEPARATELY FROM (c): (c) catches reserving TOO LITTLE and publishing a chunk the embedder rejects; (f) catches reserving room that will NEVER BE USED, which CONTROL C4 can only OBSERVE and can never CATCH. (d) RULING R7a TRUNCATE ARM: on a page whose text is ONE paragraph of 5000 tokens under effective_limit 1000 - the shape the RUNNING test crates/hylla-ingest/src/builder/chunk.rs:414 oversized_lone_paragraph_is_kept_whole_never_truncated (span :413-419) locks at the character tier and SPEC.md:285 names as motivating - truncate it to effective_limit; the keep-whole assertion MUST fail. (e) DISCARD arm: drop it entirely; the keep-whole assertion MUST fail and the parent LOSSLESSNESS coverage assertion MUST fail with it. Restore each and re-run green. A CHILD THAT MAKES chunk.rs:413-419 FAIL HAS BUILT THE WRONG THING. THE FORMER NO-CLAMP RED AND THE FORMER ZERO-OVERLAP RED ARE STRUCK AND MUST NOT BE RESTORED: the first is vacuous over a declaration RULING R10 refuses at resolution time, the second edits a DECLARED VALUE and is CONTROL C4 under RULING R35.",
+    "CONTROLS, NOT REDS, RUN ONCE AND REPORTED BY NAME. (C4) ZERO-OVERLAP BEHAVIOUR: with the declared overlap set to zero, adjacent chunks share nothing, the emitted bound still holds, and the output is byte-identical to a no-overlap packing. It OBSERVES the zero-prefix case and CANNOT CATCH a defect in it - red (f) is what catches that - and it edits a DECLARED VALUE, which is why it is a control. (C6) actual-versus-declared adequacy: assert that on the red (c) fixture the at-or-before TOKEN snap makes the ACTUAL prefix length STRICTLY GREATER than the declared count, without which that mutation is indistinguishable from a conforming packer and goes GREEN, a FAILED run.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

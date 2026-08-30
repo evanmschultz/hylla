@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-8d-2-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A",
+  "parent": "TP-2-A-8d",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

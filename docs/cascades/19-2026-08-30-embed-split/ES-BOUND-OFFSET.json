@@ -1,0 +1,68 @@
+{
+  "id": "ES-BOUND-OFFSET",
+  "cascade": "embed-split",
+  "parent": "ES-BOUND",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD OFFSET: TokenCounter grows a declared-tokenizer token OFFSET surface",
+  "objective": "CHILD OFFSET, the FIRST of the four ES-BOUND children and the ONLY one outside crates/hylla-doc. ADD a declared-tokenizer token OFFSET surface to crates/hylla-llm/src/token_counter.rs TokenCounter (struct at :42, RE-DERIVE). At HEAD TokenCounter exposes only count (:85, whose encode_ordinary call is :86) and tokenizer_name (:91), so NO offset surface exists. THE CHANGE IS PURELY ADDITIVE AT THE INJECTION SEAM: neither count nor tokenizer_name changes signature or behaviour, and no other file is touched. WHY IT LEADS, RULING R12: split_prose takes count_tokens: impl Fn(and str) -> usize (crates/hylla-doc/src/split.rs:89, RE-DERIVE) and A COUNT YIELDS NO OFFSETS, so the ES-BOUND ORACLE 3 token snap and the RULING R7c ACTUAL prefix length are BOTH UNDECIDABLE without this surface; ordering it last forced its siblings to report BLOCKED or to ship the whitespace stand-in words (crates/hylla-doc/src/split.rs:208) that ES-BOUND names as the likely WRONG implementation. THE OBSERVATION IS OWED IN THE hylla-llm SUITE against the real cl100k vocabulary (TokenCounter::resolve :69, CL100K_BASE :33) because crates/hylla-doc CANNOT observe it: crates/hylla-doc/Cargo.toml dependencies :11-24 lists no hylla-llm and its dev-dependencies :26-28 add none, so every crates/hylla-doc/src/split.rs test can only inject a STAND-IN and a stand-in going green there is NOT evidence for fidelity. NO CALL-SITE UPDATE IS EXPECTED HERE: the surface is new, so nothing consumes it yet; CHILD OVERLAP is what wires it. NOT IN SCOPE: any edit under crates/hylla-doc; any change to count or tokenizer_name; any consumer wiring; any second tokenizer.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL",
+    "ES-PROV",
+    "ES-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/token_counter.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE, TOKENIZER FIDELITY, ONE OBSERVABLE: every offset the new surface returns is EXACTLY a boundary of the declared tokenizer encode_ordinary token sequence (crates/hylla-llm/src/token_counter.rs:85-86, RE-DERIVE - count is :85 and its encode_ordinary call is :86), never a whitespace position and never a character position, asserted against the REAL cl100k vocabulary (TokenCounter::resolve :69, CL100K_BASE :33) on an input whose BPE boundaries do NOT coincide with whitespace. At HEAD TokenCounter exposes only count (:85) and tokenizer_name (:91), so no offset surface exists and an INERT change FAILS this. REFUTING OBSERVATION: an offset the declared tokenizer does not actually produce - one that is not a boundary of the encode_ordinary token sequence - accepted as a token boundary. SPEC.md:288 real per-model token counting.",
+    "SUBTREE GUARD, can only say NO - THE CHANGE IS ADDITIVE: count (crates/hylla-llm/src/token_counter.rs:85) and tokenizer_name (:91) keep their exact signatures and their behaviour, and TokenCounter keeps its derived Clone and Copy (:41, RE-DERIVE) and its hand-written Debug (:49-57) so the pre-flight closure that captures it in crate::guard still compiles unchanged. REFUTING OBSERVATION: a changed signature or changed return on count or tokenizer_name, or a TokenCounter that no longer satisfies Copy.",
+    "SUBTREE GUARD, can only say NO: no pre-existing test in the cfg(test) block at crates/hylla-llm/src/token_counter.rs:96-130 (the attribute is :96, the mod tests item is :97, the file ends at :130; RE-DERIVE) CHANGES ITS ASSERTION OR ITS VERDICT. The three it protects are cl100k_resolves_and_counts_real_bpe_tokens_not_chars (:101), unknown_tokenizer_name_is_a_loud_typed_error (:117) and o200k_is_deferred_and_fails_loud_rather_than_silently_wrong (:123). REFUTING OBSERVATION: any of the three altered in what it CLAIMS or what it CONCLUDES.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE: this droplet edits crates/hylla-llm/src/token_counter.rs and NOTHING ELSE. Its lane is cargo nextest run -p hylla-llm, which is DISJOINT from the cargo nextest run -p hylla-doc lane its three siblings share, so the ordering edge to CHILD OVERLAP is a MECHANISM dependency and not a command collision. REFUTING OBSERVATION: any edit under crates/hylla-doc, or to any other file in crates/hylla-llm, in this diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/token_counter.rs:42-94",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "TokenCounter: count :85 and tokenizer_name :91 are the whole surface at HEAD"
+    },
+    {
+      "ref": "crates/hylla-llm/src/token_counter.rs:96-130",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the three pre-existing tests the additive guard protects"
+    },
+    {
+      "ref": "SPEC.md:288",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "real per-model token counting"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 14,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE 2, THIS DROPLET ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. This lane is DISJOINT from the -p hylla-doc lane CHILD OVERLAP, CHILD SNAP and CHILD SIZE share. It is NOT disjoint by crate reach from hylla-ingest (crates/hylla-ingest/Cargo.toml:38), hylla-harness (:37), hylla-concept (:14), hylla-mcp (:26) and hylla-cli (:28), so no sibling may run those suites while this droplet builds. NEVER mktemp -d (DL-167).",
+    "REQUIRED RED, THE ONE FALSIFIER THIS DROPLET OWES, MUST BE RUN AND GO RED ON LANE 2, PRODUCTION MUTATION WITH THE ASSERTION FIXED (RULINGS R20 and R35): make the new offset surface return WHITESPACE positions instead of encode_ordinary token boundaries (crates/hylla-llm/src/token_counter.rs:85-86, RE-DERIVE). Re-run -p hylla-llm against a real cl100k input whose BPE boundaries do not coincide with whitespace; the fidelity assertion MUST fail. Restore and re-run green. A GREEN HERE MEANS THE OFFSETS ARE NOT THE DECLARED TOKENIZER OWN, and every downstream hylla-doc sibling would then be grading a stand-in against a stand-in - that is a FAILED run, not a pass. THE ASSERTION MUST NOT BE EDITED: a falsifier that loosens an assertion makes a bad implementation pass and proves nothing. THIS DROPLET OWES NO CONTROL: its fixture adequacy is the real cl100k vocabulary itself, not a stand-in, so there is nothing about the fixture that a production mutation cannot establish.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. RATIONALE: the surface is additive so nothing breaks by construction, but a per-crate command is blind to the devserver bin (crates/hylla-fe-api/Cargo.toml:47-49 required-features) and hylla-llm has five reverse dependencies - hylla-ingest (Cargo.toml:38), hylla-harness (:37), hylla-concept (:14), hylla-mcp (:26), hylla-cli (:28).",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-llm --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE - a droplet that cannot build and lint clean by itself is refuted (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PC-B3"
+    "PC-B3",
+    "PC-B3-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
