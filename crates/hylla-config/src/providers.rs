@@ -90,6 +90,8 @@ pub enum EnvVarNameRefusal {
     TooLong,
     /// Outside `[A-Z_][A-Z0-9_]*`.
     CharacterClass,
+    /// Holds an underscore-free run past [`EnvVarName::MAX_SEGMENT_LEN`].
+    SegmentTooLong,
 }
 
 impl fmt::Display for EnvVarNameRefusal {
@@ -108,6 +110,11 @@ impl fmt::Display for EnvVarNameRefusal {
                 EnvVarName::MAX_LEN
             ),
             Self::CharacterClass => f.write_str("is not of the form [A-Z_][A-Z0-9_]*"),
+            Self::SegmentTooLong => write!(
+                f,
+                "has an underscore-free run over {} bytes; declare `_`-separated words",
+                EnvVarName::MAX_SEGMENT_LEN
+            ),
         }
     }
 }
@@ -126,6 +133,16 @@ impl EnvVarName {
     /// while refusing a pasted key that happens to be name-shaped.
     pub const MAX_LEN: usize = 64;
 
+    /// Byte ceiling on ONE underscore-separated run of a declared NAME.
+    ///
+    /// [`Self::MAX_LEN`] cannot see a credential shorter than itself, and a
+    /// name-shaped paste is exactly that. A NAME is words an operator types
+    /// and retypes, so it breaks at `_`; a pasted key is one undifferentiated
+    /// run. Every name this tree declares peaks at 13 bytes per run, so the
+    /// bound sits above the widest real word while an opaque token of
+    /// credential length cannot reach it.
+    pub const MAX_SEGMENT_LEN: usize = 16;
+
     /// Validates a NAME declared outside the config cascade (settings.db
     /// harness profiles), so spawn-time injection reaches
     /// [`resolve_secret_from_env`] without minting a second env reader.
@@ -135,12 +152,11 @@ impl EnvVarName {
     /// declaration lives and is admitted into the refusal only through
     /// [`Self::declaration_label`], which holds it to the canonical key domain.
     ///
-    /// RESIDUAL, in EITHER argument: a credential that already sits inside that
-    /// argument's domain — uppercase `[A-Z0-9_]` for `name`, lowercase
-    /// `[a-z0-9_]` for `declared_by` — passes at ANY size up to
-    /// [`Self::MAX_LEN`] bytes, so a lowercase hex token is echoed as a label.
-    /// Nothing here reads the environment or the credential, so no validator
-    /// can close that.
+    /// RESIDUAL, and it does not close: no rule separates every credential
+    /// from every name. A token inside the argument's domain — uppercase
+    /// `[A-Z0-9_]` for `name`, lowercase `[a-z0-9_]` for `declared_by` — still
+    /// passes while its runs stay under [`Self::MAX_SEGMENT_LEN`], so a short
+    /// paste is indistinguishable from a name. The bar is the obvious paste.
     ///
     /// # Errors
     /// [`ConfigError::InvalidProviderKeyEnvVar`] carrying the one
@@ -159,6 +175,11 @@ impl EnvVarName {
             || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
             Some(EnvVarNameRefusal::CharacterClass)
+        } else if name
+            .split('_')
+            .any(|segment| segment.len() > Self::MAX_SEGMENT_LEN)
+        {
+            Some(EnvVarNameRefusal::SegmentTooLong)
         } else {
             None
         };
@@ -785,7 +806,7 @@ mod tests {
     /// none of them and that Display names `fired` alone. The other two markers
     /// must be ABSENT: a refusal that recites every rule tells the operator
     /// nothing about the one they broke.
-    fn assert_sole_reason(err: &ConfigError, rejected: &str, fired: &str, silent: [&str; 2]) {
+    fn assert_sole_reason(err: &ConfigError, rejected: &str, fired: &str, silent: [&str; 3]) {
         for rendered in [
             format!("{err}"),
             format!("{err:#}"),
@@ -819,7 +840,12 @@ mod tests {
                 ..
             }
         ));
-        assert_sole_reason(&err, rejected, "reserved", ["bytes", "[A-Z_]"]);
+        assert_sole_reason(
+            &err,
+            rejected,
+            "reserved",
+            ["maximum of", "[A-Z_]", "underscore-free run"],
+        );
     }
 
     /// The 96-byte name-SHAPED credential: charset accepts it, so only length
@@ -836,7 +862,12 @@ mod tests {
                 ..
             }
         ));
-        assert_sole_reason(&err, &rejected, "bytes", ["reserved", "[A-Z_]"]);
+        assert_sole_reason(
+            &err,
+            &rejected,
+            "maximum of",
+            ["reserved", "[A-Z_]", "underscore-free run"],
+        );
         assert!(
             format!("{err}").contains(&EnvVarName::MAX_LEN.to_string()),
             "the ceiling is derived from the constant"
@@ -855,7 +886,99 @@ mod tests {
                 ..
             }
         ));
-        assert_sole_reason(&err, rejected, "[A-Z_]", ["reserved", "bytes"]);
+        assert_sole_reason(
+            &err,
+            rejected,
+            "[A-Z_]",
+            ["reserved", "maximum of", "underscore-free run"],
+        );
+    }
+
+    /// THE ACCEPTANCE LEG. A 32-byte uppercase alphanumeric paste clears the
+    /// character class AND [`EnvVarName::MAX_LEN`], so the whole-name ceiling
+    /// cannot see it — only the per-run bound can. The refusal must say what a
+    /// NAME looks like instead, and must not echo what may be the credential.
+    #[test]
+    fn a_name_shaped_credential_inside_the_length_ceiling_is_refused() {
+        let pasted = "A7KQ2ZP9LMX4TVB8CDE1FGHJ5NRS6WY0";
+        assert!(
+            pasted.len() <= EnvVarName::MAX_LEN,
+            "the whole-name ceiling admits this paste"
+        );
+        assert!(
+            pasted
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+            "the character class admits this paste"
+        );
+
+        let err = EnvVarName::parse("claude_code", pasted.to_owned())
+            .expect_err("a credential-shaped run is not a variable name");
+        assert!(matches!(
+            err,
+            ConfigError::InvalidProviderKeyEnvVar {
+                reason: EnvVarNameRefusal::SegmentTooLong,
+                ..
+            }
+        ));
+        assert_sole_reason(
+            &err,
+            pasted,
+            "underscore-free run",
+            ["reserved", "maximum of", "[A-Z_]"],
+        );
+        assert!(
+            format!("{err}").contains(&EnvVarName::MAX_SEGMENT_LEN.to_string()),
+            "the operator learns the bound: {err}"
+        );
+    }
+
+    /// GUARD. The rule may only say NO to pastes: every variable NAME this tree
+    /// declares or accepts must still parse. A refusal here is an outage, and
+    /// it is the likelier failure than a missed secret.
+    #[test]
+    fn every_name_the_tree_declares_still_parses() {
+        for declared in [
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_HOME",
+            "DEFAULT_KEY",
+            "OVERRIDE_KEY",
+            "EMBEDDING_DIM",
+            "FALLBACK_POLICY",
+            "REASONING_EFFORT",
+            "MAX_INPUT_TOKENS",
+            "MAX_DECOMPRESSION_RATIO",
+            "MAX_TOTAL_DECOMPRESSED",
+            "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+            "CLAUDE_CODE_SESSION_ID",
+            "FE_API_TEST_ABSENT_EMBED_KEY",
+            "CONTENT_RUNTIME_TEST_ABSENT_EMBED_KEY",
+            "THIS_KEY_DOES_NOT_NEED_TO_EXIST",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GSETTINGS_SCHEMA_DIR",
+            "FONTCONFIG_PATH",
+            "GCM_INTERACTIVE",
+            "GIT_TERMINAL_PROMPT",
+            "GIT_CONFIG_VALUE_0",
+            "CARGO_MANIFEST_DIR",
+            "CARGO_TARGET_DIR",
+            "CHERE_INVOKING",
+            "COMMIT",
+            "PATH",
+            "HOME",
+            "_LEADING_UNDERSCORE",
+            "FOO",
+            "BAR",
+            "BAZ",
+        ] {
+            assert!(
+                EnvVarName::parse("claude_code", declared.to_owned()).is_ok(),
+                "a declared name must not be refused: {declared}"
+            );
+        }
     }
 
     /// The declaration LABEL is caller-supplied, so it is a second route into
@@ -924,18 +1047,33 @@ mod tests {
     /// documented residual is asserted rather than left implied.
     #[test]
     fn env_var_name_bound_is_exact_and_its_residual_is_real() {
-        let at_limit = "A".repeat(EnvVarName::MAX_LEN);
+        // Name-SHAPED at the ceiling: an unbroken 64-byte run is refused by the
+        // per-segment rule, so it cannot probe the whole-name bound at all.
+        let at_limit = [
+            "A".repeat(16),
+            "A".repeat(15),
+            "A".repeat(15),
+            "A".repeat(15),
+        ]
+        .join("_");
+        assert_eq!(at_limit.len(), EnvVarName::MAX_LEN);
         assert_eq!(
             EnvVarName::parse("claude_code", at_limit.clone())
                 .expect("a name exactly at the ceiling is valid")
                 .as_str(),
             at_limit
         );
-        assert!(EnvVarName::parse("claude_code", "A".repeat(EnvVarName::MAX_LEN + 1)).is_err());
+        assert!(matches!(
+            EnvVarName::parse("claude_code", format!("{at_limit}A")),
+            Err(ConfigError::InvalidProviderKeyEnvVar {
+                reason: EnvVarNameRefusal::TooLong,
+                ..
+            })
+        ));
 
         assert!(
             EnvVarName::parse("claude_code", "SK7QP2ZM9X4TVB8C".to_owned()).is_ok(),
-            "RESIDUAL: a short name-shaped secret is indistinguishable from a name"
+            "RESIDUAL: a paste inside the per-run bound stays indistinguishable"
         );
     }
 
