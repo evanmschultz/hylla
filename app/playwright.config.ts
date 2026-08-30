@@ -3,10 +3,34 @@ import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
-const reuseExistingServer = process.env.HYLLA_E2E_REUSE_SERVER !== "0";
 
 /** Loopback port the embeddings fixture answers on. */
 const EMBEDDINGS_PORT = 4953;
+
+/** Loopback port the Rust devserver binds (SPEC.md DES-154). */
+const DEVSERVER_PORT = 4952;
+
+/** Loopback port Vite binds (`strictPort`, vite.config.ts). */
+const VITE_PORT = 1420;
+
+/**
+ * Adopt an already-bound server INSTEAD of starting the declared one. OPT-IN,
+ * because a socket is not a declaration: an unattended run silently inheriting
+ * a backend nobody declared gates on an unknown corpus, which is the
+ * binding-less-Vite false-PASS (HYLLA.md §9) one layer out — wrong BACKEND
+ * rather than wrong frontend. Iteration against a warm devserver stays one
+ * variable away, and any spelling but `1` refuses.
+ */
+const reuseExistingServer = process.env.HYLLA_E2E_REUSE_SERVER === "1";
+
+if (reuseExistingServer) {
+  console.warn(
+    `[hylla-e2e] DECLARED REUSE (HYLLA_E2E_REUSE_SERVER=1): whatever is already bound to ` +
+      `${EMBEDDINGS_PORT}, ${DEVSERVER_PORT} or ${VITE_PORT} is adopted as-is. Its corpus is ` +
+      `NOT necessarily the --seed-fixture one, so a green run evidences only that backend. ` +
+      `Unset the variable for a self-started tier.`,
+  );
+}
 
 /**
  * The arity the fixture answers at, and the corpus vector index width the
@@ -112,8 +136,8 @@ process.env.HYLLA_SETTINGS_DB = settingsDbPath;
  * down with a process-GROUP SIGKILL, so `cargo run`'s devserver child dies
  * with it rather than holding :4952 for the next run.
  *
- * Existing-server reuse defaults on for the shared suite. Dedicated source
- * measurements set `HYLLA_E2E_REUSE_SERVER=0` to force a fresh Vite process.
+ * Reuse is off unless declared, so a stray listener aborts the run by name
+ * instead of being adopted.
  */
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -154,7 +178,7 @@ export default defineConfig({
       cwd: "..",
       // Corpus-scope stats: 200 only once the seeding ingest has landed, so
       // readiness means POPULATED, never merely bound.
-      url: "http://127.0.0.1:4952/graph_stats",
+      url: `http://127.0.0.1:${DEVSERVER_PORT}/graph_stats`,
       env: embeddingsDeclarationEnv,
       // Covers a cold cargo build of the devserver binary.
       timeout: 900_000,
@@ -162,7 +186,7 @@ export default defineConfig({
     },
     {
       command: "pnpm dev",
-      url: "http://localhost:1420",
+      url: `http://localhost:${VITE_PORT}`,
       reuseExistingServer,
       timeout: 30_000,
     },

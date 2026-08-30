@@ -17,6 +17,18 @@ binds, so the fixture must already answer by then; and Vite waited on first turn
 devserver build into a Vite timeout. A Vite bound to no backend serves an empty state
 that reads as a silent false-PASS (HYLLA.md §9).
 
+## Reuse is declared, never inferred from a socket
+
+By default the harness starts all three. If one of those ports is already bound the run
+ABORTS naming the port, rather than adopting a server nobody declared — a stale dogfood
+devserver on `4952` holds a different corpus, and a tier that silently gates on it is the
+same false-PASS as a binding-less Vite, one layer out.
+
+`HYLLA_E2E_REUSE_SERVER=1` opts in, and the config prints a `DECLARED REUSE` line naming
+the ports it will adopt. That is the inner loop for re-running one spec against a warm
+devserver, and the only way to run the two fixture-pinned specs below. Any other spelling,
+including unset and the `0` that `test:e2e:graph-scale` pins, refuses reuse.
+
 ## The harness supplies a backend, not the dogfood corpus
 
 `--seed-fixture` ingests `crates/hylla-model/src` as `hylla-fixture/hylla-model@main`. Specs
