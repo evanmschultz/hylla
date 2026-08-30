@@ -517,9 +517,14 @@ for _nid, _n in nodes.items():
 # runs the crate suite while the other is mid-edit and reads a tree neither authored. The seal
 # sweep is supposed to catch this, but the seal is an AGENT pass and this is a graph property a
 # checker can decide. Only REACHABILITY binds — either direction is a valid ordering.
+# `paths` DECLARES WRITE SCOPE, so every droplet carrying one is a writer — an `audit` or
+# `probe` droplet that names a file can edit it exactly as a `build` droplet can. Restricting
+# this to `kind == "build"` let an audit droplet sharing a file with a build droplet pass
+# unflagged. QA twins are handled separately below, against their target's scope.
+_WRITER_KINDS = ("build", "audit", "probe", "human-verify", "research", "retro")
 _shares = {}
 for _nid, _n in nodes.items():
-    if _n.get("kind") != "build":
+    if _n.get("kind") not in _WRITER_KINDS or _n.get("structural_type") != "droplet":
         continue
     # A `failed` droplet is TERMINAL and will never dispatch, so it cannot contend for a file. It
     # also cannot be ordered against: blocking a live node on a failed one is separately refused as
@@ -539,6 +544,37 @@ for _path, _owners in sorted(_shares.items()):
                 f"{_a} and {_b}: both build {_path!r} with NO blocker between them — "
                 f"they may dispatch concurrently onto the same bytes. Order them, or split "
                 f"the file so each owns its own region")
+
+# A BUILD-QA TWIN IS A WRITER. It inherits its target's file scope and RE-RUNS that target's
+# required REDs, and a required RED mutates PRODUCTION with the assertion fixed. So a twin edits
+# the same bytes its target edits. Ordering a node behind a predecessor WITHOUT also ordering it
+# behind that predecessor's twins therefore leaves a writer concurrent with a writer, and the
+# check above cannot see it: that one maps `kind == "build"` only, so twins never enter the
+# ownership map. Plan-QA twins are excluded here — they are read-only and mutate nothing.
+_twin_writers = {}
+for _nid, _n in nodes.items():
+    if not _n.get("kind", "").startswith("qa") or _n.get("qa_phase") != "build":
+        continue
+    if _n.get("status") == "failed":
+        continue
+    _tgt = _n.get("target_id")
+    _t = nodes.get(_tgt)
+    if _t is None or _t.get("status") == "failed":
+        continue
+    for _path in (_t.get("paths") or []):
+        _twin_writers.setdefault(_path, []).append((_nid, _tgt))
+for _path, _twins in sorted(_twin_writers.items()):
+    for _writer in sorted(_shares.get(_path, [])):
+        for _twin, _tgt in sorted(_twins):
+            if _writer == _tgt:
+                continue
+            if _twin in downstream_of(_writer) or _writer in downstream_of(_twin):
+                continue
+            problems.append(
+                f"{_writer} and {_twin}: both write {_path!r} with NO blocker between them — "
+                f"{_twin} re-runs {_tgt}'s required REDs, which MUTATE PRODUCTION, so a twin is a "
+                f"WRITER and not a reader. Ordering {_writer} behind {_tgt} is not enough; order "
+                f"it behind {_tgt}'s build-QA twins too")
 
 # A builder off the seal's downstream set can dispatch while a plan-QA lens is still open,
 # whatever else blocks it. Distance is irrelevant — a builder may inherit the barrier through
