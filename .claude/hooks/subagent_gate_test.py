@@ -1003,6 +1003,95 @@ CASES = [
      "cargo build &> /tmp/out", BUILD, "ALLOW"),
     (">& is not a process substitution",
      "cargo build >& /tmp/out", BUILD, "ALLOW"),
+
+    # --- gh: the mutating surface is another project's and it grows, so only a
+    # named read-only spelling passes. RED-BEFORE/GREEN-AFTER against a
+    # mutating-name pattern.
+    ("gh api POSTs by DEFAULT on -f, with no method token — THE BREACH",
+     "gh api graphql -f query=mutation{x}", BUILD, "DENY"),
+    ("-F is the same POST with no method token",
+     "gh api /repos/x/y/issues -F title=z", BUILD, "DENY"),
+    ("--input POSTs a body from a file",
+     "gh api /repos/x/y/issues --input body.json", BUILD, "DENY"),
+    ("--raw-field POSTs too",
+     "gh api /repos/x/y/labels --raw-field name=z", BUILD, "DENY"),
+    ("attached-value field flag is still a field flag",
+     "gh api /repos/x/y -fname=z", BUILD, "DENY"),
+    # GraphQL is POST-only at the endpoint and no parse here tells a query from
+    # a mutation, so the endpoint is refused whole.
+    ("gh api graphql denies even with no field flag",
+     "gh api graphql", BUILD, "DENY"),
+    # Verbs a name pattern never listed.
+    ("gist create", "gh gist create /dev/null", BUILD, "DENY"),
+    ("gist delete", "gh gist delete abc", BUILD, "DENY"),
+    ("ssh-key add", "gh ssh-key add ~/.ssh/id.pub", BUILD, "DENY"),
+    ("gpg-key add", "gh gpg-key add k.asc", BUILD, "DENY"),
+    ("alias set mints a new top-level word",
+     "gh alias set x 'pr merge'", BUILD, "DENY"),
+    ("config set", "gh config set editor vim", BUILD, "DENY"),
+    ("project item-create", "gh project item-create 1 --title z", BUILD, "DENY"),
+    ("run rerun", "gh run rerun 123", BUILD, "DENY"),
+    ("run cancel", "gh run cancel 123", BUILD, "DENY"),
+    ("repo clone is not on the read set", "gh repo clone o/r", BUILD, "DENY"),
+    ("an alias resolving to a mutation is an unrecognised word",
+     "gh co 12", BUILD, "DENY"),
+    ("a verb gh has not shipped yet denies",
+     "gh pr teleport 12", BUILD, "DENY"),
+    ("a topic gh has not shipped yet denies",
+     "gh quantum list", BUILD, "DENY"),
+    # The spellings the old pattern DID catch must stay caught.
+    ("explicit -X POST", "gh api -X POST /repos/x/y/issues", BUILD, "DENY"),
+    ("attached -XPOST", "gh api -XPOST /repos/x/y/issues", BUILD, "DENY"),
+    ("--method=DELETE", "gh api --method=DELETE /repos/x/y", BUILD, "DENY"),
+    ("a method flag with no value cannot be read",
+     "gh api /repos/x/y -X", BUILD, "DENY"),
+    ("pr create", "gh pr create -t x", BUILD, "DENY"),
+    ("secret set", "gh secret set A -b z", BUILD, "DENY"),
+    ("auth login", "gh auth login", BUILD, "DENY"),
+    # --- THE GUARD, which may only say NO. Ordinary reads must still allow, on
+    # BOTH persona arms — the write arm masks nothing here, and an over-denying
+    # gate teaches route-around.
+    ("plain GET api — GREEN/GREEN control",
+     "gh api /repos/x/y", BUILD, "ALLOW"),
+    ("explicit -X GET — GREEN/GREEN control",
+     "gh api -X GET /repos/x/y", BUILD, "ALLOW"),
+    ("-X GET carrying query fields is still a read",
+     "gh api -X GET /search/issues -f q=repo:x", BUILD, "ALLOW"),
+    ("paginated GET — GREEN/GREEN control",
+     "gh api --paginate /repos/x/y/pulls", BUILD, "ALLOW"),
+    ("pr view", "gh pr view 12", BUILD, "ALLOW"),
+    ("pr list with a value flag before nothing else",
+     "gh pr list --limit 5", BUILD, "ALLOW"),
+    ("a value flag standing BEFORE the topic does not become the topic",
+     "gh -R o/r pr view 12", BUILD, "ALLOW"),
+    ("pr diff", "gh pr diff 12", BUILD, "ALLOW"),
+    ("pr checks", "gh pr checks 12", BUILD, "ALLOW"),
+    ("run view", "gh run view 123 --log", BUILD, "ALLOW"),
+    ("run list", "gh run list -L 5", BUILD, "ALLOW"),
+    ("issue list", "gh issue list", BUILD, "ALLOW"),
+    ("repo view", "gh repo view o/r --json name", BUILD, "ALLOW"),
+    ("search code", "gh search code fn --limit 3", BUILD, "ALLOW"),
+    ("gh status", "gh status", BUILD, "ALLOW"),
+    ("bare gh prints help", "gh", BUILD, "ALLOW"),
+    ("gh --version", "gh --version", BUILD, "ALLOW"),
+    # The write-confined arm: same verdicts, since gh authority is not the
+    # write root's business.
+    ("planner reads a PR — GREEN/GREEN control", "gh pr view 12", PLAN, "ALLOW"),
+    ("planner runs a GET — GREEN/GREEN control",
+     "gh api /repos/x/y", PLAN, "ALLOW"),
+    ("planner cannot POST by default", "gh api /r -f a=b", PLAN, "DENY"),
+    ("planner cannot create a gist", "gh gist create /dev/null", PLAN, "DENY"),
+    ("QA lens reads run logs — GREEN/GREEN control",
+     "gh run view 1 --log", QAF, "ALLOW"),
+    ("QA lens cannot rerun", "gh run rerun 1", QAF, "DENY"),
+    # The read spelling must survive the constructs the rest of the suite
+    # exercises, or the inversion is an outage.
+    ("a read gh inside a pipeline still allows",
+     "gh pr list --limit 3 | head -2", BUILD, "ALLOW"),
+    ("a read gh inside a substitution still allows",
+     'echo "$(gh pr view 12)"', BUILD, "ALLOW"),
+    ("a mutating gh inside a loop body still denies",
+     "for r in a; do gh gist create $r; done", BUILD, "DENY"),
 ]
 
 # A `tool_input` that is not a mapping raises inside the decision path, which

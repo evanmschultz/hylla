@@ -6,9 +6,9 @@ may mutate git or the remote. Every subagent (Agent/Workflow-spawned — the
 detection signal is top-level `agent_id`/`agent_type` in the hook stdin,
 present only for subagent tool calls) is limited to read-only git.
 
-Design: ALLOW-LIST, fail-closed for git. A Bash command is split on shell
-separators (;, &&, ||, |, newline); any segment invoking `git` with a
-subcommand outside the read-only set, or a mutating `gh` invocation, is
+Design: ALLOW-LIST, fail-closed for git and gh. A Bash command is split on
+shell separators (;, &&, ||, |, newline); any segment invoking `git` or `gh`
+with a subcommand outside the read-only set is
 denied via permissionDecision=deny with a reason the agent can act on
 (report BLOCKED to the orchestrator — never work around).
 
@@ -57,14 +57,38 @@ GIT_CONDITIONAL = {
     "tag": re.compile(r"^\s*(?:-l\b.*|--list\b.*|-n\d*\s*)?$"),
 }
 
-GH_MUTATING = re.compile(
-    r"^\s*(?:pr\s+(?:create|merge|close|reopen|edit|ready|comment|review|"
-    r"lock|unlock)|release\s+(?:create|delete|edit|upload)|"
-    r"repo\s+(?:create|delete|edit|rename|archive|fork|sync)|"
-    r"issue\s+(?:create|close|reopen|edit|comment|delete|lock|unlock)|"
-    r"api\s+(?=.*(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE))|"
-    r"workflow\s+(?:run|enable|disable)|secret\s|variable\s+(?:set|delete)|"
-    r"label\s+(?:create|delete|edit)|cache\s+delete|auth\s)")
+# gh spellings that only READ GitHub state. An ALLOWLIST: the mutating surface
+# belongs to another project's release cycle, so naming it is a claim about
+# every verb gh ships next, and an unrecognised or newly minted spelling must
+# SHRINK authority rather than sail through. `gh alias set` and extensions can
+# also mint arbitrary top-level words, which no name pattern can anticipate.
+GH_READONLY_TOPICS = frozenset({"status", "version", "help"})
+GH_READONLY_VERBS = {
+    "pr": frozenset({"view", "list", "status", "checks", "diff"}),
+    "issue": frozenset({"view", "list", "status"}),
+    "repo": frozenset({"view", "list", "read-file", "read-dir"}),
+    "release": frozenset({"view", "list"}),
+    "run": frozenset({"view", "list", "watch"}),
+    "workflow": frozenset({"view", "list"}),
+    "cache": frozenset({"list"}),
+    "label": frozenset({"list"}),
+    "gist": frozenset({"view", "list"}),
+    "variable": frozenset({"list", "get"}),
+    "ssh-key": frozenset({"list"}),
+    "gpg-key": frozenset({"list"}),
+    "org": frozenset({"list"}),
+    "project": frozenset({"view", "list", "field-list", "item-list"}),
+    "search": frozenset({"code", "commits", "issues", "prs", "repos"}),
+}
+# Flags whose VALUE is the next token. Without them the value stands where the
+# subcommand is read, and a read spelled `gh -R o/r pr view` refuses for a cause
+# that is not the real one.
+GH_VALUE_FLAGS = frozenset({"-R", "--repo", "--hostname", "--jq", "-q",
+                            "--template", "-t", "--limit", "-L", "--json"})
+# `gh api` POSTs whenever one of these is present, so the METHOD is not where
+# mutation is declared and the most natural mutating spelling carries no `-X`.
+GH_API_LONG_BODY_FLAGS = ("--field", "--raw-field", "--input")
+GH_API_READ_METHODS = frozenset({"GET", "HEAD"})
 
 ENV_ASSIGN = re.compile(r"^\w+=(?:'[^']*'|\"[^\"]*\"|\S*)$")
 
@@ -1365,6 +1389,80 @@ def _effective_cmd_index(tokens):
     return i
 
 
+def _gh_api_verdict(args) -> str | None:
+    """Deny reason for a `gh api` call, or None when it is provably a read.
+
+    A body flag makes the request a POST with no method token anywhere, so a
+    method-only predicate allowed the plainest mutation gh accepts. An explicit
+    GET or HEAD overrides that — those send the fields as query parameters.
+
+    GraphQL is refused whole: the endpoint is POST-only, and telling a query
+    from a mutation means parsing another language out of a flag value.
+    """
+    method, body, i = None, False, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-X", "--method"):
+            if i + 1 >= len(args):
+                return "gh api (method flag with no value)"
+            method, i = args[i + 1], i + 2
+            continue
+        if a.startswith("--method="):
+            method = a.split("=", 1)[1]
+        elif a.startswith("-X"):
+            method = a[2:]
+        elif a.startswith(GH_API_LONG_BODY_FLAGS):
+            body = True
+        elif not a.startswith("--") and a.startswith(("-f", "-F")):
+            body = True
+        elif a == "graphql":
+            return "gh api graphql"
+        i += 1
+    if method is not None:
+        if method.upper() in GH_API_READ_METHODS:
+            return None
+        return f"gh api -X {method}"
+    return "gh api (a body flag POSTs by default)" if body else None
+
+
+def _gh_verdict(args) -> str | None:
+    """Deny reason for one `gh` invocation, or None when it only reads.
+
+    Bare `gh` prints help. Two words are read because gh's authority lives in
+    the topic AND its verb — `pr view` and `pr merge` share a topic.
+    """
+    words, i = [], 0
+    while i < len(args) and len(words) < 2:
+        a = args[i]
+        if a in GH_VALUE_FLAGS:
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        words.append(a)
+        i += 1
+    if not words:
+        return None
+    spell = words[0]
+    if spell == "api":
+        spell = _gh_api_verdict(args)
+        if spell is None:
+            return None
+    elif spell in GH_READONLY_TOPICS:
+        return None
+    else:
+        verbs = GH_READONLY_VERBS.get(spell)
+        if verbs and len(words) > 1 and words[1] in verbs:
+            return None
+        spell = "gh " + " ".join(words)
+    return (f"read-only gh for subagents: `{spell}` is not a read-only "
+            "spelling, and an unrecognised one denies. Allowed: pr/issue/run/"
+            "workflow/release/gist view|list, repo view, search, gh status, "
+            "and a `gh api` GET carrying no field or input flag. Do NOT work "
+            "around; report BLOCKED to the orchestrator with what you needed.")
+
+
 def git_segment_verdict(tokens) -> str | None:
     """Return a deny reason for one command segment, or None if allowed.
 
@@ -1386,18 +1484,13 @@ def _git_command_verdict(tokens, i: int) -> str | None:
     """Deny reason for the single command word at `i`, or None."""
     cmd = os.path.basename(tokens[i])
     if cmd == "gh":
-        rest = " ".join(tokens[i + 1:])
-        # GH_MUTATING reads the WHOLE tail — `api` turns mutating on an `-X
-        # POST` that may stand anywhere in it — so any substitution in the tail
-        # hides the deciding word. Coarser than the git arm below, because the
-        # predicate it guards is coarser.
-        if _opaque(rest):
+        args = tokens[i + 1:]
+        # The WHOLE tail decides: a masked word may be the subcommand, the
+        # method, or a body flag that turns the request into a POST. Coarser
+        # than the git arm below, because the predicate it guards is coarser.
+        if _opaque(" ".join(args)):
             return SUBST_DENY
-        if GH_MUTATING.match(rest):
-            first = rest.split()[0] if rest.split() else ""
-            return (f"subagents may not mutate GitHub state (gh {first}). "
-                    "Read-only gh only. Report BLOCKED to the orchestrator.")
-        return None
+        return _gh_verdict(args)
     if cmd != "git":
         return None
     # skip git global flags
