@@ -1,0 +1,37 @@
+{
+  "id": "EB-P2",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "prove Ollama truncates silently on a live route",
+  "objective": "PROVE OLLAMA SILENTLY TRUNCATES, ON A LIVE ROUTE, BEFORE ANYONE BUILDS DETECTION FOR IT. A PROBE: zero production LOC, and its whole product is a preserved raw response. WHY A SECOND PROBE RATHER THAN REUSING EB-P1. The orchestrator wired EB-B10 to EB-P1 because both are completed probes about embedding limits, WITHOUT CHECKING WHAT P1 ACTUALLY MEASURED. P1 captured an OpenRouter AGGREGATE-TOKEN 400 -- a LOUD REFUSAL from a different provider. EB-B10 is about OLLAMA SILENTLY TRUNCATING, which is the opposite failure mode: no error at all. A loud 400 from one provider establishes nothing about silent truncation by another, and matching on the shape of the node instead of the content of its evidence is exactly how a tree acquires a citation that looks satisfied and is not. WHAT MAKES THE QUESTION ANSWERABLE AT ALL: crates/hylla-llm/src/openai_compat.rs discards the response's usage block and returns vectors only, so a truncated response is INDISTINGUISHABLE from a complete one downstream. The probe MUST capture the RAW HTTP body, not the adapter's return value -- capturing the adapter's output answers nothing, and that is the trap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/evidence/"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A RAW OLLAMA /v1/embeddings RESPONSE TO AN OVER-LONG INPUT IS CAPTURED AND PRESERVED UNDER docs/evidence/, AND IT EITHER SHOWS SILENT TRUNCATION OR SHOWS OLLAMA REFUSING. REFUTING OBSERVATION: no retained artefact -- a claimed measurement with nothing preserved is not evidence (DL-107/DL-108); an artefact from a DIFFERENT PROVIDER, which is the defect this node exists to correct; or an artefact showing only the adapter's return value, which has already discarded the usage block. EITHER OUTCOME IS A RESULT: an Ollama that refuses loudly rather than truncating silently RESHAPES EB-B10 and is a finding, not a failed probe."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Execute against a real Ollama route and PRESERVE the raw response under docs/evidence/. Record the model id, the declared dimension, the input token count and the reported usage, so the run is reproducible per HYLLA's paper-posture rule. DO NOT infer truncation from a vector count or a dimension alone -- read the body and compare the reported prompt-token count against what was sent. If no Ollama route is reachable, report BLOCKED naming what was unreachable: a probe that did not run is never a pass, and an honest BLOCKED here is worth more than a substituted provider, which is the error that created this node."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

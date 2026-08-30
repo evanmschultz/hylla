@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "EB-B6",
-    "EB-B8"
+    "EB-B8",
+    "EB-B1g"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"
