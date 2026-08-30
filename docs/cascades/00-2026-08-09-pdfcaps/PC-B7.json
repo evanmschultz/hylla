@@ -112,6 +112,11 @@
       "ts": "2026-08-30T21:11:30Z",
       "author": "planner",
       "body": "THE Error-TYPE COUPLING IS NOW OBSERVED BY THE ONE ORACLE INSTEAD OF BY AN INDEPENDENT CLAUSE. The sentinel test binds the conversion through an explicit Result annotation naming the local gate::PdfGateCaps and DocLoadError, so TryFromIntError - which previously passed the mapping oracle while failing the Error clause - now breaks that annotation and reddens the same test. FALSIFIER 2 executes exactly that swap; its red is a BUILD failure by design, because on a 64-bit target usize::try_from on a u64 is total and the overflow arm is unreachable at runtime, so no value test can ever observe which Error the impl declares. CAST GUARD MADE ALIAS-PROOF: the locator grep must return EXACTLY ONE match and zero is a FINDING, and use hylla_config::PdfGateCaps as ... is banned outright - both structs share the name, so the aliased spelling is idiomatic and defeated the grep silently in the green direction."
+    },
+    {
+      "ts": "2026-08-30T23:40:10Z",
+      "author": "planner",
+      "body": "TWO-ORACLE QUESTION ADJUDICATED IN FAVOUR OF THE PROOF LENS; the argument now lives in acceptance[0] so plan-QA attacks THE ARGUMENT, not a restatement. DL-241 counts OBSERVABLES; the observable is the pass/fail of ONE named fn, and no mutation reddens the Error clause while leaving field equality green - so the two-unrelated-falsifiers test fails. Mechanism (runtime assert vs type unification) is not the DL-241 criterion; making it one would outlaw every compile_fail seam lock that HYLLA.md section 2.1 runs a doctest step to execute. No legal split exists: an Error-only sibling does not compile alone, and a test-only sibling on a landed tree adds an assertion over a built seam. EXECUTABLE CHANGE, not prose: acceptance[2] lost its independent REFUTED BY on the associated Error type, so the Error identity is now asserted in exactly ONE clause and no second oracle can be read out of the array. FALSIFIER 2 still executes the TryFromIntError swap."
     }
   ],
   "outcome": null

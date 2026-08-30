@@ -23,6 +23,11 @@
       "ts": "2026-08-30T21:10:00Z",
       "author": "planner",
       "body": "ORACLE REPLACED, not relabelled: PC-B3's observable is now six-distinct-sentinel loader.caps() equality on the CLI surface, symmetric with PC-B5. A max_pages-only end-to-end oracle observes ONE cap of six, so a five-field overwrite - MAX_* identifiers or bare literals - survives it on this surface while PC-B5's equality covers only the MCP surface. The end-to-end composition of declaration plus enforcement is PC-P1 Leg A; caps-to-gate enforcement is PC-B1's oracle. No permanent lock is lost. A separate test-only droplet was CONSIDERED AND REJECTED: on a tree where PC-B3 has landed, its acceptance would be satisfied by an inert change, which DL-242 makes a BLOCKED droplet. ORCHESTRATOR-OWED, context_blocks: retire crates/hylla-ingest/src/pipeline.rs:919-929 (run_file is :938-947; the corrected block is already anchored) - node.py has no delete."
+    },
+    {
+      "ts": "2026-08-30T23:40:30Z",
+      "author": "planner",
+      "body": "CONSTANT GUARD REPAIRED in acceptance[6] and validation_plan[3-4]. The bare MAX_* alternation was jointly unsatisfiable with this node ORACLE, which REQUIRES the DECLARED fn to set the six HYLLA_DOC__PDF_GATE__MAX_* env keys - literals containing MAX_FILE_BYTES and friends as substrings. Now a fixed-width (?<!PDF_GATE__) lookbehind. crates/hylla-cli/src/cmd/ingest.rs is ZERO for all of PdfGateCaps::default, Default::default and the constants at HEAD, re-derived, so only the env-key collision needed carving. FALSIFIER 2 deliberately introduces MAX_* hits and its revert-before-grep ordering is now stated in validation_plan so a builder does not read its own mutation as a guard violation."
     }
   ],
   "outcome": null,

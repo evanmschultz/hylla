@@ -18,6 +18,11 @@
       "ts": "2026-08-30T21:12:00Z",
       "author": "planner",
       "body": "LEG D REWRITTEN AROUND WHAT THIS NODE CAN ACTUALLY OBSERVE. This probe owns NO paths and PC-B3 forbids editing the vehicle at crates/hylla-cli/src/cmd/ingest.rs:756-835, whose only error handling is report.expect at :821, so a downcast assertion is unwritable from here. The observation is the RENDERED typed error plus a PAIRED IN-DOMAIN CONTROL per arm: ConfigError::InvalidCap renders both the key and the value (crates/hylla-config/src/lib.rs:131-135), so the capture discriminates the intended variant rather than any Err. D3 now targets PC-B5's DEFAULT fn, which sets none of the six keys, instead of a filter that also selects the DECLARED fn - that fn sets max_pages itself and overrode the injection. D4 now cites TWO captures: PC-B5 FALSIFIER 1 for MCP and PC-B2's first mutation for CLI, closing the previously unobserved CLI absent-key half of cascade clause 4. LEG A now carries the end-to-end composition role PC-B3's oracle vacated. ORCHESTRATOR-OWED, crates: add hylla-mcp (already present) and keep it; ORCHESTRATOR-OWED, context_blocks: retire crates/hylla-ingest/src/pipeline.rs:919-929, the corrected :938-947 block is anchored."
+    },
+    {
+      "ts": "2026-08-30T23:40:00Z",
+      "author": "planner",
+      "body": "ORCHESTRATOR-OWED, unknowns (no writer). ADD verbatim: \"UNSET-LIB-PATH CORNER, OUT OF SCOPE AND UNOBSERVED. crates/hylla-cli/src/cmd/ingest.rs:564-566 and crates/hylla-mcp/src/tools/ingest.rs:700-702 both return Ok(None) when doc.pdfium_lib_path is unset, BEFORE any caps resolution, so an out-of-domain doc.pdf_gate.* declaration is accepted SILENTLY on both surfaces on that branch. No leg of this cascade observes it. Closing it means moving caps resolution above the early return, which PC-B3 and PC-B5 guards forbid and which would make every non-PDF ingest fail on a pdf-gate cap. Owed as a separate unit.\" Leg D acceptance and validation_plan already carry the executable scope bound and the recording step."
     }
   ],
   "outcome": null,
@@ -108,7 +113,8 @@
   ],
   "unknowns": [
     "Leg A deliberately drives an EXISTING test to failure via an external env var. It is a probe observation, not a permanent red: the test sets no pdf-gate env itself, so ordinary runs are unaffected. The permanent lock for this behaviour is PC-B3's own new test.",
-    "Leg C's threshold N is UNMEASURED - neither fixture's page count was measured by this planner. Measure both PDFs' page counts before choosing N; do not invent a number."
+    "Leg C's threshold N is UNMEASURED - neither fixture's page count was measured by this planner. Measure both PDFs' page counts before choosing N; do not invent a number.",
+    "UNSET-LIB-PATH CORNER, OUT OF SCOPE AND UNOBSERVED. crates/hylla-cli/src/cmd/ingest.rs:564-566 and crates/hylla-mcp/src/tools/ingest.rs:700-702 both return Ok(None) when the pdfium lib path is unset, BEFORE any caps resolution, so an out-of-domain doc.pdf_gate declaration is accepted SILENTLY on both surfaces on that branch. NO LEG OF THIS CASCADE OBSERVES IT. Closing it means moving caps resolution ABOVE the early return, which the PC-B3 and PC-B5 ordering guards forbid and which would make every NON-PDF ingest fail on a pdf-gate cap. Owed as a separate unit, recorded rather than quietly left."
   ],
   "require_children_complete": false
 }

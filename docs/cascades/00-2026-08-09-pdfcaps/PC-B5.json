@@ -23,6 +23,11 @@
       "ts": "2026-08-30T21:10:30Z",
       "author": "planner",
       "body": "FALSIFIER 1 RE-DERIVED FROM crates/hylla-config/src/cascade.rs:33-41. Cascade::standard pushes Layer::from_env() UNCONDITIONALLY at :39, so emptying the defaults string cannot make the DECLARED fn MissingKey - it resolves all six from the environment. The falsifier's red is on the DEFAULT fn only, and the declared fn's green is part of the observation; a red declared fn under that mutation is itself a finding. A fourth mutation is added: the LITERAL five-field overwrite, which every grep in this node and in PC-C1 passes and only the field equality catches. ORCHESTRATOR-OWED, context_blocks: retire crates/hylla-mcp/src/tools/ingest.rs:505-511 - those lines are IngestReportDto fields, the docstring is :689-695, and the corrected block is already anchored."
+    },
+    {
+      "ts": "2026-08-30T23:40:20Z",
+      "author": "planner",
+      "body": "CONSTANT GUARD WAS JOINTLY UNSATISFIABLE WITH THIS NODE OWN ORACLE and is repaired in acceptance[4] plus validation_plan[3-5]. RE-DERIVED AT HEAD: crates/hylla-mcp/src/tools/ingest.rs carries SIX live ..Default::default() struct-update tails at :823 :937 :999 :1297 :1362 :1404 (DTO literals, none in resolve_doc_loader), and the ORACLE DECLARED fn is REQUIRED to set the six HYLLA_DOC__PDF_GATE__MAX_* env keys whose literals contain MAX_FILE_BYTES and friends as substrings. The bare alternation therefore rejected correct code. Guard is now three scoped greps: a fixed-width (?<!PDF_GATE__) lookbehind for the constants, a zero-hit ban on PdfGateCaps::default, and a shape-and-location rule for Default::default. What the guard catches is unchanged; what it wrongly rejected is gone."
     }
   ],
   "outcome": null,
