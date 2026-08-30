@@ -493,7 +493,7 @@ mod tests {
         cascade
     }
 
-    /// Asserts the EXACT ten ambient env vars that can change what
+    /// Asserts the EXACT eleven ambient env vars that can change what
     /// [`build_cascade`]'s `Layer::from_env` feeds this shell's startup are
     /// unset — asserted, never forced (no test mutates the process env).
     ///
@@ -501,7 +501,7 @@ mod tests {
     /// `build_cascade`/`Layer::from_env`. The list is the two path keys plus
     /// the width probe set the config authority actually reads — the BARE
     /// `models.embed_content` key (a legacy scalar there is a loud migrate
-    /// error, not absence) and all seven `MODEL_ENTRY_LEAF_FIELDS` leaves, each
+    /// error, not absence) and all eight `MODEL_ENTRY_LEAF_FIELDS` leaves, each
     /// in its uppercase `HYLLA_` + `__` env projection. Duplicated here rather
     /// than derived because the point is to LOCK the env authority boundary; it
     /// must therefore stay byte-exact against
@@ -514,6 +514,7 @@ mod tests {
             "HYLLA_MODELS__EMBED_CONTENT__MODEL",
             "HYLLA_MODELS__EMBED_CONTENT__REASONING_EFFORT",
             "HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS",
+            "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS",
             "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
             "HYLLA_MODELS__EMBED_CONTENT__TOKENIZER",
             "HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY",

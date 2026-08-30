@@ -58,7 +58,9 @@
     "EB-B4b-build-qa-proof",
     "EB-B4b-build-qa-falsification",
     "EB-B4c-build-qa-proof",
-    "EB-B4c-build-qa-falsification"
+    "EB-B4c-build-qa-falsification",
+    "EB-B1h-build-qa-proof",
+    "EB-B1h-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",

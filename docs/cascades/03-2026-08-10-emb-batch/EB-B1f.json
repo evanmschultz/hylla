@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "EB-B1e",
-    "EB-CONF-GREEN"
+    "EB-CONF-GREEN",
+    "EB-B1h"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs"

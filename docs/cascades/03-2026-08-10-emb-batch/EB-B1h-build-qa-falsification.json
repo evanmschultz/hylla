@@ -1,0 +1,37 @@
+{
+  "id": "EB-B1h-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for EB-B1h",
+  "objective": "Grade the shipped bytes of EB-B1h against its own acceptance.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1h"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The test expectation is DERIVED from MODEL_ENTRY_LEAF_FIELDS rather than hand-copied, and production in crates/hylla-cli/src/cmd/common.rs is untouched. REFUTING OBSERVATION: a literal count or leaf name left in the test module; or any production edit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive the cited lines. Confirm the falsifier RAN and went red, distinguished from a crash on BOTH signals -- denominator unchanged and zero compile aborts."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

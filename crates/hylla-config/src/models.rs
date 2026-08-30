@@ -630,7 +630,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
     })
 }
 
-/// The SEVEN leaf fields a `models.<algo_id>` table can carry, in the exact
+/// The EIGHT leaf fields a `models.<algo_id>` table can carry, in the exact
 /// order [`ModelEntry`] declares them.
 ///
 /// Single-sourced so every consumer that must NAME what it probed (the
@@ -638,20 +638,21 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
 /// the FE devserver) reports the SAME inventory this crate actually reads —
 /// a hand-copied list in a consumer would drift into a claim wider or narrower
 /// than the probe set (§1.1.22 no vaguer-than-provable reporting).
-pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 7] = [
+pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 8] = [
     "model",
     "reasoning_effort",
     "max_input_tokens",
+    "max_batch_tokens",
     "embedding_dim",
     "tokenizer",
     "fallback_policy",
     "margin",
 ];
 
-/// The EXACT eight cascade keys that decide whether `models.<algo_id>` is
+/// The EXACT nine cascade keys that decide whether `models.<algo_id>` is
 /// configured AT ALL: the BARE key first (so a legacy scalar routes into
 /// [`resolve_algo_model`]'s loud migrate error rather than reading as absence)
-/// followed by the seven [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
+/// followed by the eight [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
 ///
 /// Fails loud with [`ConfigError::InvalidAlgoId`] BEFORE constructing any
 /// keypath — a non-canonical id would address a different family than
@@ -1398,11 +1399,11 @@ mod tests {
 
     // --- E4C-1B0F: the promoted shared optional-width resolver ---------------
 
-    /// The canonical inventory is the BARE key first, then the seven leaves in
+    /// The canonical inventory is the BARE key first, then the eight leaves in
     /// [`ModelEntry`] order — the exact set [`resolve_optional_embedding_dim`]
     /// probes and every consumer names in its absence diagnostic.
     #[test]
-    fn algo_probe_keys_are_the_bare_key_plus_seven_leaves() {
+    fn algo_probe_keys_are_the_bare_key_plus_eight_leaves() {
         let keys = algo_probe_keys("embed_content").unwrap();
         assert_eq!(
             keys,
@@ -1411,6 +1412,7 @@ mod tests {
                 "models.embed_content.model",
                 "models.embed_content.reasoning_effort",
                 "models.embed_content.max_input_tokens",
+                "models.embed_content.max_batch_tokens",
                 "models.embed_content.embedding_dim",
                 "models.embed_content.tokenizer",
                 "models.embed_content.fallback_policy",
@@ -1478,7 +1480,7 @@ mod tests {
         );
     }
 
-    /// TRUE eight-key absence is `None` (vector-less is legitimate), but ANY
+    /// TRUE nine-key absence is `None` (vector-less is legitimate), but ANY
     /// probe hit routes into the typed fail-loud family — never a silent
     /// downgrade to vector-less.
     #[test]
