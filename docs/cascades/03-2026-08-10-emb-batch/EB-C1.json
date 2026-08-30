@@ -37,14 +37,10 @@
     "EB-B6-build-qa-falsification",
     "EB-B6-build-qa-proof",
     "EB-B7",
-    "EB-B7-build-qa-falsification",
-    "EB-B7-build-qa-proof",
     "EB-B8",
     "EB-B8-build-qa-falsification",
     "EB-B8-build-qa-proof",
     "EB-B9",
-    "EB-B9-build-qa-falsification",
-    "EB-B9-build-qa-proof",
     "EB-B3a-build-qa-proof",
     "EB-B3a-build-qa-falsification",
     "EB-B3-build-qa-proof-r3",
@@ -52,7 +48,11 @@
     "EB-B10-build-qa-proof",
     "EB-B10-build-qa-falsification",
     "EB-B11-build-qa-proof",
-    "EB-B11-build-qa-falsification"
+    "EB-B11-build-qa-falsification",
+    "EB-B7-build-qa-proof-r2",
+    "EB-B9-build-qa-proof-r2",
+    "EB-B7-build-qa-falsification-r2",
+    "EB-B9-build-qa-falsification-r2"
   ],
   "paths": [
     "docs/evidence/",
@@ -93,6 +93,11 @@
       "ts": "2026-08-30T03:23:12Z",
       "author": "orchestrator",
       "body": "PATHS OMITTED THE OPERATOR-FACING EXAMPLE THIS NODE PROMISES TO UPDATE. Under CASCADE_METHODOLOGY 5.1 an error in a file outside declared paths means report BLOCKED and STOP, so the closeout would have been unable to make the edit its own objective names. app/tests/e2e/README.md added."
+    },
+    {
+      "ts": "2026-08-30T03:47:44Z",
+      "author": "orchestrator",
+      "body": "Round 4 flagged a stale instruction here to record the MCP declaration defect as OPEN. It is CLOSED: resolution happens while BUILDING the server (crates/hylla-cli/src/cmd/serve.rs:93 serves only after successful construction) and content_embedding is a non-Option field with no setter, so a server without a declaration is unconstructible. What remains open is only the COMMENT's inaccurate rationale, which EB-B9 now owns."
     }
   ],
   "outcome": null

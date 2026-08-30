@@ -1,0 +1,35 @@
+{
+  "id": "EB-B9-build-qa-proof-r2",
+  "cascade": "emb-batch",
+  "parent": "EB-B9",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof rerun for EB-B9",
+  "objective": "Grade the REOPENED EB-B9 against its rewritten acceptance. The first round refuted the retirement; this grades the narrowed node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The reopened node's acceptance is met by real bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every citation; do not trust the record's line numbers."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

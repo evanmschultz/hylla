@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the declared item cap must reach the planner, not default to none",
-  "objective": "EB-R1 PROVED A SECOND, INDEPENDENT PROVIDER CAP AND NO NODE IN THIS TREE WIRES IT. Measured live on both routes with accept-vs-control: array length 2048 maximum (2049 refused), separately from the 300,000-token aggregate. crates/hylla-llm/src/batch.rs already carries max_batch_items as an Option<NonZeroUsize> on BatchLimits and plan_batches already enforces it -- THE TYPE IS READY. What is missing is the DECLARATION reaching it: EB-B1a declares max_batch_tokens only, EB-B1e's defaults TOML and resolver carry tokens only, and EB-B6 and EB-B8 both say 'the batch budget' and name only max_batch_tokens. EB-B2 is the only node that mentions max_batch_items and it is a CONDITIONAL sibling, not a blocker of either. SO B6 AND B8 WILL POPULATE GuardConfig.batch WITH max_batch_items: None, WHICH MEANS 'THE TOKEN BUDGET ALONE DECIDES'. THE COUNTEREXAMPLE IS ARITHMETIC FROM R1'S OWN MEASURED FACTS, not a worry: declared budget 300,000 tokens, 3,000 chunks averaging 100 tokens. plan_batches returns ONE range of 3,000 items. The provider refuses with the captured string 'Invalid input: array length must be 2048 or less.' guard.rs's LENGTH_CODES holds one code and its message markers all name PER-INPUT length, so the array-cap body classifies as NEITHER -- and an unclassified rejection is treated as BATCH-FATAL, so the ingest dies. R1 put the frequency plainly: a token-only planner emits an illegal 2049-item request whenever mean chunk size is under about 146 tokens, WHICH IS OUR COMMON CASE. CONSEQUENCE FOR THE CASCADE: the root's first acceptance clause -- a real-provider ingest completing with every eligible content node carrying an embedding row -- is NOT REACHABLE through this tree's leaves. And a None fails the root's second clause too, because the item bound then traces to neither a declaration nor a shipped definition; a compiled literal fails it for the same reason (DL-196/197). THIS IS WORSE NOW THAN WHEN THE TREE WAS CUT, because the field already ships and reads as wired.",
+  "objective": "THE CONFIG LEAF AND ITS RESOLUTION, AND NOTHING ELSE. models.<algo>.max_batch_items becomes a field on ModelEntry and resolves through the declaration cascade. NO PRODUCTION GuardConfig SITE IS THIS NODE'S -- crates/hylla-ingest/src/content_runtime.rs is EB-B6's and crates/hylla-mcp/src/tools/concepts.rs is EB-B8's. SCOPE NARROWED BECAUSE THE OVERLAP WAS MEASURED, not suspected: GuardConfig.batch and both BatchLimits fields are REQUIRED (guard.rs:48, batch.rs:35), so a node that satisfied its acceptance at content_runtime.rs would necessarily supply the token value that IS EB-B6's entire acceptance, and B6 -- ordered after it -- would dispatch inert. Two nodes cannot own one construction site. ROUTE PROPAGATION IS FREE AND IS NOT THIS NODE'S EITHER: providers.rs:282 already retains the complete ModelEntry through route resolution and :389 returns it unchanged, so adding the field here reaches every route with no further edit. EB-B2 was retired on that measurement.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,29 +14,25 @@
     "EB-B1"
   ],
   "paths": [
-    "crates/hylla-config/src/models.rs",
-    "crates/hylla-config/src/batch_budget.rs",
-    "crates/hylla-ingest/src/content_runtime.rs"
+    "crates/hylla-config/src/models.rs"
   ],
   "crates": [
-    "hylla-config",
-    "hylla-ingest"
+    "hylla-config"
   ],
   "acceptance": [
-    "A DECLARED max_batch_items RESOLVES THROUGH A REAL CASCADE INTO GuardConfig.batch.max_batch_items AT A NAMED PRODUCTION CONSTRUCTION SITE. The oracle is DECLARATION-LEVEL, not planner-level. REFUTING OBSERVATION: a declared items bound that does not arrive at crates/hylla-ingest/src/content_runtime.rs's GuardConfig, or arrives as None. THE PLANNER-LEVEL VERSION OF THIS CLAUSE WAS ALREADY GREEN AND COULD NOT FAIL: crates/hylla-llm/src/batch.rs's own table already covers an items bound splitting where the token budget would not, so a clause asserting that tests nothing this node changes.",
-    "GUARD, may only say NO: the bound is USER-DECLARED end to end and Hylla chooses no value. REFUTING OBSERVATION: a compiled 2048 anywhere on the path, or a default substituted when the key is absent. R1's numbers are PROVIDER FACTS a declaration may reference, never constants to bake in -- and OpenRouter, our canonical evidence route, documents none of them and merely relays OpenAI's, so they are not even contractual.",
-    "GUARD, may only say NO: an ABSENT items declaration stays absent rather than becoming a silent None-means-unbounded. REFUTING OBSERVATION: the absent case reaching the provider unbounded with no report. If unbounded is the declared intent it must be DECLARED, because the failure mode is a batch-fatal provider refusal mid-ingest, not a graceful degradation.",
-    "THE ABSENT max_batch_items RESOLVES THROUGH THE SHIPPED DEFINITION TO A CONCRETE VALUE, per DL-227. ORCHESTRATOR RULING, because EB-B2 and this node CONTRADICTED each other and a builder cannot be sent into a contradiction: B2 required absence to resolve through the shipped definition, this node rejected a default and demanded a typed refusal or an explicitly declared unbounded. DL-227 is the ratified ruling and HYLLA's precedence rule makes the record govern intent, so DL-227's shape wins and THIS node conforms. A shipped definition is a user-editable asset, not a compiled constant, so it does not violate the first rule. REFUTING OBSERVATION: a COMPILED-IN constant supplying the value, or a bare None reaching plan_batches with nothing in the definition or the log distinguishing 'the operator declared no item bound' from 'nobody said'."
+    "A DECLARED models.<algo>.max_batch_items RESOLVES THROUGH THE REAL CASCADE ONTO ModelEntry, and an ABSENT one RESOLVES THROUGH THE SHIPPED DEFINITION TO A CONCRETE VALUE per DL-227 (docs/MVP_DECISIONS_LOG.md:7743). REFUTING OBSERVATION: a declared value not arriving on ModelEntry; or absence producing a typed error, or a COMPILED-IN constant, instead of the definition's value. A shipped definition is a user-editable asset, which is why it satisfies HARDCODES NOTHING and a literal does not.",
+    "GUARD, may only say NO: the value reaches every declared ROUTE without a providers.rs edit. REFUTING OBSERVATION: a route whose resolved ModelEntry lacks the field -- that would mean providers.rs:282/:389 does not retain the entry as measured, and EB-B2 was retired on exactly that measurement being true."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 3,
-    "prod_loc": 85,
-    "test_loc": 110,
-    "prod_files": 3
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 60,
+    "prod_files": 1
   },
   "validation_plan": [
-    "FALSIFIER, MUST BE RUN AND GO RED, AND IT MUST BE DECLARATION-LEVEL: remove the max_batch_items leaf from the declaration and confirm the value arriving at the production GuardConfig changes -- either to a typed refusal or to None, whichever the design lands on. A planner-level falsifier is NOT acceptable here: crates/hylla-llm/src/batch.rs already splits on an items bound, so that falsifier is green before any change and proves nothing."
+    "cargo nextest run -p hylla-config --all-features, count reported differentially.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED, AND IT MUST BE DECLARATION-LEVEL: remove the max_batch_items leaf from a real declaration and confirm the value arriving on ModelEntry changes to the definition's concrete default. A PLANNER-LEVEL falsifier is NOT acceptable -- crates/hylla-llm/src/batch.rs already splits on an items bound, so that assertion is green before any change and proves nothing about this node."
   ],
   "unknowns": [],
   "seams": [],
@@ -58,6 +54,11 @@
       "ts": "2026-08-30T03:22:20Z",
       "author": "orchestrator",
       "body": "ABSENCE SEMANTICS RULED, because round 3 found this node and EB-B2 requiring OPPOSITE things of the same state. DL-227 governs: absence resolves through the shipped definition. My round-2 clause here demanded a typed refusal or an explicit unbounded and thereby contradicted a ratified ruling -- exactly the defect I had just repaired IN EB-B2, reintroduced one node over."
+    },
+    {
+      "ts": "2026-08-30T03:46:49Z",
+      "author": "orchestrator",
+      "body": "NARROWED TO THE CONFIG LEAF. Round 4 measured that this node and EB-B6 both owned content_runtime.rs, and that because the batch fields are REQUIRED, satisfying this one would hand B6 its whole acceptance and make it inert. Also corrected: my round-3 repair left clause 2 forbidding a default while clause 4 required the shipped one, with the falsifier still expecting a refusal -- three mutually inconsistent statements of the same rule, all authored in the same pass. Now one clause, DL-227's shape."
     }
   ],
   "outcome": null

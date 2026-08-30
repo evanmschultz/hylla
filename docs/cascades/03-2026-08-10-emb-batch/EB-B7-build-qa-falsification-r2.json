@@ -1,0 +1,35 @@
+{
+  "id": "EB-B7-build-qa-falsification-r2",
+  "cascade": "emb-batch",
+  "parent": "EB-B7",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification rerun for EB-B7",
+  "objective": "Grade the REOPENED EB-B7 against its rewritten acceptance. The first round refuted the retirement; this grades the narrowed node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The reopened node's acceptance is met by real bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every citation; do not trust the record's line numbers."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

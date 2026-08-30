@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B2",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: CONDITIONAL on EB-R1. If EB-R1 establishes that a declared route caps the NUMBER of inputs per request independently of the token budget, add max_batch_items as a second declared per-model threshold on the identical path EB-B1 took through crates/hylla-config/src/models.rs. If EB-R1 returns NO independent count limit on any declared route, this node is RETIRED rather than built, and the batch planner respects the token budget alone. Same file as EB-B1, hence blocked on it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B2"
@@ -33,5 +33,11 @@
   "target_id": "EB-B2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "TARGET RETIRED AS INERT before any build, so there is no diff to grade and no behaviour to\nattack. Recorded rather than left UNRUN, because an unrun twin beside a complete target is exactly the\nfalse-coverage shape SE-B17 just taught the checker to catch.\n\nThe retirement rests on a measurement, and that measurement is what this twin certifies:\ncrates/hylla-config/src/providers.rs:282 retains the complete ModelEntry through route resolution and\n:389 returns it unchanged, so once EB-B11 adds max_batch_items to ModelEntry, per-route propagation\nhappens with NO edit to this node's file. There was no work left for a builder.\n\nWHAT WOULD REFUTE THE RETIREMENT, stated so it is falsifiable rather than merely asserted: a declared\nroute whose resolved ModelEntry lacks the field after EB-B11 lands. EB-B11's second acceptance clause\nis exactly that observation, so the check is not lost -- it moved to the node that can actually\nperform it."
+    ],
+    "ts": "2026-08-30T03:48:01Z"
+  }
 }

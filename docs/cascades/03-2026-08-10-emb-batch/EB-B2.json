@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Declare models.embed_content.max_batch_items when EB-R1 proves an independent input-count limit",
   "objective": "ROUTE-BY-ROUTE APPLICATION OF THE DECLARED COUNT LIMIT, and NOTHING ELSE. The models.<algo>.max_batch_items CONFIG LEAF is EB-B11's end to end; this node no longer adds it. SCOPE CORRECTED FROM providers, not models: round 3 found this node's sole path was crates/hylla-config/src/models.rs while provider routing actually lives in providers.rs, so its remaining acceptance could not reach the code it described -- the scope-cannot-reach defect. Why the node survives rather than retiring: providers genuinely differ in their array caps, EB-R1 measured 2048 items live on ours, so one global bound is wrong and per-route application is real work.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1",
@@ -67,5 +67,11 @@
       "body": "REPOINTED, NOT RETIRED. Round 3 offered retire-or-repoint and the deciding fact is that provider array caps genuinely differ, so route-by-route application is real work rather than bookkeeping. The config leaf stays EB-B11's; this node keeps only the routing half, and its path now names the file that routing lives in."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "RETIRED-INERT",
+    "evidence": [
+      "RETIRED AS INERT -- not built, not deferred. DL-242 names an acceptance an inert change\nsatisfies as a builder STOP condition, and this node would have hit it.\n\nSeal round 4 measured why. This node's remaining scope after round 3 was route-by-route application in\ncrates/hylla-config/src/providers.rs alone. But that file ALREADY retains the complete ModelEntry\nthrough route resolution (providers.rs:282) and returns it unchanged (:389). So the moment EB-B11 adds\nmax_batch_items to ModelEntry, per-route propagation happens WITHOUT MODIFYING THIS NODE'S FILE. There\nis no edit left for a builder to make.\n\nI REPOINTED THIS NODE TO providers.rs ONE ROUND EARLIER for exactly the right reason -- round 3 found\nits acceptance could not reach provider routing from models.rs -- and repointing it revealed that the\nrouting already works. The repair was correct and the conclusion it exposed is that the node is empty.\nThat is the fourth already-done or inert node this session, alongside EB-B7, EB-B9 and SE-B13.\n\nTHE CAPABILITY IS NOT LOST, which is the thing worth checking before retiring anything: per-route\nlimits still work, because ModelEntry flows through routing intact. What was never true is that this\nnode had to do anything to make that happen."
+    ],
+    "ts": "2026-08-30T03:46:49Z"
+  }
 }
