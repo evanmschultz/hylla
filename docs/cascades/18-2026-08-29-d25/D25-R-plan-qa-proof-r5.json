@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan proof round 5 for D25-R",
   "objective": "Grade D25-R's REPAIRED plan record. Round 4 REFUTED it and the repairs are applied; a refuting verdict is terminal for its own round (DL-212), so the replacement rerun is what the seal may block on. Read the CURRENT bytes of D25-R.json -- objective, acceptance, validation_plan and blocked_by TOGETHER, because the repeated defect in this tree is a repaired prose field over a stale executable one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,19 @@
   "target_id": "D25-R",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS r5, target D25-R, opus, read-only, ZERO git mutation, ZERO cargo. GRAPHIFY-FIRST: graph_stats 17268 nodes; query_graph hylla-runtime routes; get_node seed_default_harness_profiles -> harness.rs L250.",
+      "ANCHORS RE-DERIVED, ALL RESOLVE. crates/hylla-settings/src/migrate.rs:34 SCHEMA_VERSION = 11 - CONFIRMED. crates/hylla-runtime/src/routes.rs:52 to_harness_profile - CONFIRMED. crates/hylla-harness/src/workflow.rs:81-86 AgentRoute docstring naming a wiring crate that resolves everything from settings.db up front - CONFIRMED; :268 self.routes.get(&req.agent_type) keyed by TYPE ALONE - CONFIRMED. crates/hylla-workflow/src/engine.rs:319-337 AgentSpawnRequest has no task-text field - CONFIRMED. crates/hylla-runtime/Cargo.toml:28 lagom-config - CONFIRMED.",
+      "CLAUSE 6 PREMISE, the one round 4 refuted. crates/hylla-harness/src/gate.rs:600-604 compile_authority_overlay takes upstream: &[ToolDef]; :609-612 kept = project(upstream, base); :620 for tool in upstream, so an empty slice pins NOTHING; :668-669 merge then validate(&merged, upstream) maps the failure to GateError::SchemaDrift. The slice IS route.pin_tools, passed at crates/hylla-harness/src/workflow.rs:319 (field declared at :105). The repaired wording - the refusal EXISTS and only its DIAGNOSIS is wrong - is BYTE-ACCURATE.",
+      "ABSENCE CLAIM VERIFIED AS PRODUCTION-SCOPED, not bare: rg for AgentRoute, base_policy, pin_tools, bind_gdd_identity, extra_seed_files over crates/hylla-settings/src returns ZERO - the route surface is unbuilt in full, as the objective claims.",
+      "DECOMPOSITION + SCHEDULING. Objective enumerates NINE children in build order; all nine records exist. blocked_by edges realize exactly the stated serial chain and are acyclic: R0<-P2; R1<-R0,SEAL; R2<-R1; R3c<-R2; R3<-R2,N1b,R3c; R3b<-R3; R3f<-SEAL,R3b; R3d<-R3b,R3f; R3e<-R3d,R3f. This node's own blocked_by [D25-P2, D25-N1] matches its validation_plan SERIALIZER line naming the -p hylla-runtime crate overlap.",
+      "FOUR-FIELD AGREEMENT: objective, acceptance, validation_plan and blocked_by AGREE. Every acceptance clause carries a REFUTING OBSERVATION and names its delivering child; validation_plan adds DELETION IS NOT INERT (the same test must first prove the row IS read on the success path) and PRODUCER REACHABILITY (a call site compiled IN hylla-cli, since a test inside hylla-mcp cannot observe cross-crate reachability). No clause is delegated in the plan and no clause is satisfied by an inert change.",
+      "SIBLING CHECK: the R3d/R3 repairs the comment claims are byte-true - crates/hylla-settings/src/harness.rs:409 is updated_at and :416 is fn default_profiles, exactly as the comment states.",
+      "ADVISORY, non-blocking, routed upward: this node's paths ([migrate.rs, routes.rs]) and crates ([hylla-settings, hylla-runtime]) UNDER-COVER its children - R2 writes crates/hylla-settings/src/routes.rs, R3b touches crates/hylla-harness/src/workflow.rs:268, R3f writes hylla-mcp. The objective DISCLOSES all three, and paths/crates are create-only in node.py:39/:45, so this is the same tooling residual D25-S names explicitly; unlike D25-S this record does not label it a residual. Same class, not a new defect.",
+      "VERDICT SUPPORTED. Every cited path, symbol and line resolves against real bytes."
+    ],
+    "ts": "2026-08-30T18:00:00Z"
+  }
 }

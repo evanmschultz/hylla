@@ -6,15 +6,19 @@
   "kind": "build",
   "lens": null,
   "title": "the production tool inventory has a producer, and the runtime only enforces it",
-  "objective": "SCOPE, stated here because this record's paths and crates fields are EMPTY and node.py exposes no write for them: this droplet edits crates/hylla-runtime/src/routes.rs ONLY, in crate hylla-runtime, and adds no dependency line. R3d makes an EMPTY pin list a typed refusal, which is right -- crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an empty one pins NOTHING and is turned into SchemaDrift by validate(&merged, upstream) at crates/hylla-harness/src/gate.rs:669, and verify_authority_pins recompiles from the same slice and confirms the empty set successfully. That refusal is then IN FORCE for every production path ordered behind it, so an inventory must be OBTAINABLE and it must be PASSED. The two halves have different owners and this node is only the second: D25-R3f adds the public schema-bearing producer in hylla-mcp, because crates/hylla-mcp/src/lib.rs visible_router_tools and combined_tool_router are private and crates/hylla-mcp/src/view.rs visible_tools returns ToolSpec with no input schema; THIS node makes the resolver take the inventory as an ARGUMENT and enforce it. crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp, and DL-176's 'in-process in hylla-runtime' cannot be read as 'sourced by hylla-runtime' without a manifest change nobody ruled. RULED, consistent with HYLLA section 1 -- Hylla enforces declarations, it does not source them: the CALLER supplies the inventory, exactly the channel R3b uses for task_text, and hylla-cli already carries hylla-mcp so the producer is reachable there with no new dependency on hylla-runtime. This keeps the MCP dependency out of the wiring layer and keeps the runtime a pure enforcer.",
+  "objective": "SCOPE: this droplet edits crates/hylla-runtime/src/routes.rs ONLY, in crate hylla-runtime, and adds no dependency line. R3d makes an EMPTY pin list a typed refusal, which is right -- crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an empty one pins NOTHING and is turned into SchemaDrift by validate(&merged, upstream) at crates/hylla-harness/src/gate.rs:669, and verify_authority_pins recompiles from the same slice and confirms the empty set successfully. That refusal is then IN FORCE for every production path ordered behind it, so an inventory must be OBTAINABLE and it must be PASSED. The two halves have different owners and this node is only the second: D25-R3f adds the public schema-bearing producer in hylla-mcp, because crates/hylla-mcp/src/lib.rs visible_router_tools and combined_tool_router are private and crates/hylla-mcp/src/view.rs visible_tools returns ToolSpec with no input schema; THIS node makes the resolver take the inventory as an ARGUMENT and enforce it. crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp, and DL-176's 'in-process in hylla-runtime' cannot be read as 'sourced by hylla-runtime' without a manifest change nobody ruled. RULED, consistent with HYLLA section 1 -- Hylla enforces declarations, it does not source them: the CALLER supplies the inventory, exactly the channel R3b uses for task_text, and hylla-cli already carries hylla-mcp so the producer is reachable there with no new dependency on hylla-runtime. This keeps the MCP dependency out of the wiring layer and keeps the runtime a pure enforcer.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "D25-R3d",
     "D25-R3f"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
   "acceptance": [
     "THE RESOLVER TAKES THE TOOL INVENTORY AS AN ARGUMENT AND PINS WHAT IT WAS GIVEN. Two resolutions of one agent_type with different inventories differ in the minted overlay's pin set and are byte-identical everywhere else. REFUTING OBSERVATION: a resolution whose pin set does not depend on the argument, or a hylla-mcp or rmcp entry appearing in crates/hylla-runtime/Cargo.toml.",
     "GUARD, may only say NO: the runtime SOURCES no tool names of its own. REFUTING OBSERVATION: any tool-name literal added under crates/hylla-runtime/src -- a compiled inventory a user cannot override by declaration violates the first rule even when its VALUE is the one we want."
@@ -34,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T05:36:57Z",
+      "author": "orchestrator",
+      "body": "PATHS AND CRATES WRITTEN. This is a BUILD node, and check_nodes.py:476 skips non-build nodes while :483 reads paths -- so a build node with an EMPTY paths contributes nothing to the shared-file map and the concurrent-write detector is BLIND to it. The scope was recorded in prose only because node.py exposes no writer for these fields (SETTABLE at :39, AMENDABLE at :45), which is what SM-B4 exists to fix. A prose-only scope is not equivalent: prose does not disable a detector, an empty list does."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

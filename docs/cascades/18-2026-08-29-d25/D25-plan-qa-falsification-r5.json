@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan falsification round 5 for D25",
   "objective": "Grade D25's REPAIRED plan record. Round 4 REFUTED it and the repairs are applied; a refuting verdict is terminal for its own round (DL-212), so the replacement rerun is what the seal may block on. Read the CURRENT bytes of D25.json -- objective, acceptance, validation_plan and blocked_by TOGETHER, because the repeated defect in this tree is a repaired prose field over a stale executable one.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,11 @@
   "target_id": "D25",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED, round 5. Sol HIGH cross-family. Raw docs/evidence/D25_R5_SOL_FALSIFICATION.jsonl. 3 REFUTED / 0 SUPPORTED across the three planners -- a FULL SPLIT against the proof lens, which returned SUPPORTED on all three. DL-212: the refuting verdict IS the verdict.\n\nF1 -- THE ACCEPTANCE AND ITS OBSERVER DISAGREE ON WHEN THE REFUSAL HAPPENS. acceptance[0] (D25.json:16) requires refusal BEFORE assembly and run-dir creation; validation_plan[2] (D25.json:33) observes only a typed error plus zero audit rows. CREATING A RUN DIR AND THEN REFUSING PASSES BOTH -- the observable does not witness the ordering the clause is about. It also specifies a route 'never minted' while expecting `unminted-capability`: the wrong authority object.\n\nF2 -- THE PLAN FORBIDS DELEGATION AND THEN DELEGATES. acceptance[1] (D25.json:17) requires four scope comparisons and value-silent errors; no closeout step in validation_plan (D25.json:30-38) executes it, and validation_plan[0] rejects delegation before passing this very clause down through child filters.\n\nBASELINES HELD, and Sol re-derived them rather than inheriting: crates/hylla-runtime/src/lib.rs:39 is literally `pub mod run {}`; routes.rs:52 defines to_harness_profile and every other reference sits below #[cfg(test)] at routes.rs:98, so ZERO production callers -- stated as a production-caller inventory, not a bare absence."
+    ],
+    "ts": "2026-08-30T05:38:03Z"
+  }
 }

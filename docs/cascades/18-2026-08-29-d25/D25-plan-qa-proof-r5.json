@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan proof round 5 for D25",
   "objective": "Grade D25's REPAIRED plan record. Round 4 REFUTED it and the repairs are applied; a refuting verdict is terminal for its own round (DL-212), so the replacement rerun is what the seal may block on. Read the CURRENT bytes of D25.json -- objective, acceptance, validation_plan and blocked_by TOGETHER, because the repeated defect in this tree is a repaired prose field over a stale executable one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,18 @@
   "target_id": "D25",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS r5, target D25, opus, read-only, ZERO git mutation, ZERO cargo (dispatch: workspace RED at crates/hylla-ingest/src/content_runtime.rs:174). GRAPHIFY-FIRST: graph_stats 17268 nodes / 45399 edges; query_graph hylla-runtime routes/run/admission; get_node seed_default_harness_profiles -> crates/hylla-settings/src/harness.rs L250.",
+      "ANCHORS RE-DERIVED, ALL RESOLVE. crates/hylla-runtime/src/lib.rs:39 pub mod run with empty braces - CONFIRMED (:25 admission and :32 routes are real file modules). crates/hylla-runtime/src/routes.rs:52 to_harness_profile - CONFIRMED; rg over crates/ + app/src-tauri/src excluding hylla-runtime returns only capability.rs:17 and :96 on admission::*, so ZERO production callers - CONFIRMED. crates/hylla-cli/src/cmd/workflow.rs:44-54 mandatory --capability declared, :68-85 body never reads it, :76 db.workflow_get - CONFIRMED.",
+      "SEAM TRIPLE + workflow anchors. crates/hylla-workflow/src/engine.rs:319-337 AgentSpawnRequest carries no task-text field, step_key at :324; :958 run_leaf with definition-supplied agent_type; :960 Node::Judge arm hardcoding judge at :962; :964 Node::Fusion arm - ALL CONFIRMED. crates/hylla-harness/src/workflow.rs:81-86 AgentRoute docstring, :95 task_text, :235 WorkflowAgentSpawner::new taking the routes map, :257 impl AgentSpawner, :268 self.routes.get(&req.agent_type), :504 fence_untrusted - ALL CONFIRMED.",
+      "UNKNOWNS PREMISES. Entry 1: crates/hylla-cli/src/cmd/capability.rs:77-84 passes args.workflow_id as BOTH workflow_run_id and definition_id against the signature at crates/hylla-runtime/src/admission.rs:97-105; docstring :50-51; AuditError::RunAlreadyExists at crates/hylla-audit/src/lib.rs:826 - CONFIRMED. Manifests: crates/hylla-runtime/Cargo.toml hylla-workflow:18, hylla-harness:20, hylla-settings:22, hylla-audit:24, lagom-config:28, and NO hylla-config, hylla-llm, hylla-enrich, hylla-mcp or rmcp - CONFIRMED. crates/hylla-cli/Cargo.toml hylla-enrich:25, hylla-llm:28, hylla-mcp:29, hylla-runtime:34, hylla-audit:35 - CONFIRMED.",
+      "PRODUCER PREMISE (entry 5). crates/hylla-mcp/src/lib.rs:642 fn combined_tool_router and :667 fn visible_router_tools are BOTH private; crates/hylla-mcp/src/view.rs:21 pub fn visible_tools returns registry::ToolSpec whose field set at crates/hylla-mcp/src/registry.rs:103-126 carries NO input schema - CONFIRMED, so the inventory is genuinely unobtainable from production code outside hylla-mcp.",
+      "FOUR-FIELD AGREEMENT (the defect class this tree produces): objective, acceptance, validation_plan and blocked_by AGREE. Objective states the R3f-obtains / R3e-enforces split; validation_plan step PRODUCER REACHABILITY gates clauses 3, 4 and 5 rather than standing beside them; clause 6 no longer delegates to D25-AUD and is graded by EXECUTION (declare a non-default value, run the production path, observe it take effect); blocked_by empty is correct for a root.",
+      "RESIDUAL 3 CONFIRMED STILL OPEN: D25.json:45 unknowns[4] still reads Owned by D25-R3e for BOTH producer halves. Genuinely tooling-blocked - .claude/skills/cascade/node.py:39 SETTABLE={status,title,objective,risky,require_children_complete} and :45 AMENDABLE={acceptance,validation_plan}; unknowns, paths and crates are create-only, so no writer exists. PLAINLY: a prose-only residual is NOT a sufficient end state and is exactly this tree's recurring class - but it is not a defect of THIS record, because every EXECUTABLE field carries the corrected contract and unknowns is inert to every consumer. ADVISORY, routed upward: node.py needs writers for unknowns/paths/crates; tooling cascade owns it.",
+      "VERDICT SUPPORTED. No cited path/symbol/line failed to resolve; no acceptance clause an inert change satisfies; no validation_plan step delegates a clause to another node."
+    ],
+    "ts": "2026-08-30T18:00:00Z"
+  }
 }
