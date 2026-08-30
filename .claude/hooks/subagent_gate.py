@@ -391,8 +391,21 @@ INPLACE_SCRIPT_LONG = {"sed": frozenset({"--expression", "--file"}),
 INPLACE_LONG = frozenset({"--in-place"})
 
 
+class _ArgScan(NamedTuple):
+    """What argv reveals about a script-taking editor's writes.
+
+    `scripts` carries the script TEXT because a sed script writes files of its
+    own, and that path stands in no operand and in no redirection. `script_file`
+    says the text is not in argv at all, so nothing can be shown about it.
+    """
+    in_place: bool
+    operands: list
+    scripts: list
+    script_file: bool
+
+
 def _inplace_scan(cmd: str, args):
-    """(edits_in_place, file_operands) for `cmd`, or (False, []) if it cannot.
+    """Argv scan for `cmd`, or an empty scan when it has no in-place grammar.
 
     Operand extraction is what makes the verdict answerable: without it the flag
     alone has to stand for the write, which refuses scratch work outside the
@@ -403,10 +416,10 @@ def _inplace_scan(cmd: str, args):
     """
     value_opts = INPLACE_VALUE_OPTS.get(cmd)
     if value_opts is None:
-        return False, []
+        return _ArgScan(False, [], [], False)
     script_chars = INPLACE_SCRIPT_CHARS[cmd]
-    in_place = script_given = False
-    operands = []
+    in_place = script_given = script_file = False
+    operands, scripts = [], []
     i, n, opts_done = 0, len(args), False
     while i < n:
         a = args[i]
@@ -420,13 +433,18 @@ def _inplace_scan(cmd: str, args):
             opts_done = True
             continue
         if a.startswith("--"):
-            name, eq, _ = a.partition("=")
+            name, eq, val = a.partition("=")
             if name in INPLACE_LONG:
                 in_place = True
             if name in INPLACE_SCRIPT_LONG[cmd]:
                 script_given = True
                 if not eq:
+                    val = args[i] if i < n else ""
                     i += 1
+                if name == "--file":
+                    script_file = True
+                else:
+                    scripts.append(val)
             continue
         for k, ch in enumerate(a[1:], 1):
             if ch == "i":
@@ -435,14 +453,293 @@ def _inplace_scan(cmd: str, args):
             if ch.isdigit():
                 continue
             if ch in value_opts:
+                val = a[k + 1:]
+                if not val and k == len(a) - 1:
+                    val = args[i] if i < n else ""
+                    i += 1
                 if ch in script_chars:
                     script_given = True
+                    if ch == "f":
+                        script_file = True
+                    else:
+                        scripts.append(val)
+                break
+    if operands and not script_given:
+        scripts.append(operands[0])
+        operands = operands[1:]
+    return _ArgScan(in_place, operands, scripts, script_file)
+
+# A write whose target is an option VALUE. Neither shape the rest of this file
+# reads — a redirection, or an argv position of a known mutator — sees it, and
+# the command word itself looks read-only: `sort -o FILE` writes anywhere.
+# Keyed BY COMMAND for the reason `-i` is: an option letter means an output file
+# only to a command that has such an option.
+VALUE_WRITE_OPTS = {"sort": ("o", frozenset({"--output"}))}
+
+# Tools whose SECOND operand is an output file. Their value-taking options are
+# listed so an option's VALUE is never counted as that operand — omitting one
+# only invents an extra operand and denies, while inventing one swallows a real
+# operand and MISSES the write.
+OPERAND_WRITE_TOOLS = {
+    "uniq": ("fsw", frozenset({"--skip-fields", "--skip-chars",
+                               "--check-chars"})),
+    "xxd": ("cglnos", frozenset()),
+}
+
+# sed script commands that write. `w`/`W` take a filename; `s` takes one through
+# its `w` flag. Everything else in the language either reads or stays in the
+# pattern space, so the parser below has to be able to tell them apart at all.
+_SED_ADDR_MODS = "IM"
+_SED_S_FLAGS = "gpiImMe"
+_SED_PLAIN = "=dDgGhHnNpPxzF{}"
+
+
+def _value_option_targets(args, short: str, long_opts):
+    """(option VALUES that are write targets, value_missing).
+
+    Lenient about options it does not model: an unrecognised letter can only
+    ADD a target here, never hide one, so guessing at a full option table would
+    buy nothing and would refuse ordinary reads.
+    """
+    targets, missing = [], False
+    i, n, opts_done = 0, len(args), False
+    while i < n:
+        a = args[i]
+        i += 1
+        if opts_done or not a.startswith("-") or len(a) < 2:
+            continue
+        if a == "--":
+            opts_done = True
+            continue
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in long_opts:
+                if not eq:
+                    val = args[i] if i < n else ""
+                    i += 1
+                if val:
+                    targets.append(val)
+                else:
+                    missing = True
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch in short:
+                val = a[k + 1:]
+                if not val:
+                    val = args[i] if i < n else ""
+                    i += 1
+                if val:
+                    targets.append(val)
+                else:
+                    missing = True
+                break
+    return targets, missing
+
+
+def _trailing_operands(args, value_short: str, value_long):
+    """Operands past the first — the output file for tools that take one."""
+    operands = []
+    i, n, opts_done = 0, len(args), False
+    while i < n:
+        a = args[i]
+        i += 1
+        if opts_done or not a.startswith("-") or len(a) < 2:
+            operands.append(a)
+            continue
+        if a == "--":
+            opts_done = True
+            continue
+        if a.startswith("--"):
+            name, eq, _ = a.partition("=")
+            if name in value_long and not eq:
+                i += 1
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch in value_short:
                 if k == len(a) - 1:
                     i += 1
                 break
-    if operands and not script_given:
-        operands = operands[1:]
-    return in_place, operands
+    return operands[1:]
+
+
+def _sed_field(script: str, i: int, delim: str):
+    """Index past the field closed by the next unescaped `delim`, or None.
+
+    None is a verdict: a field this cannot close leaves every later position —
+    including the one a filename would stand in — undecidable.
+    """
+    n = len(script)
+    while i < n:
+        c = script[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == delim:
+            return i + 1
+        if c == "\n":
+            return None
+        i += 1
+    return None
+
+
+def _sed_address(script: str, i: int):
+    """Index past one address, `i` when none stands there, or None if unreadable."""
+    n = len(script)
+    c = script[i]
+    if c.isdigit():
+        while i < n and script[i].isdigit():
+            i += 1
+        if i < n and script[i] == "~":
+            i += 1
+            while i < n and script[i].isdigit():
+                i += 1
+        return i
+    if c == "$":
+        return i + 1
+    if c == "/":
+        j = _sed_field(script, i + 1, "/")
+    elif c == "\\":
+        if i + 1 >= n:
+            return None
+        j = _sed_field(script, i + 2, script[i + 1])
+    else:
+        return i
+    if j is None:
+        return None
+    while j < n and script[j] in _SED_ADDR_MODS:
+        j += 1
+    return j
+
+
+def _sed_filename(script: str, i: int):
+    """(filename, index past it). A sed filename runs to end of LINE, so a `;`
+    inside it is part of the name rather than the next command."""
+    n = len(script)
+    while i < n and script[i] in " \t":
+        i += 1
+    end = script.find("\n", i)
+    end = n if end < 0 else end
+    return script[i:end].strip(), end
+
+
+def _sed_script_writes(script: str):
+    """Filenames a sed script writes, or None when it cannot be shown not to.
+
+    A sed script is a language, and `w` is a command in it — so the write is
+    neither an operand nor a redirection and only a parse can name its target.
+    Refusing every script holding the LETTER instead would deny `s/answer/x/`,
+    and a gate that refuses ordinary reads is routed around rather than fixed.
+
+    Fails closed on anything unmodelled: `e` executes a shell command, and an
+    unknown command letter may take a filename this does not know to read.
+    """
+    out, i, n = [], 0, len(script)
+    while i < n:
+        c = script[i]
+        if c in " \t\n;":
+            i += 1
+            continue
+        if c == "#":
+            _, i = _sed_filename(script, i)
+            continue
+        j = _sed_address(script, i)
+        if j is None:
+            return None
+        i = j
+        while i < n and script[i] in " \t":
+            i += 1
+        if i < n and script[i] == ",":
+            i += 1
+            while i < n and script[i] in " \t+~":
+                i += 1
+            if i >= n:
+                return None
+            j = _sed_address(script, i)
+            if j is None:
+                return None
+            i = j
+        while i < n and script[i] in " \t!":
+            i += 1
+        if i >= n:
+            break
+        cmd = script[i]
+        i += 1
+        if cmd in "wWrR":
+            name, i = _sed_filename(script, i)
+            if cmd in "wW":
+                if not name:
+                    return None
+                out.append(name)
+        elif cmd in "sy":
+            if i >= n:
+                return None
+            delim = script[i]
+            i = _sed_field(script, i + 1, delim)
+            if i is None:
+                return None
+            i = _sed_field(script, i, delim)
+            if i is None:
+                return None
+            while i < n and (script[i].isdigit() or script[i] in _SED_S_FLAGS):
+                if script[i] == "e":
+                    return None
+                i += 1
+            if i < n and script[i] == "w":
+                name, i = _sed_filename(script, i + 1)
+                if not name:
+                    return None
+                out.append(name)
+        elif cmd in "aic":
+            while i < n:
+                if script[i] == "\\":
+                    i += 2
+                    continue
+                if script[i] == "\n":
+                    break
+                i += 1
+        elif cmd in "btT:":
+            while i < n and script[i] not in ";\n":
+                i += 1
+        elif cmd in "lqQ":
+            while i < n and script[i].isdigit():
+                i += 1
+        elif cmd not in _SED_PLAIN:
+            return None
+    return out
+
+
+def _argv_write_targets(cmd: str, args):
+    """(write targets only this command's OWN grammar reveals, unprovable).
+
+    The paths here are written exactly as a redirection target is, so they face
+    the same confinement question. Without them an allowlisted, read-only-looking
+    command word writes wherever it likes.
+    """
+    targets, unprovable = [], False
+    opts = VALUE_WRITE_OPTS.get(cmd)
+    if opts:
+        found, missing = _value_option_targets(args, *opts)
+        targets += found
+        unprovable = unprovable or missing
+    operand_opts = OPERAND_WRITE_TOOLS.get(cmd)
+    if operand_opts:
+        targets += _trailing_operands(args, *operand_opts)
+    if cmd == "sed":
+        scan = _inplace_scan(cmd, args)
+        # A script read from a file is not in argv, so what it writes is
+        # unreadable from here.
+        unprovable = unprovable or scan.script_file
+        for text in scan.scripts:
+            if _opaque(text):
+                unprovable = True
+                continue
+            wrote = _sed_script_writes(text)
+            if wrote is None:
+                unprovable = True
+            else:
+                targets += wrote
+    return targets, unprovable
+
 
 # The ONE interpreter exemption. QA and planner nodes carry
 # `check_nodes.py <cascade-dir>` in their own `validation_plan`, so a blanket
@@ -736,7 +1033,7 @@ def write_segment_verdict(tokens, segment: str,
                     "needed written.")
 
     if mechanism:
-        in_place, edited = _inplace_scan(cmd, args)
+        in_place, edited = _inplace_scan(cmd, args)[:2]
         # No operand means the edited path is not visible in argv — a glob or a
         # variable — so containment is unprovable and the arm FAILS CLOSED.
         if in_place and (not edited or any(_opaque(t) or _confined(t, root)
@@ -781,30 +1078,38 @@ def write_segment_verdict(tokens, segment: str,
     # Confined-arm rule, and it names its own persona: the mechanism arm decides
     # in-place edits above, on the operand, and must not answer with a root the
     # personas it serves have no business under.
-    if not mechanism and cmd == "sed" and _inplace_scan(cmd, args)[0]:
+    if not mechanism and cmd == "sed" and _inplace_scan(cmd, args).in_place:
         return (f"in-place edit (`{cmd} -i`) denied for planner/QA personas "
                 f"(DL-211). Writes are confined to {WRITE_ROOT}/.")
 
+    targets, unprovable = _argv_write_targets(cmd, args)
+    if unprovable:
+        return MECHANISM_DENY if mechanism else (
+            f"`{cmd}` names a write this gate cannot read out of the command, "
+            f"so confinement to {WRITE_ROOT}/ cannot be proven — denied "
+            "(DL-211). Spell the target out literally, and keep the script in "
+            "the command rather than in a file.")
     spec = MUTATING_CMDS.get(cmd)
     if spec:
-        targets = [a for a in args if a == "-" or not a.startswith("-")]
+        mutated = [a for a in args if a == "-" or not a.startswith("-")]
         if spec == "LAST" and not (mechanism and cmd in REMOVES_SOURCE):
-            targets = targets[-1:]
-        for t in targets:
-            # An expanded target is no more provable than an absent one, and
-            # `tee $(echo /x)` left this loop with zero targets to judge.
-            if _opaque(t):
-                return MECHANISM_DENY if mechanism else (
-                    f"`{cmd}` writes a target supplied by a command "
-                    "substitution, so confinement to "
-                    f"{WRITE_ROOT}/ cannot be proven — denied (DL-211). "
-                    "Spell the path out literally.")
-            if mechanism:
-                if _confined(t, root):
-                    return MECHANISM_DENY
-            elif not _confined(t):
-                return (f"`{cmd}`: " + _deny_write(t) + " Report BLOCKED to "
-                        "the orchestrator.")
+            mutated = mutated[-1:]
+        targets += mutated
+    for t in targets:
+        # An expanded target is no more provable than an absent one, and
+        # `tee $(echo /x)` left this loop with zero targets to judge.
+        if _opaque(t):
+            return MECHANISM_DENY if mechanism else (
+                f"`{cmd}` writes a target supplied by a command "
+                "substitution, so confinement to "
+                f"{WRITE_ROOT}/ cannot be proven — denied (DL-211). "
+                "Spell the path out literally.")
+        if mechanism:
+            if _confined(t, root):
+                return MECHANISM_DENY
+        elif not _confined(t):
+            return (f"`{cmd}`: " + _deny_write(t) + " Report BLOCKED to "
+                    "the orchestrator.")
     return None
 
 

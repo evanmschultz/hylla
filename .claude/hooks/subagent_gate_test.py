@@ -386,6 +386,76 @@ CASES = [
     ("node is still denied", "node check_nodes.py", PLAN, "DENY"),
     ("planner sed -i on a source file",
      "sed -i '' s/a/b/ crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+
+    # --- writes an OPTION VALUE names. Measured: `sort -o` wrote /tmp while
+    # `tee` to the same path denied, so an allowlisted read-only-looking command
+    # word carried the write past both shapes this gate read.
+    ("sort -o writes wherever its option value points",
+     "sort -o /tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
+    ("sort --output= is the same write in the long spelling",
+     "sort --output=/tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
+    ("sort -o attached to its letter",
+     "sort -o/tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
+    ("sort -o clustered behind a flag",
+     "sort -uo /tmp/gate_probe /dev/null", PLAN, "DENY-CONFINED"),
+    ("sort -o into a node record takes the record path",
+     f"sort -o {RECORD} /dev/null", PLAN, "DENY-RECORD"),
+    ("sort -o with no value at all fails closed",
+     "sort -o", PLAN, "DENY"),
+    # GUARD: the option value is the write, so a read with none must still run.
+    ("sort with no -o is a read",
+     "sort docs/cascades/x", PLAN, "ALLOW"),
+    ("sort -o inside the write root is the persona's own work",
+     "sort -o docs/cascades/notes.txt /dev/null", PLAN, "ALLOW"),
+
+    # --- writes a SCRIPT names. sed is allowlisted and only `-i` was scanned,
+    # so `w` reached the filesystem unread.
+    ("sed w command writes its filename",
+     "sed 'w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
+    ("sed -n does not make w a read",
+     "sed -n 'w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
+    ("sed s///w flag writes its filename",
+     "sed 's/a/b/w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
+    ("sed W writes its filename",
+     "sed 'W /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
+    ("sed -e carries the write as readily as an operand",
+     "sed -e 1d -e 'w /tmp/gate_probe' README.md", PLAN, "DENY-CONFINED"),
+    # A script this gate never sees cannot be shown to write nothing.
+    ("sed -f hides the script in a file",
+     "sed -f prog.sed README.md", PLAN, "DENY"),
+    ("sed w into the write root is the persona's own work",
+     "sed 'w docs/cascades/notes.txt' README.md", PLAN, "ALLOW"),
+    # GUARD: `w` as DATA is the common case, and refusing it teaches
+    # route-around. These are reads and must stay reads.
+    ("w inside a substitution pattern is data",
+     "sed 's/word/x/' README.md", PLAN, "ALLOW"),
+    ("w inside an address regex is data",
+     "sed -n '/write/p' README.md", PLAN, "ALLOW"),
+    ("a plain print script is a read", "sed -n 1p README.md", PLAN, "ALLOW"),
+    ("a range delete script is a read", "sed '1,$d' README.md", PLAN, "ALLOW"),
+    ("an alternate delimiter is still a read",
+     "sed 's|/a|/b|g' README.md", PLAN, "ALLOW"),
+    ("sed reads a file whose own name holds a w",
+     "sed -n 1p docs/cascades/write.txt", PLAN, "ALLOW"),
+
+    # --- writes a trailing OPERAND names, on tools with no mutating verb.
+    ("uniq writes its second operand",
+     "uniq README.md /tmp/gate_probe", PLAN, "DENY-CONFINED"),
+    ("xxd writes its second operand",
+     "xxd README.md /tmp/gate_probe", PLAN, "DENY-CONFINED"),
+    # GUARD: an option VALUE is not that operand. Counting it as one would
+    # refuse every field-skipping read.
+    ("uniq -f value is not an output file",
+     "uniq -f 2 README.md", PLAN, "ALLOW"),
+    ("xxd -c value is not an output file",
+     "xxd -c 8 README.md", PLAN, "ALLOW"),
+    ("uniq with one operand is a read", "uniq README.md", PLAN, "ALLOW"),
+
+    # The unconfined arm masks all of it: a builder legitimately writes.
+    ("builder keeps sort -o", "sort -o /tmp/gate_probe /dev/null", BUILD,
+     "ALLOW"),
+    ("builder keeps sed w", "sed 'w /tmp/gate_probe' README.md", BUILD,
+     "ALLOW"),
     ("planner rm outside",
      "rm -rf crates/hylla-model", PLAN, "DENY"),
     ("planner mv outside",
@@ -1142,6 +1212,21 @@ UNITS = [
     # None, so scratch work the arm has no claim on stays runnable.
     ("a substitution in a read's arguments is not a write",
      "grep $(cat pat) /tmp/x", False),
+
+    # An option value, a script filename and a trailing operand each land in the
+    # repo exactly as a redirection does, so this arm has to see them too.
+    ("sort -o lands its output in the repo",
+     "sort -o crates/hylla-model/src/lib.rs /tmp/x", True),
+    ("sort -o outside the repo is not the repo's business",
+     "sort -o /tmp/out /tmp/x", False),
+    ("sed w lands its output in the repo",
+     "sed 'w crates/hylla-model/src/lib.rs' /tmp/x", True),
+    ("sed w outside the repo is not the repo's business",
+     "sed 'w /tmp/out' /tmp/x", False),
+    ("uniq lands its second operand in the repo",
+     "uniq /tmp/a crates/hylla-model/src/lib.rs", True),
+    ("uniq between scratch paths touches no repo file",
+     "uniq /tmp/a /tmp/b", False),
 ]
 
 fails = 0
