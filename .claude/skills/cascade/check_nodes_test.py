@@ -724,6 +724,69 @@ RESULTS = [
          lambda d: edit(d, "PC-B1.json", lambda n: n.pop("unknowns"))),
     case("empty unknowns[] is legal", "GREEN",
          lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("unknowns", []))),
+
+    # --- PRESENCE IS NOT TYPE. Every consumer reads a schema list as `or []`, so a non-list
+    # collapses to empty and each rule keyed on the field is skipped over a record that
+    # validated. Measured GREEN with problems=0 on unknowns, acceptance and context_blocks
+    # null; three further shapes killed the run with NO verdict printed. ---
+    *[case(f"[NEW] {field} is null, not a list", "RED",
+           lambda d, f=field: edit(d, "PC-B1.json", lambda n: n.__setitem__(f, None)),
+           needle=f"PC-B1: '{field}' is NoneType, not a list")
+      for field in ("unknowns", "acceptance", "context_blocks", "blocked_by",
+                    "seams", "comments", "paths", "crates", "validation_plan")],
+    # The container route the anchor rules sit behind: any falsy non-list reads as [].
+    *[case(f"[NEW] context_blocks is {val!r}, not a list", "RED",
+           lambda d, v=val: edit(d, "PC-B1.json",
+                                 lambda n: n.__setitem__("context_blocks", v)),
+           needle=f"PC-B1: 'context_blocks' is {type(val).__name__}, not a list")
+      for val in ({}, "", False, 0)],
+    # A str is ITERABLE, so it is not skipped — it is read one character at a time. The needle
+    # pins the type message; `absent` pins that the per-letter nonsense is gone.
+    case("[NEW] blocked_by is a bare id string, not a list", "RED",
+         lambda d: edit(d, "PC-B1.json",
+                        lambda n: n.__setitem__("blocked_by", "PC-SEAL")),
+         needle="PC-B1: 'blocked_by' is str, not a list",
+         absent="DANGLING blocked_by -> P"),
+    case("[NEW] paths is a bare path string, not a list", "RED",
+         lambda d: edit(d, "PC-B1.json",
+                        lambda n: n.__setitem__("paths", "crates/hylla-model/src/lib.rs")),
+         needle="PC-B1: 'paths' is str, not a list",
+         absent="both build 'c' with NO blocker"),
+    # A CRASH IS NOT A RED SUITE. Each of these three killed the checker mid-run, printing no
+    # verdict line at all while still exiting non-zero — every OTHER record's problems lost.
+    # The needle is the summary line, which only a run that REACHED THE END can emit.
+    # Nulling blocked_by also strands the builder off the seal, so the count is 2 — the
+    # quarantine is what lets that SECOND, unrelated verdict survive at all.
+    *[case(f"[NEW] {field}={val!r} reports a verdict instead of crashing", "RED",
+           lambda d, f=field, v=val: edit(d, "PC-B1.json",
+                                          lambda n: n.__setitem__(f, v)),
+           needle=(f"nodes=14  qa_nodes=4  problems={count}", f"PC-B1: '{field}' is"))
+      for field, val, count in (("blocked_by", None, 2),
+                                ("context_blocks", "SPEC.md:1", 1),
+                                ("acceptance", "one string clause", 1))],
+
+    # THE GUARD, WHICH MAY ONLY SAY NO. An empty list is legal everywhere the format says it
+    # is, and an ABSENT optional field is untouched — a rule reddening either would red the
+    # whole tree, which is the refuting observation this droplet was written against.
+    # blocked_by keeps its seal edge: emptying it strands the builder off the barrier, and that
+    # neighbour RED would mask whether THIS rule stayed silent.
+    case("[NEW] every schema list set to [] at once is still GREEN", "GREEN",
+         lambda d: edit(d, "PC-B1.json", lambda n: [
+             n.__setitem__(k, []) for k in
+             ("acceptance", "unknowns", "context_blocks", "seams",
+              "comments", "paths", "crates", "validation_plan")] and None),
+         absent="not a list"),
+    case("[NEW] absent optional lists are untouched", "GREEN",
+         lambda d: edit(d, "PC-B1.json", lambda n: [n.pop(k, None) for k in
+                                                    ("seams", "sizing_rederived")] and None),
+         absent="not a list"),
+    # A non-droplet carries no obligation for the planner lists, so their spelling is moot
+    # there — 34 live records across four directories spell an absent plan as null, and a rule
+    # firing on them reddens directories over a field no rule reads on those records.
+    case("[NEW] validation_plan null on a non-droplet is not this rule's business", "GREEN",
+         lambda d: edit(d, "PC-SEAL.json",
+                        lambda n: n.__setitem__("validation_plan", None)),
+         absent="not a list"),
     case("bad anchor_state rejected", "RED",
          lambda d: edit(d, "PC-B1.json",
                         lambda n: n["context_blocks"][0].__setitem__(

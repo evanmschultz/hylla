@@ -11,6 +11,16 @@ REQUIRED = ["id","cascade","structural_type","kind","title","objective","status"
             "blocked_by","acceptance","unknowns"]
 PLANNER_FIELDS = ["paths","crates","context_blocks","sizing","validation_plan"]
 
+# Schema lists SOME rule below reads on EVERY record, so a non-list there skips real work
+# wherever it appears. `sizing` is absent by design: it is an object, and `outcome` is
+# legitimately null while a node is open.
+LIST_FIELDS_ALWAYS = ("blocked_by", "acceptance", "unknowns", "context_blocks",
+                      "seams", "comments", "sizing_rederived")
+# Read only where the droplet scope above requires them, so their type is asserted on exactly
+# the records that carry the obligation. A seal spelling "no plan" as null skips nothing:
+# there are no commands for the rule to have read.
+LIST_FIELDS_PLANNER = ("paths", "crates", "validation_plan")
+
 d = pathlib.Path(sys.argv[1])
 # ADVISORIES are reported and never gate. Both rules below decide a property that is genuinely
 # a judgement — whether a clause names an observable, whether a plan named its falsifier — and a
@@ -37,10 +47,28 @@ for f in sorted(d.glob("*.json")):
     for k in REQUIRED:
         if k not in n:
             problems.append(f"{nid}: missing required key '{k}'")
-    if n.get("kind") in ("build","probe") and n.get("structural_type") == "droplet":
+    planner_scoped = (n.get("kind") in ("build","probe")
+                      and n.get("structural_type") == "droplet")
+    if planner_scoped:
         for k in PLANNER_FIELDS:
             if k not in n:
                 problems.append(f"{nid}: droplet missing planner field '{k}'")
+    # PRESENCE IS NOT TYPE, and every rule below reads these as `or []`. null, {}, "", false and
+    # 0 all collapse to an empty list, so each rule keyed on the field is SKIPPED over a record
+    # that validated — fail-open in the direction that looks fine. A str is worse than skipped:
+    # it iterates CHARACTERS, and a blocked_by holding one id reports a dangling blocker per
+    # letter. Three shapes kill the run outright, and a crash prints NO verdict while still
+    # exiting non-zero, so it reads as a red suite while reporting nothing at all.
+    #
+    # Quarantined to [] after reporting, never before: the problem is on the record, and the
+    # remaining rules keep speaking for every OTHER record in the run.
+    for k in LIST_FIELDS_ALWAYS + (LIST_FIELDS_PLANNER if planner_scoped else ()):
+        if k in n and not isinstance(n[k], list):
+            problems.append(
+                f"{nid}: '{k}' is {type(n[k]).__name__}, not a list — every rule reading it "
+                f"does so as `or []`, so a non-list silently SKIPS them all while the record "
+                f"validates. Write [] for none")
+            n[k] = []
     if n.get("kind","").startswith("qa"):
         if not n.get("target_id"):
             problems.append(f"{nid}: QA node without target_id")
