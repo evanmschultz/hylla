@@ -11,9 +11,8 @@
   "risky": false,
   "blocked_by": [
     "EB-B4",
-    "EB-B1",
-    "EB-B1g",
-    "EB-B11"
+    "EB-B11",
+    "EB-B1e"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/concepts.rs"
@@ -63,6 +62,11 @@
       "ts": "2026-08-30T03:22:20Z",
       "author": "orchestrator",
       "body": "ACCEPTANCE STILL SAID 'both construction sites' while paths listed only concepts.rs, so the clause demanded work the declared scope could not reach -- the same scope-cannot-reach-acceptance defect round 3 found on EB-B10. Round 2 repaired the objective and left the clause. Corrected to name the one production site. The prefilter.rs:212 reference in the objective is the production guard_embed CALLER and stays; its own GuardConfig CONSTRUCTION sites are all inside the cfg(test) module opening at :299 and were repaired under EB-B4."
+    },
+    {
+      "ts": "2026-08-30T04:14:27Z",
+      "author": "orchestrator",
+      "body": "ORDERING DEADLOCK BROKEN. Seal round 6 traced it: this node blocked on EB-B1, which blocks on EB-B1f (crates/hylla-cli/src/cmd/common.rs) and EB-B1g (crates/hylla-mcp/src/tools/concepts.rs). Both crates depend on hylla-ingest, which is compile-red BECAUSE crates/hylla-ingest/src/content_runtime.rs:174 lacks GuardConfig.batch -- which is EB-B6's whole job. So the units that make the workspace compile sat behind units that need it already compiling, and the tree could not reach a green workspace from current bytes. The cross-family lens proposed parking EB-B4's changeset and restoring pre-B4 bytes. This is the cheaper cut and it preserves the builder's twenty-one repairs: EB-B6 needs the RESOLVED DECLARATION, which lives in hylla-config -- EB-B1e ships the asset, EB-B11 adds the leaf -- and hylla-config does NOT depend on hylla-ingest, so both build today. B1f and B1g are verification at the CLI and MCP surfaces and belong AFTER the workspace compiles, not before. EB-B1 is a no-op anchor by its own objective, so pointing at the config units this node actually needs loses no work."
     }
   ],
   "outcome": null

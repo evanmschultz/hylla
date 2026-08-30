@@ -534,6 +534,21 @@ def _redirections(segment: str):
             yield ("DEVICE" if target in DEVICES else "FILE", target)
 
 
+def _reaches_json(path: str) -> bool:
+    """True if `path` OPENS a `.json` file, whatever it is spelled.
+
+    The suffix is asked of the RESOLVED path, case-folded, because neither the
+    literal nor its case is what decides which bytes get truncated. This volume
+    is case-insensitive, so `.JSON` opens the `.json` file; and a symlink named
+    without the suffix opens one through a name that never carries it.
+    """
+    p = path.strip().strip("'\"")
+    if not p:
+        return False
+    real = os.path.realpath(p if os.path.isabs(p) else REPO_ROOT / p)
+    return real.lower().endswith(".json")
+
+
 def _confined(path: str, root: str = WRITE_ROOT) -> bool:
     """True if `path` resolves inside `root`.
 
@@ -558,7 +573,7 @@ def _confined(path: str, root: str = WRITE_ROOT) -> bool:
     p = path.strip().strip("'\"")
     if not p:
         return True
-    if root == WRITE_ROOT and os.path.normpath(p).endswith(".json"):
+    if root == WRITE_ROOT and _reaches_json(p):
         return False
     root = Path(os.path.realpath(REPO_ROOT / root))
     target = Path(os.path.realpath(p if os.path.isabs(p) else REPO_ROOT / p))
@@ -569,7 +584,7 @@ def _deny_write(target: str) -> str:
     """Name the ACTUAL reason. A node record inside WRITE_ROOT is denied for a
     different reason than a path outside it, and saying `outside` for an inside
     path sends the agent hunting a path bug it does not have."""
-    if os.path.normpath(target.strip().strip("'\"")).endswith(".json"):
+    if _reaches_json(target):
         return (f"direct write to a node record ('{target}') denied: records are "
                 f"written ONLY through `python3 -B {NODE_WRITER}` so field "
                 "authority is structural. Run it with --help for subcommands.")

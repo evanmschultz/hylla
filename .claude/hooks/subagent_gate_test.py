@@ -13,6 +13,10 @@ ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
 # owns its lifecycle so the repo is left clean.
 ESCAPE_LINK = pathlib.Path(ROOT) / "docs" / "cascades" / "gf_b1_escape_fixture"
 
+# A real node record, and a link ONTO it whose own name carries no suffix.
+RECORD = "docs/cascades/09-2026-08-25-toolgate/TG-C2.json"
+RECORD_LINK = pathlib.Path(ROOT) / "docs" / "cascades" / "tg_f6_record_fixture"
+
 
 def _invoke(stdin_text, argv=None):
     """Verdict from one real gate process.
@@ -80,6 +84,19 @@ CASES = [
      f"cat > {ROOT}/crates/evil.rs", PLAN, "DENY"),
     ("absolute path to a node record also denied",
      f"cat > {ROOT}/docs/cascades/00-2026-08-09-pdfcaps/PC-B8.json", PLAN, "DENY"),
+    # Neither spelling nor indirection decides which bytes get truncated. This
+    # volume is case-insensitive, so `.JSON` opens the `.json` record; and a
+    # link onto a record reaches it through a name with no suffix at all.
+    ("node record spelled .JSON — THE CASE BYPASS",
+     f"cat > {RECORD[:-5]}.JSON", PLAN, "DENY-RECORD"),
+    ("node record spelled .Json — THE CASE BYPASS, mixed",
+     f"cat > {RECORD[:-5]}.Json", PLAN, "DENY-RECORD"),
+    ("suffixless link onto a node record — THE LINK-TO-RECORD BYPASS",
+     f"cat > docs/cascades/{RECORD_LINK.name}", PLAN, "DENY-RECORD"),
+    # The record rule is asked only of write-confined personas, so ordinary JSON
+    # elsewhere keeps its existing verdict.
+    ("an unconfined persona still writes ordinary JSON outside the root",
+     "cat > app/package.json", BUILD, "ALLOW"),
     # An outside absolute path that merely CARRIES the write root as a
     # substring, and a link inside the root that resolves out of it.
     ("absolute outside path carrying the marker — THE SUBSTRING BYPASS",
@@ -780,6 +797,8 @@ UNITS = [
 fails = 0
 ESCAPE_LINK.unlink(missing_ok=True)
 ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
+RECORD_LINK.unlink(missing_ok=True)
+RECORD_LINK.symlink_to(pathlib.Path(ROOT) / RECORD)
 try:
     for label, cmd, at, expected in CASES:
         got, reason = run(cmd, at)
@@ -793,6 +812,11 @@ try:
             # being out of scope. Sharing one message with DANGLING would hide
             # which rule fired.
             ok = got == "DENY" and "write outside" in reason
+        elif expected == "DENY-RECORD":
+            # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
+            # reason and send the agent hunting a path bug it does not have, so
+            # pin the record message, not the verdict.
+            ok = got == "DENY" and "node record" in reason
         else:
             ok = got == expected
         if not ok:
@@ -802,6 +826,7 @@ try:
             print(f"        got={got} reason={reason[:120]}")
 finally:
     ESCAPE_LINK.unlink(missing_ok=True)
+    RECORD_LINK.unlink(missing_ok=True)
 
 for label, thunk, expected in EXTRA:
     got, reason = thunk()

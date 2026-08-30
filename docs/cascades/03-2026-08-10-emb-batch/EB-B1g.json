@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1e"
+    "EB-B1e",
+    "EB-B8",
+    "EB-CONF-GREEN"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/concepts.rs"

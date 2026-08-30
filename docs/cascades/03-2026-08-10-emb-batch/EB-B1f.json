@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1e"
+    "EB-B1e",
+    "EB-CONF-GREEN"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs"
