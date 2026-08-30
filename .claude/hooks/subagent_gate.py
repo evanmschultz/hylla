@@ -454,47 +454,36 @@ EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER) + EXEMPT_SUITES
 REPO_CWD = ""
 
 
-# Options after which python runs something OTHER than a script file, and the
-# wider set whose value may be a separate word. Taken from CPython's own option
-# table, so this is closed by the LANGUAGE rather than by spelling — the open
-# complement that sinks a name denylist does not exist here.
-PY_EXEC_OPTS = "cm"
-PY_VALUE_OPTS = "cmWX"
-PY_VALUE_LONG = frozenset({"--check-hash-based-pycs"})
+# From CPython's own option table, restricted to the options that leave the
+# interpreter running THIS script and nothing else: warnings, bytecode, import
+# path, buffering, verbosity. Everything else costs the exemption, including
+# `-O` (drops asserts from the pinned script), `-x` (drops its first source
+# line), and the value-taking `-W`/`-X` whose values this gate cannot read.
+# No LONG option qualifies — `--help`, `--version` and `--help-all` all exit
+# before the script runs.
+PY_SAFE_OPTS = "bBdEIPqsSuv"
 
 
 def _python_script_operand(args):
-    """The path python will RUN, or None when it will run something else.
+    """The path python will RUN, or None when it may run anything else.
 
-    The pin buys nothing against `-c` or `-m`: both replace the script with
-    caller-supplied code while the pinned path rides along as an inert operand
-    that still satisfies a realpath equality. So the question has to be
-    POSITIONAL — what does the interpreter execute — not whether the path is
-    present. Clustering is why the spelling cannot be matched either: `-Bc` is
-    `-c`, and `-mevil` is `-m`.
+    An ALLOWLIST because the complement is open. `-c`/`-m` replace the program,
+    `-i` runs stdin AFTER the script and forces that even off a pipe, `--help`
+    and `-V` never run it at all — and in every case the pinned path rides along
+    as an inert operand that still satisfies a realpath equality. A denylist of
+    the options known to do this fails OPEN on the next one; an allowlist of the
+    options known to be inert fails closed on it. Spelling cannot be matched
+    either: `-Bc` is `-c`, `-iB` is `-i`.
 
-    A misparse in EITHER direction loses the operand and the caller denies, so
-    the exemption can only ever shrink from an option this does not know.
+    Unknown option, long option, or misparse loses the operand and the caller
+    denies, so the exemption can only ever shrink.
     """
-    i, n = 0, len(args)
-    while i < n:
-        a = args[i]
-        i += 1
+    for a in args:
         if not a.startswith("-") or len(a) < 2:
             # A bare `-` is stdin: code arriving off a pipe, never a path.
             return None if a == "-" else a
-        if a.startswith("--"):
-            name, eq, _ = a.partition("=")
-            if name in PY_VALUE_LONG and not eq:
-                i += 1
-            continue
-        for k, ch in enumerate(a[1:], 1):
-            if ch in PY_EXEC_OPTS:
-                return None
-            if ch in PY_VALUE_OPTS:
-                if k == len(a) - 1:
-                    i += 1
-                break
+        if a.startswith("--") or any(c not in PY_SAFE_OPTS for c in a[1:]):
+            return None
     return None
 
 

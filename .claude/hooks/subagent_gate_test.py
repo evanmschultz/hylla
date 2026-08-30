@@ -514,6 +514,51 @@ CASES = [
      "python3 - .claude/skills/cascade/node.py", PLAN, "DENY"),
     ("the pinned path as an OPTION VALUE is not the program",
      "python3 -X .claude/skills/cascade/node.py", PLAN, "DENY"),
+    # --- the same pin defeated by an option the walk had never heard of. `-i`
+    # inspects interactively AFTER the script and forces the prompt even when
+    # stdin is a pipe, so the pinned writer runs to completion and then executes
+    # whatever the pipe supplied; `--help` and `-V` exit before the script runs
+    # at all, leaving the realpath pin proving the identity of something that
+    # never executes. Third bypass of this exemption, which is why the option set
+    # is now an allowlist. RED-BEFORE / GREEN-AFTER.
+    ("-i runs stdin after the pinned writer — THE POST-RUN EXEC",
+     "python3 -i .claude/skills/cascade/node.py --help", PLAN, "DENY"),
+    ("-i clustered after -B",
+     "python3 -Bi .claude/skills/cascade/node.py --help", PLAN, "DENY"),
+    ("-i clustered before -B",
+     "python3 -iB .claude/skills/cascade/node.py --help", PLAN, "DENY"),
+    ("-i on the validator too",
+     "python3 -i .claude/skills/cascade/check_nodes.py docs/cascades/x",
+     PLAN, "DENY"),
+    ("-i on an exempt suite",
+     "python3 -i .claude/hooks/subagent_gate_test.py", QAF, "DENY"),
+    ("--help means the pinned path never runs",
+     "python3 --help .claude/skills/cascade/node.py", PLAN, "DENY"),
+    ("-V means the pinned path never runs",
+     "python3 -V .claude/skills/cascade/check_nodes.py", PLAN, "DENY"),
+    ("--version means the pinned path never runs",
+     "python3 --version .claude/skills/cascade/node.py", PLAN, "DENY"),
+    ("-h means the pinned path never runs",
+     "python3 -h .claude/skills/cascade/node.py", PLAN, "DENY"),
+    # The allowlist's own property: an option nobody has classified costs the
+    # exemption instead of defeating it.
+    ("an option outside the safe set costs the exemption",
+     "python3 -x .claude/skills/cascade/node.py --help", PLAN, "DENY"),
+    ("an invented option costs the exemption",
+     "python3 -Z .claude/skills/cascade/node.py --help", PLAN, "DENY"),
+    ("an invented LONG option costs the exemption",
+     "python3 --not-a-real-option .claude/skills/cascade/node.py", PLAN, "DENY"),
+    # The controls that keep the exempt nodes executable: the inert options a
+    # validation_plan actually spells must still reach the exemption.
+    ("-B node writer beside the -i case — GREEN/GREEN control",
+     "python3 -B .claude/skills/cascade/node.py --help", PLAN, "ALLOW"),
+    ("bare validator beside the -i case — GREEN/GREEN control",
+     "python3 .claude/skills/cascade/check_nodes.py docs/cascades/x",
+     PLAN, "ALLOW"),
+    ("-B gate suite beside the -i case — GREEN/GREEN control",
+     "python3 -B .claude/hooks/subagent_gate_test.py", QAF, "ALLOW"),
+    ("clustered inert options still reach the exemption — GREEN/GREEN control",
+     "python3 -BEsS .claude/skills/cascade/node.py --help", PLAN, "ALLOW"),
     # --- the pin is satisfied while the IMPORT is redirected. The persona may
     # legally write a .py under docs/cascades/, and PYTHONPATH puts that dir
     # ahead of the stdlib the exempt scripts import — measured sys.path[1] vs
