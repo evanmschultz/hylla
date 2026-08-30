@@ -1499,6 +1499,57 @@ mod tests {
         );
     }
 
+    /// Parity with the MCP leg on the retraction gate: the FE surface must not
+    /// serve a retracted node above a live one on the strength of the
+    /// exploration bonus a never-served node draws. The host injects a large
+    /// declared `ucb_c` so exploration dominates bm25 relevance — the regime
+    /// where an ungated additive term inverts the order.
+    #[tokio::test]
+    async fn search_keeps_a_retracted_node_under_a_served_one_despite_exploration() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone()).with_blend_weights(hylla_search::BlendWeights {
+            ucb_c: 100.0,
+            ..*SEARCH_BLEND_WEIGHTS
+        });
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut retracted = node(&artifact, "retracted.rs", "code.Function", "feucbgateterm");
+        retracted.core.veracity = Some(0.0);
+        let live = node(&artifact, "live.rs", "code.Function", "feucbgateterm");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![retracted.clone(), live.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        storage
+            .record_activation(&vec![live.core.id.clone(); 50], Snapshot::new(1))
+            .await
+            .expect("record_activation");
+
+        let page = api
+            .search(SearchQuery {
+                query: "feucbgateterm".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, live.core.id);
+        assert_eq!(page.items[1].id, retracted.core.id);
+        assert!(
+            page.items[1].score < page.items[0].score,
+            "retracted {} must score strictly under live {}",
+            page.items[1].score,
+            page.items[0].score
+        );
+    }
+
     #[tokio::test]
     async fn node_detail_reports_incoming_and_outgoing_edges() {
         let storage = store().await;

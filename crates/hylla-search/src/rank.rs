@@ -168,7 +168,8 @@ fn activation_factor(decayed_r: f64, weight: f64) -> f64 {
 /// outbids an otherwise-equally-scored heavily-served one. `total_retrievals`
 /// is the summed pull count over the candidate set (see [`blend`]); when it is
 /// `0` (a corpus with no usage yet) `ln(1) = 0` zeroes every bonus — there is
-/// nothing to explore relative to, and ranking falls back to `score · g · r`.
+/// nothing to explore relative to, and ranking falls back to `g · score · r`.
+/// [`blend`], not this function, applies the veracity gate to the result.
 fn ucb_bonus(usage_count: u64, total_retrievals: u64, c: f64) -> f64 {
     let n = (usage_count + 1) as f64;
     let big_n = (total_retrievals + 1) as f64;
@@ -176,8 +177,14 @@ fn ucb_bonus(usage_count: u64, total_retrievals: u64, c: f64) -> f64 {
 }
 
 /// The weighted-graph rerank: reweights each already-ranked hit by
-/// `final = score · g(veracity) · r(activation) + UCB_bonus`, overwriting
+/// `final = g(veracity) · (score · r(activation) + UCB_bonus)`, overwriting
 /// `hit.score` with the blended value and stable-sorting descending.
+///
+/// `g` gates the WHOLE sum, exploration included. An additive bonus left
+/// OUTSIDE `g` would hand a retracted node (`veracity 0`, never served, hence
+/// the largest finite [`ucb_bonus`]) the top exploration bid, so retraction
+/// would PROMOTE withdrawn content — the inverse of §14.4's suppression
+/// acceptance.
 ///
 /// Runs AFTER [`rerank`]'s keyword biases (it consumes their adjusted
 /// `hit.score` as the base relevance) and is the LAST ranking stage before a
@@ -230,7 +237,7 @@ pub fn blend(
             weights.activation_weight,
         );
         let ucb = ucb_bonus(usage_count, total_retrievals, weights.ucb_c);
-        hit.score = (hit.score as f64 * g * r + ucb) as f32;
+        hit.score = ((hit.score as f64 * r + ucb) * g) as f32;
     }
 
     hits.sort_by(|a, b| {
@@ -517,6 +524,63 @@ mod tests {
             ranked[0].name.as_str(),
             "cold",
             "the never-served node's exploration bonus must lift it over the heavily-served one"
+        );
+    }
+
+    #[test]
+    fn blend_never_lets_exploration_lift_a_retracted_hit_over_a_live_one() {
+        // The inversion this gate exists to stop: a retracted node is by
+        // definition never-served, so it draws the LARGEST finite UCB bid,
+        // while a heavily-served live hit of low relevance draws the smallest.
+        let retracted = hit_v("retracted", 5.0, Some(0.0));
+        let live = hit_v("live", 0.5, None);
+        let mut acts = HashMap::new();
+        acts.insert(
+            live.id.clone(),
+            Activation {
+                usage_count: 500,
+                last_used_snapshot: Snapshot::committed(1).unwrap(),
+            },
+        );
+        let ranked = blend(
+            vec![retracted.clone(), live.clone()],
+            &acts,
+            &W,
+            Snapshot::committed(1).unwrap(),
+        );
+        assert_eq!(
+            ranked[0].name.as_str(),
+            "live",
+            "the exploration bonus must not survive the veracity gate"
+        );
+        assert_eq!(ranked[1].name.as_str(), "retracted");
+        assert!(
+            ranked[1].score < ranked[0].score,
+            "retracted {} must score strictly under live {}",
+            ranked[1].score,
+            ranked[0].score
+        );
+    }
+
+    #[test]
+    fn blend_partial_veracity_weight_leaves_a_retracted_hit_its_declared_share() {
+        // An operator declaring w < 1 declares how much veracity weighs; the
+        // gate must not compile that choice away.
+        let weights = BlendWeights {
+            veracity_weight: 0.25,
+            activation_weight: 0.0,
+            ..W
+        };
+        let retracted = hit_v("retracted", 4.0, Some(0.0));
+        let ranked = blend(
+            vec![retracted],
+            &HashMap::new(),
+            &weights,
+            Snapshot::committed(1).unwrap(),
+        );
+        assert_eq!(
+            ranked[0].score, 3.0,
+            "(1 - 0.25) of the 4.0 base relevance must survive the declared weight"
         );
     }
 

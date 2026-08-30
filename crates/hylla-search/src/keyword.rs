@@ -671,4 +671,65 @@ mod tests {
         );
         assert_eq!(page.items[1].id, retracted.core.id);
     }
+
+    /// Over real libsql WITH recorded usage: the exploration bonus must not
+    /// resurrect a retracted node. A retraction makes a node never-served, and
+    /// never-served draws the largest finite UCB bid, so an ungated additive
+    /// term would rank withdrawn content ABOVE a served live hit.
+    ///
+    /// `ucb_c` is operator-declared and unbounded above, so the gate must hold
+    /// at ANY declared coefficient — this one is large enough that exploration
+    /// dominates the adapter's bm25 relevance, the regime where an ungated term
+    /// actually inverts the order.
+    #[tokio::test]
+    async fn search_weighted_keeps_a_retracted_node_under_a_served_one_despite_exploration() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut retracted = node(&artifact, "retracted.rs", "code.Function", "ucbgateterm");
+        retracted.core.veracity = Some(0.0);
+        let live = node(&artifact, "live.rs", "code.Function", "ucbgateterm");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![retracted.clone(), live.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        // Only the live node has usage, so total_retrievals > 0 and the
+        // never-served retracted node draws the maximal bonus.
+        storage
+            .record_activation(&vec![live.core.id.clone(); 50], Snapshot::new(1))
+            .await
+            .expect("record_activation");
+
+        let weights = crate::rank::BlendWeights {
+            ucb_c: 100.0,
+            ..BLEND_W
+        };
+        let query = SearchQuery {
+            query: "ucbgateterm".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = search_weighted(&storage, query, &weights, Snapshot::new(1))
+            .await
+            .expect("weighted search");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(
+            page.items[0].id, live.core.id,
+            "the served live node must outrank the retracted one"
+        );
+        assert_eq!(page.items[1].id, retracted.core.id);
+        assert!(
+            page.items[1].score < page.items[0].score,
+            "retracted {} must score strictly under live {}",
+            page.items[1].score,
+            page.items[0].score
+        );
+    }
 }
