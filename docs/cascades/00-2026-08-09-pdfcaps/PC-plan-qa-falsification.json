@@ -57,8 +57,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate codex exec -m gpt-5.6-sol -c model_reasoning_effort=\"high\" --ignore-user-config --ephemeral --strict-config --skip-git-repo-check -c project_doc_max_bytes=0 --json \"$(cat <prompt>)\" < /dev/null",
-    "A run exiting 0 with an EMPTY jsonl is a FAILED run, never a PASS \u2014 check wc -l and stderr"
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci   # orchestrator only, no builder in flight (CASCADE_METHODOLOGY 5.1)"
   ],
   "unknowns": [
     "Whether the pdfcaps records were written by cas_rs_plan via Bash or by the orchestrator is unconfirmable from repo bytes alone; the tool-call stream settles it. Relevant because planner personas hold Bash and therefore unrestricted write."
@@ -69,6 +69,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null,

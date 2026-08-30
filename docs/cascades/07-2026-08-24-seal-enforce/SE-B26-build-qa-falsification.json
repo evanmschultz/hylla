@@ -27,7 +27,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Drive the artefact yourself and report exact observed output. FALSIFIER for this twin's own work: reproduce the defect the target claims to have closed and confirm it no longer reproduces."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: python3 -B .claude/skills/cascade/check_nodes_test.py must run to completion at 109 or more, and the count must be reported. FALSIFIER, MUST BE RUN AND GO RED, and it is a MUTATION MATRIX rather than a single run: for EACH of the three rules, disable it in a COPY of check_nodes.py and confirm the suite now drops below 109 with THAT case red. Then re-run the three working controls and confirm they still behave. Never modify the real checker. Also decide the case-insensitivity dependency deliberately: either make the two lowercased-path controls independent of filesystem case folding, or state in the record why they may keep it."
   ],
   "unknowns": [],
   "seams": [],
@@ -44,6 +45,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

@@ -27,7 +27,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Run the suites and read the diff. FALSIFIER for this twin's own work: name the exact text and command output that make each finding true."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -p hylla-ingest -p hylla-storage-libsql. The third -p is REQUIRED and its absence is what refuted the previous round: the version gate and every test of it live in hylla-storage-libsql.",
+    "TARGET PLAN STEP 2: git diff -U0 -- crates/hylla-storage/src/traits.rs must show no line changing the constant's value, and every hunk inside the doc comment.",
+    "TARGET PLAN STEP 3: CARGO_TARGET_DIR=/private/tmp/hylla-gate THE OBSERVATION THAT MAKES THE GUARD REAL, MUST BE RUN AND SELECT SOMETHING: cargo nextest run -p hylla-storage-libsql -E 'test(payload_version)' must SELECT AT LEAST ONE test and pass. Report the selected names. Zero selected is a failed run, not a pass -- nextest test() is a SUBSTRING match on the full test name and silently selects nothing when it matches nothing.",
+    "TARGET PLAN STEP 4: FALSIFIER, MUST BE RUN AND GO RED: in ingest_checkpoint.rs, make the stored-version check accept any version -- delete the comparison or move it AFTER the payload decode -- and confirm unsupported_payload_version_is_typed reddens. That red is what proves the pre-decode gate is real, which is the whole reason the guard forbids bumping the constant. DO NOT bump the constant as the falsifier: every reference to it is symbolic, writer and reader read the same value in one process, and the version-gate tests derive their inputs relatively (INGEST_RECEIPT_PAYLOAD_VERSION plus or minus one), so a bump stays green and proves nothing."
   ],
   "unknowns": [],
   "seams": [],
@@ -44,6 +48,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

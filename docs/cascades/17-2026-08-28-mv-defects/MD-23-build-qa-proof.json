@@ -27,7 +27,13 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked",
+    "TARGET PLAN STEP 2: The oracle is a grep, because the deliverable is prose: rg -n -e 'S7a' -e 'was undeclared' -e 'never compiled' crates/hylla-cli/src/cmd/mod.rs must return ZERO. Use -e for each alternative rather than a single pattern with pipes -- rg -r consumes the next token as a replacement string and has produced false findings here before.",
+    "TARGET PLAN STEP 3: FALSIFIER, MUST BE RUN AND GO RED: re-insert the token S7a into the docstring under repair and show the grep above returns non-zero. A prose droplet whose only check is a green compile has no oracle at all -- cargo check passes whether or not the comment was ever touched, which is the definition of an inert change satisfying its own acceptance.",
+    "TARGET PLAN STEP 4: SECOND FALSIFIER, MUST BE RUN AND GO RED: delete the whole docstring rather than repairing it, and show acceptance clause 2 fails -- the surviving text must still say WHY the test drives the real command tree. Deletion is permitted ONLY when the provenance was the docstring's entire content, and here it is not."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
@@ -38,6 +44,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

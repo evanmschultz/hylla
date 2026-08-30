@@ -27,7 +27,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Run the droplet's named command and quote real output; a sandbox denial is reported UNKNOWN, never inferred green. FALSIFIER for this twin's own work: every finding names the exact bytes or command output that makes it true, so it can itself be refuted."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast -E 'test(review_frontier_malformed) + test(unresolvable_route)'. GRADE WITH nextest, NEVER cargo check: HYLLA.md section 2.1 records that cargo check on this manifest compiles the test targets and never runs them, which is the false green the failed 8d-2 shipped. ONE FALSIFIER, MUST BE RUN AND GO RED: swallow the resolver error into a carried variant like the embedding route and show the refusal test fails on the Ok return. SCHEDULING: SAME manifest and SAME suite as TP-2-A-8f-4, so serial behind it; shares no suite and no target dir with any other sibling.",
+    "TARGET PLAN STEP 2: CARGO_TARGET_DIR=/private/tmp/hylla-gate THE TAURI CRATE IS WORKSPACE-EXCLUDED, so guard 1's test is unreachable from the workspace command: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(unresolvable_route)' must SELECT build_state_from_unresolvable_route_still_launches and pass. Report the selected names -- nextest test() is a SUBSTRING match and selects nothing, silently, when nothing matches.",
+    "TARGET PLAN STEP 3: THE UNTOUCHED HALF OF THE GUARD HAS NO OBSERVER. '8f-4's delivery hop and row comparison stays green AND UNTOUCHED' is two claims and only the first is graded -- a weakened or rewritten test stays green. Run git diff -U0 over that test's file and confirm ZERO hunks touch it, and name the test explicitly in the -E expression rather than relying on a substring that happens to match. Report the selected names."
   ],
   "unknowns": [],
   "seams": [],
@@ -44,6 +47,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

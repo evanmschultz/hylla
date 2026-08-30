@@ -27,7 +27,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Run the suite and report the delta against 221. FALSIFIER for this twin's own work: construct grouping spellings nobody handed the builder and confirm the class is closed rather than the instances."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: python3 -B .claude/hooks/subagent_gate_test.py -- report the count DIFFERENTIALLY. THE BASELINE IS 221, not 196 and not 182: TG-F4 landed +25 on top of TG-F10's +14. Do not report against a stale figure. FALSIFIER, MUST BE RUN AND GO RED, all four directions: drive '(git push)' and '{ git push; }' as a subagent persona and confirm DENY where they ALLOW today; drive '(git status)' and confirm it still ALLOWS; drive the ordinary-command set and confirm no new denials. Read the verdict from the stdout permissionDecision JSON, NEVER the exit code, which is 0 in both directions and has produced repeated false measurements here. The payload needs hook_event_name=PreToolUse plus agent_id and agent_type or the hook short-circuits before your code and reports a false green. COVER NESTING: '((git push))' and a group inside a substitution should not reopen the hole. A copy of the hook trips its own path pin and denies for internal failure, so a copy is NOT a valid before/after oracle -- drive the HEAD functions directly, as TG-F10 and TG-F4 both did."
   ],
   "unknowns": [],
   "seams": [],
@@ -44,6 +45,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

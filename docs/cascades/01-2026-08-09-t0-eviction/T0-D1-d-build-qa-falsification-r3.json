@@ -28,7 +28,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Read acceptance and validation_plan TOGETHER and compare their claims to each other before comparing either to the bytes. FALSIFIER for this twin's own work: any finding names the exact field text that makes it true, so it can itself be refuted."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: NO OCCURRENCE COUNT IS PART OF THIS PLAN. The delegation join is proven by an EXECUTED test, not by grep: crates/hylla-ingest/src/builder/code.rs:3011-3016 asserts ids from the real build path fall inside evict_id_bounds. It is a real join rather than a tautology because the two sides are keyed differently -- the mint at code.rs:433-434 keys on the content CHAIN, the bounds at code.rs:2993 key on the FILE PATH -- so containment holds only if the chain extends the path. Three suites green, pinned to CARGO_TARGET_DIR=/private/tmp/hylla-gate. FALSIFIER, must be RUN and go RED: mutate hylla-model's prefix AND restore the builder's old private spelling, reproducing the two-literal pre-fix state, then show the containment assertion FAILS. Mutating hylla-model alone CANNOT work: under delegation minting and bounds move together, so that form is only ever red while the defect still exists. DO NOT REINSTATE A GREP HERE. Every counting formulation of this check has been false at HEAD, executed: 'exactly one across crates/' returns 10, and adding --glob '!*test*' also returns 10 because it filters FILENAMES while 8 of the 10 are inline cfg(test) lines in scope.rs and apply.rs. No filename glob can reach 1."
   ],
   "unknowns": [],
   "seams": [],
@@ -45,6 +46,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

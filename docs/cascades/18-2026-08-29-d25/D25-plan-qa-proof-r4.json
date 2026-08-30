@@ -28,7 +28,14 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Run every command the target names and re-derive every anchor. Report the SELECTED test names on any nextest run -- test() is a SUBSTRING match and selects nothing silently when it matches nothing. FALSIFIER for this twin's own work: every finding names the exact bytes or output that makes it true."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: THIS PLAN EXISTS BECAUSE DELEGATION IS NOT OBSERVATION. Five rounds refuted this node for having an empty validation_plan while every clause was delegated: each child filter may pass -- OR SELECT NOTHING -- without anything establishing the end-to-end conjunction the six clauses promise together. These commands run HERE, at closeout, after the children are complete, and they are what the root is graded on.",
+    "TARGET PLAN STEP 2: SELECTION FLOOR, run FIRST and before anything else: for every -E filter named anywhere in this cascade's children, run the same expression under `cargo nextest list` and record the SELECTED COUNT AND NAMES. nextest test() is a substring match on the full test name including module path and selects nothing SILENTLY, so a child reporting green on a zero-selection filter has reported nothing at all. ANY filter selecting zero FAILS this node regardless of the child's own verdict. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate (DL-167).",
+    "TARGET PLAN STEP 3: CONJUNCTION, clauses 1 and 4, ONE run: with a workflow definition declaring an agent type whose route was never minted, execute the production CLI spawn path and assert BOTH halves in the same execution -- the spawn fails loud with the typed unminted-capability error, AND audit.db holds ZERO rows for that run. Two separate green tests, one asserting the error and one asserting the row count, do NOT compose: a run that never started also writes zero rows, so the row assertion is satisfied by the failure mode it is meant to distinguish.",
+    "TARGET PLAN STEP 4: CONJUNCTION, clauses 4 and 5, ONE run: a real spawn through the production path must leave BOTH an audit row read back from audit.db AND an agent-generated summary in the corpus, from the SAME invocation. Assert the audit row's run identity matches the summary's provenance, or the two observations are of different events and prove nothing about the path being end-to-end.",
+    "TARGET PLAN STEP 5: CLAUSE 3, deletion: with a declared route row deleted from settings.db, the production resolution path must fail loud. REFUTING SHAPE TO CHECK EXPLICITLY: an INERT change satisfies this if nothing ever reads the row, so the same test must first prove the row IS read on the success path.",
+    "TARGET PLAN STEP 6: CLAUSE 6, nothing compiled in: this cannot be an audit's opinion. Run `cargo xtask env-guard`, then assert by EXECUTION that a user declaration overrides each behaviour the clause claims is not compiled in -- declare a non-default value, run the production path, observe the declared value take effect. A read-only audit reporting 'no hardcoded constant found' is not an oracle; it cannot fail in the way the clause needs.",
+    "TARGET PLAN STEP 7: GATE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features must be GREEN before any of the above is believed. Several of this cascade's crates are consumed by the devserver, whose exhaustive SettingsError match is invisible to a per-crate check."
   ],
   "unknowns": [],
   "seams": [],
@@ -45,6 +52,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

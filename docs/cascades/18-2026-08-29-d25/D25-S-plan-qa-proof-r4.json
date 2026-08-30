@@ -29,7 +29,12 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Run every command the target names and re-derive every anchor. Report the SELECTED test names on any nextest run -- test() is a SUBSTRING match and selects nothing silently when it matches nothing. FALSIFIER for this twin's own work: every finding names the exact bytes or output that makes it true."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: SUB-PLAN. The previous plan named -p hylla-enrich and -p hylla-runtime while ALL THREE live children write crates/hylla-cli/src/cmd/enrich.rs and run -p hylla-cli; an acknowledged-wrong plan is not a plan, so this replaces it rather than annotating it.",
+    "TARGET PLAN STEP 2: SELECTION FLOOR: run every child -E expression under `cargo nextest list`, record selected counts and names, and fail this node on any zero selection. CARGO_TARGET_DIR=/private/tmp/hylla-gate.",
+    "TARGET PLAN STEP 3: CONJUNCTION, ONE run through the production CLI enrich path: a spawned agent produces a summary, the summary lands in the corpus, and audit.db carries the tool-call stream for that same run. Assert the run identity is shared across all three observations.",
+    "TARGET PLAN STEP 4: PROMPT PROVENANCE: assert the effective prompt came from the SETTINGS-BACKED registry, not from a compiled body. This is the clause S1c's own acceptance forbids satisfying via prompts::lookup, so the observation must be of the persisted source, and the test must fail if a compiled fallback is substituted.",
+    "TARGET PLAN STEP 5: GATE: cargo check --workspace --all-targets --all-features green, and `cargo nextest run -p hylla-cli --all-features` with counts reported."
   ],
   "unknowns": [],
   "seams": [],
@@ -46,6 +51,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

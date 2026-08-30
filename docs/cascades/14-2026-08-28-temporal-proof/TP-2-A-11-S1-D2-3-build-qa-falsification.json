@@ -27,7 +27,13 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots)' --no-fail-fast. THE OLD FILTER WAS test(undetectable_document_roots_reach_the_report) AND IT WAS A VACUOUS-GREEN TRAP: nextest matches TEST FUNCTION NAMES, so the finalize, replay and determinism tests ran only if their own names happened to carry that whole substring. EVERY test this droplet adds MUST be named with the undetectable_document_roots_ prefix, and the selection is PROVEN not assumed: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest list -p hylla-ingest -E 'test(undetectable_document_roots)' must enumerate FOUR names - the oracle, finalize, replay, determinism - before the run counts as evidence.",
+    "TARGET PLAN STEP 2: FALSIFIER ONE, THE ORACLE, MUST BE RUN AND GO RED: revert assemble_report to initialise the field from Vec::new() instead of reading seed.undetectable_document_roots, and show the finalized-report assertion fails on an EMPTY set rather than on a missing symbol - that proves the oracle observes the READ-THROUGH and not merely the field presence.",
+    "TARGET PLAN STEP 3: FALSIFIER TWO, THE DETERMINISM GUARD, MUST BE RUN AND GO RED: falsifier one cannot redden the ordering assertion, so without this one a nondeterministic receipt digest ships green. Replace the deterministic ordering of the undetectable set with a DETERMINISTIC reordering -- reverse the sequence, or rotate it by one and show the two-fresh-stores comparison fails. WHY: the encoded seed feeds write_digest at crates/hylla-ingest/src/pipeline.rs:1278-1283, so a nondeterministic order makes the checkpoint digest irreproducible and every retry a digest conflict.",
+    "TARGET PLAN STEP 4: THE DETERMINISM FALSIFIER MUST BE DETERMINISTIC. A HashSet/HashMap iteration order is RANDOMIZED: with a singleton undetectable-root set both iterations are necessarily identical, and with several roots two fresh stores can still coincide, so the bad mutation ships behind a green run. Reverse or rotate instead -- it differs on every set of size two or more, every time. The oracle must also use a root set of AT LEAST TWO, or no reordering can be observed."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
@@ -38,6 +44,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

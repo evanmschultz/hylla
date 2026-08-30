@@ -25,7 +25,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Re-run the check independently; do not accept a reported exit code."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features, exit 0. THE WORKSPACE-WIDE TEST SWEEP IS DELIBERATELY NOT HERE. Round 5 found it made this node an unordered global test consumer: when EB-B6 and EB-B8 complete, their QA twins and other test-scoped units become ready at the same moment, and a workspace nextest run alongside them violates the disjoint-test-scope and quiet-tree rules (docs/CASCADE_METHODOLOGY.md:128, :461). A full suite belongs to the ORCHESTRATOR's quiet-tree wave gate (HYLLA.md section 2.1), which runs with no builder in flight -- not to a node that becomes ready while its siblings are still running."
   ],
   "unknowns": [],
   "seams": [],
@@ -37,6 +38,11 @@
       "ts": "2026-08-30T04:14:27Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

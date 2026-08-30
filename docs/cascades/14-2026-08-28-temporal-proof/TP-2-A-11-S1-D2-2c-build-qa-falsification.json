@@ -26,7 +26,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Run every command the target names and report the SELECTED test names. FALSIFIER for this twin's own work: every finding names the exact bytes or command output making it true."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(concurrent_finalize)'. Report the SELECTED names -- nextest test() is a SUBSTRING match on the full test name and silently selects nothing when it matches nothing, so a run selecting zero is a failed run and never a pass. THE STORE OPENS ON DISK: crates/hylla-storage-libsql/src/lib.rs:976 open_local with a TempDir, never open_in_memory. rg -c open_local over crates/hylla-ingest returns ZERO, so there is no in-crate precedent to copy and the in-memory habit is the one to avoid. THE INSTRUMENT IS A Storage DECORATOR running a nested ingest inside apply_ingest_candidate, the shape hylla-mcp/src/tools/ingest.rs:145 already uses. NO production change is needed, and the #[cfg(test)] seam at :1309-1316 CANNOT serve -- it sits after :1306 and is gated on newly_applied. FALSIFIER, MUST BE RUN AND GO RED: move the mark to before the :1306 early return and confirm the delta becomes 1. Then move the injection point back to :888 and confirm the test reddens with IngestDigestConflict rather than passing -- that second red is what proves the pin is load-bearing."
   ],
   "unknowns": [],
   "seams": [],
@@ -43,6 +44,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null

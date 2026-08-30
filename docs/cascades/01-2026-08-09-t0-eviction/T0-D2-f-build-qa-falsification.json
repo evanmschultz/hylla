@@ -31,7 +31,15 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Re-run the named tests. FALSIFIER for this twin's own work: every finding names the exact bytes that make it true, so the finding can itself be refuted."
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E test(vanished_paper_evicts_only_while_its_kind_is_declared)",
+    "TARGET PLAN STEP 2: CONTROL, must be RUN and go RED: run that same named test on the UNMODIFIED tree before any production byte changes. It must fail on the default-declaration arm because the vanished path never reaches evict_file_paths. T0-P0 leg C already measured the same defect at 58 nodes and 57 edges left open, so a GREEN control means the premise is false and the droplet stops.",
+    "TARGET PLAN STEP 3: FALSIFIER, must be RUN and go RED after the change: replace the resolved value at the CLI host with a literal kind list. The narrowed-declaration arm of the oracle goes RED because the corpus stops tracking the declaration - this is the inert-wiring failure resolve_pdf_gate_caps already shipped. Restore, re-run GREEN.",
+    "TARGET PLAN STEP 4: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest",
+    "TARGET PLAN STEP 5: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp",
+    "TARGET PLAN STEP 6: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features",
+    "TARGET PLAN STEP 7: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets",
+    "TARGET PLAN STEP 8: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast"
   ],
   "unknowns": [],
   "seams": [],
@@ -48,6 +56,11 @@
       "ts": "2026-08-30T04:00:32Z",
       "author": "orchestrator",
       "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    },
+    {
+      "ts": "2026-08-30T04:39:36Z",
+      "author": "orchestrator",
+      "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
   "outcome": null
