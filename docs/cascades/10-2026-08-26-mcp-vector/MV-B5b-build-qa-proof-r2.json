@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-B5b",
   "objective": "Grade MV-B5b against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Tauri ingest of a fixture containing ELIGIBLE content SUCCEEDS with embeddings, through the SAME shared resolver - no fifth copy of the algo constant, no Tauri-local resolution.\n  2. THE GATE USED IS app/-SCOPED AND IS NAMED IN THE REPORT WITH LITERAL OUTPUT. A workspace check does not compile this crate and is NOT acceptance evidence here. Pin CARGO_TARGET_DIR to the standing Tauri gate dir per HYLLA.md section 11 - never mktemp -d (DL-167).\n  3. RED-BEFORE IS DEMONSTRATED: with MV-B5a landed and this droplet not yet applied, the app/-scoped check FAILS to compile. That red is the whole justification for this node, so it is reported with literal output rather than asserted.",
-  "status": "pending",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
     "MV-B5b"
@@ -47,5 +47,14 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "blocked-by-red-workspace",
+    "evidence": [
+      "BLOCKED ON c2 AND c3, BOTH RUN OUTCOMES, AND c3 IS UNREPRODUCIBLE IN PRINCIPLE NOW. c2 requires an app/-scoped cargo check NAMED IN THE REPORT WITH LITERAL OUTPUT and explicitly rules a workspace check out as evidence. c3 requires demonstrating RED-BEFORE - with MV-B5a landed and this droplet NOT applied - with literal output. This lane runs no cargo; the workspace is RED at crates/hylla-ingest/src/content_runtime.rs:174-185 (GuardConfig missing field batch, declared crates/hylla-llm/src/guard.rs:48-59, E0063) and app/src-tauri depends on hylla-fe-api which depends on hylla-ingest, so the app/-scoped check cannot pass either. c3's red-before state no longer exists in the tree at all and cannot be re-created read-only.",
+      "c1 SUPPORTED ON BYTES: app/src-tauri/src/hylla.rs:20 imports resolve_content_embedding_runtime from hylla_fe_api and :22 imports EMBED_CONTENT_ALGO - the SHARED resolver and the SHARED algo constant, so there is no fifth copy and no Tauri-local resolution. The constant is used, never re-spelled, at :268 and :318, and the resolved runtime is attached at :324 with api.with_content_embedding(resolved).",
+      "c1 SUPPORTED, EMBEDDINGS ACTUALLY LAND: the eligible-content path is exercised end to end in this crate's own suite at app/src-tauri/src/hylla.rs:734-805, which ingests through ingest_start_impl (:759-768) and reads rows back through the REAL vector index top_k (:782-790) with probe_k = expected+8 (:781), asserting hit count equals the fixture-derived expectation (:791-795).",
+      "TO UNBLOCK: repair crates/hylla-ingest/src/content_runtime.rs:174, then re-run this twin with CARGO_TARGET_DIR pinned to /private/tmp/hylla-gate-tauri. NOTE FOR THE PLANNER: c3 as written can only ever be satisfied by the BUILDER at build time - a proof twin run after the fact can never reproduce a red-before state. That clause belongs in the objective, not the acceptance."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

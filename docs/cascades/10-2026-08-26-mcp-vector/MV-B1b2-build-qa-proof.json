@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MV-B1b2",
   "objective": "Grade MV-B1b2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The rejection is asserted by EXACT NODE IDENTITY, built the same way the sibling utf8 test builds it - never a filename substring.\n  2. The expected count comes from the FIXTURE, not from the output under test.\n  3. FALSIFIER: a projection reporting the file node twice instead of the eligible content node must FAIL. It passes today.\n  4. Production bytes are believed correct - this droplet strengthens the test. If it turns out production is also wrong, say so and STOP rather than adjusting the test to match.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1b2"
@@ -48,5 +48,15 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "c1 EXACT NODE IDENTITY, never a substring: crates/hylla-mcp/src/tools/ingest.rs:1130-1137 builds ids with NodeIdBuilder::new(and-artifact).segment(path).segment(decl).build(), the same construction the sibling utf8 test uses. Compared as a BTreeSet at :1158-1161.",
+      "c2 expected count comes from the FIXTURE: :1140-1141 names huge.rs whole-file plus its CORPUS decl, and :1166-1170 asserts out.content_rejected_over_cap equals expected.len() with the comment the count must agree with the fixture, not merely with its own list.",
+      "c3 FALSIFIER PRESENT: :1153-1157 asserts reported.len() equals rejections.len(), so a projection emitting the file node twice in place of the eligible content node fails on the dedup; :1162-1165 asserts disjointness from the under-cap siblings small.rs whole-file and greet.",
+      "c4 production untouched by this test-strengthening droplet: the DTO and its From impl are at :394-425, and the rejection projection at :552-578 is unchanged production shape.",
+      "NOT VERIFIED BY THIS TWIN: no cargo run. Workspace RED at crates/hylla-ingest/src/content_runtime.rs:174 (E0063 vs GuardConfig at crates/hylla-llm/src/guard.rs:58). MV-B1b2 acceptance carries no run-outcome clause."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

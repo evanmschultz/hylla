@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-B5d",
   "objective": "Grade MV-B5d against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. hylla::tests::graph_head_command_advances_after_a_real_write PASSES, and the app/-scoped nextest run goes 360/360. Paste literal before and after output.\n  2. The runtime is attached through hylla_fe_api::testing - the fe-api seam - NOT by adding a hylla-ingest dependency. Falsifiable: rg 'hylla-ingest' app/src-tauri/Cargo.toml must stay ZERO.\n  3. THE TEST MUST NOW PROVE EMBEDDINGS ACTUALLY LAND, not merely that ingest stopped refusing. Assert an embedding row exists per eligible content node, read back through the real index. A test that only stops failing proves the refusal was silenced, not that the invariant holds - and that is the section 6.1 vacuous class.\n  4. Do NOT weaken or delete the refusal. The NotDeclared path must still refuse; state which test still covers it.",
-  "status": "pending",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
     "MV-B5d"
@@ -48,5 +48,15 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "blocked-by-red-workspace",
+    "evidence": [
+      "BLOCKED ON c1, WHICH IS A RUN OUTCOME. c1 requires hylla::tests::graph_head_command_advances_after_a_real_write to PASS and the app/-scoped nextest run to go 360/360, with literal before and after output pasted. This lane runs no cargo; the workspace is RED at crates/hylla-ingest/src/content_runtime.rs:174-185 (GuardConfig missing field batch, declared crates/hylla-llm/src/guard.rs:48-59, E0063), and app/src-tauri reaches hylla-ingest through hylla-fe-api, so the app/-scoped suite cannot run either. An unrun suite is unverified.",
+      "c2 SUPPORTED ON BYTES, with the clause's own falsifier executed: rg hylla-ingest app/src-tauri/Cargo.toml returns ZERO. The runtime is attached through the fe-api seam - app/src-tauri/src/hylla.rs:375 use hylla_fe_api::testing, consumed at :400 with_content_embedding(Ok(testing::content_embedding_runtime())) and at :392 configure_embedding_dim(testing::dimension()).",
+      "c3 SUPPORTED ON BYTES - the test proves embeddings LAND, not merely that the refusal stopped firing. app/src-tauri/src/hylla.rs:734-805: the expectation is derived from the FIXTURE bytes (:744-757, one file node plus one per declaration), the report count is checked against it rather than defining it (:774-780, with the comment the report must agree with the fixture, not define the answer), and then rows are read back through the REAL vector index top_k (:782-790) with probe_k = expected+8 (:781) and hit count asserted equal to the fixture-derived expectation (:791-795). The docstring at :770-773 states exactly the section 6.1 vacuous-class concern c3 raises.",
+      "c4 NOT WEAKENED, but the report obligation is unmet in-tree. The refusal is intact and is carried into the api rather than swallowed - app/src-tauri/src/hylla.rs:318-324 attaches ContentEmbedding::Unresolvable on a route failure with the log at :321 stating ingest will refuse with this cause; crates/hylla-fe-api/src/api.rs:534-535 raises FeError::UnresolvableContentEmbedding at ingest. HOWEVER, no test in app/src-tauri asserts a NotDeclared INGEST refuses: hylla.rs:643 build_state_from_unresolvable_route_still_launches and :673 build_state_from_absent_model_opens_vectorless both assert STARTUP behaviour, not an ingest refusal. The nearest real coverage is crates/hylla-fe-api/src/api.rs:1938-1973. c4 asked the droplet to STATE which test still covers it; the answer is that the covering test lives in another crate.",
+      "TO UNBLOCK: repair crates/hylla-ingest/src/content_runtime.rs:174, then re-run with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

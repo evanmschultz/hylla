@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MV-V-b2",
   "objective": "Grade MV-V-b2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Each of the four filters is either HONOURED or REFUSED with a typed error naming which one. Never discarded.\n  2. The wire description matches the implementation exactly - today it enumerates four refusals and the code performs more.\n  3. FALSIFIER: a vector query carrying language and kind must not return hits from another language or kind. Every existing vector test leaves these four at default, which is why this shipped.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-b2"
@@ -47,5 +47,15 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "c1 ALL FOUR REFUSED WITH A TYPED ERROR NAMING WHICH: crates/hylla-mcp/src/tools/search.rs:273-278 mints exactly Fields, Imports, Language, Kind through the vector_refusals macro (:236-271), each carrying its own wire param and its own reason. refused_vector_filter at :286 finds the first present one and run_search returns ToolError::VectorModeUnsupported naming param and why at :425-431 - BEFORE authority resolution and before the query embed, per the comment at :422-424. Never discarded.",
+      "c1 NON-VACUITY PROVEN IN-TREE: search.rs:1058-1072 vector_refusal_storage_observer_is_armed asserts an UNFILTERED vector call really does reach the storage, and :1076-1086 vector_refusal_embedder_observer_is_armed asserts it reaches the embedder. Without these the four refusal tests could pass over a path nothing ever exercised.",
+      "c2 WIRE DESCRIPTION MATCHES THE IMPLEMENTATION: the served description at search.rs:400-406 now names fields, imports, language and kind alongside the four fail-loud cases, and it is LOCKED to VectorRefusal by tests :1144-1162, each asserting the description read off the live router (:1120-1128) contains that variant's param. Supporting locks: :902-913 one variant per predicate exactly once, :918-929 every param is a real SearchParams schema property, :933-940 reasons total and distinct.",
+      "c3 FALSIFIER SATISFIED: search.rs:1021-1052 assert_refused_by plus the four per-filter tests confirm a vector query carrying language or kind returns a typed refusal, so it cannot return hits from another language or kind at all.",
+      "NOT VERIFIED BY THIS TWIN: no cargo run. Workspace RED at crates/hylla-ingest/src/content_runtime.rs:174 (E0063). MV-V-b2 acceptance carries no run-outcome clause."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

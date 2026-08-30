@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5j-build-qa-falsification-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification r2 for MV-B5j",
+  "objective": "Cross-family falsification of MV-B5j's shipped bytes.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-B5j's acceptance is met by the shipped code."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read bytes; no cargo on a red workspace."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "Sol HIGH cross-family, batch of seventeen. Raw docs/evidence/MV_FALSIFICATION_R2_SOL.jsonl. 9 REFUTED / 5 SUPPORTED / 3 BLOCKED across the batch.\n\nTHE GATE OMITS THE PROFILE THE LOCK DEPENDS ON. MV-B5j.json:35 states a gate without --cargo-profile release, while the lock at crates/hylla-fe-api/src/api.rs:2026-2033 observes a compiled-out guard ONLY under that profile. So a debug_assert! downgrade passes the declared default-profile gate -- the exact regression the lock exists to catch."
+    ],
+    "ts": "2026-08-30T05:32:58Z"
+  }
+}

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e4c",
   "objective": "Grade MV-B4-e4c against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A multi-connection static-body entry point exists, replaying the CALLER-SUPPLIED bytes verbatim to every connection, and using the shared ERROR reason branch for non-2xx rather than the unconditional OK the duplicate emits.\n  2. THE EXISTING ONE-SHOT ENTRY POINT IS UNCHANGED. Eleven call sites depend on it and some may rely on the port closing after one request. Prefer adding an entry point over changing one. If you believe they should be unified, REPORT that rather than doing it - the blast radius is the reason this is a separate droplet.\n  3. FIX THE FALSE COMMENT at crates/hylla-test-support/src/fixture_server.rs:260-262. It states 'The DELETED guard.rs copy emitted OK'. THAT COPY IS NOT DELETED - it is live at crates/hylla-llm/src/guard.rs:292. A comment asserting a false fact about the tree is worse than a style violation. It also breaks section 8 twice: it describes a prior version of the code and names a decision number as narrative. Re-derive the line numbers. State what the test locks and why, in the present tense, or say nothing.\n  4. std::net plus already-present dependencies only. No mock-HTTP crate, no Cargo.toml edit. The WIRE-fixture boundary holds: replay caller bytes, never synthesize provider-shaped data.\n  5. A test proves MULTIPLE connections each receive the SAME caller-supplied bytes. Make it impossible to pass with a one-shot server - a single-connection test would pass against either.\n  6. FOLDED IN FROM THE MV-B4-e4 FALSIFICATION - same file, and a colliding sibling is what the seal forbids. The fixture DISCARDS the HTTP request line entirely: method, path and model are ignored, so a request to the WRONG PATH or with the WRONG METHOD still succeeds provided its body carries countable input. It therefore proves a loopback dial and JSON arity handling, NOT that the declared embeddings route was exercised. Make the fixture assert the route it claims to serve, and keep the WIRE-fixture boundary - checking method and path is protocol, not provider semantics.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4c"
@@ -50,5 +50,17 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "c1 MULTI-CONNECTION STATIC-BODY ENTRY POINT: crates/hylla-test-support/src/fixture_server.rs:122-142 spawn_repeating_fixture_server loops on listener.accept() (:127), replays the caller-supplied body verbatim (:137), and takes its status line from the SHARED reason_phrase branch at :48 (:131), not an unconditional OK.",
+      "c2 ONE-SHOT UNCHANGED: fixture_server.rs:72-104 still accepts exactly once (:77) and closes; the multi-connection behaviour was ADDED as a sibling entry point rather than folded in.",
+      "c3 FALSE COMMENT GONE: rg for the string DELETED guard.rs over the repo returns ZERO. The copy the old comment called deleted is live at crates/hylla-llm/src/guard.rs (GuardConfig at :48-59), confirming the old claim was false. Cited lines 260-262 no longer hold that text - re-derived.",
+      "c4 std::net ONLY: TcpListener/std::net throughout; rg for wiremock, mockito, httpmock, axum, hyper in crates/hylla-test-support/Cargo.toml returns ZERO.",
+      "c5 MULTI-CONNECTION TEST THAT A ONE-SHOT CANNOT PASS: fixture_server.rs:386-403 repeating_server_replays_identical_bytes_to_five_connections issues FIVE Connection: close requests and asserts the same status line, the same declared Content-Length and byte-equal body on each; its docstring at :383-385 states connection 2 would find the listener dropped against a one-shot.",
+      "c6 ROUTE IS ASSERTED, NOT DISCARDED: spawn_echo_embeddings_server at fixture_server.rs:167-190 parses the request line and serves only POST /v1/embeddings (:175), answering 404 with a typed message otherwise (:187). Locked by echo_server_refuses_requests_off_the_embeddings_route at :408-427, which asserts 404 for the wrong path (:423) and the wrong method (:427) while the same countable body succeeds on-route (:414).",
+      "NOT VERIFIED BY THIS TWIN: no cargo run. Workspace RED at crates/hylla-ingest/src/content_runtime.rs:174 (E0063). MV-B4-e4c acceptance carries no run-outcome clause."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

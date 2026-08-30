@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-D-d",
   "objective": "Grade MV-D-d against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. run_ingest at crates/hylla-mcp/src/tools/ingest.rs:428 calls .with_content_embedding on the pipeline it builds at crates/hylla-mcp/src/tools/ingest.rs:456 BEFORE the .ingest call at crates/hylla-mcp/src/tools/ingest.rs:458.\n  2. rg -n with_content_embedding crates/hylla-mcp/src returns exactly ONE production hit, in crates/hylla-mcp/src/tools/ingest.rs. More than one means a second attachment path was introduced.\n  3. A test asserts the attachment is REAL and not merely present in source - the pipeline run_ingest builds carries the runtime, so an MCP ingest of eligible content cannot publish a wholly vector-less result. Absence of an embedding with no reported rejection is the DL-161 falsifier.\n  4. NO accessor method is added to HyllaServer. The field is read directly, since crates/hylla-mcp/src/tools/ingest.rs:427 is an impl block in the same crate as crates/hylla-mcp/src/lib.rs:282.\n  5. Hylla selects NO provider, model, dimension or timeout: no numeric dimension, model string, provider name or timeout literal is introduced into PRODUCTION code by this droplet.\n  6. app/src-tauri is EXCLUDED from the cargo workspace, so a workspace check cannot see a break there. BYTE-VERIFIED SAFE FOR THIS DROPLET: app/src-tauri/Cargo.toml:65-71 does not depend on hylla-mcp. No public signature changes here in any case.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-d"
@@ -51,5 +51,17 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "c1 RE-DERIVED, all three cited numbers drifted: run_ingest crates/hylla-mcp/src/tools/ingest.rs:607 (cited 428), with_content_embedding :641 (cited 456), .ingest :643 (cited 458). The ORDER the clause grades holds - attachment precedes the ingest call.",
+      "c2 rg with_content_embedding crates/hylla-mcp/src = 3 hits, exactly ONE production at tools/ingest.rs:641. cfg-test sites NAMED per DL-200: tools/skill.rs:1765 (cfg(test) opens skill.rs:804), tools/search.rs:1248 (cfg(test) opens search.rs:585).",
+      "c3 tools/ingest.rs:889 mcp_ingest_of_eligible_content_persists_queryable_embedding_rows. Real libsql vector top_k at :918-927 with k = nodes_written+1 (:914-917), expected set derived from PRODUCTION eligibility oracle embedding_eligibility() at :944, exact identity equality at :954-957. Reads rows, not the success report.",
+      "c4 private field lib.rs:333 read directly at tools/ingest.rs:641. No accessor fn on HyllaServer anywhere in lib.rs.",
+      "c5 production region of tools/ingest.rs is 1-725 (cfg(test) opens :726). Zero dimension, model, provider or timeout literal in that region. The only such literal is testing::dimension() at :760, inside tests.",
+      "c6 rg hylla-mcp app/src-tauri/Cargo.toml = ZERO hits.",
+      "NOT VERIFIED BY THIS TWIN: no cargo was run. Workspace is RED at crates/hylla-ingest/src/content_runtime.rs:174 (E0063, GuardConfig gained field batch at crates/hylla-llm/src/guard.rs:58). MV-D-d acceptance carries no run-outcome clause, so bytes are sufficient here."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

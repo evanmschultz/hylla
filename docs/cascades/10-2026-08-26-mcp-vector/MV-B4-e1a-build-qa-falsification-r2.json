@@ -1,0 +1,41 @@
+{
+  "id": "MV-B4-e1a-build-qa-falsification-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification r2 for MV-B4-e1a",
+  "objective": "Cross-family falsification of MV-B4-e1a's shipped bytes.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-B4-e1a's acceptance is met by the shipped code."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read bytes; no cargo on a red workspace."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e1a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "Sol HIGH cross-family, batch of seventeen. Raw docs/evidence/MV_FALSIFICATION_R2_SOL.jsonl. 9 REFUTED / 5 SUPPORTED / 3 BLOCKED across the batch.\n\nREFUTES WHAT THE PROOF LENS PASSED, and this is exactly why the cross-family lens exists. The proof lens returned SUPPORTED. Clause 4 (MV-B4-e1a.json:25) repeats the absolute production-unreachability claim, and `cargo build --features test-doubles` includes the public helper (Cargo.toml:43-44, lib.rs:32-34). Same defect as MV-B4-e1, and same-family review did not see it. DL-212: the refuting verdict IS the verdict."
+    ],
+    "ts": "2026-08-30T05:32:58Z"
+  }
+}

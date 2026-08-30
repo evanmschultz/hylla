@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e2",
   "objective": "Grade MV-B4-e2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. ARM A ONLY. NO production declared-vectorless builder appears anywhere. EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant (DL-161): users declare provider, model and dimension, but NOT that a graph containing eligible content may publish without vectors. A production escape hatch is BLOCKING whatever its ergonomic justification, and the helper must be unreachable from production code.\n  2. THE SITE INVENTORY COMES FROM MV-B4-P0's ENUMERATED TABLE. The inherited estimate is an UPPER BOUND from counting ingest call sites, and the invocation that produced it was INCOMPLETE: IngestPipeline has FIVE public entrypoints and the pattern matched only two, hiding eight sites. Any re-derivation covers all five.\n  3. ZERO PRODUCTION SYMBOLS. If this droplet finds itself changing production code, STOP and report - it means the migration is being used to smuggle a behaviour change.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B4-e2"
@@ -47,5 +47,15 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTATION IS OF THE ACCEPTANCE, NOT OF THE SHIPPED WORK. MV-B4-e2's acceptance array is BYTE-IDENTICAL to MV-B4-e1's (empty diff of the two .acceptance[] lists) and consists of three guards only: no production vectorless builder, inventory from MV-B4-P0's table, zero production symbols. Zero positive observables, so an INERT change satisfies all three - the DL-242 stop condition, and a DL-241 no-oracle droplet.",
+      "THE ACCEPTANCE OMITS THE TWO OBSERVABLES ITS OWN OBJECTIVE NAMES. The objective requires (a) INVERTING the standing assertion that a vector-less ingest of a real fixture repo SUCCEEDS, and (b) adding a DL-161 sibling proving a ZERO-ELIGIBLE ingest still succeeds with zero rows. Neither appears in any acceptance clause. Those are exactly the observables that discriminate this droplet from its sibling, and they are the ones left ungraded.",
+      "THE WORK IS PRESENT - verified independently of the acceptance. crates/hylla-ingest/src/pipeline.rs:2635-2651 rejects eligible content with no declaration (expect_err at :2651 reads eligible content without a declaration must be rejected); :2680-2717 is the zero-eligible sibling, asserting hits.is_empty() with the comment no eligible content, no vectors; :2799 rejects a vectorless RE-ingest of eligible content. So the droplet delivered; its acceptance simply does not grade the delivery.",
+      "NO CARGO RUN. Workspace RED at crates/hylla-ingest/src/content_runtime.rs:174 (E0063 against GuardConfig at crates/hylla-llm/src/guard.rs:58). Irrelevant to this verdict - the refutation is byte-only.",
+      "REMEDY: replace the copied guard array with the two observables above, then re-run both twins. Also fix the copy itself: two droplets sharing one acceptance array is the mechanism that produced this."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

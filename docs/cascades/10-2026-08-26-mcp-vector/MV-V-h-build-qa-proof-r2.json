@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-V-h",
   "objective": "Grade MV-V-h against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Rule on each of the five spans and say which you changed and which you left, with the reason. Do not rewrite all five to look thorough - MV-V-g left 11 of 13 headers alone after judging them, and that was correct.\n  2. If any span is a genuine wire-name claim, it becomes visible to an oracle. If it is a SPEC-convention quote or a family shorthand, it says so plainly enough that the next sweep does not re-flag it.\n  3. Extend the oracle to catch the dotted and glob forms, or state precisely why it should not. A filter that cannot see hylla.shadow.delete will miss the next one too.\n  4. MUTATE TO PROVE IT: introduce a fabricated dotted-form name and show the extended oracle goes RED. If you chose not to extend the oracle, mutate to demonstrate the exposure you are accepting instead.\n  5. SAY whether tools/search.rs's backticked bare hylla_model - a CRATE name, not a wire name - would trip your extended filter, and how you excluded it. MV-V-g flagged it as a latent hazard the :: filter cannot see.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-V-h"
@@ -49,5 +49,16 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTATION IS OF THE ACCEPTANCE. Every one of MV-V-h's five clauses is escapable by PROSE ALONE: (1) Rule on each of the five spans and SAY which you changed and which you left; (2) if any span is a genuine wire-name claim it becomes visible to an oracle, OR it SAYS SO plainly; (3) extend the oracle OR STATE PRECISELY WHY IT SHOULD NOT; (4) mutate to prove it, OR if you chose not to extend, mutate to demonstrate the exposure you are ACCEPTING instead; (5) SAY whether the bare hylla_model would trip your filter. Not one clause names a byte or behaviour an INERT change cannot produce - a report that changes nothing and explains why satisfies the whole array. DL-242 stop condition (acceptance an inert change satisfies), DL-241 no-oracle droplet.",
+      "THE WORK IS PRESENT AND IS BETTER THAN THE ACCEPTANCE ASKS. The oracle WAS extended: crates/hylla-mcp/src/lib.rs:1224-1251 documented_wire_names now ASSERTS on the dotted form (:1231-1234, a span starting hylla. fails the build because shipped wire names are underscored) and resolves the GLOB form by registry prefix (:1238-1246, a family no registry entry joins fails). Consumed by every_wire_name_in_the_tools_module_docs_is_a_live_registry_entry at :1285-1303 and by every_tools_module_header_states_exactly_the_wire_surface_that_file_routes at :1312-1368.",
+      "c5's HAZARD IS EXCLUDED STRUCTURALLY, though nothing in the acceptance required that. The header sweep reads ONLY the summary paragraph (lib.rs:1332-1336, take_while over leading //! lines up to the first blank one). crates/hylla-mcp/src/tools/search.rs's summary is lines 1-2 and contains only the backticked hylla_search, a live registry entry. The crate name at search.rs:4 is spelled hylla-search (hyphen) and cannot match the hylla_ prefix filter at lib.rs:1235 in any case.",
+      "NON-VACUITY GUARD PRESENT: lib.rs:1298-1302 requires the scan to reach at least 20 names, and :1363-1367 requires the swept header set to equal the live registry set exactly - so the oracle cannot pass by scanning nothing.",
+      "NO CARGO RUN. c4's mutation demonstration is a RUN OUTCOME and was not reproduced here; workspace RED at crates/hylla-ingest/src/content_runtime.rs:174 (E0063). This does not change the verdict, which rests on the acceptance array alone.",
+      "REMEDY: rewrite MV-V-h's acceptance around the observable that actually shipped - the oracle rejects a dotted hylla. span and resolves a glob span by registry prefix, with a named test - and drop the SAY/RULE-ON clauses into the objective where report obligations belong."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

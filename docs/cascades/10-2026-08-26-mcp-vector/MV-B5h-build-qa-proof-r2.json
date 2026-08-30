@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-B5h",
   "objective": "Grade MV-B5h against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The assertion distinguishes a store where THIS ingest published nothing from a store that is simply empty. Seed a second artifact and assert it SURVIVES the refused ingest, alongside the refused artifact's absence.\n  2. MUTATE TO PROVE POWER: remove the Unresolvable early-return so the ingest fails later for a different reason, and show the strengthened assertion goes RED where the current one would pass. Paste it, then revert.\n  3. Do not weaken any other assertion in that test; the typed-cause and Display checks stay as they are.",
-  "status": "pending",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
     "MV-B5h"
@@ -47,5 +47,14 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "blocked-by-red-workspace",
+    "evidence": [
+      "BLOCKED ON c2, WHICH IS A MUTATION RUN. c2 requires removing the Unresolvable early-return, showing the strengthened assertion goes RED where the current one would pass, pasting it, then reverting. This lane is READ-ONLY on source and holds no Edit or Write tool, so the mutation cannot be performed; and the workspace is RED at crates/hylla-ingest/src/content_runtime.rs:174-185 (GuardConfig constructed without its third field batch, declared at crates/hylla-llm/src/guard.rs:48-59, E0063), so -p hylla-fe-api cannot run either. An unrun mutation is unverified, and unverified is not a pass.",
+      "c1 SUPPORTED ON BYTES: crates/hylla-fe-api/src/api.rs:1961-1973 now asserts BOTH halves - storage.get_artifact of the refused artifact is_err at :1961-1964 (a refused ingest publishes nothing) AND a separately seeded NEIGHBOUR artifact survives with its latest_version unchanged at :1965-1973 (the refusal is scoped to its own artifact). That is exactly the distinction c1 demands between this ingest publishing nothing and the store simply being empty.",
+      "c3 SUPPORTED ON BYTES - no other assertion weakened. The typed-cause check is intact at api.rs:1947-1954: the consumer-shaped match on FeError::UnresolvableContentEmbedding with no source() walk and no downcast, then the exact ContentRuntimeError::ApiKeyEnvVarUnset with var equal to ABSENT. The Display checks are intact at :1955-1960, asserting the rendered error NAMES the variable and does NOT read as an absent declaration. The wrong-cause guard at :1940-1943 also survives.",
+      "TO UNBLOCK: repair crates/hylla-ingest/src/content_runtime.rs:174, then re-run this twin with mutation authority. Clauses 1 and 3 are already byte-satisfied; only the power demonstration is outstanding."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

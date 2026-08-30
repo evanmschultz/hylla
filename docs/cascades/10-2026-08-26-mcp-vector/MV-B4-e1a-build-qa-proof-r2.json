@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e1a",
   "objective": "Grade MV-B4-e1a against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE HELPER'S OWN TEST EXECUTES AN EMBED AND ASSERTS ON THE VECTOR IT PRODUCES. The current test reads back declared values only and would pass with a broken embedder - that is exactly why this defect shipped. A test that cannot fail for the reason the code exists is not a test.\n  2. An ingest through the helper against a dimension-matched vector store SUCCEEDS end to end and produces embedding rows. Read them with count(node_id) or enumeration, never the external sqlite3 count(*) on node_embeddings (DL-192); any top_k probe passes k strictly greater than the expected count.\n  3. NO NETWORK IS REACHED - assert by construction, not by hoping the address is unroutable.\n  4. Still ZERO production symbols and still unreachable from a production build. Re-verify with cargo rustc --lib --print cfg and cargo tree -e features -i, as MV-B4-e1 did.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e1a"
@@ -48,5 +48,16 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "c1 THE HELPER EXECUTES AN EMBED: crates/hylla-ingest/src/testing.rs:127-139 content_embedding_runtime_executes_an_embed_at_the_declared_width calls runtime.embedder().embed of alpha and beta and asserts vectors equal two copies of expected_vector() plus the width at :138. The declared-value readback survives separately at :115-125, so the new test is additive, not a replacement.",
+      "c2 END-TO-END INGEST WITH ROWS: testing.rs:143-182 ingest_with_shared_runtime drives a real LibsqlStorage (:144) configured at the fixture width BEFORE ensure_schema (:146-148), real FsBlobStore, real IngestPipeline. testing.rs:191-210 reads rows back by ENUMERATION through the real vector index top_k and asserts hits.len() equals prepared. probe_k at :186-189 is prepared+8, strictly greater than expected, per DL-192. No external sqlite3 count(*) anywhere.",
+      "c2 STRONGER THAN A COUNT: testing.rs:221-249 asserts the PERSISTED COMPONENTS equal the produced ones along each basis direction, so a path that zeroes a vector between embed and write cannot stay green.",
+      "c3 NO NETWORK BY CONSTRUCTION: FixedEmbedder at testing.rs:64-75 is an in-process impl with no client; its own docstring at :61-63 states the property is of the TYPE, not of an address being unroutable. Built via BoundedEmbedder::from_untimed_for_tests at :87.",
+      "c4 UNREACHABLE FROM A PRODUCTION BUILD: crates/hylla-ingest/src/lib.rs:32-34 gates pub mod testing behind cfg(feature = test-doubles); crates/hylla-ingest/Cargo.toml:43-44 declares that feature with NO default block; every enablement in the tree is a dev-dependency (hylla-ingest/Cargo.toml:50, hylla-fe-api/Cargo.toml:56, hylla-enrich/Cargo.toml:32, app/src-tauri/Cargo.toml:78 which is dev-only per its own comment at :76). Zero production symbols added.",
+      "INSTRUMENT SUBSTITUTION DECLARED: c4 names cargo rustc --print cfg and cargo tree. Neither was run - no cargo in this lane, and the workspace is RED at crates/hylla-ingest/src/content_runtime.rs:174 (E0063, GuardConfig gained batch at crates/hylla-llm/src/guard.rs:58). The PROPERTY c4 grades is byte-determinable from the cfg gate plus the manifests above, so bytes stand in for the instrument. The E0063 is a cross-cascade in-flight break in hylla-ingest, unrelated to this droplet: testing.rs:88-92 already passes batch."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }
