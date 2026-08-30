@@ -27,7 +27,7 @@
     "With NEITHER the definition layer pushed NOR a declaration present, the result is a typed loud ConfigError MissingKey naming the definition key, mirroring crates/hylla-config/src/pdf_gate.rs:252-262. Failing case: a compiled fallback appears so the resolver can never fail.",
     "The definition asset holds the ONLY number. No integer literal batch budget exists in the Rust of this module or in lib.rs. Failing case: a compiled constant a user cannot override by declaration, which DL-196 and DL-197 forbid even when its VALUE is the one we want.",
     "THE SHIPPED DEFINITION CARRIES A CONCRETE max_batch_items ALONGSIDE max_batch_tokens. REFUTING OBSERVATION: the asset shipping only the token bound, which would leave EB-B11's absent-value clause unsatisfiable from its one-file scope; or the item bound being a COMPILED constant rather than a value in the user-editable definition, which is the HARDCODES NOTHING violation the whole cascade exists to avoid.",
-    "THE TWO DEFAULT VALUES ARE JUSTIFIED BY A NAMED, EXISTING ARTEFACT, and the droplet cites it by path. REFUTING OBSERVATION: any positive pair of numbers satisfying this node -- which is the state today, and it means a builder could invent both. The apparent evidence source EB-R1 names scratchpad/EB-R1-findings.md, WHICH DOES NOT EXIST, and its declared docs/DEPENDENCIES.md contains none of the findings. So either promote the measurement into docs/evidence/ and cite it, or state in the definition asset itself that the values are provisional and name what would revise them. A default nobody can trace is a compiled constant wearing a definition's clothes."
+    "THE TWO DEFAULT VALUES ARE JUSTIFIED BY A NAMED, EXISTING ARTEFACT CITED BY PATH, and the artefact is docs/cascades/03-2026-08-10-emb-batch/EB-R1.json -- its outcome carries the measured numbers, including the 300000-token per-request limit that reproduces exactly and the 2048/2049 accept-versus-control pair. scratchpad/EB-R1-findings.md DOES NOT EXIST and must not be cited. A SELF-AUTHORED 'provisional' STATEMENT DOES NOT DISCHARGE THIS CLAUSE. REFUTING OBSERVATION: any positive pair of numbers satisfying this node. DL-227 puts the default in a user-editable DEFINITION rather than a compiled constant, and an untraceable number in a definition file is no better than a compiled one to the operator deciding whether to change it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -59,6 +59,11 @@
       "ts": "2026-08-30T04:48:44Z",
       "author": "orchestrator",
       "body": "DEFAULTS HAD NO EVIDENCE INSTRUMENT. Round 8: this node accepted ANY positive token and item defaults and never locked which values or what justifies them, so a builder could choose arbitrary numbers and pass. The apparent source EB-R1 cites an artefact that does not exist on disk. This matters beyond bookkeeping because DL-227's whole point is that the default lives in a USER-EDITABLE DEFINITION rather than compiled in -- and an untraceable number in a definition file is not meaningfully different from a compiled constant to the operator who has to decide whether to change it."
+    },
+    {
+      "ts": "2026-08-30T05:16:00Z",
+      "author": "orchestrator",
+      "body": "THE CLAUSE POINTED AT A FILE THAT DOES NOT EXIST, and then allowed a self-authored provisional statement as a substitute -- which is the clause defeating itself. Repointed to EB-R1.json, verified to carry both 300000 and 2048. Round 8 raised this and my repair named the missing artefact without checking it existed; round 9 caught that."
     }
   ],
   "outcome": null

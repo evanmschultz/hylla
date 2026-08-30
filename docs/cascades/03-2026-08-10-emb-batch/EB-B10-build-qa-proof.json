@@ -16,7 +16,8 @@
   "crates": [],
   "acceptance": [
     "A TRUNCATING PROVIDER IS DETECTED AND REPORTED, NEVER PERSISTED AS A COMPLETE EMBEDDING. REFUTING OBSERVATION: an input longer than the far-side context window returning 200 and being written with no rejection row and no report -- today that is indistinguishable from a correct embedding.",
-    "GUARD, may only say NO: Hylla still chooses no provider and no policy. REFUTING OBSERVATION: a compiled allowlist or denylist of providers, or a hardcoded context window. The user declares; Hylla enforces the declaration and fails loud when it cannot."
+    "GUARD, may only say NO: Hylla still chooses no provider and no policy. REFUTING OBSERVATION: a compiled allowlist or denylist of providers, or a hardcoded context window. The user declares; Hylla enforces the declaration and fails loud when it cannot.",
+    "GUARD, may only say NO: the `Embedder` trait MUST NOT GROW A REQUIRED METHOD. crates/hylla-llm/src/traits.rs:100 `async fn embed` is the sole required method and TWELVE impls exist across SIX crates: crates/hylla-ingest/src/embedding.rs:1292, crates/hylla-ingest/src/embedding.rs:1315, crates/hylla-ingest/src/pipeline.rs:1802, crates/hylla-ingest/src/pipeline/checkpoint_digest.rs:720, crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs:32, crates/hylla-ingest/tests/embedding_pipeline.rs:52, crates/hylla-ingest/src/testing.rs:67, crates/hylla-mcp/src/testing.rs:58, crates/hylla-concept/tests/handlers_libsql.rs:2131, crates/hylla-llm/src/bounded.rs:58, crates/hylla-llm/src/guard.rs:437, crates/hylla-llm/src/openai_compat.rs:189. NINE of those twelve are OUTSIDE this node's crates, so a required method strands the builder on BLOCKED-by-sibling-WIP mid-window and stalls EB-B8 and EB-CONF-GREEN behind it. A DEFAULTED method is WORSE, not the escape: it compiles green and reproduces HYLLA section 11's recorded trap verbatim -- five defaulted trait methods, two forwarders missed, cargo check green, CI red -- because every double would silently answer 'no truncation' and this node cannot reach them to say otherwise. REFUTING OBSERVATION: any new method on `Embedder`, required or defaulted. THE ACCEPTANCE IS SATISFIABLE WITHOUT ONE: the response's usage block is discarded INSIDE crates/hylla-llm/src/openai_compat.rs:189, so reported-versus-sent prompt tokens can be compared at the adapter, before the seam, where the signal still exists."
   ],
   "context_blocks": [],
   "sizing": {
@@ -28,7 +29,8 @@
   "validation_plan": [
     "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
     "TARGET PLAN STEP 1: cargo nextest run -p hylla-llm -p hylla-ingest --all-features, count reported differentially. THE WORKSPACE IS RED until EB-B6 lands; if it still is, report BLOCKED-by-sibling-WIP rather than editing outside your paths.",
-    "TARGET PLAN STEP 2: FALSIFIER, MUST BE EXECUTED AND GO RED: feed the recorded fixture a response whose usage block reports fewer prompt tokens than were sent, and confirm detection fires; then feed a complete response and confirm it does not. THE FIXTURE IS THE INSTRUMENT HERE. THE LIVE PROBE IS NOT THIS NODE'S AND MUST NOT BE RUN FROM IT: EB-P2 owns it and owns docs/evidence/, which this node's paths do not include -- so a clause demanding a retained live artefact from here would be unsatisfiable within scope, which is the defect that split the node in the first place."
+    "TARGET PLAN STEP 2: FALSIFIER, MUST BE EXECUTED AND GO RED: feed the recorded fixture a response whose usage block reports fewer prompt tokens than were sent, and confirm detection fires; then feed a complete response and confirm it does not. THE FIXTURE IS THE INSTRUMENT HERE. THE LIVE PROBE IS NOT THIS NODE'S AND MUST NOT BE RUN FROM IT: EB-P2 owns it and owns docs/evidence/, which this node's paths do not include -- so a clause demanding a retained live artefact from here would be unsatisfiable within scope, which is the defect that split the node in the first place.",
+    "GRADE THE TRAIT CLAUSE DIRECTLY, and do not stop at the fixture: `rg -n \"fn \" crates/hylla-llm/src/traits.rs` must show the `Embedder` block carrying exactly `embed` and `model_id`. A DEFAULTED third method compiles green and every existing test passes, so a fixture-only pass cannot see it -- that is the whole reason this clause exists."
   ],
   "unknowns": [],
   "seams": [],
@@ -60,6 +62,11 @@
       "ts": "2026-08-30T04:49:30Z",
       "author": "orchestrator",
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
+    },
+    {
+      "ts": "2026-08-30T05:16:00Z",
+      "author": "orchestrator",
+      "body": "THE TARGET GREW A THIRD CLAUSE AND THIS TWIN DID NOT -- caught by the round-9 falsification lens. I added the Embedder seam guard to EB-B10 and left both twins grading two clauses, so a defaulted trait method would have passed BOTH live QA contracts. Same defect as the 433-twin regeneration and EB-B4's acceptance-versus-plan deadlock: a node states ONE contract across its fields, and a twin grades the target's contract, not a snapshot of it."
     }
   ],
   "outcome": null

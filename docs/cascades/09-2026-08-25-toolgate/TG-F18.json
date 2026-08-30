@@ -1,0 +1,43 @@
+{
+  "id": "TG-F18",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "write authority must be option-aware per tool, not redirection plus argv position",
+  "objective": "MEASURED: `sort -o /tmp/zzz_probe /dev/null` ALLOWS while `printf x | tee /tmp/zzz_probe` DENIES. VERIFIED by the orchestrator. sort is on CONFINED_TOOLS but not MUTATING_CMDS, and its write is an OPTION VALUE rather than a redirection or a positional argument -- the two shapes write_segment_verdict knows about. So an allowlisted read-only-looking tool writes anywhere and DL-211 write confinement does not apply. SAME CLASS, UNMEASURED HERE because the permission layer blocked the probe rather than the hook allowing it: `sed 'w /path'` and `sed -n 'w /path'` -- sed is allowlisted and only -i is scanned. Establish it or refute it; do not assume it from the shape. ALSO SUSPECTED, same arm: GNU `cp -t DIR src` and `mv -t DIR src`, where MUTATING_CMDS takes LAST and so picks the SOURCE, not the -t destination -- platform-dependent on darwin, so MEASURE the installed binaries rather than reasoning from the GNU manual.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F17"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "An allowlisted tool that can write through an OPTION VALUE is confined on that path exactly as it is on a redirection. REFUTING OBSERVATION: any allowlisted tool writing outside docs/cascades/ under a confined persona.",
+    "GUARD, may only say NO: read-only uses of the same tools still allow. REFUTING OBSERVATION: `sort file`, `sed -n 1p file`, `cp a b` inside scope denying after the change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: remove the option-aware write detection in place, confirm the new cases fail, distinguish red-suite from crash on case count AND tracebacks, restore and hash-verify.",
+    "For the sed and cp/mv arms, MEASURE the installed binary's actual behaviour on this machine before writing a rule about it -- a rule written against the GNU manual on a darwin box is the kind of claim HYLLA section 12 blocks."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

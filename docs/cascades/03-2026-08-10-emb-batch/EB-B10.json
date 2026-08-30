@@ -13,7 +13,8 @@
     "EB-SEAL",
     "EB-B6",
     "EB-B5",
-    "EB-P2"
+    "EB-P2",
+    "EB-CONF-GREEN"
   ],
   "paths": [
     "crates/hylla-llm/src/guard.rs",
@@ -86,6 +87,11 @@
       "ts": "2026-08-30T05:04:12Z",
       "author": "orchestrator",
       "body": "MY OWN CITATIONS FAILED THE CHECKER, and that is the instrument working. I pasted rg's relative paths straight into acceptance, so 'testing.rs:67' matched two real files and 'tests/handlers_libsql.rs:2131' matched none. A guard clause whose evidence resolves nowhere in particular is unverifiable, which is precisely what the clause exists to prevent elsewhere. All twelve now carry their full crate-qualified path."
+    },
+    {
+      "ts": "2026-08-30T05:16:00Z",
+      "author": "orchestrator",
+      "body": "SEQUENCED AFTER EB-CONF-GREEN. This node builds truncation DETECTION and blocks on a live probe; it must not sit on the path to a compiling workspace. It keeps its EB-P2 blocker -- the probe is still owed before detection is built, and EB-P2 must still report BLOCKED if no route is reachable. What changes is that BLOCKED there now stalls only this node."
     }
   ],
   "outcome": null

@@ -52,7 +52,9 @@
     "EB-B7-build-qa-proof-r2",
     "EB-B9-build-qa-proof-r2",
     "EB-B7-build-qa-falsification-r2",
-    "EB-B9-build-qa-falsification-r2"
+    "EB-B9-build-qa-falsification-r2",
+    "EB-CONF-GREEN-build-qa-proof",
+    "EB-CONF-GREEN-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",
@@ -108,6 +110,11 @@
       "ts": "2026-08-30T04:49:29Z",
       "author": "orchestrator",
       "body": "THE CONDITIONAL RESOLVED AND THE CLAUSE NEVER FOLLOWED IT. This clause said: IF EB-B9 is descoped, record the MCP vector-less defect as an OPEN row. B9 WAS descoped -- to comment-only -- so the clause fired, and it now instructs recording as OPEN a defect the bytes show is CLOSED. My earlier comment here already said closed while the executable clause said open, which is the same prose-versus-executable split round 8 found on EB-B10. Rewritten to record the closure WITH its evidence, and to name the genuinely open remainder, which is the comment's false rationale."
+    },
+    {
+      "ts": "2026-08-30T05:16:00Z",
+      "author": "orchestrator",
+      "body": "CLOSEOUT WAS BLOCKED ON EVERY OTHER BUILD-QA TWIN AND NOT ON THE CONFLUENCE'S OWN. EB-C1 waits on 43 twins but neither EB-CONF-GREEN-build-qa-proof nor its falsification counterpart was among them, so the cascade could close while the node that certifies a COMPILING WORKSPACE was still ungraded -- the one verdict the whole tree exists to reach."
     }
   ],
   "outcome": null

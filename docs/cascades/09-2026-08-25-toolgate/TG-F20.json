@@ -1,0 +1,43 @@
+{
+  "id": "TG-F20",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the mentions_git prefilter can skip the git arm entirely",
+  "objective": "MEASURED, and this one is invisible under a confined persona: for agent_type cas_rs_build, which is in KNOWN_UNCONFINED_AGENTS, `g\\it notes list` ALLOWS and `env -u FOO git notes list` ALLOWS and `echo notes list | xargs git` ALLOWS, while plain `git notes list` DENIES. VERIFIED by the orchestrator across BOTH persona arms. main runs re.search(r'\\b(git|gh)\\b', command) on the RAW string and, if it misses, command_verdict is never called at all. Under a confined persona the write arm catches the leftovers, which is why every one of these reads DENY there and the hole is invisible. Under an unconfined persona there is no second arm. `g\\it push`, `gi\"\"t push`, `'g'it push` all execute git and none matches the word boundary. KNOWN_UNCONFINED_AGENTS are unconfined on WRITES by design; HYLLA section 6 still makes them read-only on git UNCONDITIONALLY, overriding any spawn instruction. So this is the git rule failing for exactly the personas whose write freedom makes the git rule the only thing left.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F19"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The git arm runs for EVERY subagent invocation regardless of persona, or the prefilter matches what the shell will actually execute. REFUTING OBSERVATION: any spelling that reaches a git subcommand under a KNOWN_UNCONFINED_AGENTS persona without a verdict.",
+    "GUARD, may only say NO: removing the prefilter must not make the hook refuse ordinary commands or measurably stall it. REFUTING OBSERVATION: a previously-allowed non-git command denying, or the suite's wall time regressing materially."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported.",
+    "EVERY new case MUST be run under BOTH a confined persona AND a KNOWN_UNCONFINED_AGENTS one. A confined-only probe would have reported this defect as already fixed -- that is precisely how it survived.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: restore the prefilter in place, confirm the new unconfined-arm cases fail, distinguish red-suite from crash on case count AND tracebacks, restore and hash-verify."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

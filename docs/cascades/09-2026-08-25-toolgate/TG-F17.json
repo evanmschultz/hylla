@@ -1,0 +1,43 @@
+{
+  "id": "TG-F17",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a masked substitution must make its segment unprovable, never shorter-but-valid",
+  "objective": "MEASURED: `git $(echo notes list)` ALLOWS while `git notes $(echo list)` DENIES. Backticks identically: ``git `echo notes list` `` ALLOWS. VERIFIED by the orchestrator against the real hook, suspect-versus-control. _mask_substitutions replaces the substitution with a single space and judges the body separately, which is right for the body -- `echo notes list` really is innocent -- but the OUTER segment then degrades to bare `git`, and bare git is treated as harmless. The gate has proved nothing about the outer command and reports ALLOW. THE DIRECTION OF FAILURE IS THE DEFECT. A substitution occupying the position that decides authority makes the segment UNDECIDABLE, and an undecidable segment must DENY. The same root cause is suspected on the write arm -- `tee $(echo /path)` leaves MUTATING_CMDS with zero targets -- and that arm is in scope here for the same reason.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F16"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A substitution standing in a position that decides authority DENIES rather than degrading to a shorter valid command. REFUTING OBSERVATION: any `cmd $(...)` or backtick spelling that allows where the expanded form would deny.",
+    "GUARD, may only say NO: a substitution in a position that decides NOTHING still allows, and the body is still judged on its own merits. REFUTING OBSERVATION: `echo $(date)` or `grep $(cat pat) file` denying -- inert use is not the target, and denying it teaches route-around."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: restore the degrade-to-shorter behaviour in place, confirm exactly the new cases fail, distinguish red-suite from crash on case count AND traceback count, restore and hash-verify.",
+    "Real hook, real path, stdout JSON parsed -- never the exit code. Both persona arms."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

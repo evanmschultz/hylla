@@ -1,0 +1,42 @@
+{
+  "id": "TG-F16",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the gate must know where a command word is, not merely scan tokens",
+  "objective": "TWO MEASURED BYPASSES, ONE ROOT CAUSE: the gate loses track of command position. VERIFIED BY THE ORCHESTRATOR against the real hook at its real path, suspect-versus-control, no payload executed. (a) `echo notes list | xargs git` ALLOWS while `xargs git notes list` DENIES -- xargs is in WRAPPERS and _effective_cmd_index skips it, so _git_command_verdict reaches j >= len(tokens) and returns None as 'bare git -- harmless', except the subcommand is arriving on stdin. The same shape defeats the WRITE arm: `echo /etc/zzz | xargs tee` ALLOWS while `tee /etc/zzz` DENIES, because write_segment_verdict sees tee with zero argv targets. (b) `timeout -s cat 5 git notes list` ALLOWS while `git notes list` DENIES -- _effective_cmd_index skips tokens matching -* but NOT the VALUE of a value-taking wrapper flag, so `cat` becomes the command word, lands on the allowlist, and the real `git` that follows is never in command position again. THIS IS NOT A SPELLING PROBLEM AND MUST NOT BE FIXED BY ADDING SPELLINGS. TG-F15 already established the lesson on PY_SAFE_OPTS: a denylist of dangerous forms fails open on the form nobody thought of, twice. The gate must model each wrapper's OPTION GRAMMAR -- which flags take values -- or refuse the wrapper. `env -u FOO git notes list` and `eval`, `find -exec`, `g\\it` all DENY today ONLY because the confined write-arm allowlist catches them second; under a KNOWN_UNCONFINED_AGENTS persona the write arm never runs and `env -u FOO git notes list` ALLOWS -- measured.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A wrapper flag's VALUE can never become the command word, and a wrapper whose option grammar the gate does not model is REFUSED rather than skipped. REFUTING OBSERVATION: any spelling where a token the shell passes as an ARGUMENT is judged as the command.",
+    "xargs is not transparent: a command word arriving on stdin is UNPROVABLE, so the segment denies. REFUTING OBSERVATION: `echo push | xargs git` allowing under any persona.",
+    "GUARD, may only say NO: every currently-allowed legitimate invocation still allows. REFUTING OBSERVATION: `timeout 30 cargo nextest run`, `env FOO=1 cargo check`, or a bare allowlisted command denying after the change. The three suites must stay green: gate, check_nodes, node writer."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py -- differential count reported, and the new cases must FAIL before the fix.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: revert the command-position logic in place and confirm the new cases fail; distinguish RED SUITE from CRASH on BOTH signals -- case count unchanged and zero tracebacks -- then restore and verify by hash.",
+    "Drive the REAL hook at its REAL path. A COPY trips its own REPO_ROOT pin and denies for internal failure, which is not a verdict. deny() EXITS 0 and signals via stdout JSON permissionDecision; reading the exit code reports every deny as an allow. Run BOTH persona arms -- a confined persona and a KNOWN_UNCONFINED_AGENTS one -- because the write arm masks git-arm holes under the confined persona only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

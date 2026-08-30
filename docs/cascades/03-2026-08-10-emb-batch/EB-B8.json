@@ -13,8 +13,7 @@
     "EB-B4",
     "EB-B11",
     "EB-B1e",
-    "EB-B6",
-    "EB-B10"
+    "EB-B6"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/concepts.rs"
@@ -79,6 +78,11 @@
       "ts": "2026-08-30T04:48:44Z",
       "author": "orchestrator",
       "body": "ORDERED AFTER EB-B10 as well as EB-B6. Round 8: once B6 completes, B8 and B10 could become ready TOGETHER. B10 edits and tests hylla-ingest and the Embedder seam, while this node runs -p hylla-mcp, and hylla-mcp depends directly on hylla-ingest -- so this node could compile a transitive dependency while B10 is mid-change to it. The forced chain is B6 -> B10 -> B8 -> EB-CONF-GREEN."
+    },
+    {
+      "ts": "2026-08-30T05:16:00Z",
+      "author": "orchestrator",
+      "body": "REORDERED AHEAD OF EB-B10, WHICH UNWEDGES THE WHOLE TREE. The chain read B6 -> B10 -> B8 -> CONF-GREEN, and B10 blocks on EB-P2, which needs a live Ollama route. Ollama is installed at /opt/homebrew/bin/ollama with ZERO models pulled and nothing listening on 11434, so the GLOBAL SERIALIZER -- the red workspace -- was gated on an outward registry download. The edge reverses safely because the two nodes share NO file: B8 owns crates/hylla-mcp/src/tools/concepts.rs, B10 owns hylla-llm and hylla-ingest. The concurrent-edit hazard the original order existed to prevent is gone rather than moved, because after the swap they are no longer concurrent at all."
     }
   ],
   "outcome": null

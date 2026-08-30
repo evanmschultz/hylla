@@ -20,6 +20,7 @@
     "hylla-llm"
   ],
   "acceptance": [
+    "AN AGGREGATE-BUDGET REJECTION IS CLASSIFIED AS AN AGGREGATE FAULT AND IS DISTINGUISHABLE IN PRODUCTION FROM A PER-ITEM InputTooLong. This is the node's ONE ORACLE and it is POSITIVE: a named test feeds the EB-P1 captured body -- 'Requested 8359489 tokens, max 300000 tokens per request', which EB-P1.json records as reproducing exactly -- and asserts the classification is the aggregate one, with a control arm feeding a genuine per-item over-length body and asserting InputTooLong. REFUTING OBSERVATION: a change that adds only tests, or only a marker string, while production still classifies both bodies identically -- an INERT change must NOT satisfy this node (DL-242). EB-P1 measured Q1=FALSE: the provider 400 is not length-classified today and embed_bisect never fires, so the classification does not exist yet and cannot be assumed from the guard's current shape.",
     "Every marker or code added is quoted from the EB-P1 capture. The comment at crates/hylla-llm/src/guard.rs:228 says extend only against real captured bodies, never guess, and that constraint holds. Failing case: a marker string with no captured body behind it.",
     "The exclusion documented at crates/hylla-llm/src/guard.rs:231-235 survives: an OUTPUT length or max_tokens rejection still does NOT classify as input length. A test asserts the negative case with a real captured output-length body.",
     "An aggregate rejection does NOT become a per-item TooLong for an under-cap input. State the mechanism that prevents it. Failing case: after this change, a node whose own input is well under max_input_tokens is persisted with a rejection flag.",
@@ -45,6 +46,11 @@
       "ts": "2026-08-30T01:23:22Z",
       "author": "orchestrator",
       "body": "EB-R1 MEASURED TWO THINGS THAT CONSTRAIN THIS NODE'S SHAPE (2026-08-29, both routes live). (1) OUR CANONICAL EVIDENCE ROUTE HAS A DIFFERENT ERROR SHAPE ENTIRELY. OpenRouter-hosted openai/text-embedding-3-small nests the whole upstream body as a JSON STRING inside error.message prefixed 'HTTP 400: ', with code an INTEGER and NO type field. OpenAI-direct returns the structured object. So a classifier keyed on error.type works on OpenAI-direct and falls through on the route we actually measure with -- and a fallthrough on an over-cap rejection is a SILENT CAP, which SPEC 6.3.2 forbids. Extend against BOTH captured shapes or the node is only half built. (2) THE MESSAGE-MARKER APPROACH IS MORE FRAGILE THAN IT LOOKS. guard.rs:238's five markers are provider PROSE, and OpenRouter's string is not even its own -- it is a relay of OpenAI's, so it can change with no OpenRouter changelog entry. Prefer carrying the RAW BODY on the typed variant and degrading to a LOUD typed 'unclassified provider rejection' over adding more prose markers. The exact strings EB-R1 captured: array cap 'Invalid \\'input\\': array length must be 2048 or less.'; aggregate cap 'Invalid \\'input\\': maximum request size is 300000 tokens per request.' Keep the aggregate case DISTINGUISHABLE from per-item, as this node already requires -- lowering an aggregate rejection into a per-item TooLong slot would mark an innocent node rejected."
+    },
+    {
+      "ts": "2026-08-30T05:16:00Z",
+      "author": "orchestrator",
+      "body": "EVERY CLAUSE WAS A GUARD OR A REQUEST FOR PROSE, so an INERT change satisfied the node -- clause 1 is vacuous if no marker is added, the output-negative already exists at crates/hylla-llm/src/guard.rs:546-558, and the aggregate body already stays batch-fatal at :270-271. 'State the mechanism' is not an observable. A positive oracle now leads the array, and the guards keep their job, which is only to say NO."
     }
   ],
   "outcome": null

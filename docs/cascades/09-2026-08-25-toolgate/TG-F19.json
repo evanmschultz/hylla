@@ -1,0 +1,43 @@
+{
+  "id": "TG-F19",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "GH_MUTATING is a denylist and has failed open twice; invert it",
+  "objective": "MEASURED: `gh api graphql -f query=mutation` ALLOWS and `gh gist create /dev/null` ALLOWS, while `gh api -X POST /repos/x/y/issues` DENIES. VERIFIED by the orchestrator. GH_MUTATING requires a literal -X/--method POST|PUT|PATCH|DELETE, but `gh api` POSTs by DEFAULT whenever -f, -F or --input is present, so the most natural mutation spelling carries no -X at all. Absent from the pattern entirely: gist create/delete/edit, ssh-key add, gpg-key add, alias set, config set, project *, run rerun/cancel. THE SHAPE IS THE DEFECT, NOT THE MISSING ENTRIES. HYLLA section 1 rules that deny-by-name is not a capability boundary, and TG-F15 already replaced one failed-open denylist with an allowlist for exactly this reason. Enumerating gh's mutating surface is a claim about the whole future of another project's CLI. INVERT: allow a named read-only set and refuse the rest, so an unrecognised subcommand SHRINKS authority.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F18"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "An unrecognised or future `gh` subcommand DENIES rather than allowing. REFUTING OBSERVATION: any gh spelling that mutates GitHub state and is not refused -- graphql mutations and gist create are the two measured ones and must both close.",
+    "GUARD, may only say NO: the read-only gh calls agents actually make still allow. REFUTING OBSERVATION: `gh pr view`, `gh run list`, `gh api -X GET ...` denying after the change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: restore the denylist in place, confirm the new cases fail, distinguish red-suite from crash on case count AND tracebacks, restore and hash-verify.",
+    "Derive the read-only set from `gh --help` and the real subcommand tables on THIS machine, recording the gh version -- not from recall. Note --help is not a sufficient oracle for absence (HYLLA section 12); hidden subcommands exist, which is itself an argument for the allowlist direction."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
