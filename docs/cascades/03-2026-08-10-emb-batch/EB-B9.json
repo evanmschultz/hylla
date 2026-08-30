@@ -15,7 +15,8 @@
     "EB-B1g"
   ],
   "paths": [
-    "crates/hylla-mcp/src/tools/ingest.rs"
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/lib.rs"
   ],
   "crates": [
     "hylla-mcp"
@@ -23,7 +24,8 @@
   "acceptance": [
     "THE COMMENT AT crates/hylla-mcp/src/tools/ingest.rs:635-641 NO LONGER CLAIMS A PER-REQUEST RESOLUTION FAILURE WOULD SURFACE AFTER THE STRUCTURAL WRITE, and still states the differing-declarations reason. REFUTING OBSERVATION: the ordering claim surviving in any wording, or the differing-declarations reason being lost with it.",
     "GUARD, may only say NO: no behaviour changes. REFUTING OBSERVATION: any non-comment byte modified in this droplet -- the mechanism is correct and re-doing it is the inert change DL-242 refuses.",
-    "GUARD, may only say NO: the replacement carries no date, no round, no DL number as narrative, and does not describe the prior wording. REFUTING OBSERVATION: any 'was X now Y' or 'corrected' phrasing, which HYLLA section 8 bans precisely because the graph would learn our changelog."
+    "GUARD, may only say NO: the replacement carries no date, no round, no DL number as narrative, and does not describe the prior wording. REFUTING OBSERVATION: any 'was X now Y' or 'corrected' phrasing, which HYLLA section 8 bans precisely because the graph would learn our changelog.",
+    "BOTH COPIES OF THE FALSE RATIONALE GO, NOT ONE. The claim that a runtime discovered mid-ingest 'would already have published' is duplicated at crates/hylla-mcp/src/lib.rs:326-330, OUTSIDE the single path this node originally declared. The bytes refute it in both places: pipeline workers produce nodes and edges and never write, embedding runs before publication, and publication begins only after. REFUTING OBSERVATION: this node closing with either copy intact -- a duplicated false fact that survives its own remediation is worse than an unremediated one, because the record then says it was fixed."
   ],
   "context_blocks": [],
   "sizing": {
@@ -51,6 +53,11 @@
       "ts": "2026-08-30T03:35:59Z",
       "author": "orchestrator",
       "body": "REOPENED AS COMMENT-ONLY. The proof lens returned SUPPORTED and the cross-family lens REFUTED; the refutation wins under DL-212. Two of its three findings say the CLAUSES were wrong rather than the code -- clause 2 credited guarantees living outside the declared paths, clause 3 presupposed a per-call architecture the design rejects -- so the honest disposition is to narrow this node to the one thing genuinely wrong: a comment that states a reason the code does not support."
+    },
+    {
+      "ts": "2026-08-30T05:30:37Z",
+      "author": "orchestrator",
+      "body": "THE NODE OWNED ONE COPY OF A DEFECT THAT EXISTS IN TWO PLACES, so it could have passed with the duplicate intact and EB-C1 would have recorded the remainder as closed. Path and acceptance widened together."
     }
   ],
   "outcome": null

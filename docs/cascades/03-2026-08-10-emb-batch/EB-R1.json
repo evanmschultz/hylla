@@ -46,6 +46,11 @@
       "ts": "2026-08-30T02:11:45Z",
       "author": "orchestrator",
       "body": "MY PREVIOUS COMMENT CLAIMED THIS WAS CORRECTED AND IT WAS NOT. The cause is worth recording because it is a class, not a slip: outcome.evidence is a LIST, and I ran .replace on it as if it were a string, so the edit silently did nothing while the comment asserted success. Round 2 caught it. A record claiming a fix it did not make is worse than one admitting the gap, because the claim stops anyone looking. Applied to each list element and VERIFIED against the written bytes."
+    },
+    {
+      "ts": "2026-08-30T05:31:58Z",
+      "author": "orchestrator",
+      "body": "THE EVIDENCE INSTRUMENT THIS NODE REQUIRED OF ITSELF DOES NOT EXIST. Its validation demanded an exact URL or a captured response; its outcome instead cites scratchpad/EB-R1-findings.md, which is absent, and no matching capture sits under docs/evidence/. The NUMBERS survive in the outcome text -- the 300000-token per-request limit that reproduces exactly, and the 2048/2049 accept-versus-control pair -- and downstream nodes cite this record rather than the missing file. WHAT IS ACTUALLY LOST is the raw capture that would let a future reader re-derive them instead of trusting this text. The outcome is write-once and stays as it is; this comment is the correction. EB-B1e's clause is amended to cite the outcome text, which exists, and to say plainly that the raw capture is owed."
     }
   ],
   "outcome": {

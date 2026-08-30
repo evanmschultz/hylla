@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "EB-B4",
-    "EB-P1"
+    "EB-P1",
+    "EB-B4c"
   ],
   "paths": [
     "crates/hylla-llm/src/guard.rs"

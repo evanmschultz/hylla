@@ -1,0 +1,37 @@
+{
+  "id": "EB-B4b-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for EB-B4b",
+  "objective": "Grade the shipped bytes of EB-B4b against its ONE oracle.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A batch-fatal error on ONE sub-batch still propagates as Err. Crucially the detection warnings for over-cap items in EARLIER sub-batches must already have been emitted, preserving the failure-independent reporting contract documented at crates/hylla-llm/src/guard.rs:85-93. Failing case: a transport failure on sub-batch three silently discards the reported over-cap detections from sub-batch one."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive the cited bytes. Confirm the falsifier was EXECUTED and went RED, and that it was distinguished from a crash on BOTH signals -- case count unchanged and zero tracebacks. A builder reporting red without those two numbers has not shown its change can fail."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

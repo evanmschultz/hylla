@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4c",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the partition must be reported before the first request leaves the machine",
+  "objective": "SPLIT OUT OF EB-B4, which carried three positive oracles where DL-241 allows one. THE SEAM: batch count and per-batch token totals are emitted BEFORE the first request is sent, not after the fact. Reporting after the fact is useless for the case that matters -- a run that never returns -- and NO SILENT CAPS requires the partition be observable at the moment it is decided. Ordering is the whole content of this oracle: a report emitted late satisfies a naive reading and defeats the purpose. Production bytes exist in EB-B4's changeset.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4",
+    "EB-B4b"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The pre-flight partition is REPORTED, never silent: batch count and per-batch token totals are emitted BEFORE the first request leaves the machine, via the failure-independent structured warn contract at crates/hylla-llm/src/guard.rs:114-121. TWO failing cases: (a) the batch is split and nothing reports the split; (b) the report is emitted only after all sub-batches succeed, so a transport failure on sub-batch 3 erases the record of the split. (DL-227: a silent split is the same NO-SILENT-CAPS violation as a silent truncation.)",
+    "GUARD, may only say NO: EB-B4's own partition-correctness oracle is untouched, and the per-item cap behaviour is unchanged. REFUTING OBSERVATION: a change here that alters how batches are PARTITIONED rather than how this node's property is observed -- that is EB-B4's seam, not this one."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm --all-features, count reported differentially. THE WORKSPACE IS RED until EB-B6 and EB-B8 land; if it still is, report BLOCKED-by-sibling-WIP rather than editing outside your paths.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the ONE assertion that proves this property, mutate production so it no longer holds, and confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Then restore and verify by hash."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

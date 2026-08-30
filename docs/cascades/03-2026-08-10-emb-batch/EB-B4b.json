@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4b",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an earlier sub-batch's detections must survive a later sub-batch's failure",
+  "objective": "SPLIT OUT OF EB-B4, which carried three positive oracles where DL-241 allows one. THE SEAM: a batch is partitioned into sub-batches and sent as several provider requests. When a LATER sub-batch fails fatally, the per-item detection warnings already raised for over-cap items in EARLIER sub-batches must still be reported -- they are real findings about real inputs, and discarding them on an unrelated later failure is a SILENT CAP, which HYLLA.md makes the first of the seven invariants. The production bytes exist in EB-B4's changeset; this node makes the claim gradable by ONE named assertion rather than by a suite.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A batch-fatal error on ONE sub-batch still propagates as Err. Crucially the detection warnings for over-cap items in EARLIER sub-batches must already have been emitted, preserving the failure-independent reporting contract documented at crates/hylla-llm/src/guard.rs:85-93. Failing case: a transport failure on sub-batch three silently discards the reported over-cap detections from sub-batch one.",
+    "GUARD, may only say NO: EB-B4's own partition-correctness oracle is untouched, and the per-item cap behaviour is unchanged. REFUTING OBSERVATION: a change here that alters how batches are PARTITIONED rather than how this node's property is observed -- that is EB-B4's seam, not this one."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm --all-features, count reported differentially. THE WORKSPACE IS RED until EB-B6 and EB-B8 land; if it still is, report BLOCKED-by-sibling-WIP rather than editing outside your paths.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the ONE assertion that proves this property, mutate production so it no longer holds, and confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Then restore and verify by hash."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

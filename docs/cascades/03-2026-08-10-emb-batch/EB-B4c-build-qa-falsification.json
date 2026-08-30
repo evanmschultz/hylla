@@ -1,0 +1,37 @@
+{
+  "id": "EB-B4c-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for EB-B4c",
+  "objective": "Grade the shipped bytes of EB-B4c against its ONE oracle.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The pre-flight partition is REPORTED, never silent: batch count and per-batch token totals are emitted BEFORE the first request leaves the machine, via the failure-independent structured warn contract at crates/hylla-llm/src/guard.rs:114-121. TWO failing cases: (a) the batch is split and nothing reports the split; (b) the report is emitted only after all sub-batches succeed, so a transport failure on sub-batch 3 erases the record of the split. (DL-227: a silent split is the same NO-SILENT-CAPS violation as a silent truncation.)"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive the cited bytes. Confirm the falsifier was EXECUTED and went RED, and that it was distinguished from a crash on BOTH signals -- case count unchanged and zero tracebacks. A builder reporting red without those two numbers has not shown its change can fail."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

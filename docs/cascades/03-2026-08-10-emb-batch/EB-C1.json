@@ -54,7 +54,11 @@
     "EB-B7-build-qa-falsification-r2",
     "EB-B9-build-qa-falsification-r2",
     "EB-CONF-GREEN-build-qa-proof",
-    "EB-CONF-GREEN-build-qa-falsification"
+    "EB-CONF-GREEN-build-qa-falsification",
+    "EB-B4b-build-qa-proof",
+    "EB-B4b-build-qa-falsification",
+    "EB-B4c-build-qa-proof",
+    "EB-B4c-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",

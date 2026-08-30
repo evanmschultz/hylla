@@ -23,7 +23,6 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "A prefilter run whose summaries exceed the declared aggregate budget issues more than one provider request and returns one index-preserving outcome per concept, asserted with a recording embedder double.",
     "The batch budget at the ONE production construction site crates/hylla-mcp/src/tools/concepts.rs:909 traces to the declared per-model entry for the concept embedding algo, NOT to a literal and NOT to the ingest algo entry. Failing case: a hardcoded number, or the wrong algo key.",
     "The existing TooLong partition behaviour at crates/hylla-concept/src/analogy/prefilter.rs:220 is unchanged: over-cap concepts still become reported fallbacks and siblings still rank."
   ],
@@ -83,6 +82,11 @@
       "ts": "2026-08-30T05:16:00Z",
       "author": "orchestrator",
       "body": "REORDERED AHEAD OF EB-B10, WHICH UNWEDGES THE WHOLE TREE. The chain read B6 -> B10 -> B8 -> CONF-GREEN, and B10 blocks on EB-P2, which needs a live Ollama route. Ollama is installed at /opt/homebrew/bin/ollama with ZERO models pulled and nothing listening on 11434, so the GLOBAL SERIALIZER -- the red workspace -- was gated on an outward registry download. The edge reverses safely because the two nodes share NO file: B8 owns crates/hylla-mcp/src/tools/concepts.rs, B10 owns hylla-llm and hylla-ingest. The concurrent-edit hazard the original order existed to prevent is gone rather than moved, because after the swap they are no longer concurrent at all."
+    },
+    {
+      "ts": "2026-08-30T05:30:37Z",
+      "author": "orchestrator",
+      "body": "CLAUSE 1 REMOVED: it was BOTH inert-satisfiable and a second oracle. It restated EB-B4's generic guard oracle, while production prefilter merely calls guard_embed -- so a TEST-ONLY addition inside this node's declared concepts.rs path satisfied it without touching the production constructor. DL-241 makes a second oracle a split and DL-242 makes an inert-satisfiable clause a builder STOP; it was both, and the node's real deliverable was always the clause that remains. REMOVED CLAUSE, kept for the record: A prefilter run whose summaries exceed the declared aggregate budget issues more than one provider request and returns one index-preserving outcome per concept, asserted with a recording embedder double."
     }
   ],
   "outcome": null
