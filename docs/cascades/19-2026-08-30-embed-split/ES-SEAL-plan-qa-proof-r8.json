@@ -1,0 +1,33 @@
+{
+  "id": "ES-SEAL-plan-qa-proof-r8",
+  "cascade": "ES",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ES-SEAL plan-QA proof r8",
+  "objective": "Is the claim supported? TARGET ES-SEAL, ROUND 8.\n\nTHIS ARM: SEAL. Re-pointed to the round-8 twins. Grade the WHOLE TREE: acyclic blocker graph, every blocked_by resolves, no duplicate id, no orphan droplet, leaf acceptance composing into the cascade outcome, and the seam-deferral hunt. Hunt CRATE-COMPILE collisions a file-overlap check cannot see -- two nodes concurrently unblocked where one MUTATES a crate the other's lane transitively COMPILES. That exact class was found in a sibling cascade.\n\nROUND 8 IS TARGETED REMEDIATION OF NAMED BLOCKERS PLUS DECOMPOSITION -- it is NOT another whole-tree re-grade of segment wording. Round 7's headline measurement was that headered BLOCKING stayed FLAT at 32 across rounds 6 and 7 while 20 rulings landed and were verified. The findings were NOT repeats. The diagnosed cause was that rule-class rulings were landing UNEVENLY across arms -- an arm lagging its siblings generated blockers that read as new defects but were the same ruling missing in a second place. Round 8 applied them as SWEEPS with mechanical cross-arm verification.\n\nGRADE THE REMEDIATION, NOT THE PROSE. Your job is to check that the sweep actually landed on THIS arm and landed CORRECTLY -- not to re-litigate wording that round 7 already passed.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. An ORACLE is a clause an INERT change FAILS. A GUARD is satisfied by an inert change and can only say NO. A clause carrying its OWN production falsifier AND its own assertion set is a SECOND oracle and must SPLIT. A required RED must MUTATE PRODUCTION with the assertion FIXED -- an entry that edits a fixture, zeroes a declaration, or rewrites an assertion while LABELLED A RED is mislabelled and belongs in the CONTROL set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. A record asserting that ANOTHER record LACKS something acquires maintenance debt the moment that gap closes -- hunt stale absence claims; several have already been found in this cascade. Counts are TELEMETRY, never a veto. If you cannot verify something, say UNVERIFIED and why.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
