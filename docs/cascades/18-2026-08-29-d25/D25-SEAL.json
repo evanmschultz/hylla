@@ -16,12 +16,12 @@
     "D25-N-plan-qa-falsification-r3",
     "D25-N2-plan-qa-proof-r3",
     "D25-N2-plan-qa-falsification-r3",
-    "D25-R-plan-qa-falsification-r4",
-    "D25-R-plan-qa-proof-r4",
-    "D25-S-plan-qa-falsification-r4",
-    "D25-S-plan-qa-proof-r4",
-    "D25-plan-qa-falsification-r4",
-    "D25-plan-qa-proof-r4"
+    "D25-plan-qa-proof-r5",
+    "D25-plan-qa-falsification-r5",
+    "D25-R-plan-qa-proof-r5",
+    "D25-R-plan-qa-falsification-r5",
+    "D25-S-plan-qa-proof-r5",
+    "D25-S-plan-qa-falsification-r5"
   ],
   "paths": [],
   "crates": [],
@@ -43,6 +43,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T05:19:42Z",
+      "author": "orchestrator",
+      "body": "RE-BLOCKED ONTO THE r5 RERUNS. The seal was blocked on three r4 falsification twins that are FAILED and therefore terminal, so it could never start -- a seal that cannot open is not a barrier, it is a deadlock. A refuting verdict IS the verdict for its round (DL-212); the replacement rerun is what a seal may wait on. The r4 records stay in place and failed, because a failed node stays visible in position."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,36 @@
+{
+  "id": "D25-R-plan-qa-falsification-r5",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan falsification round 5 for D25-R",
+  "objective": "Grade D25-R's REPAIRED plan record. Round 4 REFUTED it and the repairs are applied; a refuting verdict is terminal for its own round (DL-212), so the replacement rerun is what the seal may block on. Read the CURRENT bytes of D25-R.json -- objective, acceptance, validation_plan and blocked_by TOGETHER, because the repeated defect in this tree is a repaired prose field over a stale executable one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R's plan record is sound enough to decompose and dispatch beneath. REFUTING OBSERVATION: any acceptance clause an INERT change satisfies (DL-242); any clause carrying its own falsifier alongside a separate positive deliverable, which is two oracles and must split (DL-241); any cited path, symbol or line that does not resolve against real bytes; any validation_plan step that delegates a clause to another node rather than executing it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive EVERY cited path/symbol/line against real bytes -- treat each as a HINT, never a fact. Do not run cargo: the workspace is RED at crates/hylla-ingest/src/content_runtime.rs:174 and a build is not the instrument here.",
+    "Check the THREE residuals the repair pass reported it could not write, because node.py exposes no writer for them and they therefore live in `objective` prose only: D25-R3e has empty paths/crates while owning a crates/hylla-runtime/src/routes.rs edit; D25-S.paths names hylla-enrich/hylla-runtime while its three live children all write crates/hylla-cli/src/cmd/enrich.rs; D25.unknowns[4] still names D25-R3e for both producer halves. A residual recorded only in prose is exactly the class this tree keeps re-learning."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
