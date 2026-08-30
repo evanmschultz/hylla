@@ -1,7 +1,7 @@
 {
   "id": "MV-B5a-2",
   "cascade": "mcp-vector",
-  "parent": "MV-B5",
+  "parent": "MV",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,

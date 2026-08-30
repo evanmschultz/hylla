@@ -1,7 +1,7 @@
 {
   "id": "TG-M1a-build-qa-proof-r2",
   "cascade": "toolgate",
-  "parent": "TG",
+  "parent": "TG-SEAL",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,

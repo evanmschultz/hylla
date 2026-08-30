@@ -1,7 +1,7 @@
 {
   "id": "MV-B1-build-qa-falsification",
   "cascade": "mcp-vector",
-  "parent": "MV-B4",
+  "parent": "MV",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
