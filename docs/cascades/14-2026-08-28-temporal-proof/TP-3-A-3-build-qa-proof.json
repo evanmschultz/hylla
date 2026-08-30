@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Migrate the two git-hash call sites, leaving the resolver untouched",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: ORCH RULING on the planner's fork: assemble the matched rows in the caller and feed the UNCHANGED resolver, rather than rewriting the resolver to take pre-resolved endpoints. That changes the resolver by zero lines, keeps its ~25 existing tests valid as regression evidence, and preserves the not-found and empty-window semantics by construction.",
+  "objective": "Grade TP-3-A-3 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Neither git-hash arm calls the full-artifact fetch any more, and that fetch SURVIVES for the two release arms - do not delete it.\n  2. The pure resolver is called with the SAME signature and an unmodified body. FALSIFIER: its existing endpoint-identity and inverted-range tests stay GREEN untouched.\n  3. A hash matching no row still yields the typed authority-missing error - never a silent unbounded read.\n  4. DUPLICATE MAPPINGS ARE REJECTED IN A RELEASE BUILD, as a TYPED error, not by a debug assertion. crates/hylla-mcp/src/tools/resolve.rs:476 currently guards the git-hash injectivity invariant with debug_assert, which COMPILES OUT in release - so the invariant is unguarded in exactly the build a user runs. This is the same spelling-versus-semantic class measured elsewhere in this repo, now found in product code guarding a temporal invariant.\n  5. The test asserts the TYPED RESULT for a duplicate mapping, and a mutant that re-wraps the check in cfg(debug_assertions) must turn it RED. Scheduled to a BUILD lane - a QA twin holds no write tool.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

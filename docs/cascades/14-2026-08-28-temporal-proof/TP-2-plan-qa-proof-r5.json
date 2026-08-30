@@ -6,17 +6,17 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "plan-QA proof round 5 for TP-2",
-  "objective": "ROUND 5. Read the recorded evidence on this node before starting -- the repairs that landed are real and re-litigating them wastes the round. The round-2 findings were narrow and named, and the substantive one was answered with a genuine instrument: the replay guard now grades off artifact_mutation_epoch rather than set equality, because every write unit bumps that epoch in its own transaction while the replay path issues zero storage calls -- so replay is 0, retry-to-finalize is exactly 1, and a re-firing mark makes them 1 and 2. An idempotent writer defeated the old equality; it cannot defeat this. GRADE THE REPAIRS AGAINST BYTES: is every oracle the acceptance names actually EXECUTED by the validation plan, does each guard only say NO, and does each persistence claim open libsql on disk rather than in memory? Re-derive every anchor.",
+  "objective": "Grade TP-2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A production writer marks containment ancestors review_due on a veracity transition and on a document revision.\n  2. The ready feed re-offers a review_due node instead of treating it as satisfied.\n  3. The invalidation frontier is a DECLARATION through hylla-config, never a compiled constant.\n  4. The document-revision leg is delivered for CHANGED BYTES AT THE SAME PATH and for that case ONLY. A real new EDITION -- a distinct document identity -- is explicitly OUT OF SCOPE for this cascade, and the closeout must name it as unattempted rather than let it read as covered. This clause exists because a child's objective and its own acceptance disagreed on exactly this point, with the correction recorded beside the sentence it contradicts instead of replacing it. Falsified by a closeout that claims document revision without qualification, or by any child still asserting edition coverage.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each round-2 finding is settled against real bytes",
-    "Every oracle the acceptance names is confirmed EXECUTED by the plan",
-    "Every persistence claim is checked for on-disk versus in-memory libsql",
-    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+    "A production writer marks containment ancestors review_due on a veracity transition and on a document revision.",
+    "The ready feed re-offers a review_due node instead of treating it as satisfied.",
+    "The invalidation frontier is a DECLARATION through hylla-config, never a compiled constant.",
+    "The document-revision leg is delivered for CHANGED BYTES AT THE SAME PATH and for that case ONLY. A real new EDITION -- a distinct document identity -- is explicitly OUT OF SCOPE for this cascade, and the closeout must name it as unattempted rather than let it read as covered. This clause exists because a child's objective and its own acceptance disagreed on exactly this point, with the correction recorded beside the sentence it contradicts instead of replacing it. Falsified by a closeout that claims document revision without qualification, or by any child still asserting edition coverage."
   ],
   "context_blocks": [],
   "sizing": {
@@ -38,6 +38,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

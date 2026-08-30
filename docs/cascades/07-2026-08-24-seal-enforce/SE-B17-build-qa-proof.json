@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for SE-B17",
-  "objective": "Grade a repair to the cascade STRUCTURAL VALIDATOR, where a false GREEN is worse than a missing rule because the whole method treats a green checker as evidence. THE DISCRIMINATING QUESTION: does the new rule fire on the exact input that measured GREEN before, and does it leave every currently-green shape green? Run the named falsifier yourself against a SCRATCH COPY -- never a real cascade record -- and report the before and after. A rule that fires on ordinary well-formed records is worse than the defect it fixes, so check the guard direction as hard as the oracle.",
+  "objective": "Grade SE-B17 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A QA RECORD WHOSE target_id NAMES NO NODE FAILS, and the problem string names the id and the unresolvable target. REFUTING OBSERVATION: an orphan QA record measuring GREEN.\n  2. GUARD, may only say NO: every QA record in the existing tree still resolves. REFUTING OBSERVATION: a currently-green directory newly failing on a target that does exist.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The rule fires on the exact input that measured GREEN before",
-    "Every currently-green directory stays green; per-directory counts reported",
-    "The falsifier was RUN against a scratch copy and the before/after stated"
+    "A QA RECORD WHOSE target_id NAMES NO NODE FAILS, and the problem string names the id and the unresolvable target. REFUTING OBSERVATION: an orphan QA record measuring GREEN.",
+    "GUARD, may only say NO: every QA record in the existing tree still resolves. REFUTING OBSERVATION: a currently-green directory newly failing on a target that does exist."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +38,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Plan-QA proof: TL root",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Make the cascade tooling obey the rule the product enforces - personas DECLARE, the gate ENFORCES and hard-fails, and every dispatch's tool stream lands in its node record.",
+  "objective": "Grade TL against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Agent policy is a DECLARATION the gate loads, type-checks and enforces. No compiled constant decides what a persona may write or execute. HYLLA.md section 1 forbids exactly that in the product; this makes the tooling a working proof of it rather than a counter-example.\n  2. The gate HARD-FAILS on a declaration it cannot honour and FAILS CLOSED on a missing one. Absence of policy is never permission, and no error path falls open - the two ways ta's gate was bypassed.\n  3. Enforcement is path-based, never deny-by-name, preserving the DL-211 property that a verb denylist is not a capability boundary.\n  4. The per-role test surface is DECLARED and enforced: planners none, QA the specific tests of the node they verify, builders the specific tests of their droplet, full suite only at closeout by the orchestrator. Never the full gate per droplet.\n  5. Every dispatch's tool-call summary lands in the node record it served, with denied and out-of-scope calls included, so the section 5 audit stops depending on the orchestrator remembering to run it.\n  6. The QA-sibling invariant is enforced by check_nodes.py and all five cascade directories check GREEN.\n  7. One live canary covers the whole gate change and is re-run after it, per FORMAT.md:134-136.\n  8. No production Rust or TS is touched - this cascade is dev tooling and governance only.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -30,6 +30,12 @@
   "require_children_complete": false,
   "target_id": "TL",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

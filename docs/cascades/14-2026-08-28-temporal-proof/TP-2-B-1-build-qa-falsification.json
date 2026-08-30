@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: Derive the set of nodes a promotion published",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Published rows open at the new committed snapshot; re-stamped closes set an end bound instead, so the two are discriminable. Shares a file with the retraction lane's writer, hence the ordering edge.",
+  "objective": "Attack TP-2-B-1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Returns the node ids a given committed snapshot published for one artifact.\n  2. Cursor-drained, NO implicit cap.\n  3. Re-stamped closes - the closed pre-edit originals - are EXCLUDED. Only rows that OPENED at that snapshot.\n  4. The over-selection band the probe measured is either eliminated or REPORTED, never silently absorbed.\n  5. Real on-disk libsql; enumerate rows, never count(*).\n  6. RE-PRICING IS MANDATORY, NOT OPTIONAL. The exclusion of re-stamped closes is NOT expressible as a single shipped query: there is no exact-version_start comparator and a node query carries one predicate, not a range. Three honest options, and the probe decides which: cursor-drain the at-or-after predicate and filter client-side in this file, which stays in path but reads all history at-or-after that snapshot and gets worse as the corpus ages; a two-read set difference, same over-read plus a round trip; or a new predicate variant, cheapest at read time but it forces the exhaustive match in the adapter AND the in-memory contract backend, which re-prices this droplet out of one file and 35 LOC. If the probe selects the third, this droplet is RE-PLANNED rather than widened.\n  7. NO NEW PREDICATE VARIANT. The probe measured exact selection as a client-side filter on the returned Node.version.version_start over ONE at-or-after cursor drain - read 2, kept 1. The adapter and the in-memory contract backend stay untouched, which is why this remains one file.\n  8. THE OVER-READ BAND IS REPORTED, never silent: at-or-after selects every committed row with version_start at or beyond S, and that band grows with corpus age. NO SILENT CAPS applies to an over-read exactly as it applies to a truncation.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-B-1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

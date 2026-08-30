@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof on TP-2-A-8f-2",
-  "objective": "Grade the DELIVERED diff for TP-2-A-8f-2 on real bytes and real test output, never the builder's account of either. TWO PRIOR ROUNDS OF THIS SEGMENT DIED ON UNOBSERVABLE ASSERTIONS, so the first thing to establish is that the test actually observes the persisted review_due row through a real ingest, and would go red if the frontier never reached the pipeline. A test that passes because it reads back what it wrote, or that asserts a struct holds a value, repeats the defect that killed the previous family. Then re-derive every cited file:line, re-derive the sizing independently since it has drifted two to three times on most nodes measured here, and confirm each falsifier was EXECUTED, went red for the property it claims, and was restored with the restoration proven.",
+  "objective": "Grade TP-2-A-8f-2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A LiveFeApi built with a WIDENED frontier declaration marks a different review_due ancestor set than one built with the shipped containment-only default, read off the real libsql rows after a change-and-reingest through ingest_start. REFUTING OBSERVATION: identical marked sets across the two, which means the value stopped somewhere between the builder and code_only_pipeline at crates/hylla-fe-api/src/api.rs:555.\n  2. A LiveFeApi built with NO frontier still ingests. REFUTING OBSERVATION: any existing api.rs ingest test reddening, or a refusal minted in this crate. TP-2-A-8c ruled the pipeline stores Option and the refusal belongs to the consumer, and the two hosts that supply the declaration do not land until TP-2-A-8f-3 and TP-2-A-8f-4.\n  3. This crate performs NO cascade resolution and defines NO defaults text -- the builder takes the host's already-resolved value the way with_blend_weights at crates/hylla-fe-api/src/api.rs:330-333 does. REFUTING OBSERVATION: a call to any hylla-config resolver, or a frontier defaults literal, anywhere in crates/hylla-fe-api/src.\n  4. A SECOND frontier declaration on one LiveFeApi PANICS, the way with_content_embedding refuses one at crates/hylla-fe-api/src/api.rs:368-370 rather than the way with_blend_weights silently accepts one. REFUTING OBSERVATION: a second call overwriting the first, which loses a policy the host believed installed and silently changes which nodes get re-reviewed. Explicit panic, never an assertion macro, so no profile compiles the refusal out.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,12 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The test observes a persisted corpus row through a real ingest and fails when the frontier does not reach the pipeline",
-    "Every acceptance clause of the target is met or the miss is named",
-    "Every cited file:line resolves",
-    "Sizing re-derived against DL-143",
-    "Each falsifier's literal red output is present and its restoration proven",
-    "No production change outside the declared paths"
+    "A LiveFeApi built with a WIDENED frontier declaration marks a different review_due ancestor set than one built with the shipped containment-only default, read off the real libsql rows after a change-and-reingest through ingest_start. REFUTING OBSERVATION: identical marked sets across the two, which means the value stopped somewhere between the builder and code_only_pipeline at crates/hylla-fe-api/src/api.rs:555.",
+    "A LiveFeApi built with NO frontier still ingests. REFUTING OBSERVATION: any existing api.rs ingest test reddening, or a refusal minted in this crate. TP-2-A-8c ruled the pipeline stores Option and the refusal belongs to the consumer, and the two hosts that supply the declaration do not land until TP-2-A-8f-3 and TP-2-A-8f-4.",
+    "This crate performs NO cascade resolution and defines NO defaults text -- the builder takes the host's already-resolved value the way with_blend_weights at crates/hylla-fe-api/src/api.rs:330-333 does. REFUTING OBSERVATION: a call to any hylla-config resolver, or a frontier defaults literal, anywhere in crates/hylla-fe-api/src.",
+    "A SECOND frontier declaration on one LiveFeApi PANICS, the way with_content_embedding refuses one at crates/hylla-fe-api/src/api.rs:368-370 rather than the way with_blend_weights silently accepts one. REFUTING OBSERVATION: a second call overwriting the first, which loses a policy the host believed installed and silently changes which nodes get re-reviewed. Explicit panic, never an assertion macro, so no profile compiles the refusal out."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +40,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B1",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make PdfiumDocLoader hold the caps its gate runs under and REQUIRE them at construction, deleting the PdfGateCaps::default() coercion at loader.rs:165. DL-143 arithmetic: block 1 = the bind_at constructor cluster (its new caps parameter plus the caps field it initialises - one symbol's construction, one purpose, contiguous edit); block 2 = the load gate call. 2 blocks, ~14 prod LOC, 1 prod file. A required parameter (not a defaulted builder) is deliberate: a caller that forgets caps must not compile, because a silently-defaulted ceiling is the bug being fixed.",
+  "objective": "Grade PC-B1 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. PdfiumDocLoader::bind_at takes the caps as a required second parameter; there is no constructor on PdfiumDocLoader that supplies caps implicitly.\n  2. `rg -n 'PdfGateCaps::default' crates/hylla-doc/src/loader.rs` returns ZERO hits.\n  3. New test: constructing the loader with max_pages = 1 and loading the crate's existing hand-built PDF fixture returns an Err whose source is PdfGateError::PageCountExceeded { pages, cap: 1 } - and the SAME bytes under default caps still load Ok. Both arms in one test; the Ok arm is the control that proves the Err arm is not a broken fixture.\n  4. cargo check -p hylla-doc green and cargo nextest run -p hylla-doc green.\n  5. hylla-cli and hylla-mcp are EXPECTED RED after this droplet (the signature change); that is PC-B3/PC-B5's scope. Report it as BLOCKED-by-sibling-WIP observation only - never edit those files here (section 5.1).",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "PC-B1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

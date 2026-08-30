@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: The changed-node set the document trigger seeds from",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Placed in the writer's own module so it COMPOSES with the retraction lane rather than duplicating it, and so the function is pub and cannot trip dead_code under -D warnings before its caller exists. REVOKE CONDITION, stated so plan-QA can enforce it: if the probe locates a post-apply readback site instead of the in-memory diff, this droplet is WITHDRAWN, not widened.",
+  "objective": "Attack TP-2-A-11-D1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. One pub fn returning the ids whose SUMMARY-RELEVANT CONTENT differs from its prior entry, plus ids present in prior and absent from the batch.\n  2. FALSIFIER, and it must be a fixture fact rather than a derived value: an unchanged sibling IN THE SAME CHANGED FILE, across two snapshots, with prior enrichment present, is ABSENT from the returned set. The probe measured exactly this case - one such node was wiped - so a test that passes while production over-selects is the specific failure to design out.\n  3. An empty prior - a first ingest - yields an EMPTY set, never 'everything'.\n  4. Pure: no storage, no LLM. It marks nothing itself.\n  5. IT CALLS NodeCore::summary_fingerprint AND DEFINES NO EQUALITY OF ITS OWN. TP-2-C-1 mints the sole oracle in hylla-model; a second definition here would silently diverge - what ingest marks stale versus what storage carries forward. Observable as zero new fingerprint symbols in this droplet.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-D1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

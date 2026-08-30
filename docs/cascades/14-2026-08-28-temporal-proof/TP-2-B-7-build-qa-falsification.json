@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for TP-2-B-7",
-  "objective": "Grade the node that closes the cascade's own stated outcome: after a GDD commit the EDITED node must itself be due, not only its ancestors. Confirm the oracle observes the edited node specifically, that an unedited sibling stays untouched, that structural reingest still marks zero, and that the store is on disk via open_local rather than open_in_memory -- checked by reading the helper, never inferred from a sibling.",
+  "objective": "Attack TP-2-B-7 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AFTER A GDD COMMIT THAT CHANGES A NODE'S CONTENT, THAT NODE ITSELF CARRIES review_due true, not merely its ancestors. REFUTING OBSERVATION: the edited node at review_due false after commit while an ancestor is true -- the exact split that makes the stale summary invisible.\n  2. GUARD, may only say NO: a node whose content did NOT change is untouched by this. REFUTING OBSERVATION: an unedited sibling becoming due, which would mark the whole graph on every commit and make the flag meaningless.\n  3. GUARD, may only say NO: STRUCTURAL reingest still marks ZERO nodes, so TP-2-B-6 stays true. REFUTING OBSERVATION: any node due after a structural reingest.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The edited node itself is observed due, by name",
-    "Both guards were RUN, and the unedited-sibling guard can go red",
-    "The store is on-disk libsql, verified by reading the helper"
+    "AFTER A GDD COMMIT THAT CHANGES A NODE'S CONTENT, THAT NODE ITSELF CARRIES review_due true, not merely its ancestors. REFUTING OBSERVATION: the edited node at review_due false after commit while an ancestor is true -- the exact split that makes the stale summary invisible.",
+    "GUARD, may only say NO: a node whose content did NOT change is untouched by this. REFUTING OBSERVATION: an unedited sibling becoming due, which would mark the whole graph on every commit and make the flag meaningless.",
+    "GUARD, may only say NO: STRUCTURAL reingest still marks ZERO nodes, so TP-2-B-6 stays true. REFUTING OBSERVATION: any node due after a structural reingest."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

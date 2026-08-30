@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof on TP-2-A-8e-3",
-  "objective": "Grade the DELIVERED diff for TP-2-A-8e-3 against its own record, on real bytes and real test output rather than the builder's account of either. This family replaces a segment both lenses failed on FALSE ANCHORS, so re-derive every file:line the record and the report cite -- a citation that does not resolve is a finding regardless of whether the code is right. Re-derive the sizing independently: measured sizing has drifted on most nodes checked in this tree, routinely by two to three times, and the builder does not author the authoritative number. Confirm each falsifier was actually EXECUTED and went red, that production bytes were restored afterwards, and that the restoration was proven rather than asserted. A falsifier that would fail for a reason other than the property it claims to test has proven nothing.",
+  "objective": "Grade TP-2-A-8e-3 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A devserver cascade carrying a frontier declaration that DIFFERS from the shipped default produces a LiveFeApi carrying the declared value. FALSIFIER: the shipped default surviving into the FE surface while a declaration was present -- the exact shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1630.\n  2. A cascade with NO frontier declaration still starts, on the shipped defaults layer. FALSIFIER: a MissingKey refusal on an undeclared frontier. The frontier defaults layer folds in alongside WEIGHTS_DEFAULTS_TOML at :481-484, before the env layer, so a declaration still wins.\n  3. The defaults text is IMPORTED from hylla-config where TP-2-A-5 mints it. FALSIFIER: a frontier defaults string literal anywhere in hylla-fe-api.\n  4. A malformed frontier declaration fails the process, question-mark propagated through live_api's existing Result. FALSIFIER: an out-of-domain relation name that starts a server. No expect and no unwrap -- the weights defaults at :482 are expect-free at this site for the same reason.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,11 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every acceptance clause of the target is met, or the miss is named",
-    "Every cited file:line resolves against real bytes",
-    "Sizing re-derived independently and compared against DL-143",
-    "Each falsifier's literal red output is present and its restoration proven",
-    "No production change outside the target's declared paths"
+    "A devserver cascade carrying a frontier declaration that DIFFERS from the shipped default produces a LiveFeApi carrying the declared value. FALSIFIER: the shipped default surviving into the FE surface while a declaration was present -- the exact shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1630.",
+    "A cascade with NO frontier declaration still starts, on the shipped defaults layer. FALSIFIER: a MissingKey refusal on an undeclared frontier. The frontier defaults layer folds in alongside WEIGHTS_DEFAULTS_TOML at :481-484, before the env layer, so a declaration still wins.",
+    "The defaults text is IMPORTED from hylla-config where TP-2-A-5 mints it. FALSIFIER: a frontier defaults string literal anywhere in hylla-fe-api.",
+    "A malformed frontier declaration fails the process, question-mark propagated through live_api's existing Result. FALSIFIER: an out-of-domain relation name that starts a server. No expect and no unwrap -- the weights defaults at :482 are expect-free at this site for the same reason."
   ],
   "context_blocks": [],
   "sizing": {
@@ -41,6 +40,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

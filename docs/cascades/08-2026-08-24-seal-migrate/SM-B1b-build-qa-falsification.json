@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification) for SM-B1b",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Make the writer capable of the migration SM-B3 must perform through it.",
+  "objective": "Attack SM-B1b to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. `node.py create --kind seal` SUCCEEDS. `KINDS` (`node.py:17-18`) omits `seal` and `:65-66` dies on any kind outside it, so the writer cannot mint the node DL-236 requires. RED-BEFORE / GREEN-AFTER with literal output.\n  2. A subcommand REMOVES an id from a node's `blocked_by`. `cmd_block` (`node.py:138-147`) only APPENDS and the parser (`:160-204`) exposes no inverse, so SM-B3 cannot de-blocker sixteen plan-QA twins through the writer it is mandated to use. RED-BEFORE / GREEN-AFTER.\n  3. Removing an id that is NOT present is a no-op that REPORTS what it did - never silent, never an error. The migration runs it in bulk across four directories.\n  4. `kind` REMAINS A CLOSED SET. This admits ONE member; a `--kind` outside the extended set must still die loudly. Opening the set would destroy the guarantee `CASCADE_METHODOLOGY.md:315` calls a CLOSED set.\n  5. node_test.py passes unmodified; report literal output. NO change to check_nodes.py.\n  6. Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -31,6 +31,12 @@
   "require_children_complete": false,
   "target_id": "SM-B1b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

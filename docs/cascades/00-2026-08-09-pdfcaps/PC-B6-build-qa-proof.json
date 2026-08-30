@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B6",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: hylla-config/src/pdf_gate.rs states in three places that hylla-doc does not yet consume this cascade. Once it does, those sentences become false claims in the exact file a reader consults for the contract. Doc-comment-only edit, 1 touched symbol, ~10 prod LOC, 1 prod file. Also corrects the conditional cycle claim at :17-19.",
+  "objective": "Grade PC-B6 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. `rg -n 'consumes this cascade\n  2. Until hylla-doc' crates/hylla-config/src/pdf_gate.rs` returns ZERO hits.\n  3. The module doc at :17-23 states accurately that hylla-config carries no hylla dependencies and that the mapping to hylla_doc::gate::PdfGateCaps now happens at the site PC-FORK ruled, naming that site by path.\n  4. The lockstep guard test config_defaults_mirror_hylla_doc_gate_constants (:148) is KEPT and its docstring's 'a QA finding until hylla-doc consumes this cascade' is rewritten to state what divergence means now.\n  5. ZERO executable lines change: the diff shows only comment and doc lines, and cargo nextest run -p hylla-config is green with no assertion edits.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "PC-B6",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

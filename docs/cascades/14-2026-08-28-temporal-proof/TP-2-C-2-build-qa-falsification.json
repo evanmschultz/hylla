@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-C-2",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: PURE REFACTOR, zero behaviour change. Lift the structural per-node loop out of the CAS-only graft into a crate-visible fn the ingest path can also reach. The existing graft keeps its enrichment-submit inversion arm and delegates the rest. Without this the ingest path needs a SECOND copy of the graft, which is the divergence this droplet exists to prevent.",
+  "objective": "Attack TP-2-C-2 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The caller-veracity keep decision still resolves through the new parameter for an anchored id, and a None anchor map means graft veracity for every node.\n  2. The enrichment-submit inverted arm is UNTOUCHED and still returns before the shared loop.\n  3. The new fn is crate-visible and reachable from the ingest-checkpoint module - a private fn would force the duplicate this droplet exists to avoid.\n  4. EVERY EXISTING CAS GRAFT TEST PASSES, graded on OUTCOMES rather than on unchanged test source. Forbidding a diff in the test module constrains a spelling; a refactor can preserve every byte of the tests and still change what the graft does.\n  5. A MUTANT THAT CHANGES THE EXTRACTED GRAFT'S BEHAVIOUR - dropping the veracity carry-forward - must turn those same tests RED. Scheduled to a BUILD lane; a twin cannot execute it.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-C-2",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

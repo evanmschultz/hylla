@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-C-1",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: ONE fingerprint over exactly the fields a summary is derived from - kind, name, content, and when located file_path plus region_hash. It DELIBERATELY EXCLUDES start_byte, end_byte, file_raw_hash and file_norm_hash, which is the whole difference from content_fingerprint and the whole reason the probe measured a false positive. It sits beside content_fingerprint so the contrast is readable and neither is reachable by accident.",
+  "objective": "Grade TP-2-C-1 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. IDENTICAL for two NodeCores differing ONLY in locator start_byte and end_byte. This is the probe's measured case, reproduced as a unit fact: a node kept byte-identical text and lost its summary because a sibling above it grew by two bytes.\n  2. IDENTICAL for two differing only in file_raw_hash or file_norm_hash - a sibling's edit moves the whole-file hashes and must not touch this node.\n  3. DIFFERENT when content, region_hash, name, kind, or locator file_path differs.\n  4. IDENTICAL for two differing only in veracity or embedding_rejected. Those are NodeCore fields and the clause can therefore fail. Enrichment and version live on Node, not NodeCore, so a NodeCore-level fingerprint cannot be handed a pair differing in them - asserting it there would be unfalsifiable. Their exclusion is a CONSEQUENCE of the entry point, and the rustdoc says so.\n  5. Some(locator) and None never collide; content None and content Some(empty) never collide. Length-prefixed framing, same injectivity contract the neighbouring fingerprint already uses.\n  6. Deterministic across calls; 16 lowercase hex.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-C-1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

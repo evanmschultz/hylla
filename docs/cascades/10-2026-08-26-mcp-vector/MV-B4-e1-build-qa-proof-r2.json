@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e1",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Mint the shared test helper the per-site migration depends on, so each migrated site changes by about one line instead of by a hand-rolled construction. This is the FIRST unit of work and it is budgeted rather than assumed - costing fixtures at zero is the most repeated sizing defect in this repo. HELPER PLACEMENT RULED: a feature-gated helper in hylla-ingest, NOT hylla-test-support. Verified: hylla-test-support depends only on hylla-model and hylla-storage, so adding hylla-ingest there would create a dev-dependency cycle against hylla-ingest's own manifest. hylla-ingest ALREADY consumes hylla-llm with a test-doubles FEATURE in its dev-dependencies - that is the in-repo precedent and this mirrors it exactly. A #[cfg(test)] module under hylla-ingest/src is NOT sufficient: roughly thirty-five of the sites live in tests/, which cannot see it.",
+  "objective": "Grade MV-B4-e1 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. ARM A ONLY. NO production declared-vectorless builder appears anywhere. EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant (DL-161): users declare provider, model and dimension, but NOT that a graph containing eligible content may publish without vectors. A production escape hatch is BLOCKING whatever its ergonomic justification, and the helper must be unreachable from production code.\n  2. THE SITE INVENTORY COMES FROM MV-B4-P0's ENUMERATED TABLE. The inherited estimate is an UPPER BOUND from counting ingest call sites, and the invocation that produced it was INCOMPLETE: IngestPipeline has FIVE public entrypoints and the pattern matched only two, hiding eight sites. Any re-derivation covers all five.\n  3. ZERO PRODUCTION SYMBOLS. If this droplet finds itself changing production code, STOP and report - it means the migration is being used to smuggle a behaviour change.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "MV-B4-e1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

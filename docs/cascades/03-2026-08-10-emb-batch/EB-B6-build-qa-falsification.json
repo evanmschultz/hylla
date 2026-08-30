@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B6",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: resolve_embedding_guard_deps at crates/hylla-ingest/src/content_runtime.rs:153 builds the GuardConfig at crates/hylla-ingest/src/content_runtime.rs:174 from the declared entry. It now also reads the EB-B1 batch-budget declaration through the fail-loud accessor and fills the BatchLimits field EB-B4 added. An absent declaration is a new typed ContentRuntimeError variant beside the existing MissingMaxInputTokens at crates/hylla-ingest/src/content_runtime.rs:53, following the same map_err-never-bare-question-mark discipline the surrounding code documents at crates/hylla-ingest/src/content_runtime.rs:166-169.",
+  "objective": "Attack EB-B6 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE GuardConfig CONSTRUCTED AT crates/hylla-ingest/src/content_runtime.rs:174 CARRIES BOTH BATCH LIMITS, EACH TRACED TO THE RESOLVED DECLARATION FOR THE CONTENT-EMBEDDING ALGO. REFUTING OBSERVATION: a literal in either field; a value taken from a different algo's entry; or either field sourced from anything other than the resolved ModelEntry.\n  2. GUARD, may only say NO: crates/hylla-ingest compiles. REFUTING OBSERVATION: any E0063 at this site surviving the droplet. The OTHER production site, crates/hylla-mcp/src/tools/concepts.rs:909, is EB-B8's and may still be red at this droplet's close -- the workspace-wide assertion belongs to EB-CONF-GREEN, which is blocked by both.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A fixture cascade declaring the batch budget resolves a GuardConfig whose BatchLimits carry exactly the declared value, asserted through a real Cascade and the real resolve_provider_model, in the style of crates/hylla-ingest/src/content_runtime.rs:499.",
-    "An ABSENT batch-budget declaration yields a WORKING runtime whose BatchLimits carry the value resolved from the shipped defaults definition, with defaults-layer provenance. Failing case: an absent declaration produces an error, or produces a runtime whose batch budget is unbounded. (DL-227: absence resolves THROUGH the definition to a concrete integer, and NEVER to unlimited.)",
-    "The value is filled from the EB-B1e resolver. NO new ContentRuntimeError variant is minted at crates/hylla-ingest/src/content_runtime.rs:53, and no compiled number and no fallback to max_input_tokens appears on this path. Failing case: a literal integer batch bound, or a fallback that silently substitutes the per-item cap for the aggregate budget."
+    "THE GuardConfig CONSTRUCTED AT crates/hylla-ingest/src/content_runtime.rs:174 CARRIES BOTH BATCH LIMITS, EACH TRACED TO THE RESOLVED DECLARATION FOR THE CONTENT-EMBEDDING ALGO. REFUTING OBSERVATION: a literal in either field; a value taken from a different algo's entry; or either field sourced from anything other than the resolved ModelEntry.",
+    "GUARD, may only say NO: crates/hylla-ingest compiles. REFUTING OBSERVATION: any E0063 at this site surviving the droplet. The OTHER production site, crates/hylla-mcp/src/tools/concepts.rs:909, is EB-B8's and may still be red at this droplet's close -- the workspace-wide assertion belongs to EB-CONF-GREEN, which is blocked by both."
   ],
   "context_blocks": [],
   "sizing": {
@@ -32,6 +31,12 @@
   "require_children_complete": false,
   "target_id": "EB-B6",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

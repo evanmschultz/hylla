@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: TL-B3b",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Author adjudicated fixtures so two independent inventory lanes produce comparable row counts.",
+  "objective": "Attack TL-B3b to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Exactly 4 fixtures, no more - an unbounded count is how a prose droplet silently goes over budget.\n  2. Each drawn from REAL corpus bytes with the span RE-DERIVED, plus the adjudicated ROW COUNT, the split boundaries, and the reason for every exclusion.\n  3. These shapes are covered, one fixture each: compound sentence; list items; table cells; stale-citation-inside-a-claim.\n  4. Each fixture names the CLAIM_SCHEMA.md rule that produces its answer. A fixture whose answer no stated rule yields is a FINDING to report upward, never a licence to invent a rule.\n  5. Appends without rewriting a sibling's fixtures - the three droplets share this file and are serialized by blocked_by for that reason.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -29,6 +29,12 @@
   "require_children_complete": false,
   "target_id": "TL-B3b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

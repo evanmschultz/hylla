@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B1f",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: THE ANTI-PDF-GATE NODE. A shipped defaults asset that nothing reads reproduces the exact defect DL-227 cites the pattern to avoid, re-derived here. crates/hylla-config/src/pdf_gate.rs:38 PDF_GATE_DEFAULTS_TOML is folded into NO binary defaults layer, resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108 has ZERO production callers, and crates/hylla-doc/src/loader.rs:165 calls gate with PdfGateCaps default, so every declared cap is silently ignored. build_cascade at crates/hylla-cli/src/cmd/common.rs:69 is the cascade EVERY hylla-cli subcommand uses. It already folds two defaults assets at crates/hylla-cli/src/cmd/common.rs:72 and :74, and the docstring at crates/hylla-cli/src/cmd/common.rs:62-68 states precisely WHY the weights defaults live there rather than in a private resolve-time cascade. so config and env override the tuning through the same precedence as every other key. The new asset joins them, BEFORE the optional file layer at crates/hylla-cli/src/cmd/common.rs:76 and the env layer at crates/hylla-cli/src/cmd/common.rs:78.",
+  "objective": "Attack EB-B1f to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. build_cascade pushes a third defaults layer built from EMBED_BATCH_DEFAULTS_TOML BEFORE the optional config file layer at crates/hylla-cli/src/cmd/common.rs:76 and the env layer at crates/hylla-cli/src/cmd/common.rs:78. Failing case: the asset is pushed after either, so the shipped definition silently overrides what the operator declared.\n  2. A test calls the REAL build_cascade with no config file and asserts a RESOLVED positive integer whose provenance is the defaults layer. It asserts the resolved VALUE through the resolver, never merely that the const is non-empty. Failing case: the only evidence is that the constant exists, which is exactly the evidence shape under which resolve_pdf_gate_caps shipped with zero production callers.\n  3. A config TOML passed to build_cascade declaring models.embed_content.max_batch_tokens resolves to the DECLARED value with File provenance through that same real cascade. Failing case: the defaults layer shadows the file layer.\n  4. The wiring is not left dangling at cascade close. EB-B6 is the production consumer that resolves this value into the ingest guard and is ordered after this node. Failing case: emb-batch closes with the definition folded in and no production call path resolving it, which is the pdf-gate defect verbatim.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "EB-B1f",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

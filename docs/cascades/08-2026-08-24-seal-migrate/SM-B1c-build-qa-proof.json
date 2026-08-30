@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA (proof) for SM-B1c",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Correct every writer message that tells an orchestrator to mark a refuting lens `failed`.",
+  "objective": "Grade SM-B1c against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. `node.py:108-109` no longer says *\"a refuting lens is `failed` (DL-212). Use `outcome` first\"*. It directs the caller to record the refutation in `comments[]` with status staying `pending`, naming `failed` only for a genuinely dead node.\n  2. `node.py:132` no longer says *\"refuting verdict cannot be `complete` \u2014 use --status failed (DL-212)\"*. THIS IS THE PATH AN ORCHESTRATOR ACTUALLY USES, and an earlier draft corrected only the other one - an instruction fixed in one place and left standing in another is not fixed.\n  3. THE RULE ITSELF IS PRESERVED: a refuting lens still may NOT be `complete`. `check_nodes.py:103-104` states the real hazard - *\"A refuting lens marked `complete` unblocks every dependent naming it in blocked_by \u2014 seal gone, checker green.\"* That guard is correct and load-bearing. The defect was never the rule; it was that `failed` was the only alternative offered and `failed` is terminal.\n  4. `node_test.py`'s case locking the old instruction is updated rather than deleted, and the suite still proves a refuting verdict cannot reach `complete`.\n  5. RED-BEFORE / GREEN-AFTER with literal output from SM-P1a.\n  6. NO change to check_nodes.py - `SE-B4a` owns the checker's two message sites.\n  7. Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "SM-B1c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

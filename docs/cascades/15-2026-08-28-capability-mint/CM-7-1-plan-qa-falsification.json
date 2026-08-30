@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Plan-QA falsification: CM-7-1",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The migration only. SCHEMA_VERSION is 3 today (crates/hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
+  "objective": "Attack CM-7-1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. SCHEMA_VERSION becomes 4 and the step is keyed on the pre-step version, matching the documented step-wise contract in the module doc.\n  2. workflow_admissions gains artifact_id, branch and snapshot, ALL NOT NULL. FALSIFIER: an INSERT omitting any one of them succeeding.\n  3. PRE-EXISTING ROWS ARE HANDLED EXPLICITLY . A row minted before this migration has no scope, and INVENTING one - defaulting branch to 'main', say - would fabricate authority that was never granted. Refusing to migrate a non-empty table, or migrating to a sentinel a test can assert is NOT a valid artifact id or branch value - 'rejectable by the future verifier' is not gradeable today, because that verifier is d2-5's A4b and does not exist, are both defensible; silently defaulting is not. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.\n  4. REOPENING A MIGRATED DB IS A NO-OP, and a db stamped ABOVE 4 still fails loud with the existing unsupported-version error rather than being silently downgraded.\n  5. THE UNIQUE INDEX ON capability_hash IS NOT ADDED HERE. It is d2-5's, it belongs to v5, and it would make AdmissionLineage::Ambiguous unreachable - TS-A1's collision test drives the production writer twice on one hash and would go red. Adding it here would silently break another cascade's shipped contract.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "CM-7-1",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

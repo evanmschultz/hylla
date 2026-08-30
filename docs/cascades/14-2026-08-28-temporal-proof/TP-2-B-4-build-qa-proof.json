@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: The mark runs after promotion, and its outcome is reported",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The ruling in code: promotion is one atomic transaction and the mark is a separate narrow operation, so the mark runs AFTER the commit lands, under the same exclusive guard.",
+  "objective": "Grade TP-2-B-4 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The mark runs at ONE site after settle, covering all three promote paths, still under the exclusive guard. It is NOT inside the promote transaction.\n  2. It uses the retraction lane's writer via the derivation droplet - NO second copy of the walk-then-mark.\n  3. IDEMPOTENT: re-running for the same committed snapshot marks the same set and changes nothing already marked.\n  4. The commit output gains a REPORTED mark outcome - candidates versus marked, or the typed failure. A mark failure does NOT fail the commit, because promotion already landed - but it is NEVER silent, and the field carries the snapshot so a later run can act on it.\n  5. It NEVER regenerates a summary and never touches an LLM surface.\n  6. Real on-disk libsql: after a commit, BOTH the column and the JSON field read true for every ancestor. Enumerate; count(*) banned.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-B-4",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

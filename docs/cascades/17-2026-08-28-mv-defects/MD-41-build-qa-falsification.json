@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for MD-41",
-  "objective": "Grade an FE fix measured by an executed probe. Run Playwright yourself against the LIVE devserver at all three viewports -- never a binding-less standalone Vite, a measured silent false-PASS in this project -- and never accept a desktop-only result, since two of these three defects pass at desktop today and fail elsewhere. Check the usability guards as hard as the oracle: a fold freed by breaking selection, or a scan made fast by covering fewer nodes, is a regression wearing a fix's clothes. Confirm the named falsifier was RUN and went red.",
+  "objective": "Attack MD-41 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A COORDINATE THE SEAM RETURNS RESOLVES, UNDER COSMOS'S OWN PICK, TO THE ID THE SEAM RETURNED WITH IT. REFUTING OBSERVATION: idMatches 0 for any candidate -- which is the measured state at desktop and tablet today.\n  2. GUARD, may only say NO: a candidate the seam declares 'foldable' still has children when re-checked. REFUTING OBSERVATION: a returned candidate failing the hasChildren re-check.\n  3. GUARD, may only say NO: production rendering is untouched. REFUTING OBSERVATION: any hunk outside the test seam changing what users see -- this is a test instrument, and fixing it must not move the renderer.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The oracle holds at every viewport, not only where it already passed",
-    "The named falsifier was EXECUTED and went red",
-    "No guard regressed; nothing was weakened to buy the green"
+    "A COORDINATE THE SEAM RETURNS RESOLVES, UNDER COSMOS'S OWN PICK, TO THE ID THE SEAM RETURNED WITH IT. REFUTING OBSERVATION: idMatches 0 for any candidate -- which is the measured state at desktop and tablet today.",
+    "GUARD, may only say NO: a candidate the seam declares 'foldable' still has children when re-checked. REFUTING OBSERVATION: a returned candidate failing the hasChildren re-check.",
+    "GUARD, may only say NO: production rendering is untouched. REFUTING OBSERVATION: any hunk outside the test seam changing what users see -- this is a test instrument, and fixing it must not move the renderer."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

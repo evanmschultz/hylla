@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: MD-23",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Two statements survive that a future reader will re-flag, both found while fixing their neighbours. crates/hylla-cli/src/cmd/workflow.rs:10-11 says hylla-runtime is a crate hylla-cli does not yet depend on; the dependency EXISTS - capability.rs:17 imports mint_and_record_root - and the sentence is only defensible if the reader binds 'which' to the empty run module rather than to the crate. An ambiguous antecedent in an agent-ingested docstring is a false fact waiting to be extracted. Separately, crates/hylla-cli/src/cmd/mod.rs:415-417 says the flatten harness is what the capability tests MUST use, while capability.rs already parses the real Cli tree - so the instruction is not true of the code beside it. A THIRD SITE in the same file: crates/hylla-cli/src/cmd/mod.rs:306-308 names a cascade node and describes a prior state in which cmd/workflow.rs was undeclared and never compiled. Cascade references as narrative and prior-state description are the same class.",
+  "objective": "Attack MD-23 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. crates/hylla-cli/src/cmd/mod.rs:306-308 no longer names a cascade node id and no longer describes a prior state of the code. REFUTING OBSERVATION: any surviving reference to S7a, to 'was undeclared', or to 'never compiled' in that docstring.\n  2. What survives states WHY the test exists -- that it drives the real command tree rather than an Args-flatten harness -- or the docstring is deleted. REFUTING OBSERVATION: a replacement that narrates what the test DOES, which is the same rule violated from the other side.\n  3. ZERO non-comment lines change. REFUTING OBSERVATION: any diff hunk touching an executable line.\n  4. The two sentences this node originally also targeted are NOT re-edited: crates/hylla-cli/src/cmd/workflow.rs:10-13 and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 were already corrected by MD-16-r2 and MD-1-r2 and are verified clean. REFUTING OBSERVATION: a diff touching workflow.rs at all.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "NEITHER STATEMENT CAN BE READ AS FALSE. The dependency sentence either names the empty run MODULE unambiguously or drops the dependency claim; the harness sentence describes what the flatten isolates rather than what tests must use. FALSIFIER: a reader binding the pronoun to the crate and getting a false statement.",
-    "Each surviving sentence is verified against the real command tree and the real manifest before it is written.",
-    "WHY, never HOW and never history. No dates, no round numbers, no cascade or DL references as narrative. If a docstring's only content was the overstatement, deleting it is correct.",
-    "ZERO non-comment lines change."
+    "crates/hylla-cli/src/cmd/mod.rs:306-308 no longer names a cascade node id and no longer describes a prior state of the code. REFUTING OBSERVATION: any surviving reference to S7a, to 'was undeclared', or to 'never compiled' in that docstring.",
+    "What survives states WHY the test exists -- that it drives the real command tree rather than an Args-flatten harness -- or the docstring is deleted. REFUTING OBSERVATION: a replacement that narrates what the test DOES, which is the same rule violated from the other side.",
+    "ZERO non-comment lines change. REFUTING OBSERVATION: any diff hunk touching an executable line.",
+    "The two sentences this node originally also targeted are NOT re-edited: crates/hylla-cli/src/cmd/workflow.rs:10-13 and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 were already corrected by MD-16-r2 and MD-1-r2 and are verified clean. REFUTING OBSERVATION: a diff touching workflow.rs at all."
   ],
   "context_blocks": [],
   "sizing": {
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "MD-23",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

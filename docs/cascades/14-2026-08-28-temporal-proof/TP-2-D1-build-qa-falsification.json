@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: A DOI-keyed retraction retains the row and gates both surfaces",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Retraction PROOF. The blocked_by on TP-1-D2 is a SCHEDULING edge, not a code dependency: both run under -p hylla-ingest against one gate dir, and concurrent Cargo there blocks on the build lock.",
+  "objective": "Attack TP-2-D1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A DOI-keyed retraction on edition 2 sets veracity to the retracted value and the row is RETAINED, not deleted.\n  2. The retracted node is suppressed through hylla_search::search_weighted, which is the shared ranking path BOTH production surfaces now call - MCP directly, and fe-api through its host-injected blend weights. Asserting the shared path is what SPEC INV-006 actually requires; asserting the fe-api surface from here is not possible, because hylla-mcp does not depend on hylla-fe-api and this droplet does not own a manifest.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -36,6 +36,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

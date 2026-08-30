@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for CM-10",
-  "objective": "Grade the replacement of a name-shape oracle with a reachability one, on an authority boundary. The trap to hunt: a 'dependency' assertion that is itself just another string match -- grepping a manifest for a crate name is spelling again, one file over. Confirm the instrument is a real build-graph or compile-time fact. Confirm BOTH falsifiers ran and both went red, since the whole finding was that one spelling stood in for all of them.",
+  "objective": "Grade CM-10 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. MCP-CANNOT-MINT IS ASSERTED AS A REACHABILITY FACT THAT NO RENAME CAN EVADE: hylla-mcp does not depend on the crate that mints. REFUTING OBSERVATION: adding a tool under ANY name whose handler reaches mint_and_record_root while the assertion stays green -- hylla_issue_token is the concrete case, and it must go red.\n  2. GUARD, may only say NO: the assertion still fires for the ORIGINAL spelling, so the existing control arm is not lost while generalising. REFUTING OBSERVATION: adding hylla_capability_mint no longer reddening anything -- trading a narrow true oracle for a broad vacuous one is worse than leaving it alone.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The instrument is a reachability fact, not another string match",
-    "Both falsifiers were EXECUTED and both went red",
-    "The original control spelling still reddens"
+    "MCP-CANNOT-MINT IS ASSERTED AS A REACHABILITY FACT THAT NO RENAME CAN EVADE: hylla-mcp does not depend on the crate that mints. REFUTING OBSERVATION: adding a tool under ANY name whose handler reaches mint_and_record_root while the assertion stays green -- hylla_issue_token is the concrete case, and it must go red.",
+    "GUARD, may only say NO: the assertion still fires for the ORIGINAL spelling, so the existing control arm is not lost while generalising. REFUTING OBSERVATION: adding hylla_capability_mint no longer reddening anything -- trading a narrow true oracle for a broad vacuous one is worse than leaving it alone."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +38,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

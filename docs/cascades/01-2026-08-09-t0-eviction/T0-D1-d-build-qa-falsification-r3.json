@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification round 3 for T0-D1-d",
-  "objective": "GRADE ONE REPAIRED FIELD. Rounds 1 and 2 both refuted this droplet's record -- never its code -- and both refutations were the SAME broken command, in acceptance the first time and in validation_plan the second. The command claimed an rg returns one hit; it returns ten, and no filename glob can reach one because eight are inline cfg(test) lines. validation_plan[0] has now been rewritten to abandon counting entirely: it names the EXECUTED containment test as the oracle, records why that test is a real join rather than a tautology, keeps the mutation falsifier, and explicitly forbids reinstating a grep. YOUR QUESTION: is the record now internally CONSISTENT -- acceptance and validation_plan making the same claim about what the oracle is -- and does the named falsifier still discriminate? Read both fields together; the failure both prior rounds missed was a contradiction BETWEEN fields, which neither found by reading one field carefully.",
+  "objective": "Attack T0-D1-d to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. MINTING AND BOUNDS ARE ONE EXPRESSION, proven by real builder output rather than by counting occurrences. The content-anchor id the BUILDER composes falls inside evict_id_bounds, asserted at crates/hylla-ingest/src/builder/code.rs:3011-3015 against ids produced by the real build path -- not against a hand-written literal. REFUTING OBSERVATION: an assertion comparing two constants, or the builder carrying its own copy of the prefix instead of delegating to crates/hylla-model/src/scope.rs:110. NO GREP IS THE ORACLE HERE, and that is deliberate: rg cannot see cfg(test) boundaries, so every occurrence-count formulation of this clause has been false at HEAD -- first claiming EXACTLY ONCE across crates/ against ten hits, then claiming a --glob '!*test*' variant returns one when it also returns ten, because that glob filters filenames and not inline test modules. A count was always a proxy for the join; the join is directly observable.\n  2. The builder's emitted content-anchor ids fall inside the bounds evict_id_bounds computes for their file, asserted by composing a real id THROUGH the builder and checking containment -- never by comparing two constants to each other, which passes even when both are wrong together.\n  3. EvictIdBounds and evict_id_bounds are reachable without naming the scope module.\n  4. hylla-model, hylla-ingest and hylla-storage-libsql suites all green.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Acceptance and validation_plan agree on what this droplet's oracle IS",
-    "Every command either field still prescribes is EXECUTED and its output matches the claim",
-    "The named mutation falsifier is confirmed to discriminate, or reported UNKNOWN if unrun"
+    "MINTING AND BOUNDS ARE ONE EXPRESSION, proven by real builder output rather than by counting occurrences. The content-anchor id the BUILDER composes falls inside evict_id_bounds, asserted at crates/hylla-ingest/src/builder/code.rs:3011-3015 against ids produced by the real build path -- not against a hand-written literal. REFUTING OBSERVATION: an assertion comparing two constants, or the builder carrying its own copy of the prefix instead of delegating to crates/hylla-model/src/scope.rs:110. NO GREP IS THE ORACLE HERE, and that is deliberate: rg cannot see cfg(test) boundaries, so every occurrence-count formulation of this clause has been false at HEAD -- first claiming EXACTLY ONCE across crates/ against ten hits, then claiming a --glob '!*test*' variant returns one when it also returns ten, because that glob filters filenames and not inline test modules. A count was always a proxy for the join; the join is directly observable.",
+    "The builder's emitted content-anchor ids fall inside the bounds evict_id_bounds computes for their file, asserted by composing a real id THROUGH the builder and checking containment -- never by comparing two constants to each other, which passes even when both are wrong together.",
+    "EvictIdBounds and evict_id_bounds are reachable without naming the scope module.",
+    "hylla-model, hylla-ingest and hylla-storage-libsql suites all green."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +40,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

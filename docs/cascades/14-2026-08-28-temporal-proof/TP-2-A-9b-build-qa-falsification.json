@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification twin for TP-2-A-9b",
-  "objective": "Grade TP-2-A-9b against its own acceptance from landed bytes. Its oracle is a PERSISTED ROW comparison; confirm the test reads rows rather than a return value, and that it compares node-id SETS rather than counts.",
+  "objective": "Attack TP-2-A-9b to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. TWO CLI INGESTS UNDER DIFFERENT DECLARED FRONTIERS PRODUCE DIFFERENT PERSISTED review_due SETS, compared as NODE ID SETS read off real libsql, never as counts and never off the returned summary. REFUTING OBSERVATION: identical sets, which proves the declaration stopped between the CLI cascade and the writer. This is THE ORACLE.\n  2. GUARD: the test names WHICH node moves between the two sets, so the other host legs have something reproducible to copy. REFUTING OBSERVATION: a passing test asserting only that the sets differ.\n  3. GUARD: a CLI ingest with NO frontier declared still ingests and every existing hylla-cli ingest test stays green. REFUTING OBSERVATION: any existing test reddening, or a refusal minted here -- TP-2-A-8c ruled the pipeline stores an Option and the refusal belongs to the consumer.\n  4. GUARD: no count-based assertion anywhere. DL-192 records that a count on this store is not reliably readable from outside, and two different sets can share a count.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The oracle is graded against persisted rows, not a returned value",
-    "Every guard clause is checked for whether it can only say NO",
-    "The prescribed falsifier was RUN and went RED, with output quoted"
+    "TWO CLI INGESTS UNDER DIFFERENT DECLARED FRONTIERS PRODUCE DIFFERENT PERSISTED review_due SETS, compared as NODE ID SETS read off real libsql, never as counts and never off the returned summary. REFUTING OBSERVATION: identical sets, which proves the declaration stopped between the CLI cascade and the writer. This is THE ORACLE.",
+    "GUARD: the test names WHICH node moves between the two sets, so the other host legs have something reproducible to copy. REFUTING OBSERVATION: a passing test asserting only that the sets differ.",
+    "GUARD: a CLI ingest with NO frontier declared still ingests and every existing hylla-cli ingest test stays green. REFUTING OBSERVATION: any existing test reddening, or a refusal minted here -- TP-2-A-8c ruled the pipeline stores an Option and the refusal belongs to the consumer.",
+    "GUARD: no count-based assertion anywhere. DL-192 records that a count on this store is not reliably readable from outside, and two different sets can share a count."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-9b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

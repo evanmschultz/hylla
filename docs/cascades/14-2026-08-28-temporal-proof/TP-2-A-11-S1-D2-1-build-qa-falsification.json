@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-A-11-S1-D2-1",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
+  "objective": "Attack TP-2-A-11-S1-D2-1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. TWO INDEPENDENTLY COMPILING STEPS LAND THE FIELD ON BOTH SIDES OF THE RECEIPT BOUNDARY, AND NOTHING READS ACROSS IT YET. TP-2-A-11-S1-D2-1a puts undetectable_document_roots on IngestReport (crates/hylla-ingest/src/report.rs:1163) and initialises it to empty in assemble_report (crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83). TP-2-A-11-S1-D2-1b puts the same field on ReceiptSeed (checkpoint_receipt.rs:20) and initialises it to empty at the pipeline literal (crates/hylla-ingest/src/pipeline.rs:1262). THE TWO ENDS STAY DISCONNECTED BY DESIGN: assemble_report does NOT read seed.undetectable_document_roots here. That single line is the seam, it lives at checkpoint_receipt.rs:83, and TP-2-A-11-S1-D2-3 owns it. This segment therefore claims plumbing on both ends, NOT end-to-end carriage. REFUTING OBSERVATION: either child leaving the tree red, or either child writing the read that D2-3 owns.\n  2. AN OLD RECEIPT SEED STILL DECODES, AND THE UNDETECTABLE SET COMES BACK EMPTY. Owned by TP-2-A-11-S1-D2-1b. REFUTING OBSERVATION: decode_seed on an envelope whose payload object lacks the new key returning CheckpointReceiptError::Decode instead of a ReceiptSeed with an empty set. This is an OUTCOME, not a rationale: an ingest sitting between apply_ingest_candidate (crates/hylla-ingest/src/pipeline.rs:1287) and finalize_checkpoint_report (:1318) when the binary is upgraded retries through decode_seed at :1365 on the RETAINED old bytes, and a required field with no serde(default) fails that retry.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,8 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The undetectable-set field reaches the report through the receipt seed, seeded EMPTY, in two independently compiling steps. Neither child may leave the tree red.",
-    "A field added to the report ALONE reads empty on the finalized and replayed paths, because the report is assembled from a seed - which is why the wire is landed before anything fills it."
+    "TWO INDEPENDENTLY COMPILING STEPS LAND THE FIELD ON BOTH SIDES OF THE RECEIPT BOUNDARY, AND NOTHING READS ACROSS IT YET. TP-2-A-11-S1-D2-1a puts undetectable_document_roots on IngestReport (crates/hylla-ingest/src/report.rs:1163) and initialises it to empty in assemble_report (crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83). TP-2-A-11-S1-D2-1b puts the same field on ReceiptSeed (checkpoint_receipt.rs:20) and initialises it to empty at the pipeline literal (crates/hylla-ingest/src/pipeline.rs:1262). THE TWO ENDS STAY DISCONNECTED BY DESIGN: assemble_report does NOT read seed.undetectable_document_roots here. That single line is the seam, it lives at checkpoint_receipt.rs:83, and TP-2-A-11-S1-D2-3 owns it. This segment therefore claims plumbing on both ends, NOT end-to-end carriage. REFUTING OBSERVATION: either child leaving the tree red, or either child writing the read that D2-3 owns.",
+    "AN OLD RECEIPT SEED STILL DECODES, AND THE UNDETECTABLE SET COMES BACK EMPTY. Owned by TP-2-A-11-S1-D2-1b. REFUTING OBSERVATION: decode_seed on an envelope whose payload object lacks the new key returning CheckpointReceiptError::Decode instead of a ReceiptSeed with an empty set. This is an OUTCOME, not a rationale: an ingest sitting between apply_ingest_candidate (crates/hylla-ingest/src/pipeline.rs:1287) and finalize_checkpoint_report (:1318) when the binary is upgraded retries through decode_seed at :1365 on the RETAINED old bytes, and a required field with no serde(default) fails that retry."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,6 +31,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D2-1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-A-11-S1-D2-3",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: D2-1 landed the wire empty; this fills it from the real diff and proves the value survives the two paths that matter. Separate from D2-2 so neither droplet leaves half the diff result unread: D2-2 consumes the changed ids, this consumes the undetectable ones.",
+  "objective": "Grade TP-2-A-11-S1-D2-3 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN INGEST CONTAINING DOCUMENT ROOTS WITH NO LOCATED DESCENDANT PRODUCES A REPORT NAMING EXACTLY THOSE IDS, NON-EMPTY - asserted on the returned IngestReport, never on a function return value. THE VALUE MUST ARRIVE THROUGH THE PERSISTED SEED, which is what makes this an integration oracle rather than a field check: the ReceiptSeed literal at crates/hylla-ingest/src/pipeline.rs:1262 takes the diff undetectable set, the seed is encoded at :1275 and digested at :1278 BEFORE the apply at :1287, persisted at :1300, re-decoded at :1365, and assemble_report at crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83 reads seed.undetectable_document_roots to fill the report at :1370. REFUTING OBSERVATION: such a run whose report is empty, or names ids other than exactly those roots. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.\n  2. GUARD: THE FIELD SURVIVES FINALIZATION. Stop after apply through the existing seam at crates/hylla-ingest/src/pipeline.rs:1310-1316, retry to finalize, assert the SAME exact ids on the finalized report. REFUTING OBSERVATION: an empty or differing set on the finalized report - the value was a local that never reached the persisted seed.\n  3. GUARD: THE FIELD SURVIVES REPLAY. A third call returns through decode_finalized_checkpoint at crates/hylla-ingest/src/pipeline.rs:1342 and yields a report EQUAL to the finalized one, including this field. REFUTING OBSERVATION: any inequality between the replayed and finalized reports.\n  4. GUARD: THE SET IS DETERMINISTICALLY ORDERED. It enters the receipt seed, which feeds write_digest at crates/hylla-ingest/src/pipeline.rs:1278-1283, so an order derived from HashMap or HashSet iteration makes the checkpoint digest irreproducible. REFUTING OBSERVATION: one repo ingested into two fresh stores yielding different orderings, or different write digests. THIS GUARD CARRIES ITS OWN NAMED MUTATION in the validation plan because the read-through falsifier cannot redden it - without that second mutation a nondeterministic digest ships behind a green run.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,11 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The ReceiptSeed literal takes the diff's undetectable set instead of Vec::new(). The seed is built BEFORE the apply, so the value is persisted in the checkpoint - which is what makes the next two clauses reachable at all.",
-    "AN INGEST CONTAINING DOCUMENT ROOTS WITH NO LOCATED DESCENDANT PRODUCES A REPORT NAMING THEM - asserted on the returned IngestReport, EXACTLY those ids, NON-EMPTY, never on a function return value. FALSIFIER: such a run whose report says nothing about them.",
-    "THE FIELD SURVIVES FINALIZATION: stop after apply, retry to finalize, assert the SAME exact ids on the finalized report.",
-    "THE FIELD SURVIVES REPLAY: a third call returning through the finalized-checkpoint decoder yields a report EQUAL to the finalized one, including this field.",
-    "THE SET IS DETERMINISTICALLY ORDERED. It enters the receipt seed, which feeds the write digest, so an order derived from HashMap iteration makes receipts non-reproducible. FALSIFIER: one repo ingested into two fresh stores yielding different orderings."
+    "AN INGEST CONTAINING DOCUMENT ROOTS WITH NO LOCATED DESCENDANT PRODUCES A REPORT NAMING EXACTLY THOSE IDS, NON-EMPTY - asserted on the returned IngestReport, never on a function return value. THE VALUE MUST ARRIVE THROUGH THE PERSISTED SEED, which is what makes this an integration oracle rather than a field check: the ReceiptSeed literal at crates/hylla-ingest/src/pipeline.rs:1262 takes the diff undetectable set, the seed is encoded at :1275 and digested at :1278 BEFORE the apply at :1287, persisted at :1300, re-decoded at :1365, and assemble_report at crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83 reads seed.undetectable_document_roots to fill the report at :1370. REFUTING OBSERVATION: such a run whose report is empty, or names ids other than exactly those roots. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.",
+    "GUARD: THE FIELD SURVIVES FINALIZATION. Stop after apply through the existing seam at crates/hylla-ingest/src/pipeline.rs:1310-1316, retry to finalize, assert the SAME exact ids on the finalized report. REFUTING OBSERVATION: an empty or differing set on the finalized report - the value was a local that never reached the persisted seed.",
+    "GUARD: THE FIELD SURVIVES REPLAY. A third call returns through decode_finalized_checkpoint at crates/hylla-ingest/src/pipeline.rs:1342 and yields a report EQUAL to the finalized one, including this field. REFUTING OBSERVATION: any inequality between the replayed and finalized reports.",
+    "GUARD: THE SET IS DETERMINISTICALLY ORDERED. It enters the receipt seed, which feeds write_digest at crates/hylla-ingest/src/pipeline.rs:1278-1283, so an order derived from HashMap or HashSet iteration makes the checkpoint digest irreproducible. REFUTING OBSERVATION: one repo ingested into two fresh stores yielding different orderings, or different write digests. THIS GUARD CARRIES ITS OWN NAMED MUTATION in the validation plan because the read-through falsifier cannot redden it - without that second mutation a nondeterministic digest ships behind a green run."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D2-3",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

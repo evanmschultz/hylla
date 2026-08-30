@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e4c",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The shared substrate now offers static-body ONE-SHOT (single accept) or multi-connection SYNTHESIZED-ARITY echo. The duplicate in hylla-llm needs a THIRD combination that has no shared home: multi-connection REPLAY OF A CALLER-SUPPLIED STATIC BODY. An executed accept-vs-control probe proved the one-shot path cannot serve it - request 2 fails with a transport error because the thread returns after connection 1 and drops the listener - and the echo path answers 200 with vectors, so a test expecting a length rejection would assert the wrong outcome entirely. The consumer needs five connections: a bisect recursion splits three inputs into five sub-batches, one request each, with Connection: close.",
+  "objective": "Grade MV-B4-e4c against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A multi-connection static-body entry point exists, replaying the CALLER-SUPPLIED bytes verbatim to every connection, and using the shared ERROR reason branch for non-2xx rather than the unconditional OK the duplicate emits.\n  2. THE EXISTING ONE-SHOT ENTRY POINT IS UNCHANGED. Eleven call sites depend on it and some may rely on the port closing after one request. Prefer adding an entry point over changing one. If you believe they should be unified, REPORT that rather than doing it - the blast radius is the reason this is a separate droplet.\n  3. FIX THE FALSE COMMENT at crates/hylla-test-support/src/fixture_server.rs:260-262. It states 'The DELETED guard.rs copy emitted OK'. THAT COPY IS NOT DELETED - it is live at crates/hylla-llm/src/guard.rs:292. A comment asserting a false fact about the tree is worse than a style violation. It also breaks section 8 twice: it describes a prior version of the code and names a decision number as narrative. Re-derive the line numbers. State what the test locks and why, in the present tense, or say nothing.\n  4. std::net plus already-present dependencies only. No mock-HTTP crate, no Cargo.toml edit. The WIRE-fixture boundary holds: replay caller bytes, never synthesize provider-shaped data.\n  5. A test proves MULTIPLE connections each receive the SAME caller-supplied bytes. Make it impossible to pass with a one-shot server - a single-connection test would pass against either.\n  6. FOLDED IN FROM THE MV-B4-e4 FALSIFICATION - same file, and a colliding sibling is what the seal forbids. The fixture DISCARDS the HTTP request line entirely: method, path and model are ignored, so a request to the WRONG PATH or with the WRONG METHOD still succeeds provided its body carries countable input. It therefore proves a loopback dial and JSON arity handling, NOT that the declared embeddings route was exercised. Make the fixture assert the route it claims to serve, and keep the WIRE-fixture boundary - checking method and path is protocol, not provider semantics.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "MV-B4-e4c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

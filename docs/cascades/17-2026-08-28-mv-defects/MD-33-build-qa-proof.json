@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for MD-33",
-  "objective": "Grade the refusal-disclosure fix on the secret seam. The defect: a docstring promised the rejected string is NEVER carried, while the profile name field carried it whenever a caller used the credential as the name. Confirm the falsifier was RUN and went RED before the fix, that an ordinary name is still diagnosable, and that docstring and code agree. Check Display, alternate Display, Debug, alternate Debug and the full source() chain -- a fix that closes Display alone is not a fix.",
+  "objective": "Grade MD-33 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A PROFILE WHOSE NAME AND api_key_env_var ARE THE SAME CREDENTIAL DOES NOT RENDER IT. The rejected string appears in none of Display, alternate Display, Debug or alternate Debug, nor anywhere in the source() chain. REFUTING OBSERVATION: that credential appearing in any of those four renderings. This is THE oracle, and it must use a credential-shaped name -- the existing test's benign name is exactly why this went unseen.\n  2. GUARD, may only say NO: an ordinary profile name still appears, so the refusal stays diagnosable. A fix that redacts every name makes the error useless to an operator.\n  3. GUARD, may only say NO: the docstring at crates/hylla-settings/src/error.rs:154 and the code agree. If the rendering is made safe the absolute claim stands; if it is not, the claim is narrowed to what holds.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The credential-named-profile case is verified absent from all four renderings and the source chain",
-    "An ordinary profile name still renders, so the refusal stays diagnosable",
-    "The docstring's claim and the code's behaviour are confirmed to agree"
+    "A PROFILE WHOSE NAME AND api_key_env_var ARE THE SAME CREDENTIAL DOES NOT RENDER IT. The rejected string appears in none of Display, alternate Display, Debug or alternate Debug, nor anywhere in the source() chain. REFUTING OBSERVATION: that credential appearing in any of those four renderings. This is THE oracle, and it must use a credential-shaped name -- the existing test's benign name is exactly why this went unseen.",
+    "GUARD, may only say NO: an ordinary profile name still appears, so the refusal stays diagnosable. A fix that redacts every name makes the error useless to an operator.",
+    "GUARD, may only say NO: the docstring at crates/hylla-settings/src/error.rs:154 and the code agree. If the rendering is made safe the absolute claim stands; if it is not, the claim is narrowed to what holds."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

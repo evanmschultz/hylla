@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for SE-B27",
-  "objective": "Grade a rule that makes an optional mechanism mandatory. Two failures to hunt. First, a rule that fires on shapes it should not -- whole-file refs and anchor_state 'new' have nothing to anchor to, and requiring anchor_text of them would be nonsense that gets the rule reverted. Second, a rule shipped WITHOUT the migration, which reddens every cascade and blocks every author. Run the checker over all 19 directories yourself rather than trusting a summary, and plant both a drifted and a correct anchor to confirm the rule discriminates rather than merely existing.",
+  "objective": "Grade SE-B27 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A CONTEXT_BLOCK WITH anchor_state 'existing' AND A LINE NUMBER IN ITS ref IS REFUSED WHEN IT CARRIES NO anchor_text. REFUTING OBSERVATION: such a block validating GREEN -- twenty-one of them do today, and every one of those twenty-one has drifted.\n  2. GUARD, may only say NO: a ref WITHOUT a line number, or one whose anchor_state is 'new', still validates without anchor_text. REFUTING OBSERVATION: a whole-file or whole-directory ref newly failing, or a not-yet-written symbol being asked to match bytes that do not exist yet. Those two shapes have nothing to anchor to and requiring it of them would be nonsense.\n  3. GUARD, may only say NO: every cascade directory still validates. REFUTING OBSERVATION: a directory going red on the new rule without its unanchored refs having been migrated first. The rule and the migration ship together or the rule blocks everyone.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The oracle holds under an EXECUTED mutation, not a code reading",
-    "The named falsifier was EXECUTED and went red",
-    "No previously-passing record newly fails for a reason unrelated to the rule"
+    "A CONTEXT_BLOCK WITH anchor_state 'existing' AND A LINE NUMBER IN ITS ref IS REFUSED WHEN IT CARRIES NO anchor_text. REFUTING OBSERVATION: such a block validating GREEN -- twenty-one of them do today, and every one of those twenty-one has drifted.",
+    "GUARD, may only say NO: a ref WITHOUT a line number, or one whose anchor_state is 'new', still validates without anchor_text. REFUTING OBSERVATION: a whole-file or whole-directory ref newly failing, or a not-yet-written symbol being asked to match bytes that do not exist yet. Those two shapes have nothing to anchor to and requiring it of them would be nonsense.",
+    "GUARD, may only say NO: every cascade directory still validates. REFUTING OBSERVATION: a directory going red on the new rule without its unanchored refs having been migrated first. The rule and the migration ship together or the rule blocks everyone."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

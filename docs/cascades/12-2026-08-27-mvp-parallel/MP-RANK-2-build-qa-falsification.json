@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for MP-RANK-2",
-  "objective": "Grade coverage of three temporal arms where one previously stood in for all three. Confirm each arm is asserted against a bound that DISTINGUISHES it -- three assertions that would all pass under a single hard-coded bound are the same defect restated. Confirm all three falsifiers were run and each went red, and that the original assert_ne control survives.",
+  "objective": "Attack MP-RANK-2 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. EACH OF At, Before AND AtOrBefore IS ASSERTED SEPARATELY, against a bound that distinguishes it from the other two. REFUTING OBSERVATION: hard-coding any single literal bound, or collapsing one arm onto another, leaving the suite green.\n  2. GUARD, may only say NO: the existing assert_ne control survives unchanged. REFUTING OBSERVATION: the control weakened or dropped while adding coverage -- widening a test must not cost the discrimination the narrow one already had.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each arm is separately and distinguishably asserted",
-    "All three falsifiers were EXECUTED and each went red",
-    "The pre-existing assert_ne control is unchanged"
+    "EACH OF At, Before AND AtOrBefore IS ASSERTED SEPARATELY, against a bound that distinguishes it from the other two. REFUTING OBSERVATION: hard-coding any single literal bound, or collapsing one arm onto another, leaving the suite green.",
+    "GUARD, may only say NO: the existing assert_ne control survives unchanged. REFUTING OBSERVATION: the control weakened or dropped while adding coverage -- widening a test must not cost the discrimination the narrow one already had."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +38,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

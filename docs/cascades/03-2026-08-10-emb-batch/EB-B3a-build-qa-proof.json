@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for EB-B3a",
-  "objective": "Grade the overflow fix. The defect was that saturating_add clamps an overflowing running total to usize::MAX, which then compares as within a usize::MAX budget, so the planner emitted one range whose true sum exceeded the declared aggregate. Confirm the falsifier row was RUN and went RED before the fix, that ordinary inputs are untouched, and that no new compiled bound entered the module.",
+  "objective": "Grade EB-B3a against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN INPUT WHOSE RUNNING TOTAL OVERFLOWS IS SPLIT, NOT CLAMPED. counts [usize::MAX, 1] at budget usize::MAX returns [0..1, 1..2], and the existing exact-partition assertion covers the rest. REFUTING OBSERVATION: that input yielding a single range. This is THE oracle.\n  2. GUARD, may only say NO: no previously passing row of the batch.rs:117 table changes its expected output. Ordinary inputs are unaffected because checked_add and saturating_add agree whenever no overflow occurs.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The overflow input is split, verified by running the test",
-    "Every previously passing row still passes with the same expected output",
-    "No compiled numeric bound was introduced; every bound still arrives through BatchLimits"
+    "AN INPUT WHOSE RUNNING TOTAL OVERFLOWS IS SPLIT, NOT CLAMPED. counts [usize::MAX, 1] at budget usize::MAX returns [0..1, 1..2], and the existing exact-partition assertion covers the rest. REFUTING OBSERVATION: that input yielding a single range. This is THE oracle.",
+    "GUARD, may only say NO: no previously passing row of the batch.rs:117 table changes its expected output. Ordinary inputs are unaffected because checked_add and saturating_add agree whenever no overflow occurs."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +38,11 @@
       "ts": "2026-08-30T03:58:00Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

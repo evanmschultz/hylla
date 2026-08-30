@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B5h",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: TEST-POWER FINDING from MV-B5c's PROOF twin, routed rather than swallowed. crates/hylla-fe-api/src/api.rs:1425-1428 asserts storage.get_artifact(&artifact).await.is_err() with the message 'a refused ingest publishes nothing'. It IS a genuine read-back through real storage rather than a call-count check - but the fixture store is FRESH, so get_artifact errs VACUOUSLY. The assertion would pass even if the refusal path were removed entirely and the ingest merely failed for some other reason, and it would pass against a store where nothing was ever published by anything. THE FIX IS TO MAKE IT DISCRIMINATE: seed the store with a DIFFERENT artifact first, so the assertion distinguishes 'nothing published by THIS ingest' from 'nothing in the store at all'. Same family as the two surviving mutations MV-B1d closed - CASCADE_METHODOLOGY 6.1. RE-DERIVE the line numbers; three droplets have moved this file since.",
+  "objective": "Grade MV-B5h against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The assertion distinguishes a store where THIS ingest published nothing from a store that is simply empty. Seed a second artifact and assert it SURVIVES the refused ingest, alongside the refused artifact's absence.\n  2. MUTATE TO PROVE POWER: remove the Unresolvable early-return so the ingest fails later for a different reason, and show the strengthened assertion goes RED where the current one would pass. Paste it, then revert.\n  3. Do not weaken any other assertion in that test; the typed-cause and Display checks stay as they are.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "MV-B5h",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for EB-B11",
-  "objective": "Grade whether a PROVEN provider cap actually reaches the code that must respect it. The failure to hunt is a bound that appears wired -- the field is populated, the type compiles -- while the value arriving is None or a compiled literal. Construct the counterexample yourself from R1's measured numbers rather than trusting a green suite, and check the absent-declaration path separately, because that is where a silent unbounded default hides.",
+  "objective": "Grade EB-B11 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A DECLARED models.<algo>.max_batch_items RESOLVES THROUGH THE REAL CASCADE ONTO ModelEntry, and an ABSENT one RESOLVES THROUGH THE SHIPPED DEFINITION TO A CONCRETE VALUE per DL-227 (docs/MVP_DECISIONS_LOG.md:7743). REFUTING OBSERVATION: a declared value not arriving on ModelEntry; or absence producing a typed error, or a COMPILED-IN constant, instead of the definition's value. A shipped definition is a user-editable asset, which is why it satisfies HARDCODES NOTHING and a literal does not.\n  2. GUARD, may only say NO: the value reaches every declared ROUTE without a providers.rs edit. REFUTING OBSERVATION: a route whose resolved ModelEntry lacks the field -- that would mean providers.rs:282/:389 does not retain the entry as measured, and EB-B2 was retired on exactly that measurement being true.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A declared items bound demonstrably splits a batch the token budget would not",
-    "No compiled value on the path, and the absent case does not silently unbound",
-    "The named falsifier was EXECUTED and went red"
+    "A DECLARED models.<algo>.max_batch_items RESOLVES THROUGH THE REAL CASCADE ONTO ModelEntry, and an ABSENT one RESOLVES THROUGH THE SHIPPED DEFINITION TO A CONCRETE VALUE per DL-227 (docs/MVP_DECISIONS_LOG.md:7743). REFUTING OBSERVATION: a declared value not arriving on ModelEntry; or absence producing a typed error, or a COMPILED-IN constant, instead of the definition's value. A shipped definition is a user-editable asset, which is why it satisfies HARDCODES NOTHING and a literal does not.",
+    "GUARD, may only say NO: the value reaches every declared ROUTE without a providers.rs edit. REFUTING OBSERVATION: a route whose resolved ModelEntry lacks the field -- that would mean providers.rs:282/:389 does not retain the entry as measured, and EB-B2 was retired on exactly that measurement being true."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +38,11 @@
       "ts": "2026-08-30T03:58:00Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

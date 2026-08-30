@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: EB-B1d",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: to_layer_pairs at crates/hylla-config/src/models.rs:430 is the single source of how a validated write DTO becomes cascade input, and its docstring at crates/hylla-config/src/models.rs:398-428 states the invariant it exists to hold. a validate-accepted setting round-trips through flatten, cascade and resolve_algo_model WITHOUT a mis-classed error. A DTO field that projects no pair silently breaks that invariant, so this branch is not optional decoration. Add the MAX_BATCH_TOKENS pair beside crates/hylla-config/src/models.rs:442-447 as PinnedLeaf Inferred, matching the other INTEGER leaves, so it re-infers to i64 rather than resolving as a string. Same file as EB-B1c, hence chained.",
+  "objective": "Grade EB-B1d against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. to_layer_pairs emits a MAX_BATCH_TOKENS PinnedLeaf Inferred pair ONLY when the field is Some, mirroring crates/hylla-config/src/models.rs:442-447. Failing case: an unset field emits a guessed leaf, which the docstring at crates/hylla-config/src/models.rs:405-408 forbids.\n  2. The round-trip invariant holds for the new leaf. A validate-accepted setting carrying a batch budget flattens through Layer from_typed_pairs at crates/hylla-config/src/layers.rs:123 into a cascade, and resolve_algo_model reads back the SAME integer with Env provenance. Failing case: the projected key case-folds or delimiter-splits to a different keypath than crates/hylla-config/src/models.rs:509 style resolution reads.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -31,6 +31,12 @@
   "require_children_complete": false,
   "target_id": "EB-B1d",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

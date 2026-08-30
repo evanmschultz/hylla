@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for MD-37",
-  "objective": "Grade the third leg of a credential disclosure whose first two legs are already closed. The specific trap: a fixture that is refused on LENGTH rather than on character class steps around the equality leg entirely and reproduces the blind spot instead of the bug -- check the fixture is inside the bound and identifier-shaped. Check the oracle drives the REAL migration against real on-disk libsql rather than constructing the error value directly. Check the zero-mutation guard can actually go red. And confirm the existing label helper was REUSED rather than a second redaction rule invented.",
+  "objective": "Grade MD-37 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A MIGRATED ROW WHOSE prefix AND api_key_env_var ARE THE SAME CREDENTIAL DOES NOT RENDER IT. The string appears in none of Display, alternate Display, Debug, alternate Debug, nor anywhere in the source() chain. REFUTING OBSERVATION: that credential surviving into any of the five. THE FIXTURE MUST BE CREDENTIAL-SHAPED AND INSIDE THE LENGTH BOUND, so it is refused on character class rather than on length -- a length-only fixture steps around the equality leg, which is exactly how both earlier legs stayed hidden.\n  2. GUARD, may only say NO: an ORDINARY row prefix still renders, asserted by EQUALITY rather than containment, so an operator can still act on the refusal. A migration that aborts without naming the row it choked on is unusable.\n  3. GUARD, may only say NO: the migration still ABORTS with ZERO mutation. REFUTING OBSERVATION: any row written, dropped, blanked or quarantined -- repairing a credential leak without telling the operator is the failure this variant was created to prevent, and redaction must not become an excuse to continue.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The fixture is refused on character class, not length",
-    "The oracle drives the real migration on real on-disk libsql",
-    "Zero-mutation still holds and its guard can go red",
-    "The existing label helper is reused, not duplicated"
+    "A MIGRATED ROW WHOSE prefix AND api_key_env_var ARE THE SAME CREDENTIAL DOES NOT RENDER IT. The string appears in none of Display, alternate Display, Debug, alternate Debug, nor anywhere in the source() chain. REFUTING OBSERVATION: that credential surviving into any of the five. THE FIXTURE MUST BE CREDENTIAL-SHAPED AND INSIDE THE LENGTH BOUND, so it is refused on character class rather than on length -- a length-only fixture steps around the equality leg, which is exactly how both earlier legs stayed hidden.",
+    "GUARD, may only say NO: an ORDINARY row prefix still renders, asserted by EQUALITY rather than containment, so an operator can still act on the refusal. A migration that aborts without naming the row it choked on is unusable.",
+    "GUARD, may only say NO: the migration still ABORTS with ZERO mutation. REFUTING OBSERVATION: any row written, dropped, blanked or quarantined -- repairing a credential leak without telling the operator is the failure this variant was created to prevent, and redaction must not become an excuse to continue."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

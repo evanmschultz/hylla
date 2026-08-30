@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B2",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Fold PDF_GATE_DEFAULTS_TOML into hylla-cli's shared defaults layer so the six doc.pdf_gate.* keys exist to be overridden. Without this, resolve_pdf_gate_caps fail-louds MissingKey on every CLI ingest. Exact precedent: WEIGHTS_DEFAULTS_TOML at common.rs:73-74. 1 changed symbol, ~6 prod LOC, 1 prod file.",
+  "objective": "Grade PC-B2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. build_cascade pushes a third defaults layer built from hylla_config::PDF_GATE_DEFAULTS_TOML, BEFORE the --config file layer and the env layer, so a declared value still wins.\n  2. New test: build_cascade(None) resolves all six doc.pdf_gate.* keys with Provenance::Default and the documented values (268435456 / 1000000 / 32 / 100 / 1073741824 / 10000).\n  3. New test: a --config TOML declaring [doc.pdf_gate] max_pages = 500 resolves max_pages == 500 with Provenance::File while max_file_bytes stays Default - precedence proven, not assumed.\n  4. The docstring on build_cascade names the pdf-gate keys alongside the weights keys; a folded layer nobody documented is the next reader's trap.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "PC-B2",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

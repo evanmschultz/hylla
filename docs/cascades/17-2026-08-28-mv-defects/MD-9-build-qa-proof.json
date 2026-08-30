@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: MD-9",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-cli/src/cmd/serve.rs:499-535, anchor_state existing, is undeclared_embed_content_refuses_to_serve_on_an_on_disk_corpus. Its doc comment at :489-498 claims reading a page back is the schema proof and that the reject writes no corpus rows. It reads ONE nodes_page at :522-529 and asserts it is empty at :530. An empty node page proves neither that the FULL schema was created nor that any OTHER corpus table is rowless. A residue with a nodes table and nothing else, or with rows in edges or node_embeddings, passes unchanged. FIX. Enumerate the residue's actual table set out of sqlite_master and assert it equals the expected full corpus schema, then assert rowlessness per table by enumeration. DL-192 APPLIES. Never count-star or count-rowid on node_embeddings through the external sqlite3 binary. Read through libsql, and where a count is unavoidable use a named column. ORDERING. Shares -p hylla-cli with MD-1 and MD-8, serial behind MD-8. THE SCHEMA READ GOES THROUGH THE TEST-ONLY libsql DEV-DEPENDENCY, which is already on hylla-cli's manifest. Do NOT widen the Storage port for a test and do NOT make LibsqlStorage's connection public - either turns a test convenience into a production surface. This is direction, which is why it lives here and not in acceptance.",
+  "objective": "Grade MD-9 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE SET OF TABLES ASSERTED ROWLESS EQUALS THE COMPLETE SET THE SCHEMA CREATES. Rowlessness over a hand-listed subset is the staleness this node exists to kill: a table added later is silently unchecked. Read the schema, compare the sets, and FAIL on any difference in either direction.\n  2. THE ROW COUNTS ARE READ THROUGH libsql AND ARE CORRECT UNDER BOTH ANALYZE STATES. DL-192 measured the external sqlite3 binary returning 0 and then 2 for the same rows on node_embeddings, because an empty-b-tree expression index gets chosen as covering - so the observable is that the assertion holds after an explicit ANALYZE as well as before. A count that flips with planner state is not a residue proof. FALSIFIER: running ANALYZE and watching the assertion change.\n  3. THE TYPED CorpusWidthUnresolved ASSERTION AND THE settings.db ABSENCE ASSERTION SURVIVE UNMODIFIED. Modifying an existing assertion to accommodate a new one is how a residue proof stops proving anything.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "MD-9",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

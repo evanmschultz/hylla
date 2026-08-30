@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B5",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make hylla-mcp's resolve_doc_loader seed its env-only cascade with PDF_GATE_DEFAULTS_TOML and hand the resolved caps to bind_at, closing the second and last silent-coercion path. 2 blocks: the mirrored width-mapping helper and the changed resolve_doc_loader. ~40 prod LOC, 1 prod file.",
+  "objective": "Grade PC-B5 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Cascade::standard(\"\", None) at :513 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None) - the defaults layer this surface currently ships empty.\n  2. resolve_doc_loader resolves the caps from that same cascade and passes them to bind_at; the env layer still overrides, so HYLLA_DOC__PDF_GATE__* declarations reach the gate on the MCP surface too.\n  3. The width mapping uses usize::try_from mapped to PC-B4's typed variant; `rg -n ' as usize' crates/hylla-mcp/src/tools/ingest.rs` returns ZERO hits.\n  4. New test: with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 set, the resolved caps handed to the loader carry max_pages == 1 - asserted on the resolved value, not on a success report. With the var unset the resolved value is the documented default 10000.\n  5. New test: a declared max_pages of 0 surfaces as IngestToolError::Config(ConfigError::InvalidCap{..}) before any bind attempt.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "PC-B5",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

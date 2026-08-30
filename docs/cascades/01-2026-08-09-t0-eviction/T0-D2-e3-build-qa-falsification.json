@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification twin for T0-D2-e3",
-  "objective": "Attack to REFUTE T0-D2-e3. The prize finding is a clause that cannot fail, or a second oracle hiding as a guard: a guard can only ever say NO, and anything needing its own mutation is an oracle. Also hunt an expectation computed from the value under test, a mutation that never reaches the assertion it grades, and any claim that the eviction predicate was only OR-EXTENDED when it was in fact narrowed -- crates/hylla-test-support/src/contract.rs:5179-5216 asserts a locator-less node SURVIVES eviction and that must still hold.",
+  "objective": "Attack T0-D2-e3 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. ORACLE - ONE named assertion, a single set equality: vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt. Real on-disk libsql seeded by two real ingests under ONE artifact - subtree alpha holding a.rs, gone.rs and a doc route file, and disjoint subtree beta. vanished_paths is then called with the walked root alpha and the still-seen set holding a.rs plus the doc route file. The returned set must equal EXACTLY the one-element set holding gone.rs. That single equality goes red if beta leaks in (the FK-1 arm d failure), if the still-present a.rs is retired, if the present-but-unbuilt doc file is retired, or if a path carried by both arms appears twice.\n  2. GUARD: the walked-root restriction is applied BEFORE the difference, not after. An implementation that differences first and filters second is refused even where this fixture cannot tell them apart.\n  3. GUARD: output ordering is deterministic across runs.\n  4. GUARD: no path outside the walked root can be produced on any input.\n  5. GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code).",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every acceptance clause is graded against real bytes with its observable named",
-    "Every cited path, symbol and line is re-derived; drift is named",
-    "The prescribed falsifier was RUN and its literal output is quoted"
+    "ORACLE - ONE named assertion, a single set equality: vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt. Real on-disk libsql seeded by two real ingests under ONE artifact - subtree alpha holding a.rs, gone.rs and a doc route file, and disjoint subtree beta. vanished_paths is then called with the walked root alpha and the still-seen set holding a.rs plus the doc route file. The returned set must equal EXACTLY the one-element set holding gone.rs. That single equality goes red if beta leaks in (the FK-1 arm d failure), if the still-present a.rs is retired, if the present-but-unbuilt doc file is retired, or if a path carried by both arms appears twice.",
+    "GUARD: the walked-root restriction is applied BEFORE the difference, not after. An implementation that differences first and filters second is refused even where this fixture cannot tell them apart.",
+    "GUARD: output ordering is deterministic across runs.",
+    "GUARD: no path outside the walked root can be produced on any input.",
+    "GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code)."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +41,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-C-3",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Widen the extracted graft to read the open row's kind, name, content and locator, compute both summary fingerprints, and set review_due on the grafted enrichment when they differ. Gated by an explicit flag so the CAS path stays byte-identical and this droplet cannot regress GDD structural re-ingest.",
+  "objective": "Attack TP-2-C-3 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Prior enrichment present and the summary-relevant tuple UNCHANGED means the enrichment is carried forward with review_due UNCHANGED - never cleared, never set. FALSIFIER: review_due true on an unchanged node.\n  2. Prior enrichment present and content changed means carried forward AND review_due true, in BOTH the enrichment blob and the review_due column, which the node upsert projects together. FALSIFIER: blob and column disagreeing.\n  3. Prior enrichment present, the node's own text unchanged, but its byte extent or the whole-file hashes moved: review_due is NOT set. This is the probe's third false loss, asserted at the storage layer.\n  4. Prior enrichment ABSENT means nothing grafted, nothing marked, node not counted.\n  5. With the flag off, the pre-droplet bytes are reproduced exactly and every CAS graft test stays green with no test edits.\n  6. Real on-disk libsql, rows ENUMERATED. count(*) is banned as an oracle (DL-192).",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-C-3",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

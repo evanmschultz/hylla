@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for TG-F8",
-  "objective": "Grade a fix to the CAPABILITY BOUNDARY itself -- the hook that makes orchestrator-only-git real. The failure mode to hunt is a gate that reports the right verdict for the wrong reason, or that buys the deny by newly refusing ordinary commands. Drive the hook yourself with real payloads rather than reading the source; read the stdout permissionDecision, never the exit code. Confirm the named falsifier was RUN and went red.",
+  "objective": "Attack TG-F8 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN EMPTY OR WHITESPACE-ONLY WRITE TARGET IN ARGUMENT POSITION DENIES, and the reason names the empty target rather than printing an empty quoted string the reader cannot interpret. REFUTING OBSERVATION: cp '' x allowing from a confined persona -- it allows today.\n  2. GUARD, may only say NO: the redirection path is unchanged. REFUTING OBSERVATION: a DANGLING redirection reporting the new empty-target reason instead of its own -- the two denials have different causes and collapsing them would make the message lie about which rule fired.\n  3. GUARD, may only say NO: no ordinary command newly denies. REFUTING OBSERVATION: any currently-allowed command in the suite flipping to DENY. A gate that denies working commands gets routed around, which is strictly worse than this fail-open.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An empty argument-position write target denies, and the reason names it",
-    "The named falsifier was EXECUTED and went red",
-    "No previously-allowed command newly denies, and DANGLING keeps its own reason"
+    "AN EMPTY OR WHITESPACE-ONLY WRITE TARGET IN ARGUMENT POSITION DENIES, and the reason names the empty target rather than printing an empty quoted string the reader cannot interpret. REFUTING OBSERVATION: cp '' x allowing from a confined persona -- it allows today.",
+    "GUARD, may only say NO: the redirection path is unchanged. REFUTING OBSERVATION: a DANGLING redirection reporting the new empty-target reason instead of its own -- the two denials have different causes and collapsing them would make the message lie about which rule fired.",
+    "GUARD, may only say NO: no ordinary command newly denies. REFUTING OBSERVATION: any currently-allowed command in the suite flipping to DENY. A gate that denies working commands gets routed around, which is strictly worse than this fail-open."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

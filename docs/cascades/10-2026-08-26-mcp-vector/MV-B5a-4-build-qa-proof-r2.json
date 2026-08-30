@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "proof rerun r2: MV-B5a-4",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Two residuals from the e2e repair, both measured. (1) NINE live-devserver specs consume an EXTERNALLY-run backend on a fixed port rather than spawning their own. That process now needs a models.embed_content declaration or it will not start - a runbook change nobody has made, and nothing in the repo tells an operator this. (2) A --seed-fixture run under the shared fixture declaration ABORTS: the declared cap is 8192 tokens, the largest fixture-repo node measures 13348, fallback_policy is split, and split DEFERS rather than splitting. So the shared declaration cannot ingest the very fixture the seeded specs need.",
+  "objective": "Grade MV-B5a-4 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A --seed-fixture ingest under the shared fixture declaration COMPLETES. Decide between raising the declared cap above the measured largest node and changing the fallback policy, and JUSTIFY the choice - do not pick the one that makes the error go away without saying what it costs. Re-derive the 13348 figure rather than trusting it.\n  2. IF you raise the cap, check what else binds it. A sibling droplet deliberately pinned max_input_tokens as presence-only and pinned margin at zero precisely because zero margin is what makes the cap EFFECTIVE - read that reasoning before changing either.\n  3. THE OPERATOR INSTRUCTION IS PART OF THE DELIVERABLE, not a footnote: whoever starts the external devserver must know it now requires a declaration, and what to set. Put that where an operator will actually find it. A fix that works only for someone who read this node is not a fix.\n  4. Do NOT weaken the devserver's refusal, and do not give it a compiled-in default declaration - the first rule is HARDCODES NOTHING, and a default embedding route would violate it more seriously than the inconvenience it removes.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "MV-B5a-4",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

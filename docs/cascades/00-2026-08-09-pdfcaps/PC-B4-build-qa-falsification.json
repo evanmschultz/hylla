@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: PC-B4",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Give hylla-mcp a typed IngestToolError arm for a declared cap that cannot be represented as usize on this target, so PC-B5's mapping fails loud instead of truncating. 1 new symbol (an enum variant), ~8 prod LOC, 1 prod file. Split from PC-B5 because they are distinct symbols in one file and DL-143 counts symbols, not files.",
+  "objective": "Attack PC-B4 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. IngestToolError gains a variant naming both the offending config KEY and the observed VALUE (NO SILENT CAPS: the caller can always report exactly which declared cap was refused).\n  2. The variant carries an #[error(...)] message including key and value, and is NOT #[error(transparent)] - the wrapped source would be a bare TryFromIntError, which names nothing.\n  3. No existing variant's meaning changes; the enum still satisfies clippy::result_large_err (the new variant is a String + u64, far under the boxed Ingest arm's floor).\n  4. cargo check -p hylla-mcp green and clippy -D warnings green. The variant is unconstructed until PC-B5; a pub(crate) enum variant does not trip dead_code, so this droplet stands alone.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "PC-B4",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

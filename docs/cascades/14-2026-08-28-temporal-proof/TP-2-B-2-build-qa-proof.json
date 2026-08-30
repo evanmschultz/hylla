@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: The MCP server carries the declared frontier, or refuses",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: ORCH RULING on fork B1: an Option field with a typed fail-loud when unset, NOT a compiled default mirroring the weights shape. A compiled default here would plant a SECOND source of truth beside the shipped definition asset, and DL-196/197 says a compiled constant a user cannot override by declaration is a violation even when its value is the one we want. The sibling resolver already refuses an in-code fallback for a missing key; a default here would contradict it one crate downstream. The cost is that the commit path refuses until the wiring droplet lands - which is the correct fail-loud, and is why that is separate.",
+  "objective": "Grade TP-2-B-2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A builder and accessor mirroring the existing weights plumbing in shape, but Option with a typed refusal when unset - following the audit-db and settings-db precedent in the same file.\n  2. NO compiled default frontier in this crate. An unwired server REFUSES with a typed error rather than marking against a frontier nobody declared.\n  3. Every construction site the probe enumerated compiles unchanged.\n  4. The typed refusal is the DEFAULT read, not the only one. A second, non-refusing read of the raw optional value ships alongside it, because the GDD commit path wants a refusal when the frontier is unset while the MCP ingest path must tolerate unset without reddening thirteen existing tests. One accessor cannot serve both, and forcing it to would push a consumer into inventing a compiled default -- the hardcodes-nothing violation that would look like progress. Falsified by TP-2-A-8f-5 being unable to read the frontier without triggering a refusal.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,7 +17,8 @@
   "acceptance": [
     "A builder and accessor mirroring the existing weights plumbing in shape, but Option with a typed refusal when unset - following the audit-db and settings-db precedent in the same file.",
     "NO compiled default frontier in this crate. An unwired server REFUSES with a typed error rather than marking against a frontier nobody declared.",
-    "Every construction site the probe enumerated compiles unchanged."
+    "Every construction site the probe enumerated compiles unchanged.",
+    "The typed refusal is the DEFAULT read, not the only one. A second, non-refusing read of the raw optional value ships alongside it, because the GDD commit path wants a refusal when the frontier is unset while the MCP ingest path must tolerate unset without reddening thirteen existing tests. One accessor cannot serve both, and forcing it to would push a consumer into inventing a compiled default -- the hardcodes-nothing violation that would look like progress. Falsified by TP-2-A-8f-5 being unable to read the frontier without triggering a refusal."
   ],
   "context_blocks": [],
   "sizing": {
@@ -32,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-B-2",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

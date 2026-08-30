@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-A-8c",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE DELIVERY PATH THE FRONTIER CLAUSE LACKED. TP-2-A-8b already resolves the frontier through the shared CLI cascade, so the DECLARATION exists; nothing carries it into IngestPipeline, so the writer would read a compiled constant and the first rule would be violated by omission. The shape is the one this pipeline already uses for its other resolved declaration: a builder method taking the resolved value, which leaves every existing construction site compiling untouched.",
+  "objective": "Grade TP-2-A-8c against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A builder method takes the RESOLVED frontier and stores it as Option; the pipeline chooses no default and names no relation kind of its own. A getter exists so the field is read rather than dead.\n  2. EVERY EXISTING CONSTRUCTION SITE COMPILES UNTOUCHED. Re-derived: 3 production and 22 non-production sites, 25 total. The builder shape is what makes that true; a constructor-signature change would be a different and larger droplet.\n  3. THE CLI RESOLVES THE FRONTIER THROUGH THE SHARED CASCADE and passes it in. Asserted on the RESOLVER, not by reading back a value the test just set - a readback would be the declared-value tautology, and extracting a factory to observe it was previously declined on a symbol count; that count no longer governs, so the resolver-only assertion stands or falls on its own merits and the row-level outcome is owed elsewhere.\n  4. A MALFORMED OR ABSENT DECLARATION ERRORS BEFORE THE PIPELINE IS CONSTRUCTED, in the resolver. This node does NOT assert that a frontier-less pipeline refuses to ingest: nothing consumes the frontier until TP-2-A-11-S1-D2, so the only ways to redden that today are hard-failing 20 test sites plus 2 production hosts this droplet may not edit, or adding a compiled default - the first-rule side door. That falsifier belongs to the consumer.\n  5. THE PIPELINE STORES None WITHOUT INVENTING A VALUE, and the rustdoc says a host that forgets its declaration must be unable to express that omission implicitly - the posture code_only.rs already states for the sibling declaration.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,7 +17,7 @@
   "acceptance": [
     "A builder method takes the RESOLVED frontier and stores it as Option; the pipeline chooses no default and names no relation kind of its own. A getter exists so the field is read rather than dead.",
     "EVERY EXISTING CONSTRUCTION SITE COMPILES UNTOUCHED. Re-derived: 3 production and 22 non-production sites, 25 total. The builder shape is what makes that true; a constructor-signature change would be a different and larger droplet.",
-    "THE CLI RESOLVES THE FRONTIER THROUGH THE SHARED CASCADE and passes it in. Asserted on the RESOLVER, not by reading back a value the test just set - a readback would be the declared-value tautology, and extracting a factory to observe it would mint a third symbol and breach DL-143.",
+    "THE CLI RESOLVES THE FRONTIER THROUGH THE SHARED CASCADE and passes it in. Asserted on the RESOLVER, not by reading back a value the test just set - a readback would be the declared-value tautology, and extracting a factory to observe it was previously declined on a symbol count; that count no longer governs, so the resolver-only assertion stands or falls on its own merits and the row-level outcome is owed elsewhere.",
     "A MALFORMED OR ABSENT DECLARATION ERRORS BEFORE THE PIPELINE IS CONSTRUCTED, in the resolver. This node does NOT assert that a frontier-less pipeline refuses to ingest: nothing consumes the frontier until TP-2-A-11-S1-D2, so the only ways to redden that today are hard-failing 20 test sites plus 2 production hosts this droplet may not edit, or adding a compiled default - the first-rule side door. That falsifier belongs to the consumer.",
     "THE PIPELINE STORES None WITHOUT INVENTING A VALUE, and the rustdoc says a host that forgets its declaration must be unable to express that omission implicitly - the posture code_only.rs already states for the sibling declaration."
   ],
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-8c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

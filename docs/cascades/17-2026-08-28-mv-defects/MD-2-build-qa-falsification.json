@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: MD-2",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The pasteable abandon remedy is rendered into an rmcp protocol-error field, and whether a caller SEES it is the open question this node turns on. A cross-family lens reports that pinned rmcp 2.1 DOES serialize the message back as ServiceError::McpError, which would make the premise false and this node a WITHDRAWAL rather than a build. MD-2a settles it against the pinned crate and this node blocks on it. If the text reaches the caller, converting the channel to Ok(CallToolResult::error(...)) is a preference, not a defect fix, and shipping a behaviour change on a false premise buys nothing. If it does not, the remedy is invisible where it matters most - an operator wedged mid-ingest - and the conversion is owed.",
+  "objective": "Attack MD-2 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. WITHDRAWAL IS AN ACCEPTABLE OUTCOME AND MUST BE CHECKED FIRST. This node's premise is that rmcp does not surface protocol-error message text to the caller. A cross-family lens reports that pinned rmcp 2.1 DOES serialize and return it as ServiceError::McpError. MD-2a is the node that settles this against the pinned crate. If MD-2a finds the text DOES reach the caller, this node is WITHDRAWN, not built - converting the channel would then be a preference, and shipping a behaviour change on a false premise is worse than shipping nothing.\n  2. IF AND ONLY IF MD-2a finds the text does NOT reach the caller: a test drives the real tool boundary with a wedged payload-version checkpoint and asserts the pasteable remedy is present in the CALLER-VISIBLE content of the returned CallToolResult.\n  3. The returned result is flagged as an error to the caller - assert the is_error discriminant, so a success-shaped result carrying the text still fails.\n  4. Every non-payload-version ingest failure keeps its existing protocol-error classification. Assert at least one internal_error case unchanged, so the fix cannot widen into a blanket conversion.\n  5. NO EXISTING ASSERTION IS LOST: the count of assertions at the tool boundary does not fall, and each pre-existing failure path still has one that fails when that path is broken. Observable by breaking each path in turn; a clause asking the author to explain their edits is not.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "MD-2",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

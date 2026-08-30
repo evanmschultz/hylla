@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B5j",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THREE SMALL FINDINGS from MV-B5f's falsification twin, all in crates/hylla-fe-api/src/api.rs, all RE-DERIVE before acting. (1) SUSPECTED-BUT-CREDIBLE, the twin could not execute it having no edit tool: changing assert! to debug_assert! at crates/hylla-fe-api/src/api.rs:307 would SURVIVE the whole suite, because nextest runs the dev/test profile with debug-assertions ON while a RELEASE build compiles the guard out entirely and restores the exact silent overwrite HYLLA.md section 3 forbids. Nothing in the suite pins that guard to release semantics. The shipped code is assert!, so this is a TEST-STRENGTH gap rather than a live defect - but a future edit could make it live and nothing would notice. (2) NIT, introduced by MV-B5f itself: a MISATTACHED DOCSTRING at crates/hylla-fe-api/src/api.rs:1353-1360. Prose describing a TEST now sits on const ABSENT, and the test it describes at crates/hylla-fe-api/src/api.rs:1382 has no doc. Same defect class MV-B5e fixed one screen away, so the file has now produced it twice. (3) NIT: the new unresolvable_content_embedding_responds_400_not_500 at crates/hylla-fe-api/src/api.rs:1435-1444 asserts STATUS ONLY, while the sibling it was copied from at crates/hylla-fe-api/src/api.rs:1252-1266 asserts status AND the JSON error body. The wire-visible cause for the new variant is unasserted at the body.",
+  "objective": "Grade MV-B5j against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The precedence guard is pinned so a debug_assert downgrade cannot pass silently. EXECUTE the downgrade mutation first and report whether it really survives today - the finding is SUSPECTED and may be wrong; if it does not survive, say so and skip the fix rather than building against a phantom.\n  2. The docstring at crates/hylla-fe-api/src/api.rs:1353-1360 attaches to the item it describes, and const ABSENT gets its own or none. Verify by GENERATED OUTPUT (cargo doc), not by reading the blank line back - that readback is the CASCADE_METHODOLOGY 6.1 declared-value shape.\n  3. The 400 test asserts the wire-visible BODY as well as the status, matching the sibling pattern it was copied from. Mutate the body content to prove the new assertion discriminates.\n  4. SWEEP: is any OTHER docstring in this file attached to the wrong item? The file has produced this defect twice now. Answer with the method used.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "MV-B5j",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build proof for SE-B27a",
-  "objective": "Grade the shipped advisory rule against SE-B27a's acceptance.",
+  "objective": "Grade SE-B27a against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN UNANCHORED existing+line-numbered context_block ON A DISPATCHABLE RECORD IS REPORTED AS AN ADVISORY AND THE EXIT CODE IS UNCHANGED. REFUTING OBSERVATION: such a ref producing a FAIL, or producing nothing at all.\n  2. GUARD, may only say NO: a ref with NO line number, and a ref whose anchor_state is 'new', are each still silent without anchor_text. REFUTING OBSERVATION: either one advised or failed -- a whole-file ref has nothing to anchor to and a not-yet-written symbol has no bytes to match, and requiring it of either is nonsense that gets the rule reverted.\n  3. GUARD, may only say NO: a record whose status is complete or failed is NOT advised. REFUTING OBSERVATION: an advisory naming a finished node.\n  4. GUARD, may only say NO: the existing suite is repaired, not bypassed. FX_BLOCK (check_nodes_test.py:23-25) rides on PC-B1 in every fixture, so the rule breaks 43 of 109 cases until it carries an anchor_text. REFUTING OBSERVATION: any case disabled, skipped or deleted to make the count green.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,7 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The advisory fires on a dispatchable unanchored ref, every guard stays silent, and no directory's exit code changed."
+    "AN UNANCHORED existing+line-numbered context_block ON A DISPATCHABLE RECORD IS REPORTED AS AN ADVISORY AND THE EXIT CODE IS UNCHANGED. REFUTING OBSERVATION: such a ref producing a FAIL, or producing nothing at all.",
+    "GUARD, may only say NO: a ref with NO line number, and a ref whose anchor_state is 'new', are each still silent without anchor_text. REFUTING OBSERVATION: either one advised or failed -- a whole-file ref has nothing to anchor to and a not-yet-written symbol has no bytes to match, and requiring it of either is nonsense that gets the rule reverted.",
+    "GUARD, may only say NO: a record whose status is complete or failed is NOT advised. REFUTING OBSERVATION: an advisory naming a finished node.",
+    "GUARD, may only say NO: the existing suite is repaired, not bypassed. FX_BLOCK (check_nodes_test.py:23-25) rides on PC-B1 in every fixture, so the rule breaks 43 of 109 cases until it carries an anchor_text. REFUTING OBSERVATION: any case disabled, skipped or deleted to make the count green."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +40,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

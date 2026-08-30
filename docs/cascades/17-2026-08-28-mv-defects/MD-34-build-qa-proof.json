@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for MD-34",
-  "objective": "Grade a two-line comment repair. The rule: HYLLA \u00a78 bans DL numbers as narrative in source because Hylla ingests this repo and such comments poison the summaries they feed; the sweep of pre-existing sites is roadmap RM24 and only TOUCHED material conforms now. Confirm the two sites from commit 4b1cbe8d no longer name a DL number, that each still carries a WHY a reader can resolve without the decision log, that the other nine references in the file are untouched, and that no executable line changed. RUN the rg oracle -- a green suite proves nothing about comment text.",
+  "objective": "Grade MD-34 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. NEITHER TOUCHED SITE NAMES A DL NUMBER, AND BOTH STILL CARRY THEIR WHY. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs returns ZERO, and the two comments state the contentless-ingest rule in self-resolvable words. REFUTING OBSERVATION: either site reduced to a bare statement of what the code does with the justification deleted -- that trades a banned reference for a comment \u00a78 bans on the other side, since a comment must say WHY, never HOW.\n  2. GUARD, may only say NO: the other nine DL references in this file are UNTOUCHED, and no file other than crates/hylla-cli/src/cmd/ingest.rs is edited. REFUTING OBSERVATION: any hunk outside that file, or a diff line touching :17, :18, :153, :155, :179, :194, :224, :226 or :305.\n  3. GUARD, may only say NO: behaviour is unchanged. This is comment text only, so every hunk is inside a comment or docstring. REFUTING OBSERVATION: any change to an executable line.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "rg for DL-161 in that file returns zero, verified by running it",
-    "Both comments still state their justification in self-resolvable words",
-    "The other nine DL references and every executable line are unchanged"
+    "NEITHER TOUCHED SITE NAMES A DL NUMBER, AND BOTH STILL CARRY THEIR WHY. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs returns ZERO, and the two comments state the contentless-ingest rule in self-resolvable words. REFUTING OBSERVATION: either site reduced to a bare statement of what the code does with the justification deleted -- that trades a banned reference for a comment \u00a78 bans on the other side, since a comment must say WHY, never HOW.",
+    "GUARD, may only say NO: the other nine DL references in this file are UNTOUCHED, and no file other than crates/hylla-cli/src/cmd/ingest.rs is edited. REFUTING OBSERVATION: any hunk outside that file, or a diff line touching :17, :18, :153, :155, :179, :194, :224, :226 or :305.",
+    "GUARD, may only say NO: behaviour is unchanged. This is comment text only, so every hunk is inside a comment or docstring. REFUTING OBSERVATION: any change to an executable line."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

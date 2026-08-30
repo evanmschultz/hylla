@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for SE-B28",
-  "objective": "Grade a new check over free prose, where the hardest part is not catching drift but NOT crying wolf. Hunt three things: a rule that flags quoted synthetic fixture literals, which several acceptance clauses legitimately contain; a coverage claim broader than the mechanism; and a rule so noisy it will be reverted. Plant all three shapes yourself -- true drift, a correct citation, and a synthetic literal -- and confirm the verdicts differ. A large jump in reported problems is EXPECTED and is not by itself a refutation.",
+  "objective": "Grade SE-B28 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A PROSE-FIELD CITATION THAT RESOLVES IN BOUNDS BUT POINTS AT UNRELATED CODE IS CAUGHT. REFUTING OBSERVATION: a ref like check_nodes.py:275 claiming a symbol that is 258 lines away validating GREEN -- roughly 170 such refs do today.\n  2. GUARD, may only say NO: a synthetic literal quoted as fixture INPUT is not flagged. REFUTING OBSERVATION: an acceptance clause quoting a deliberately-nonexistent path, as several legitimately do, being reported as drift. A rule that cries wolf on test fixtures gets reverted.\n  3. GUARD, may only say NO: the coverage claim is HONEST. REFUTING OBSERVATION: the record or the problem message implying prose drift is now impossible when the mechanism catches only some shapes. Name what it cannot catch.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The oracle holds under an EXECUTED mutation, not a code reading",
-    "The named falsifier was EXECUTED and went red",
-    "No previously-passing record newly fails for a reason unrelated to the rule"
+    "A PROSE-FIELD CITATION THAT RESOLVES IN BOUNDS BUT POINTS AT UNRELATED CODE IS CAUGHT. REFUTING OBSERVATION: a ref like check_nodes.py:275 claiming a symbol that is 258 lines away validating GREEN -- roughly 170 such refs do today.",
+    "GUARD, may only say NO: a synthetic literal quoted as fixture INPUT is not flagged. REFUTING OBSERVATION: an acceptance clause quoting a deliberately-nonexistent path, as several legitimately do, being reported as drift. A rule that cries wolf on test fixtures gets reverted.",
+    "GUARD, may only say NO: the coverage claim is HONEST. REFUTING OBSERVATION: the record or the problem message implying prose drift is now impossible when the mechanism catches only some shapes. Name what it cannot catch."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

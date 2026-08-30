@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification on TP-2-A-8f-3",
-  "objective": "Grade the DELIVERED diff for TP-2-A-8f-3 on real bytes and real test output, never the builder's account of either. TWO PRIOR ROUNDS OF THIS SEGMENT DIED ON UNOBSERVABLE ASSERTIONS, so the first thing to establish is that the test actually observes the persisted review_due row through a real ingest, and would go red if the frontier never reached the pipeline. A test that passes because it reads back what it wrote, or that asserts a struct holds a value, repeats the defect that killed the previous family. Then re-derive every cited file:line, re-derive the sizing independently since it has drifted two to three times on most nodes measured here, and confirm each falsifier was EXECUTED, went red for the property it claims, and was restored with the restoration proven.",
+  "objective": "Attack TP-2-A-8f-3 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A devserver cascade carrying a WIDENED frontier declaration yields a LiveFeApi whose real ingest marks a different review_due ancestor set than the same cascade on the shipped default, ENUMERATED off rows in a store opened with LibsqlStorage::open_local against a TempDir. The bin's existing test store at crates/hylla-fe-api/src/bin/devserver.rs:1601 calls LibsqlStorage::open_in_memory and must NOT be reused for a persistence claim; the on-disk precedent is app/src-tauri/src/hylla.rs:414-443. REFUTING OBSERVATION: identical marked sets, meaning live_api resolved nothing or injected nothing; or a test claiming on-disk while opening in memory. This is the exact control-versus-declared shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1638. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.\n  2. GUARD: A cascade with NO frontier declaration still starts, on the imported defaults layer folded in beside WEIGHTS_DEFAULTS_TOML at crates/hylla-fe-api/src/bin/devserver.rs:481-484. REFUTING OBSERVATION: a MissingKey refusal from live_api on an undeclared frontier. The layer sits before the file and env layers Cascade::standard appends, so a user declaration still wins.\n  3. GUARD: The defaults text is IMPORTED from hylla-config and the frontier key is resolved ONLY through the resolver TP-2-A-6 mints. REFUTING OBSERVATION: a frontier defaults string literal anywhere in crates/hylla-fe-api, or a cascade resolve call in this bin naming the frontier key directly. The second half is what 8e lacked -- a literal search cannot see a host-local parser, and a direct resolve call is the shape such a parser takes.\n  4. GUARD: The MALFORMED-declaration refusal is NOT graded here. It is TP-2-A-8f-3s, because it needs its own mutation to go red and returns its own positive observation. REFUTING OBSERVATION: this droplet shipping a malformed-declaration test, which would put two oracles back in one record.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,12 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The test observes a persisted corpus row through a real ingest and fails when the frontier does not reach the pipeline",
-    "Every acceptance clause of the target is met or the miss is named",
-    "Every cited file:line resolves",
-    "Sizing re-derived against DL-143",
-    "Each falsifier's literal red output is present and its restoration proven",
-    "No production change outside the declared paths"
+    "A devserver cascade carrying a WIDENED frontier declaration yields a LiveFeApi whose real ingest marks a different review_due ancestor set than the same cascade on the shipped default, ENUMERATED off rows in a store opened with LibsqlStorage::open_local against a TempDir. The bin's existing test store at crates/hylla-fe-api/src/bin/devserver.rs:1601 calls LibsqlStorage::open_in_memory and must NOT be reused for a persistence claim; the on-disk precedent is app/src-tauri/src/hylla.rs:414-443. REFUTING OBSERVATION: identical marked sets, meaning live_api resolved nothing or injected nothing; or a test claiming on-disk while opening in memory. This is the exact control-versus-declared shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1638. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.",
+    "GUARD: A cascade with NO frontier declaration still starts, on the imported defaults layer folded in beside WEIGHTS_DEFAULTS_TOML at crates/hylla-fe-api/src/bin/devserver.rs:481-484. REFUTING OBSERVATION: a MissingKey refusal from live_api on an undeclared frontier. The layer sits before the file and env layers Cascade::standard appends, so a user declaration still wins.",
+    "GUARD: The defaults text is IMPORTED from hylla-config and the frontier key is resolved ONLY through the resolver TP-2-A-6 mints. REFUTING OBSERVATION: a frontier defaults string literal anywhere in crates/hylla-fe-api, or a cascade resolve call in this bin naming the frontier key directly. The second half is what 8e lacked -- a literal search cannot see a host-local parser, and a direct resolve call is the shape such a parser takes.",
+    "GUARD: The MALFORMED-declaration refusal is NOT graded here. It is TP-2-A-8f-3s, because it needs its own mutation to go red and returns its own positive observation. REFUTING OBSERVATION: this droplet shipping a malformed-declaration test, which would put two oracles back in one record."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +40,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof on TP-2-A-8f-5",
-  "objective": "Grade the DELIVERED diff for TP-2-A-8f-5 on real bytes and real test output, never the builder's account of either. TWO PRIOR ROUNDS OF THIS SEGMENT DIED ON UNOBSERVABLE ASSERTIONS, so the first thing to establish is that the test actually observes the persisted review_due row through a real ingest, and would go red if the frontier never reached the pipeline. A test that passes because it reads back what it wrote, or that asserts a struct holds a value, repeats the defect that killed the previous family. Then re-derive every cited file:line, re-derive the sizing independently since it has drifted two to three times on most nodes measured here, and confirm each falsifier was EXECUTED, went red for the property it claims, and was restored with the restoration proven.",
+  "objective": "Grade TP-2-A-8f-5 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A HyllaServer carrying a WIDENED frontier declaration marks a different review_due ancestor set than one carrying the shipped containment-only default, after a change-and-reingest through run_ingest, ENUMERATED off rows in a store opened with LibsqlStorage::open_local against a TempDir. The crate's shared test server at crates/hylla-mcp/src/tools/ingest.rs:756 calls LibsqlStorage::open_in_memory and must NOT be reused for a persistence claim; the on-disk precedent is app/src-tauri/src/hylla.rs:414-443. REFUTING OBSERVATION: identical marked sets, meaning the server field never reached the pipeline built at crates/hylla-mcp/src/tools/ingest.rs:640-641; or a test claiming on-disk while opening in memory. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.\n  2. GUARD: AN UNSET FRONTIER PASSES THROUGH AND DOES NOT REFUSE ON THE INGEST PATH. REFUTING OBSERVATION: any of the existing run_ingest test sites reddening - re-derive their count from real bytes before editing rather than trusting the thirteen in this record. THE FORK THIS CLAUSE ONCE CARRIED IS CLOSED: TP-2-B-2 acceptance clause 4 now REQUIRES a second, non-refusing read of the raw optional value alongside the typed refusal the GDD commit path needs, and this droplet is blocked_by TP-2-B-2. If that clause is ever dropped, this droplet reports BLOCKED rather than reddening the existing tests or minting a compiled default - inventing that default is the hardcodes-nothing violation that would look like progress.\n  3. GUARD: THE VALUE READ IS THE FIELD TP-2-B-2 MINTS, read from this child module exactly as self.content_embedding is read at crates/hylla-mcp/src/tools/ingest.rs:641. REFUTING OBSERVATION: a second frontier field in hylla-mcp, or any cascade resolution inside this crate. The serve.rs declaration stays with TP-2-B-3.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,12 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The test observes a persisted corpus row through a real ingest and fails when the frontier does not reach the pipeline",
-    "Every acceptance clause of the target is met or the miss is named",
-    "Every cited file:line resolves",
-    "Sizing re-derived against DL-143",
-    "Each falsifier's literal red output is present and its restoration proven",
-    "No production change outside the declared paths"
+    "A HyllaServer carrying a WIDENED frontier declaration marks a different review_due ancestor set than one carrying the shipped containment-only default, after a change-and-reingest through run_ingest, ENUMERATED off rows in a store opened with LibsqlStorage::open_local against a TempDir. The crate's shared test server at crates/hylla-mcp/src/tools/ingest.rs:756 calls LibsqlStorage::open_in_memory and must NOT be reused for a persistence claim; the on-disk precedent is app/src-tauri/src/hylla.rs:414-443. REFUTING OBSERVATION: identical marked sets, meaning the server field never reached the pipeline built at crates/hylla-mcp/src/tools/ingest.rs:640-641; or a test claiming on-disk while opening in memory. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.",
+    "GUARD: AN UNSET FRONTIER PASSES THROUGH AND DOES NOT REFUSE ON THE INGEST PATH. REFUTING OBSERVATION: any of the existing run_ingest test sites reddening - re-derive their count from real bytes before editing rather than trusting the thirteen in this record. THE FORK THIS CLAUSE ONCE CARRIED IS CLOSED: TP-2-B-2 acceptance clause 4 now REQUIRES a second, non-refusing read of the raw optional value alongside the typed refusal the GDD commit path needs, and this droplet is blocked_by TP-2-B-2. If that clause is ever dropped, this droplet reports BLOCKED rather than reddening the existing tests or minting a compiled default - inventing that default is the hardcodes-nothing violation that would look like progress.",
+    "GUARD: THE VALUE READ IS THE FIELD TP-2-B-2 MINTS, read from this child module exactly as self.content_embedding is read at crates/hylla-mcp/src/tools/ingest.rs:641. REFUTING OBSERVATION: a second frontier field in hylla-mcp, or any cascade resolution inside this crate. The serve.rs declaration stays with TP-2-B-3."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

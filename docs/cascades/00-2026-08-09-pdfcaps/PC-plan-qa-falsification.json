@@ -7,7 +7,7 @@
   "lens": "security",
   "target_id": "PC",
   "title": "Plan-QA falsification of the pdfcaps decomposition",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Wire hylla-config's resolve_pdf_gate_caps into the ONE real gate call site so a user's DECLARED doc.pdf_gate.* caps are ENFORCED instead of silently replaced by compiled constants (HYLLA.md section 1 hardcodes-nothing; NO SILENT CAPS). Resolution stays in hylla-config - nothing is re-implemented in hylla-doc.",
+  "objective": "Attack PC to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. After the cascade closes, `rg -n 'PdfGateCaps::default' crates/ --type rust` returns ZERO hits outside #[cfg(test)] blocks and outside hylla-doc/src/gate.rs's own impl Default.\n  2. resolve_pdf_gate_caps has at least one PRODUCTION caller on each of the two doc-loader construction paths (hylla-cli/src/cmd/ingest.rs::resolve_doc_loader, hylla-mcp/src/tools/ingest.rs::resolve_doc_loader) - named, non-test call sites.\n  3. PC-P0 (control, at pre-fix HEAD) records that a declared doc.pdf_gate.max_pages = 1 is IGNORED: the real two-PDF ingest still succeeds. PC-P1 (accept, post-fix) records the SAME declaration producing a typed PdfGateError::PageCountExceeded and a failed ingest. A green PC-P1 without a RED PC-P0 does not close this cascade.\n  4. A cap declared out of domain (0, negative, non-integer) or absent still fails LOUD through the existing hylla-config typed errors on both surfaces - never a silent fallback to the compiled MAX_* constants.\n  5. No crate re-implements cap resolution: `rg -n 'doc.pdf_gate.' crates/ --type rust` shows the dotted keys only in crates/hylla-config/src/pdf_gate.rs.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -64,7 +64,13 @@
     "Whether the pdfcaps records were written by cas_rs_plan via Bash or by the orchestrator is unconfirmable from repo bytes alone; the tool-call stream settles it. Relevant because planner personas hold Bash and therefore unrestricted write."
   ],
   "require_children_complete": false,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null,
   "qa_phase": "plan"
 }

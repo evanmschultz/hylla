@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: The atomic seam that can actually author the flag",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: THE BLOCKING FINDING MADE BUILDABLE. Every CAS intent except EnrichmentSubmit hydrates and OVERWRITES node.enrichment, so a flag set in a retraction payload is silently discarded. Additive with a temporary default so this droplet compiles green alone; TP-2-A-3 deletes the default.",
+  "objective": "Attack TP-2-A-2 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Sets review_due on OPEN rows only.\n  2. Patches BOTH the enrichment JSON and the projected column, so the two stay byte-consistent. A column-only write is the FALSIFIER - the projection would then disagree with its source.\n  3. A node with no enrichment is NOT flagged and NOT counted.\n  4. A working-band row is never touched.\n  5. Empty input is a no-op success.\n  6. Marks stale, NEVER regenerates, and NEVER opens or closes a window. INV-217 is mark-stale.\n  7. The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3c deletes it - TP-2-A-3 MIGRATES the impls while the default still covers them, which is why the deletion is a separate droplet.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -41,6 +41,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

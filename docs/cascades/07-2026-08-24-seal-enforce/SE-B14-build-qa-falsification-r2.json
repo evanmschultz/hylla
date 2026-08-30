@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification round 2 for SE-B14",
-  "objective": "ROUND 2. Read this node's recorded outcome first. SE-B14 closed its three named entry-level anchor_text routes -- both lenses confirmed that -- but its post-implementation hunt was required to find EVERY silent route and missed a CONTAINER-level one: check_nodes.py:49 reads context_blocks with 'or []', so a null value is silently an empty list and every anchor rule inside is skipped over a node that looks validated. Executed evidence: a normalized valid cascade with context_blocks null measured GREEN, zero problems. SE-B18 owns the repair. Grade whether that repair lands, whether the original input can still be reproduced, and whether an empty list [] still passes -- an over-broad rule here reddens the whole tree and is worse than the defect.",
+  "objective": "Attack SE-B14 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A context_block with NO ref key is REPORTED regardless of any other field. A block that cannot be resolved to a location is not a context block.\n  2. anchor_state 'new' carrying an anchor_text is REPORTED. A not-yet-written symbol has no bytes to anchor against, so the pair is contradictory rather than merely unused.\n  3. A ref that is empty or only whitespace is REPORTED.\n  4. ZERO MIGRATION: every cascade directory keeps its exact current problem count unless it genuinely holds one of these shapes. Counts re-derived by RUNNING the checker over all 11 directories before and after, never copied.\n  5. Every new rule carries a test demonstrated RED against the pre-change checker with literal output. Case count RE-DERIVED by AST - it was 85 when this was written.\n  6. AFTER implementing, hunt again for a route this fix does not cover and REPORT it rather than widening scope. This defect class has now recurred four times in this file and twice the next instance was created by the commit that fixed the last.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "context_blocks null no longer measures GREEN",
-    "An empty list [] still passes, and every green directory stays green",
-    "The reproduction was RUN against a scratch copy, before and after stated"
+    "A context_block with NO ref key is REPORTED regardless of any other field. A block that cannot be resolved to a location is not a context block.",
+    "anchor_state 'new' carrying an anchor_text is REPORTED. A not-yet-written symbol has no bytes to anchor against, so the pair is contradictory rather than merely unused.",
+    "A ref that is empty or only whitespace is REPORTED.",
+    "ZERO MIGRATION: every cascade directory keeps its exact current problem count unless it genuinely holds one of these shapes. Counts re-derived by RUNNING the checker over all 11 directories before and after, never copied.",
+    "Every new rule carries a test demonstrated RED against the pre-change checker with literal output. Case count RE-DERIVED by AST - it was 85 when this was written.",
+    "AFTER implementing, hunt again for a route this fix does not cover and REPORT it rather than widening scope. This defect class has now recurred four times in this file and twice the next instance was created by the commit that fixed the last."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,6 +37,12 @@
   "require_children_complete": false,
   "target_id": "SE-B14",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

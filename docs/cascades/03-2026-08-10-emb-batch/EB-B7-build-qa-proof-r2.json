@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build proof rerun for EB-B7",
-  "objective": "Grade the REOPENED EB-B7 against its rewritten acceptance. The first round refuted the retirement; this grades the narrowed node.",
+  "objective": "Grade EB-B7 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN UNDECLARED CLI INGEST CARRYING ELIGIBLE CONTENT PUBLISHES NO CANDIDATE, asserted on CORPUS STATE against a real on-disk libsql corpus -- never on the error's text or type. REFUTING OBSERVATION: any artifact, node, edge or embedding row present after the refused run. The test must NOT use ':memory:', because a store opened inside run() cannot be inspected afterwards, and that is exactly why the existing test at crates/hylla-cli/src/cmd/ingest.rs:715-754 asserts the wrong thing. THE BAR IS PUBLICATION, NOT 'ANY MUTATION', AND THE DIFFERENCE IS LOAD-BEARING: reconcile_working_band (crates/hylla-ingest/src/pipeline.rs:862) is itself a WRITE that deletes stranded GDD residue, and it runs BEFORE the MissingEmbeddingDeclaration reject at :1128. That ordering is deliberate and already test-locked as MEASURED at crates/hylla-ingest/src/pipeline.rs:2801-2807, because eligibility is not knowable until the ChangeSet exists (:2721). A clause demanding zero mutation would therefore be unsatisfiable against the architecture the system deliberately has, and no builder could pass it.\n  2. A DECLARED CLI INGEST'S EMBEDDING ROWS ARE ENUMERATED BY node_id AND COMPARED AS A SET against production's own eligibility oracle. REFUTING OBSERVATION: an assertion on a success report, on a count, or on count(*) -- the external sqlite3 binary misplans count(*) on node_embeddings (DL-192), and a success report is not evidence a row exists. When probing with top_k, k MUST EXCEED the expected row count; a k=1 probe cannot distinguish one row from N.\n  3. GUARD, may only say NO: the CLI-edge error still preserves the TYPED ContentRuntimeError through the anyhow chain. REFUTING OBSERVATION: a downcast_ref at the ingest edge failing where crates/hylla-cli/src/cmd/serve.rs:478-480 shows it succeeding for the serve edge.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,7 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The reopened node's acceptance is met by real bytes."
+    "AN UNDECLARED CLI INGEST CARRYING ELIGIBLE CONTENT PUBLISHES NO CANDIDATE, asserted on CORPUS STATE against a real on-disk libsql corpus -- never on the error's text or type. REFUTING OBSERVATION: any artifact, node, edge or embedding row present after the refused run. The test must NOT use ':memory:', because a store opened inside run() cannot be inspected afterwards, and that is exactly why the existing test at crates/hylla-cli/src/cmd/ingest.rs:715-754 asserts the wrong thing. THE BAR IS PUBLICATION, NOT 'ANY MUTATION', AND THE DIFFERENCE IS LOAD-BEARING: reconcile_working_band (crates/hylla-ingest/src/pipeline.rs:862) is itself a WRITE that deletes stranded GDD residue, and it runs BEFORE the MissingEmbeddingDeclaration reject at :1128. That ordering is deliberate and already test-locked as MEASURED at crates/hylla-ingest/src/pipeline.rs:2801-2807, because eligibility is not knowable until the ChangeSet exists (:2721). A clause demanding zero mutation would therefore be unsatisfiable against the architecture the system deliberately has, and no builder could pass it.",
+    "A DECLARED CLI INGEST'S EMBEDDING ROWS ARE ENUMERATED BY node_id AND COMPARED AS A SET against production's own eligibility oracle. REFUTING OBSERVATION: an assertion on a success report, on a count, or on count(*) -- the external sqlite3 binary misplans count(*) on node_embeddings (DL-192), and a success report is not evidence a row exists. When probing with top_k, k MUST EXCEED the expected row count; a k=1 probe cannot distinguish one row from N.",
+    "GUARD, may only say NO: the CLI-edge error still preserves the TYPED ContentRuntimeError through the anyhow chain. REFUTING OBSERVATION: a downcast_ref at the ingest edge failing where crates/hylla-cli/src/cmd/serve.rs:478-480 shows it succeeding for the serve edge."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +39,11 @@
       "ts": "2026-08-30T03:58:00Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

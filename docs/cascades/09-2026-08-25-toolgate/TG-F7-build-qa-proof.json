@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for TG-F7",
-  "objective": "Grade a fix to the CAPABILITY BOUNDARY every subagent in this project runs behind. A false pass here is worse than a missing rule, because the method treats the gate as the thing that makes 'git is orchestrator-only' true rather than merely stated. THE TRAP: every one of these holes existed because a NAME or a SPELLING stood in for a capability. A fix that enumerates one more spelling has reproduced the defect. Ask whether the new mechanism is structural -- would it hold against a spelling nobody has thought of yet? Run every named falsifier yourself against the real gate, and check the usability guards as hard as the oracle: a gate people route around protects nothing.",
+  "objective": "Grade TG-F7 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN UNDECODABLE OR UNPARSEABLE PAYLOAD DENIES, LOUDLY, naming decode failure as the reason. REFUTING OBSERVATION: a payload with a trailing invalid byte allowing, or denying with empty stderr -- today it allows silently.\n  2. GUARD, may only say NO: a well-formed payload for a NON-subagent caller is unaffected. REFUTING OBSERVATION: ordinary orchestrator traffic newly denied, which would hard-stop the only actor permitted to commit.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The bypass is closed by a structural mechanism, not one more name",
-    "Every named falsifier was EXECUTED and each went red",
-    "The usability guards hold; no ordinary command is newly denied"
+    "AN UNDECODABLE OR UNPARSEABLE PAYLOAD DENIES, LOUDLY, naming decode failure as the reason. REFUTING OBSERVATION: a payload with a trailing invalid byte allowing, or denying with empty stderr -- today it allows silently.",
+    "GUARD, may only say NO: a well-formed payload for a NON-subagent caller is unaffected. REFUTING OBSERVATION: ordinary orchestrator traffic newly denied, which would hard-stop the only actor permitted to commit."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +38,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

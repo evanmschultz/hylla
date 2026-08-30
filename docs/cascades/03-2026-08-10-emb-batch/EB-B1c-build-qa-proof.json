@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: EB-B1c",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: AlgoModelSetting at crates/hylla-config/src/models.rs:297 is the FE and orch-MCP editable write DTO, carrying deny_unknown_fields at crates/hylla-config/src/models.rs:296. Without the new leaf here, an FE payload declaring max_batch_tokens is REJECTED as an unknown field, so the key would be reachable only by hand-edited TOML while HYLLA section 1 requires tiering keys editable FE and orch MCP. Add the Option i64 field beside crates/hylla-config/src/models.rs:308 and the non-positive guard in validate beside crates/hylla-config/src/models.rs:359-366, so a bad value is loud at the WRITE boundary rather than at the next resolve. i64 deliberately, matching the surrounding integer leaves, so a negative is a typed error and not a u64 wrap. Same file as EB-B1a and EB-B1b, hence chained.",
+  "objective": "Grade EB-B1c against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AlgoModelSetting carries max_batch_tokens as Option i64 and validate rejects a zero or negative value with a typed ConfigError naming the algo and the value, mirroring the max_input_tokens arm at crates/hylla-config/src/models.rs:359-366. Failing case: a zero batch budget round-trips through validate and is persisted.\n  2. An ABSENT max_batch_tokens still validates. DL-227 part 2 makes the key optional, so every existing settings row and fixture that declares no batch budget must keep passing. Failing case: validate begins rejecting the entry at crates/hylla-config/src/models.rs:866 style fixtures.\n  3. deny_unknown_fields at crates/hylla-config/src/models.rs:296 survives. A typo such as max_batch_token still fails loud. Failing case: the field is added in a shape that also admits arbitrary keys.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "EB-B1c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

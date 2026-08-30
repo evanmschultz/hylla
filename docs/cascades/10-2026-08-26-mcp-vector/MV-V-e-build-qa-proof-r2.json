@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-V-e",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THREE BYTE-VERIFIED FALSE CLAIMS in crates/hylla-mcp/src/lib.rs module docs, found by MV-V-c's builder while closing a fourth false claim in the same file, and reported rather than silently fixed. (1) crates/hylla-mcp/src/lib.rs:29-30 says 'this needs no extra file beyond the four listed below'; rg -c '^    pub mod ' crates/hylla-mcp/src/lib.rs returns 13. Flatly false count. (2) crates/hylla-mcp/src/lib.rs:61-62 shadow doc lists hylla_shadow_copy/diff/merge; crates/hylla-mcp/src/registry.rs also ships hylla_shadow_delete, marked planned - so a caveat may be correct rather than a rewrite. (3) crates/hylla-mcp/src/lib.rs:44 gdd doc names hylla_graph_edit only; the registry ships the _add_node/_add_edge/_update_metadata/_remove_edge family plus hylla_gdd_commit/_abandon/_resume. Weakest of the three - arguably covered by 'the GDD edit leg'. RE-DERIVE ALL of these before acting; judge (2) and (3) on the bytes rather than assuming a rewrite is owed. THE STRUCTURAL POINT, which is why this is a droplet and not three edits: crates/hylla-mcp/src/view.rs and crates/hylla-mcp/src/skills_content.rs both key on REGISTRY only, so NO TEST READS the crates/hylla-mcp/src/lib.rs module-doc block at all. That prose is unoracled by construction, which is how four separate false claims accumulated in one file.",
+  "objective": "Grade MV-V-e against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Every hylla_* wire name appearing in a lib.rs module doc is a live REGISTRY entry, enforced by a TEST rather than by this droplet having looked once. That test is the deliverable; the three corrections are its first passing input.\n  2. The test must DISCRIMINATE per CASCADE_METHODOLOGY section 6.1: add a fabricated hylla_notatool to a module doc and show it goes red; remove a real name and show it goes red. Paste both. A test that only counts is not a lock.\n  3. Judge claims (2) and (3) on real bytes and say which you changed and which you left, with the reason. A planned-but-unshipped tool may warrant a caveat rather than a listing; do not manufacture a rewrite to make the record tidy.\n  4. The 'four' count at crates/hylla-mcp/src/lib.rs:29-30 is corrected, or the sentence is restructured so it carries no count at all. A count in prose that nothing checks is the same class as the wire names.\n  5. SAY WHETHER any OTHER unoracled wire-fact prose survives in this crate after your change.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "MV-V-e",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification rerun for SE-B23",
-  "objective": "REPLACEMENT RERUN. The round-1 falsification twin REFUTED its target and is terminal (DL-212); this node is what the closeout blocks on instead. Read the failed twin's outcome.evidence first -- it names exactly what was refuted and by which executed experiment -- then grade the REMEDIATED state, not the original claim. DO NOT RE-LITIGATE THE REFUTATION. It stands. Your question is whether the remediation droplet closed it, and whether closing it broke anything that previously worked. Drive the artefact; a verdict from reading the source is not evidence on either of these surfaces. If the persona gate refuses you an experiment the grading needs -- python3 on a non-pinned path is the known case -- say so and name it a blocker rather than substituting a weaker probe. That substitution is precisely how the defect being remediated here survived its first review.",
+  "objective": "Attack SE-B23 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE SUITE'S FIXTURE IS SELF-CONTAINED: no test reads any directory under docs/cascades/. REFUTING OBSERVATION: any remaining reference from check_nodes_test.py to a live cascade path, or the suite's result changing when a cascade record is edited.\n  2. GUARD, may only say NO: every case the suite tests today still exists and still discriminates. REFUTING OBSERVATION: a test dropped rather than re-based onto the new fixture, or a case that passes against both the fixed and the broken checker -- the vacuity that SE-B11 already had to clean up once.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The refuted clause now holds under an EXECUTED experiment",
-    "Nothing that previously worked regressed",
-    "Any experiment the grading needed and could not run is NAMED, never substituted"
+    "THE SUITE'S FIXTURE IS SELF-CONTAINED: no test reads any directory under docs/cascades/. REFUTING OBSERVATION: any remaining reference from check_nodes_test.py to a live cascade path, or the suite's result changing when a cascade record is edited.",
+    "GUARD, may only say NO: every case the suite tests today still exists and still discriminates. REFUTING OBSERVATION: a test dropped rather than re-based onto the new fixture, or a case that passes against both the fixed and the broken checker -- the vacuity that SE-B11 already had to clean up once."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +38,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

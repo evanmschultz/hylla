@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA (proof) for SM-B1a",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Remove the composition that permanently seals a cascade shut after one refutation.",
+  "objective": "Grade SM-B1a against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A REFUTING QA ROUND IS RECORDED WITHOUT A TERMINAL STATUS: the writer gains a way to append a refutation - verdict, evidence, round - to `comments[]` while `status` STAYS `pending`. `outcome` stays write-once and reserved for the final sealing verdict.\n  2. AND `failed -> pending` BECOMES A LEGAL TRANSITION. BOTH ARMS ARE REQUIRED; neither ships alone. The comments[] path PREVENTS future deadlocks. It RECOVERS NOTHING for a node already at `failed` - `node.py:27` `\"failed\": set(),` leaves it with no legal successor - and this droplet's ordering ahead of SM-G1 is justified ENTIRELY by the recovery property. Both round-7 lenses found the prevention-only version unsupported by its own acceptance.\n  3. A LEGACY-RECOVERY CASE IS EXECUTED, starting from the worst real shape: `status: \"failed\"` PLUS a populated refuting `outcome`. The legacy non-sealing outcome is archived VERBATIM into `comments[]`, only then cleared, status returns to `pending`, and a later SEALING verdict reaches `complete`. Clearing an outcome without archiving it first would buy recovery by destroying the audit trail `node.py:21` exists to protect.\n  4. THE COMPOSED DEFECT, stated as a composition rather than as a claim about current bytes: `node.py:27` makes `failed` terminal, `:125-126` makes `outcome` write-once, `:105-109` requires a sealing outcome before `complete`, and DL-236 makes the seal `blocked_by` its plan-QA twins. Composed, ONE refutation permanently seals a cascade shut. IT OCCURRED IN THIS REPO on 2026-08-24 - seal-enforce's twins were written `failed` and three QA rounds ran against a structurally dead plan - and was recovered by DIRECT RECORD WRITE in commit `f352612c`, which is why `grep '\"status\": \"failed\"'` finds no QA node today. Verify against git history, not against current bytes.\n  5. RED-BEFORE / GREEN-AFTER with literal output for both arms.\n  6. node_test.py passes unmodified; report literal output. NO change to check_nodes.py.\n  7. Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.\n  8. THE ERROR TEXTS ARE **NOT** THIS DROPLET'S - `SM-B1c` owns them. `node.py:105-109` sits inside `cmd_set` (`node.py:93`), a THIRD changed top-level symbol, which would put this droplet at DL-143's hard `>=3`. Both round-8 lenses found that independently.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "SM-B1a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

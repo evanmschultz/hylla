@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-A-11-S1-D1",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: PURE, no storage, no LLM - so the predicate is unit-testable without a database. The oracle is Locator.file_raw_hash inequality between the prior node map and the candidate set, read at the located DESCENDANT and attributed to the document ROOT, because roots carry no locator.",
+  "objective": "Attack TP-2-A-11-S1-D1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. One pub fn returning the DOCUMENT ROOT ids whose content changed, decided by ASCENT: a root is changed when one of its located descendants' Locator.file_raw_hash differs from the prior entry for that descendant. Roots carry no locator of their own, so a predicate reading the root's own hash returns the empty set on every real input.\n  2. PRESENCE IN THE CANDIDATE SET IS NOT A CHANGE SIGNAL, and the falsifier is a fixture fact: the probe measured a node carrying an IDENTICAL file_raw_hash across two snapshots that still re-opened at a new version. Such a node's root MUST be absent from the returned set.\n  3. A DOCUMENT ROOT WITH NO LOCATED DESCENDANT IS REPORTED AS UNDETECTABLE, never silently dropped. A PDF yielding only pages and chunks has no located descendant at all; the fn returns those root ids as an explicitly UNDETECTABLE set and D2-3 carries it into the ingest REPORT. An internally returned value nobody surfaces is a silent cap wearing a return type.\n  4. An empty prior - a first ingest - yields an EMPTY changed set, never everything.\n  5. Pure: no storage read, no LLM call. It marks nothing itself.\n  6. THE RETURNED IDS ARE DOCUMENT ROOTS ONLY - never the located descendants the decision was read from, and never a located node in a changed CODE file. file_raw_hash is a WHOLE-FILE hash, so returning every located node in a changed file passes every other clause and the writer would then mark whole code files stale, re-introducing the exact false-positive class TP-2-C-1 exists to kill.\n  7. BOTH DOCUMENT ROUTES ARE FIXTURED - the markdown route as well as the pdfium one. The blocker that forced this design was missed because only the pdfium route had been measured.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

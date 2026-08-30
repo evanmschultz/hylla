@@ -6,12 +6,13 @@
   "kind": "build",
   "lens": null,
   "title": "the declared item cap must reach the planner, not default to none",
-  "objective": "THE CONFIG LEAF AND ITS RESOLUTION, AND NOTHING ELSE. models.<algo>.max_batch_items becomes a field on ModelEntry and resolves through the declaration cascade. NO PRODUCTION GuardConfig SITE IS THIS NODE'S -- crates/hylla-ingest/src/content_runtime.rs is EB-B6's and crates/hylla-mcp/src/tools/concepts.rs is EB-B8's. SCOPE NARROWED BECAUSE THE OVERLAP WAS MEASURED, not suspected: GuardConfig.batch and both BatchLimits fields are REQUIRED (guard.rs:48, batch.rs:35), so a node that satisfied its acceptance at content_runtime.rs would necessarily supply the token value that IS EB-B6's entire acceptance, and B6 -- ordered after it -- would dispatch inert. Two nodes cannot own one construction site. ROUTE PROPAGATION IS FREE AND IS NOT THIS NODE'S EITHER: providers.rs:282 already retains the complete ModelEntry through route resolution and :389 returns it unchanged, so adding the field here reaches every route with no further edit. EB-B2 was retired on that measurement.",
+  "objective": "THE CONFIG LEAF AND ITS RESOLUTION, AND NOTHING ELSE. models.<algo>.max_batch_items becomes a field on ModelEntry and resolves through the declaration cascade. NO PRODUCTION GuardConfig SITE IS THIS NODE'S -- crates/hylla-ingest/src/content_runtime.rs is EB-B6's and crates/hylla-mcp/src/tools/concepts.rs is EB-B8's. SCOPE NARROWED BECAUSE THE OVERLAP WAS MEASURED, not suspected: GuardConfig.batch and both BatchLimits fields are REQUIRED (guard.rs:48, batch.rs:35), so a node that satisfied its acceptance at content_runtime.rs would necessarily supply the token value that IS EB-B6's entire acceptance, and B6 -- ordered after it -- would dispatch inert. Two nodes cannot own one construction site. ROUTE PROPAGATION IS FREE AND IS NOT THIS NODE'S EITHER: providers.rs:282 already retains the complete ModelEntry through route resolution and :389 returns it unchanged, so adding the field here reaches every route with no further edit. EB-B2 was retired on that measurement. THE models.rs SURFACES ARE DISTINCT AND ALL OF THEM ARE THIS NODE'S: ModelEntry (:193), AlgoModelSetting (:297), validation (:430), to_layer_pairs (:474), resolve_algo_model, and MODEL_ENTRY_LEAF_FIELDS (:607). Adding a leaf touches every one of them -- a DTO the leaf must appear in, a validator that must accept it, a projection that must carry it, and a frozen leaf inventory that must grow. Seal round 5 named these because a one-file scope is not the same as a one-symbol change, and the sizing must reflect the real surface. THE DEFINITION IT RESOLVES THROUGH IS EB-B1e'S, widened in the same round to carry the item bound alongside the token bound -- without that, this node's absent-value clause could not be satisfied from models.rs at all.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "EB-SEAL",
-    "EB-B1"
+    "EB-B1",
+    "EB-B1e"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs"
@@ -25,9 +26,9 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 35,
-    "test_loc": 60,
+    "prod_symbols": 6,
+    "prod_loc": 70,
+    "test_loc": 90,
     "prod_files": 1
   },
   "validation_plan": [
@@ -59,6 +60,11 @@
       "ts": "2026-08-30T03:46:49Z",
       "author": "orchestrator",
       "body": "NARROWED TO THE CONFIG LEAF. Round 4 measured that this node and EB-B6 both owned content_runtime.rs, and that because the batch fields are REQUIRED, satisfying this one would hand B6 its whole acceptance and make it inert. Also corrected: my round-3 repair left clause 2 forbidding a default while clause 4 required the shipped one, with the falsifier still expecting a refusal -- three mutually inconsistent statements of the same rule, all authored in the same pass. Now one clause, DL-227's shape."
+    },
+    {
+      "ts": "2026-08-30T04:02:29Z",
+      "author": "orchestrator",
+      "body": "SURFACES ENUMERATED AND SIZING RAISED. Round 5 found the node's one-file scope hiding six distinct surfaces, and a frozen leaf inventory that must grow with the new key. Sizing is telemetry, never a veto (DL-241/242) -- it is raised here because the planner's figure was measured against one symbol and the real change is six."
     }
   ],
   "outcome": null

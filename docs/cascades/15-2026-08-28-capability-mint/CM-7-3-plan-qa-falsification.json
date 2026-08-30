@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Plan-QA falsification: CM-7-3",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The operator-facing half. `workflow run` already requires artifact-id, branch and snapshot, so mint taking the same three is the shape that lets one printed line feed one run.",
+  "objective": "Attack CM-7-3 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. `capability mint` REQUIRES artifact-id, branch and snapshot. Absent is a typed missing-argument error and empty is a typed invalid-value error - two distinct outcomes, as the existing workflow-id handling already does.\n  2. HYLLA CHOOSES NO DEFAULT. No fallback to 'main', no inference from git HEAD, no compiled constant. FALSIFIER: a mint that succeeds with any of the three unsupplied.\n  3. The printed line still feeds `workflow run --capability` VERBATIM, and the scope the operator passed to mint is the scope stored. FALSIFIER: mint accepting one branch and storing another.\n  4. The token still enters no Report path and no tracing call, and no rendering of any error carries it. EACH NEW FAILURE MODE renders with no token and no uuid-shaped substring, in all four renderings. That is the outcome; which oracle carries it is the builder's.\n  5. THE TWO EXISTING WIRED-TREE TESTS ARE UPDATED, NOT DELETED. Adding three required args breaks capability_subcommand_parses_through_the_real_tree and capability_subcommand_rejects_an_empty_workflow_id, both in cmd/mod.rs. FALSIFIER: either test missing from the tree at the end of this droplet.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "CM-7-3",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

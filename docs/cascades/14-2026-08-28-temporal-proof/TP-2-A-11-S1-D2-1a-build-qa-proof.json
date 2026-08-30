@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-A-11-S1-D2-1a",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The REPORT side only. IngestReport gains the field and assemble_report initializes it to empty. assemble_report constructs IngestReport by EXHAUSTIVE LITERAL, so its initializer cannot be deferred to a later droplet - a field with no initializer does not compile. The seed side is D2-1b.",
+  "objective": "Grade TP-2-A-11-S1-D2-1a against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A WIRE REPORT WITH THE KEY REMOVED STILL DESERIALIZES, AND YIELDS AN EMPTY SET. IngestReport gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). REFUTING OBSERVATION: from_value on a report object with that key removed returning Err. Assert it exactly as ingest_report_serde_round_trips_with_skips already asserts it for the embedding key at crates/hylla-ingest/src/report.rs:1691-1694 - remove the key from a serialized value, decode, compare against the default. THIS IS THE ORACLE.\n  2. GUARD: BOTH IN-CRATE EXHAUSTIVE LITERALS ARE UPDATED. There are TWO, not one: assemble_report at crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83, and ingest_report_serde_round_trips_with_skips at crates/hylla-ingest/src/report.rs:1662, which ends at :1685 with NO ..Default::default() spread. Both initialise the field to Vec::new(). REFUTING OBSERVATION: a non-compiling test target, or a ..Default::default() spread ADDED to the crates/hylla-ingest/src/report.rs:1662 literal - that literal is an exhaustive WIRE fixture and a spread WEAKENS it, so escaping the compile error that way is forbidden. INSTRUMENT, because the compiler cannot see the second half: git diff -U0 -- crates/hylla-ingest/src/report.rs piped to rg for an added line matching Default::default must return ZERO hits. The compile covers the both-literals-updated half; this command covers the spread ban.\n  3. GUARD: EVERY EXTERNAL LITERAL STAYS UNTOUCHED. Re-derived: all eight out-of-crate IngestReport literals already spread ..Default::default() - crates/hylla-cli/src/report.rs:564,584,614,639,658; crates/hylla-mcp/src/tools/ingest.rs:813; crates/hylla-fe-api/src/api.rs:2590,2608. REFUTING OBSERVATION: any hunk in those three crates, which would collide with other lanes. INSTRUMENT: git diff --stat -- crates/hylla-cli crates/hylla-mcp crates/hylla-fe-api must print NOTHING. A build of those crates is not this guard - it passes whether or not they were edited.\n  4. GUARD: NOTHING IN crates/hylla-ingest/src/pipeline.rs CHANGES. The seed end is TP-2-A-11-S1-D2-1b. REFUTING OBSERVATION: any hunk in that file. INSTRUMENT: git diff --stat -- crates/hylla-ingest/src/pipeline.rs must print NOTHING.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "IngestReport gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). FALSIFIER: a wire report with the key REMOVED that fails to deserialize, asserted the way the existing skip round-trip test already asserts it for another optional field.",
-    "assemble_report initializes it to Vec::new() and the one exhaustive in-crate literal is updated. The external literals all use ..Default::default() and MUST stay untouched - re-derive that before editing, because touching them collides with other crates' lanes.",
-    "NOTHING in pipeline.rs changes. FALSIFIER: any hunk in that file."
+    "A WIRE REPORT WITH THE KEY REMOVED STILL DESERIALIZES, AND YIELDS AN EMPTY SET. IngestReport gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). REFUTING OBSERVATION: from_value on a report object with that key removed returning Err. Assert it exactly as ingest_report_serde_round_trips_with_skips already asserts it for the embedding key at crates/hylla-ingest/src/report.rs:1691-1694 - remove the key from a serialized value, decode, compare against the default. THIS IS THE ORACLE.",
+    "GUARD: BOTH IN-CRATE EXHAUSTIVE LITERALS ARE UPDATED. There are TWO, not one: assemble_report at crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83, and ingest_report_serde_round_trips_with_skips at crates/hylla-ingest/src/report.rs:1662, which ends at :1685 with NO ..Default::default() spread. Both initialise the field to Vec::new(). REFUTING OBSERVATION: a non-compiling test target, or a ..Default::default() spread ADDED to the crates/hylla-ingest/src/report.rs:1662 literal - that literal is an exhaustive WIRE fixture and a spread WEAKENS it, so escaping the compile error that way is forbidden. INSTRUMENT, because the compiler cannot see the second half: git diff -U0 -- crates/hylla-ingest/src/report.rs piped to rg for an added line matching Default::default must return ZERO hits. The compile covers the both-literals-updated half; this command covers the spread ban.",
+    "GUARD: EVERY EXTERNAL LITERAL STAYS UNTOUCHED. Re-derived: all eight out-of-crate IngestReport literals already spread ..Default::default() - crates/hylla-cli/src/report.rs:564,584,614,639,658; crates/hylla-mcp/src/tools/ingest.rs:813; crates/hylla-fe-api/src/api.rs:2590,2608. REFUTING OBSERVATION: any hunk in those three crates, which would collide with other lanes. INSTRUMENT: git diff --stat -- crates/hylla-cli crates/hylla-mcp crates/hylla-fe-api must print NOTHING. A build of those crates is not this guard - it passes whether or not they were edited.",
+    "GUARD: NOTHING IN crates/hylla-ingest/src/pipeline.rs CHANGES. The seed end is TP-2-A-11-S1-D2-1b. REFUTING OBSERVATION: any hunk in that file. INSTRUMENT: git diff --stat -- crates/hylla-ingest/src/pipeline.rs must print NOTHING."
   ],
   "context_blocks": [],
   "sizing": {
@@ -32,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D2-1a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

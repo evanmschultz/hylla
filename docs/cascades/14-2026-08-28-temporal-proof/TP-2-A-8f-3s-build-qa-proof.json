@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof for TP-2-A-8f-3s",
-  "objective": "The malformed-declaration refusal split out of 8f-3, for the devserver host. Grade ONE thing: an out-of-domain frontier relation name REFUSES the host process through the Result it already returns, rather than starting it. The paired risk is a negative test that passes for the wrong reason -- any unrelated startup failure also yields no server -- so require a valid-declaration CONTROL alongside it and check the refusal names the frontier, not something else.",
+  "objective": "Grade TP-2-A-8f-3s against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN OUT-OF-DOMAIN RELATION NAME IN THE CASCADE MAKES live_api RETURN Err, CARRYING THE RESOLVER'S OWN CAUSE. Assert on the Err by pattern or by the typed cause the resolver TP-2-A-6 mints, never by substring. REFUTING OBSERVATION: an Ok LiveFeApi from a cascade whose frontier names a relation the resolver does not accept; or an Err whose cause is synthesized in this bin rather than propagated from the resolver, which would let a host name an innocent key while the real failure was elsewhere. THIS IS THE ORACLE.\n  2. GUARD: NO expect AND NO unwrap ON THE FRONTIER RESOLVE. It propagates with question-mark exactly as the weights resolve at crates/hylla-fe-api/src/bin/devserver.rs:122 does. REFUTING OBSERVATION: a panic path in live_api, which would abort the process instead of returning the cause the operator needs.\n  3. GUARD: TP-2-A-8f-3's row comparison stays green and untouched. REFUTING OBSERVATION: any edit to the delivery hop or to the widened-versus-default test.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The droplet's single named oracle is verified by producing its observation, not by reading the wording",
-    "Every guard is confirmed to only say NO -- any guard needing its own mutation is flagged as a second oracle",
-    "Every cited path, symbol and line is re-derived against real bytes"
+    "AN OUT-OF-DOMAIN RELATION NAME IN THE CASCADE MAKES live_api RETURN Err, CARRYING THE RESOLVER'S OWN CAUSE. Assert on the Err by pattern or by the typed cause the resolver TP-2-A-6 mints, never by substring. REFUTING OBSERVATION: an Ok LiveFeApi from a cascade whose frontier names a relation the resolver does not accept; or an Err whose cause is synthesized in this bin rather than propagated from the resolver, which would let a host name an innocent key while the real failure was elsewhere. THIS IS THE ORACLE.",
+    "GUARD: NO expect AND NO unwrap ON THE FRONTIER RESOLVE. It propagates with question-mark exactly as the weights resolve at crates/hylla-fe-api/src/bin/devserver.rs:122 does. REFUTING OBSERVATION: a panic path in live_api, which would abort the process instead of returning the cause the operator needs.",
+    "GUARD: TP-2-A-8f-3's row comparison stays green and untouched. REFUTING OBSERVATION: any edit to the delivery hop or to the widened-versus-default test."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

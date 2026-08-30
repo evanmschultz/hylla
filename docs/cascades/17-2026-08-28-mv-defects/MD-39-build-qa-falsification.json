@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for MD-39",
-  "objective": "Grade a fix to the retraction invariant, where the exploration bonus currently promotes what retraction suppressed. Two things to attack. First, OVER-CORRECTION: gating exploration by veracity is easy to do in a way that flattens exploration for every node, which quietly deletes the anti-rich-get-richer property the bonus exists for -- check a cold LIVE node still out-bids a heavily-served one. Second, the DECLARATION: veracity_weight is operator-declared and a fix must not turn it into a compiled constant, because a compiled value a user cannot override violates the first rule even when the value is the one we want. Confirm both production search paths agree, since a divergence between the MCP and FE legs is the INV-006 parity failure itself.",
+  "objective": "Attack MD-39 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A RETRACTED NODE CANNOT OUT-RANK A LIVE NODE THROUGH THE EXPLORATION BONUS. With veracity_weight at 1.0, a retracted never-served node ranks below every live hit in the same result set. REFUTING OBSERVATION: a retracted node with usage_count 0, in a corpus with recorded activation, out-ranking a live hit -- which the shipped formula permits today.\n  2. GUARD, may only say NO: the UCB bonus still does its job among LIVE nodes -- a cold live node still out-bids an equally-scored heavily-served one. REFUTING OBSERVATION: the anti-rich-get-richer property disappearing for non-retracted hits. Gating exploration by veracity must not flatten exploration generally.\n  3. GUARD, may only say NO: the operator-declared veracity_weight still means what it says, and a declared w below 1.0 still leaves a retracted node its (1 - w) share of base relevance. REFUTING OBSERVATION: the declaration ceasing to have effect -- that would be a compiled policy overriding a user declaration, which the first rule forbids even when the value is the one we want.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A retracted never-served node cannot out-rank a live hit",
-    "Exploration still discriminates among live nodes",
-    "The operator-declared veracity_weight still governs",
-    "Both production search paths agree"
+    "A RETRACTED NODE CANNOT OUT-RANK A LIVE NODE THROUGH THE EXPLORATION BONUS. With veracity_weight at 1.0, a retracted never-served node ranks below every live hit in the same result set. REFUTING OBSERVATION: a retracted node with usage_count 0, in a corpus with recorded activation, out-ranking a live hit -- which the shipped formula permits today.",
+    "GUARD, may only say NO: the UCB bonus still does its job among LIVE nodes -- a cold live node still out-bids an equally-scored heavily-served one. REFUTING OBSERVATION: the anti-rich-get-richer property disappearing for non-retracted hits. Gating exploration by veracity must not flatten exploration generally.",
+    "GUARD, may only say NO: the operator-declared veracity_weight still means what it says, and a declared w below 1.0 still leaves a retracted node its (1 - w) share of base relevance. REFUTING OBSERVATION: the declaration ceasing to have effect -- that would be a compiled policy overriding a user declaration, which the first rule forbids even when the value is the one we want."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

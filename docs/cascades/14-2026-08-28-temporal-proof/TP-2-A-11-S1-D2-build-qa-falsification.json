@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-A-11-S1-D2",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The probe proved BOTH halves of the placement. The set must be computed while the prior map and the candidate set are both live, before cs is moved; the mark must fire after the apply, gated on the flag that distinguishes a real application from a replay.",
+  "objective": "Attack TP-2-A-11-S1-D2 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The diff is called where the prior-state READER and the candidate set are both live. The prior map is MOVED into the reader before the call site, so a builder hunting the original binding by name will not find it there, and the resulting ids are bound to a local that survives the cs move.\n  2. The mark fires POST-apply, GATED ON outcome.newly_applied. A pre-apply mark double-marks: the probe measured the replay path returning a digest conflict carrying a freshly computed digest, which proves the candidate set is rebuilt on that path.\n  3. GATING ON CHECKPOINT-ABSENCE IS INSUFFICIENT AND THE PROBE PROVED IT: newly_applied false is reachable even when the earlier read saw no checkpoint. Only the flag discriminates.\n  4. THE DIGEST-CONFLICT PATH MARKS ZERO.\n  5. IT CALLS THE RETRACTION LANE'S WRITER, NEVER A SECOND COPY - observable as zero new production symbols on the write path, so a duplicate would show up as an added symbol rather than as a reviewer's impression.\n  6. FIRST assert the marked set is NON-EMPTY and EXACTLY the expected ids; THEN assert the replay adds no writes and leaves that set unchanged. Asserting only that a count is unchanged passes with ZERO marks on both ingests, which is the failure it was written to catch.\n  7. THE UNDETECTABLE SET REACHES THE INGEST REPORT, asserted on the REPORT rather than on the function's return value. The locator-less nodes the diff cannot judge are exactly the population NO SILENT CAPS exists for; returning them into a caller that drops them is the silent omission reworded. FALSIFIER: a run with locator-less nodes whose report says nothing about them.\n  8. THE FIELD SURVIVES CHECKPOINT FINALIZATION AND REPLAY. The report is assembled from a receipt seed, so a field added to the report alone is empty on the finalized and replayed paths - exactly the two paths this leg cares about. Asserted on BOTH.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D2",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

@@ -26,13 +26,19 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features, exit 0. Then cargo nextest run --workspace --all-features to confirm the suites the red window was blocking actually run -- a green check says NOTHING about a trait-default runtime failure."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features, exit 0. THE WORKSPACE-WIDE TEST SWEEP IS DELIBERATELY NOT HERE. Round 5 found it made this node an unordered global test consumer: when EB-B6 and EB-B8 complete, their QA twins and other test-scoped units become ready at the same moment, and a workspace nextest run alongside them violates the disjoint-test-scope and quiet-tree rules (docs/CASCADE_METHODOLOGY.md:128, :461). A full suite belongs to the ORCHESTRATOR's quiet-tree wave gate (HYLLA.md section 2.1), which runs with no builder in flight -- not to a node that becomes ready while its siblings are still running."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:02:29Z",
+      "author": "orchestrator",
+      "body": "TEST SWEEP REMOVED; this node asserts the CHECK only. I added the workspace nextest when minting it, reasoning that a green check says nothing about a trait-default runtime failure -- which is true, and is exactly why HYLLA section 11 records it. But the remedy is the orchestrator's quiet-tree gate, not a node that goes ready while siblings still hold the test scope. The concern was right and the placement was wrong."
+    }
+  ],
   "outcome": null
 }

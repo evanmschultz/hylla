@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "plan-QA proof: D2.5 thin slice: spawn ONE agent end to end and prove it ran",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: 22 nodes, acyclic, planned 2026-08-27. Route resolution plus fail-closed admission plus a production call site, so the harness leg stops being orphaned and audit.db gets real writers. FORK-3's env injection folds in here. EXPLICITLY OUT: pin_tools and the hylla-mcp edge, lineage decode, route list and delete surfaces, capability mint, fusion, judge, taxonomy, hook registry.",
+  "objective": "Grade TS against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. One real agent spawns through the production path and its audit row is READ BACK, never inferred.\n  2. An unbound capability refuses with ZERO audit run-row delta - admission precedes assembly and the ordering IS the invariant.\n  3. The slice does not claim authority pinning: it keeps zero tools by declaration, so it pins nothing. Named residual.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -35,6 +35,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

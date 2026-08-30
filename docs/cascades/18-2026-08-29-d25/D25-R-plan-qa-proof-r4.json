@@ -6,16 +6,20 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "plan-QA proof round 4 for D25-R",
-  "objective": "ROUND 4 on the D25 assembly plan. Read this node's recorded outcome FIRST -- round 3 refuted it and the repairs are IN the record, so grade the REPAIR rather than re-deriving the original finding. Four things were fixed and each is now a claim to test: the per-invocation task_text channel moved from the routes map to step_key, because crates/hylla-harness/src/workflow.rs:268 looks up by agent_type alone and two nodes may share a type; D25-R3d was re-aimed at a DISTINGUISHABLE typed error, because crates/hylla-harness/src/gate.rs:669 already refuses an empty inventory via lagom and the old mutation could not tell the new refusal from the old; the harness-profile decoy rows became a TEST OBLIGATION rather than a false claim about migration; and the production ToolDef producer was promoted from acceptance prose to D25.unknowns with D25-R3e owning it. THE DISCRIMINATING QUESTION for this round: is every oracle the acceptance names actually EXECUTED by the validation plan, and does each guard only say NO?",
+  "objective": "Grade D25-R against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. An agent step whose agent_type has NO declared route fails loud with a typed error naming the agent_type. There is no compiled default route, and deleting the row is what makes the run fail. Delivered and made observable by D25-R3.\n  2. The persisted declaration stores a key NAME and never a key VALUE. A write path that accepts a value is REFUSED before serialization, naming the offending variables only, and the refusal carries a permanent never-ignored on-disk lock. Delivered by D25-R2.\n  3. The migration is crash-safe to the DL-179 bar: survivor read, IMMEDIATE transaction behavior, and a crash-replay case that goes RED when a route row lands partially. Delivered by D25-R1.\n  4. Every AgentRoute field D25-P2 measured as UNRESOLVED is classified by D25-R0 into a column, a named asset reference, an in-process construction, a per-invocation binding, or a FORK escalated to the orchestrator - and a FORK field is EXCLUDED from the D25-R1 column set rather than given a shape nobody ruled.\n  5. A PER-INVOCATION VALUE CAN REACH A SPAWN AT ALL. crates/hylla-workflow/src/engine.rs:319-337 AgentSpawnRequest has no task-text field and crates/hylla-harness/src/workflow.rs:95 bakes task_text into the routes map at construction, so without this the cascade root clause requiring an agent-GENERATED summary is unreachable. Delivered by D25-R3b, whose observable is two resolutions of one agent_type differing exactly in the arguments passed.\n  6. THE AUTHORITY SURFACE IS NEVER SILENTLY UNPINNED. crates/hylla-harness/src/gate.rs:620 iterates the supplied pin_tools slice, so an empty one mints an overlay with no pins, and crates/hylla-harness/src/gate.rs:669 validate(&merged, upstream) turns that into SchemaDrift, and crates/hylla-runtime/Cargo.toml carries no hylla-mcp and no rmcp while ToolDef is nameable via re-export - Vec::new() compiles. Delivered by D25-R3d as a typed refusal, with the SOURCE of production ToolDefs escalated as a FORK.\n  7. THE SEALED CEILING SURVIVES ITS OWN LOAD. crates/hylla-runtime/Cargo.toml:25-28 records that a raw toml parse coerces default-presence drop to Keep; the load goes through lagom-config. Delivered by D25-R3c.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every prior finding is settled against real bytes",
-    "Every oracle the acceptance names is confirmed EXECUTED by the plan",
-    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+    "An agent step whose agent_type has NO declared route fails loud with a typed error naming the agent_type. There is no compiled default route, and deleting the row is what makes the run fail. Delivered and made observable by D25-R3.",
+    "The persisted declaration stores a key NAME and never a key VALUE. A write path that accepts a value is REFUSED before serialization, naming the offending variables only, and the refusal carries a permanent never-ignored on-disk lock. Delivered by D25-R2.",
+    "The migration is crash-safe to the DL-179 bar: survivor read, IMMEDIATE transaction behavior, and a crash-replay case that goes RED when a route row lands partially. Delivered by D25-R1.",
+    "Every AgentRoute field D25-P2 measured as UNRESOLVED is classified by D25-R0 into a column, a named asset reference, an in-process construction, a per-invocation binding, or a FORK escalated to the orchestrator - and a FORK field is EXCLUDED from the D25-R1 column set rather than given a shape nobody ruled.",
+    "A PER-INVOCATION VALUE CAN REACH A SPAWN AT ALL. crates/hylla-workflow/src/engine.rs:319-337 AgentSpawnRequest has no task-text field and crates/hylla-harness/src/workflow.rs:95 bakes task_text into the routes map at construction, so without this the cascade root clause requiring an agent-GENERATED summary is unreachable. Delivered by D25-R3b, whose observable is two resolutions of one agent_type differing exactly in the arguments passed.",
+    "THE AUTHORITY SURFACE IS NEVER SILENTLY UNPINNED. crates/hylla-harness/src/gate.rs:620 iterates the supplied pin_tools slice, so an empty one mints an overlay with no pins, and crates/hylla-harness/src/gate.rs:669 validate(&merged, upstream) turns that into SchemaDrift, and crates/hylla-runtime/Cargo.toml carries no hylla-mcp and no rmcp while ToolDef is nameable via re-export - Vec::new() compiles. Delivered by D25-R3d as a typed refusal, with the SOURCE of production ToolDefs escalated as a FORK.",
+    "THE SEALED CEILING SURVIVES ITS OWN LOAD. crates/hylla-runtime/Cargo.toml:25-28 records that a raw toml parse coerces default-presence drop to Keep; the load goes through lagom-config. Delivered by D25-R3c."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +41,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

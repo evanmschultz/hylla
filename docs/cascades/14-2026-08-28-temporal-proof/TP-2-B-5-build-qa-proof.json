@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Close the crash window by re-marking a skipped predecessor",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: CONTINGENT on the probe. ORCH RULING on fork B2: derive the watermark from the existing snapshot mapping plus the idempotent mark, with ZERO new persisted state - falling back to a documented bounded residual if the probe refutes it. A new persisted watermark was rejected because it re-opens the seam-that-can-author-state fight the invalidation lane already paid for, and adds a rival source of truth for something the graph already knows.",
+  "objective": "Grade TP-2-B-5 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. UNCONDITIONAL PREDECESSOR RE-MARK. Every commit re-derives its predecessor snapshot from snapshot_versions and marks predecessor union self. No oracle, idempotent, bounded, ZERO new persisted state.\n  2. THE COST IS NAMED AND REPORTED: an ancestor legitimately re-enriched inside the window is re-flagged. That is a FALSE-STALE, and it is the direction we choose deliberately.\n  3. The re-derivation reads only snapshot_versions - no new table, no new column, no new index.\n  4. THE CRASH WINDOW IS NARROWED, NOT CLOSED, AND THE RECORD SAYS SO. Unconditional predecessor re-mark repairs a missed mark only when a LATER commit arrives; a repository whose last commit crashed mid-mark stays unmarked indefinitely. Closing it needs a pending-mark row persisted atomically with promotion, which is new persisted state this droplet's zero-new-state constraint forbids. The residual is DOCUMENTED as a known bound, never implied to be absent.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-B-5",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

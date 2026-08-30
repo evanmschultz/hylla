@@ -1,0 +1,37 @@
+{
+  "id": "EB-CONF-GREEN-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for EB-CONF-GREEN",
+  "objective": "Grade EB-CONF-GREEN against its current acceptance: the workspace check is green with zero errors of any kind.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-CONF-GREEN"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "cargo check --workspace --all-targets --all-features exits 0 with no errors. REFUTING OBSERVATION: any error, or a check run without --all-features, which is blind to the feature-gated devserver bin."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the check independently; do not accept a reported exit code."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-CONF-GREEN",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

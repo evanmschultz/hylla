@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA (proof) for SM-B1b",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make the writer capable of the migration SM-B3 must perform through it.",
+  "objective": "Grade SM-B1b against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. `node.py create --kind seal` SUCCEEDS. `KINDS` (`node.py:17-18`) omits `seal` and `:65-66` dies on any kind outside it, so the writer cannot mint the node DL-236 requires. RED-BEFORE / GREEN-AFTER with literal output.\n  2. A subcommand REMOVES an id from a node's `blocked_by`. `cmd_block` (`node.py:138-147`) only APPENDS and the parser (`:160-204`) exposes no inverse, so SM-B3 cannot de-blocker sixteen plan-QA twins through the writer it is mandated to use. RED-BEFORE / GREEN-AFTER.\n  3. Removing an id that is NOT present is a no-op that REPORTS what it did - never silent, never an error. The migration runs it in bulk across four directories.\n  4. `kind` REMAINS A CLOSED SET. This admits ONE member; a `--kind` outside the extended set must still die loudly. Opening the set would destroy the guarantee `CASCADE_METHODOLOGY.md:315` calls a CLOSED set.\n  5. node_test.py passes unmodified; report literal output. NO change to check_nodes.py.\n  6. Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -31,6 +31,12 @@
   "require_children_complete": false,
   "target_id": "SM-B1b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

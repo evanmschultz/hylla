@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification twin for T0-D2-g",
-  "objective": "Attack to REFUTE T0-D2-g. The prize finding is a clause that cannot fail, or a second oracle hiding as a guard: a guard can only ever say NO, and anything needing its own mutation is an oracle. Also hunt an expectation computed from the value under test, a mutation that never reaches the assertion it grades, and any claim that the eviction predicate was only OR-EXTENDED when it was in fact narrowed -- crates/hylla-test-support/src/contract.rs:5179-5216 asserts a locator-less node SURVIVES eviction and that must still hold.",
+  "objective": "Attack T0-D2-g to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. ORACLE - ONE named assertion: report_files_evicted_equals_the_roots_this_run_retired. Real on-disk libsql; ingest a fixture of four files, delete two, re-ingest. The returned IngestReport carries files_evicted equal to 2 while files_ingested equals 2, and an independent read of the corpus finds exactly those two file roots newly closed. One assertion binding the reported number to the measured corpus change, so a number that is merely plausible cannot pass.\n  2. GUARD: files_evicted is a field distinct from files_ingested and from files_skipped - it is never folded into another count, and no existing count changes meaning.\n  3. GUARD: a run that retires nothing reports files_evicted 0, not an absent field, so the surface is present on every ingest rather than only on eviction runs.\n  4. GUARD: builds and passes clippy -D warnings alone, and cargo check --workspace --all-targets --all-features stays green - the added field breaks every struct literal that constructs an IngestReport and the workspace command is the only one that finds them all.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every acceptance clause is graded against real bytes with its observable named",
-    "Every cited path, symbol and line is re-derived; drift is named",
-    "The prescribed falsifier was RUN and its literal output is quoted"
+    "ORACLE - ONE named assertion: report_files_evicted_equals_the_roots_this_run_retired. Real on-disk libsql; ingest a fixture of four files, delete two, re-ingest. The returned IngestReport carries files_evicted equal to 2 while files_ingested equals 2, and an independent read of the corpus finds exactly those two file roots newly closed. One assertion binding the reported number to the measured corpus change, so a number that is merely plausible cannot pass.",
+    "GUARD: files_evicted is a field distinct from files_ingested and from files_skipped - it is never folded into another count, and no existing count changes meaning.",
+    "GUARD: a run that retires nothing reports files_evicted 0, not an absent field, so the surface is present on every ingest rather than only on eviction runs.",
+    "GUARD: builds and passes clippy -D warnings alone, and cargo check --workspace --all-targets --all-features stays green - the added field breaks every struct literal that constructs an IngestReport and the workspace command is the only one that finds them all."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +40,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

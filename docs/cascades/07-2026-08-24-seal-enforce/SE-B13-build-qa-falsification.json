@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "Falsification: one cause reports one problem",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: A seal whose blocker set is incomplete is skipped before it is counted, so the checker emits BOTH a precise 'missing blockers' problem AND a second one asserting the cascade has ZERO seal nodes - which is FALSE when a correctly-shaped seal is sitting in the directory. A live sub-planner reported it as a suspected checker defect after reading the record and seeing confluence/seal present. One cause must not produce two problems, and no problem may state something untrue: fail-loud means the message names the real fault.",
+  "objective": "Attack SE-B13 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A cascade holding exactly one SHAPE-VALID seal (structural_type confluence, kind seal) whose blocker set is incomplete reports the missing-blockers problem ONLY. The zero-seals message does NOT also fire. RE-DERIVE the skip site; it was a continue immediately before the append.\n  2. A cascade with genuinely NO seal node still reports the zero-seals problem, and a cascade with TWO shape-valid seals still reports the count problem. Both are RED-BEFORE/GREEN-AFTER or GREEN/GREEN controls, labelled as such.\n  3. The count is taken over SHAPE-VALID seals; blocker completeness is a SEPARATE assertion. The two questions are not folded back together.\n  4. Every cascade directory keeps its exact current problem count except for the double-report being removed. Counts re-derived by running the checker, never copied.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "SE-B13",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for TP-2-A-11-S1-D2-2s",
-  "objective": "The declaration-enforcement half split out of D2-2. Grade ONE thing: when the changed set is NON-EMPTY and the pipeline's frontier is None, ingest returns a TYPED error and marks NOTHING. It must not fall back to a compiled default frontier -- Hylla enforces the declaration and hard-fails, surfacing the real error. Confirm the error type is reachable from the production call path and that the marking side-effect really is absent, read off storage rather than inferred from a return value. NOTE the scope: IngestError lives in crates/hylla-ingest/src/pipeline.rs, NOT in an error.rs -- that path was minted in error and removed.",
+  "objective": "Attack TP-2-A-11-S1-D2-2s to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A NON-EMPTY CHANGED SET WITH NO DECLARED FRONTIER RETURNS A TYPED IngestError AND LEAVES review_due UNCHANGED. Assert BOTH halves in one test: the returned error matches the new typed variant by PATTERN, never by string, and the enumerated review_due set is byte-identical to the pre-call enumeration read off real ON-DISK libsql. HOW TO OPEN ON DISK, because NOTHING IN THIS CRATE SHOWS YOU: LibsqlStorage::open_local (crates/hylla-storage-libsql/src/lib.rs:976) against a tempfile::TempDir. rg -c open_local over crates/hylla-ingest/src and crates/hylla-ingest/tests returns ZERO - all eleven test files there open in memory - so the obvious copy is the WRONG move and no sibling warns you. Both deps are already available: hylla-storage-libsql at crates/hylla-ingest/Cargo.toml:55 and tempfile at :57. REFUTING OBSERVATION: an Ok return, an untyped or stringly error, any node gaining review_due on that call, or a test routed through LibsqlStorage::open_in_memory while the clause claims on-disk. THIS IS THE ORACLE.\n  2. GUARD: AN EMPTY CHANGED SET WITH NO FRONTIER STILL SUCCEEDS. REFUTING OBSERVATION: any existing frontier-less ingest test in crates/hylla-ingest reddening. TP-2-A-8c ruled the pipeline STORES None rather than refusing; the refusal is conditional on there being something to mark.\n  3. GUARD: NO COMPILED DEFAULT FRONTIER IS INTRODUCED anywhere on this path. REFUTING OBSERVATION: a frontier literal or fallback constant in crates/hylla-ingest/src. Inventing one to make the refusal go away is the hardcodes-nothing violation that would look like progress.\n  4. GUARD, may only say NO: THE FILE SCOPE IS crates/hylla-ingest/src/pipeline.rs ONLY, and IngestError is declared there at :121 rather than in a separate error module. REFUTING OBSERVATION: a new file created under crates/hylla-ingest/src, or any hunk outside pipeline.rs. INSTRUMENT: git diff --stat must name crates/hylla-ingest/src/pipeline.rs and nothing else, and git status --short must show no new file under crates/hylla-ingest/src.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The droplet's single named oracle is verified by producing its observation, not by reading the wording",
-    "Every guard is confirmed to only say NO -- any guard needing its own mutation is flagged as a second oracle",
-    "Every cited path, symbol and line is re-derived against real bytes"
+    "A NON-EMPTY CHANGED SET WITH NO DECLARED FRONTIER RETURNS A TYPED IngestError AND LEAVES review_due UNCHANGED. Assert BOTH halves in one test: the returned error matches the new typed variant by PATTERN, never by string, and the enumerated review_due set is byte-identical to the pre-call enumeration read off real ON-DISK libsql. HOW TO OPEN ON DISK, because NOTHING IN THIS CRATE SHOWS YOU: LibsqlStorage::open_local (crates/hylla-storage-libsql/src/lib.rs:976) against a tempfile::TempDir. rg -c open_local over crates/hylla-ingest/src and crates/hylla-ingest/tests returns ZERO - all eleven test files there open in memory - so the obvious copy is the WRONG move and no sibling warns you. Both deps are already available: hylla-storage-libsql at crates/hylla-ingest/Cargo.toml:55 and tempfile at :57. REFUTING OBSERVATION: an Ok return, an untyped or stringly error, any node gaining review_due on that call, or a test routed through LibsqlStorage::open_in_memory while the clause claims on-disk. THIS IS THE ORACLE.",
+    "GUARD: AN EMPTY CHANGED SET WITH NO FRONTIER STILL SUCCEEDS. REFUTING OBSERVATION: any existing frontier-less ingest test in crates/hylla-ingest reddening. TP-2-A-8c ruled the pipeline STORES None rather than refusing; the refusal is conditional on there being something to mark.",
+    "GUARD: NO COMPILED DEFAULT FRONTIER IS INTRODUCED anywhere on this path. REFUTING OBSERVATION: a frontier literal or fallback constant in crates/hylla-ingest/src. Inventing one to make the refusal go away is the hardcodes-nothing violation that would look like progress.",
+    "GUARD, may only say NO: THE FILE SCOPE IS crates/hylla-ingest/src/pipeline.rs ONLY, and IngestError is declared there at :121 rather than in a separate error module. REFUTING OBSERVATION: a new file created under crates/hylla-ingest/src, or any hunk outside pipeline.rs. INSTRUMENT: git diff --stat must name crates/hylla-ingest/src/pipeline.rs and nothing else, and git status --short must show no new file under crates/hylla-ingest/src."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +40,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

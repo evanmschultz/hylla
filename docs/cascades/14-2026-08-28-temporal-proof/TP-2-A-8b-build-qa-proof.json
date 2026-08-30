@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: The CLI cascade carries the frontier defaults layer",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: SOL BLOCKER: the shared CLI cascade pushes CLI defaults, weight defaults, file and env - and nothing else. The resolver makes a missing frontier key a typed error, so the retraction command cannot resolve one without this layer, and appending it later would override the user's own layers.",
+  "objective": "Grade TP-2-A-8b against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.\n  2. Every existing caller of the shared helper is unaffected.\n  3. The frontier defaults TOML const is IMPORTED from hylla-config, where TP-2-A-5 mints it - exactly as the weights defaults const is imported today. This droplet does NOT define a second const in hylla-cli; a defaults value living in two crates is the rival-source-of-truth defect.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-8b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

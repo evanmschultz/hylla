@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification round 2 for SE-B9",
-  "objective": "ROUND 2. The prior round REFUTED this droplet against executed evidence -- read its recorded outcome first rather than re-deriving from scratch. The repair is owned by a NEW droplet, not by an edit here, so grade whether that repair actually lands and whether the original defect can still be reproduced. A checker false GREEN is worse than a missing rule, because the method treats a green checker as evidence.",
+  "objective": "Attack SE-B9 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. EXECUTED RED-BEFORE / GREEN-AFTER on the orchestrator-reproduced bypass: both GF plan-QA twins set to `kind: research` returns `qa_nodes=6 problems=0 GREEN` today. It MUST report, and the message MUST name the offending KIND.\n  2. SEAL COVERAGE STOPS DERIVING FROM THE RECORDS PRESENT. Today `plan_twins` is built from records whose kind startswith `qa`, so DELETING a twin from the set also deletes the seal's obligation to block it - the coverage shrinks to fit. Coverage MUST derive from every `kind: plan` target's EXPECTED twin ids. Sol reached `nodes=4 qa_nodes=0 problems=0` GREEN this way.\n  3. `.startswith(\"qa\")` (:156-160) is replaced by exact-kind membership. It currently admits any future kind beginning `qa`, which is a silent-widening hazard, not a stylistic point.\n  4. DL-236 part 1 is PRESERVED: plan-QA twins still carry NO blocker and the PROHIBITION still fires. This droplet must not re-introduce the deadlock DL-236 repealed.\n  5. All nine directories re-run and the problem tuple reported; any change is NAMED and justified.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The originally refuted defect can no longer be reproduced",
-    "The repair droplet's own oracle fires on the input that measured GREEN",
-    "Every currently-green cascade directory stays green"
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the orchestrator-reproduced bypass: both GF plan-QA twins set to `kind: research` returns `qa_nodes=6 problems=0 GREEN` today. It MUST report, and the message MUST name the offending KIND.",
+    "SEAL COVERAGE STOPS DERIVING FROM THE RECORDS PRESENT. Today `plan_twins` is built from records whose kind startswith `qa`, so DELETING a twin from the set also deletes the seal's obligation to block it - the coverage shrinks to fit. Coverage MUST derive from every `kind: plan` target's EXPECTED twin ids. Sol reached `nodes=4 qa_nodes=0 problems=0` GREEN this way.",
+    "`.startswith(\"qa\")` (:156-160) is replaced by exact-kind membership. It currently admits any future kind beginning `qa`, which is a silent-widening hazard, not a stylistic point.",
+    "DL-236 part 1 is PRESERVED: plan-QA twins still carry NO blocker and the PROHIBITION still fires. This droplet must not re-introduce the deadlock DL-236 repealed.",
+    "All nine directories re-run and the problem tuple reported; any change is NAMED and justified."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "SE-B9",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

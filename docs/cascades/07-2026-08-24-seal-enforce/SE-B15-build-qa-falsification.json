@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for SE-B15",
-  "objective": "Grade SE-B15, which closes a VACUUM rather than fixing a wrong answer. The anchor rules validate anchor_state only INSIDE context_blocks, so a node with an EMPTY context_blocks array passes silently however many file:line citations its prose carries -- measured, six cascades have ZERO anchored nodes, temporal-proof at 0 of 361. The droplet makes an unanchored concrete citation FAIL. THE DISCRIMINATING QUESTION: does the new rule fire on REAL unanchored citations, or on a parser artefact? A rule that fires on prose containing a dot, a slash or a two-word symbol-like token is worse than no rule, because a wall of false firings trains everyone to ignore it. Sample the new firings yourself and say how many you sampled and how many were genuine. Confirm the converse clause too: a node citing nothing concrete must still PASS, or every ancestor stating an outcome in prose breaks.",
+  "objective": "Attack SE-B15 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A node citing a file:line in objective or acceptance with an empty context_blocks FAILS, with a problem string naming the citation it could not find an anchor for.\n  2. A node citing nothing concrete still PASSES -- an ancestor stating an outcome in prose is not required to anchor anything, and firing on it would make the rule unusable.\n  3. The rule reports, per cascade directory, how many nodes it newly fires on, so the backlog is measurable rather than a wall of identical failures.\n  4. Every existing rule in the file still passes its own test.\n  5. The full-tree sweep is run and its per-directory before/after counts are reported.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,10 +17,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An unanchored concrete citation FAILS and the problem string NAMES the citation it could not find an anchor for -- a bare count is not actionable.",
-    "A node citing nothing concrete still PASSES; the rule does not fire on ordinary prose.",
-    "The new firings were SAMPLED against real records and the sample size is stated; the sampled firings are genuine unanchored citations, not parser artefacts.",
-    "No cascade record was edited to make the rule pass -- the diff touches only the two tooling files."
+    "A node citing a file:line in objective or acceptance with an empty context_blocks FAILS, with a problem string naming the citation it could not find an anchor for.",
+    "A node citing nothing concrete still PASSES -- an ancestor stating an outcome in prose is not required to anchor anything, and firing on it would make the rule unusable.",
+    "The rule reports, per cascade directory, how many nodes it newly fires on, so the backlog is measurable rather than a wall of identical failures.",
+    "Every existing rule in the file still passes its own test.",
+    "The full-tree sweep is run and its per-directory before/after counts are reported."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +43,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

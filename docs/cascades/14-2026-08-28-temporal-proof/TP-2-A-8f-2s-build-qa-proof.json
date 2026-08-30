@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof twin for the second-declaration refusal",
-  "objective": "Grade TP-2-A-8f-2s. Its oracle is a panic on a second builder call, with a passing single-call companion as the control. The proof lens must confirm the control actually discriminates: a builder panicking unconditionally would satisfy a should_panic test alone, so the companion is what makes the oracle mean anything.",
+  "objective": "Grade TP-2-A-8f-2s against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A SECOND CALL PANICS. One with_review_frontier call returns a LiveFeApi that ingests; a second call on the same value panics through an EXPLICIT panic, never an assertion macro a release profile can compile out, mirroring with_content_embedding at crates/hylla-fe-api/src/api.rs:368-370. REFUTING OBSERVATION: a second call that returns rather than panics. This is THE ORACLE.\n  2. GUARD: the single-call path is proven still working by a companion test that does NOT panic. A should_panic test with no passing single-call companion does not satisfy the oracle, because a builder that panics unconditionally would pass it.\n  3. GUARD: TP-2-A-8f-2r's row comparison stays green, untouched. REFUTING OBSERVATION: any edit to the delivery hop or to the row test.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The panic is an explicit panic and not an assertion macro a release profile removes",
-    "The single-call companion test exists, passes, and would fail if the builder panicked unconditionally",
-    "The prescribed falsifier was RUN and went RED, with output quoted"
+    "A SECOND CALL PANICS. One with_review_frontier call returns a LiveFeApi that ingests; a second call on the same value panics through an EXPLICIT panic, never an assertion macro a release profile can compile out, mirroring with_content_embedding at crates/hylla-fe-api/src/api.rs:368-370. REFUTING OBSERVATION: a second call that returns rather than panics. This is THE ORACLE.",
+    "GUARD: the single-call path is proven still working by a companion test that does NOT panic. A should_panic test with no passing single-call companion does not satisfy the oracle, because a builder that panics unconditionally would pass it.",
+    "GUARD: TP-2-A-8f-2r's row comparison stays green, untouched. REFUTING OBSERVATION: any edit to the delivery hop or to the row test."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-8f-2s",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

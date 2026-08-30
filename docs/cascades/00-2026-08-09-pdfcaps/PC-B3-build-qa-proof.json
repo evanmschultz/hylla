@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: PC-B3",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make hylla-cli's resolve_doc_loader resolve the six declared caps through hylla-config and hand them to PdfiumDocLoader::bind_at, so a CLI ingest enforces what the operator declared. 2 blocks: a new private width-mapping helper, and the changed resolve_doc_loader. ~40 prod LOC in 1 prod file - the mapping is six fail-loud usize::try_from arms plus their why-docs, never an `as` cast.",
+  "objective": "Grade PC-B3 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. resolve_doc_loader calls hylla_config::resolve_pdf_gate_caps on the SAME cascade it already builds for doc.pdfium_lib_path - one cascade, not two.\n  2. The u64 -> usize mapping uses usize::try_from with a typed anyhow context naming the offending KEY and VALUE; `rg -n ' as usize' crates/hylla-cli/src/cmd/ingest.rs` returns ZERO hits.\n  3. New test (the accept twin of PC-P0's control): with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 and doc.pdfium_lib_path wired to the vendored dylib, ingesting fixtures/papers FAILS, and the root cause downcasts to PdfGateError::PageCountExceeded - asserted via anyhow::Error::downcast_ref on the concrete typed error, never a string match (HYLLA.md section 8). SKIPs LOUDLY via eprintln + early return when the dylib is absent, mirroring the existing test at :574-589.\n  4. New test: with a declared [doc.pdf_gate] max_pages = 0 the ingest fails with ConfigError::InvalidCap BEFORE any pdfium bind - zero is never 'unlimited'.\n  5. The unchanged-declaration path still ingests both fixture PDFs (files_ingested == 2): the existing live-wiring test at :580 must still pass with no env override.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "PC-B3",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

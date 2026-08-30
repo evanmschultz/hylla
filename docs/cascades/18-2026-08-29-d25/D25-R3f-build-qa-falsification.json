@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for D25-R3f",
-  "objective": "Grade the hop the whole D25-R chain was missing. The failure to hunt is a producer that exists but is not REACHABLE from production code outside hylla-mcp, or one that is a second hand-maintained list wearing a derivation's clothes. Compile a call site in hylla-cli yourself; a green test inside hylla-mcp proves nothing about cross-crate reachability, which is the whole claim. Report the nextest SELECTED COUNT -- zero selected is a failed run.",
+  "objective": "Attack D25-R3f to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. PRODUCTION CODE OUTSIDE hylla-mcp CAN OBTAIN THE LIVE SCHEMA-BEARING INVENTORY THROUGH A PUBLIC API, and the schemas it yields are the ones the router actually serves. REFUTING OBSERVATION: a caller in hylla-cli unable to reach an input schema without adding an rmcp dependency or naming a tool literally.\n  2. GUARD, may only say NO: the inventory is DERIVED from the router, never a second hand-maintained list. REFUTING OBSERVATION: a tool present in one and absent from the other. A parallel list is the hardcode the first rule forbids, and it would drift silently.\n  3. GUARD, may only say NO: scope gating still applies. REFUTING OBSERVATION: the public producer returning a tool that visible_router_tools would have withheld for the same ScopeBinding -- a producer that widens authority is worse than no producer.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A hylla-cli call site compiles and obtains real input schemas",
-    "The inventory is derived from the router, with the parity falsifier run red",
-    "Scope gating is preserved; no tool is widened"
+    "PRODUCTION CODE OUTSIDE hylla-mcp CAN OBTAIN THE LIVE SCHEMA-BEARING INVENTORY THROUGH A PUBLIC API, and the schemas it yields are the ones the router actually serves. REFUTING OBSERVATION: a caller in hylla-cli unable to reach an input schema without adding an rmcp dependency or naming a tool literally.",
+    "GUARD, may only say NO: the inventory is DERIVED from the router, never a second hand-maintained list. REFUTING OBSERVATION: a tool present in one and absent from the other. A parallel list is the hardcode the first rule forbids, and it would drift silently.",
+    "GUARD, may only say NO: scope gating still applies. REFUTING OBSERVATION: the public producer returning a tool that visible_router_tools would have withheld for the same ScopeBinding -- a producer that widens authority is worse than no producer."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

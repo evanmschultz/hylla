@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof round 2 for SE-B10",
-  "objective": "ROUND 2. The prior proof lens called SE-B10 supported; an executed falsification refuted it. check_nodes.py:537 filters on _token_head at the match START only, so a capture whose RIGHT edge is not a token boundary still BINDS and produces a false RED on prose that should be ignored -- B10's own requirement was that such a capture be DISCARDED. The suite has a left-edge case and no right-edge discriminator. SE-B20 owns the repair. Check BOTH directions: the malformed prose must be ignored, and a genuine trailing-punctuation reference must still bind and still be checked. Turning a false RED into a false GREEN would be worse than the defect.",
+  "objective": "Grade SE-B10 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. EXECUTED RED-BEFORE / GREEN-AFTER on the wrong-bind: a prose ref `/tmp/foo+SPEC.md` at line 5 captures only `SPEC.md`, resolves to the REAL in-repo SPEC.md and returns ('ok', 770) GREEN today. After this droplet it MUST NOT bind. Orchestrator reproduced the before-state.\n  2. THE RULE IS A BOUNDARY TEST, NOT A WIDER GRAMMAR: if the captured token does not extend to a whitespace, quote, backtick or end-of-string boundary, DISCARD the match rather than resolving it. Widening PROSE_REF further is explicitly OUT OF SCOPE and a FAIL - that approach has been tried three times and lost three times.\n  3. A DISCARD IS SILENT, NOT A PROBLEM. Prose scanning is best-effort: refs it cannot parse are unchecked, which is the pre-existing state. Emitting a problem for every unparseable path-like string would RED every record that mentions a filename in passing.\n  4. The shapes SE-B5/B5a/B5b legitimately fixed MUST still report: interior `..`, leading `../`, and a plain absolute outside path. Regression here is a FAIL.\n  5. `docs/../SPEC.md`, `./x.md`, a bare basename and every currently-passing ref still resolve. Nine-directory tuple reported; baseline 0,35,0,3,0,0,27,0,19.\n  6. The vacuous B5b test (`lowercased absolute in-repo root in range is GREEN`, which passes with B5b reverted) is fixed in this droplet: relabel it a control, or assert `_contained` directly so reverting inode containment fails.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The refuted input no longer produces the wrong verdict",
-    "Every currently-green cascade directory stays green, counts reported",
-    "The reproduction was RUN against a scratch copy, before and after stated"
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the wrong-bind: a prose ref `/tmp/foo+SPEC.md` at line 5 captures only `SPEC.md`, resolves to the REAL in-repo SPEC.md and returns ('ok', 770) GREEN today. After this droplet it MUST NOT bind. Orchestrator reproduced the before-state.",
+    "THE RULE IS A BOUNDARY TEST, NOT A WIDER GRAMMAR: if the captured token does not extend to a whitespace, quote, backtick or end-of-string boundary, DISCARD the match rather than resolving it. Widening PROSE_REF further is explicitly OUT OF SCOPE and a FAIL - that approach has been tried three times and lost three times.",
+    "A DISCARD IS SILENT, NOT A PROBLEM. Prose scanning is best-effort: refs it cannot parse are unchecked, which is the pre-existing state. Emitting a problem for every unparseable path-like string would RED every record that mentions a filename in passing.",
+    "The shapes SE-B5/B5a/B5b legitimately fixed MUST still report: interior `..`, leading `../`, and a plain absolute outside path. Regression here is a FAIL.",
+    "`docs/../SPEC.md`, `./x.md`, a bare basename and every currently-passing ref still resolve. Nine-directory tuple reported; baseline 0,35,0,3,0,0,27,0,19.",
+    "The vacuous B5b test (`lowercased absolute in-repo root in range is GREEN`, which passes with B5b reverted) is fixed in this droplet: relabel it a control, or assert `_contained` directly so reverting inode containment fails."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,6 +37,12 @@
   "require_children_complete": false,
   "target_id": "SE-B10",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

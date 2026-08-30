@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e1a",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The shared helper wraps a real HTTP embedder at an unroutable address, so any ingest that reaches the embed stage fails with a transport error instead of succeeding. Re-point it at a deterministic in-process fake through BoundedEmbedder::from_untimed_for_tests - already enabled for this crate and already used by the existing green fixtures. Also export a dimension-matched vector-store helper, because a migrated site otherwise trips EmbeddingCapabilityUnavailable before it reaches the embedder at all.",
+  "objective": "Grade MV-B4-e1a against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE HELPER'S OWN TEST EXECUTES AN EMBED AND ASSERTS ON THE VECTOR IT PRODUCES. The current test reads back declared values only and would pass with a broken embedder - that is exactly why this defect shipped. A test that cannot fail for the reason the code exists is not a test.\n  2. An ingest through the helper against a dimension-matched vector store SUCCEEDS end to end and produces embedding rows. Read them with count(node_id) or enumeration, never the external sqlite3 count(*) on node_embeddings (DL-192); any top_k probe passes k strictly greater than the expected count.\n  3. NO NETWORK IS REACHED - assert by construction, not by hoping the address is unroutable.\n  4. Still ZERO production symbols and still unreachable from a production build. Re-verify with cargo rustc --lib --print cfg and cargo tree -e features -i, as MV-B4-e1 did.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "MV-B4-e1a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

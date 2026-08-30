@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for TG-F10",
-  "objective": "Grade a fix to a path-classification helper whose failure mode is a CORRECT VERDICT FOR THE WRONG REASON. That is the specific thing to hunt: a deny that happens to be right because the target disappeared. Drive the hook with real payloads and read the stdout permissionDecision, never the exit code. Check BOTH directions -- an in-scope write must now succeed, which is the half a security-minded reviewer skips.",
+  "objective": "Attack TG-F10 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A `>|` TARGET IS CLASSIFIED AS A PATH: an in-scope one ALLOWS and an out-of-scope one DENIES WITH THE CONFINEMENT REASON. REFUTING OBSERVATION: `printf x >| docs/cascades/<dir>/ok.txt` still being refused -- it is refused today -- or an out-of-scope `>|` target denying for the DANGLING reason rather than for confinement.\n  2. GUARD, may only say NO: a genuinely target-less redirection still denies for ITS OWN reason. REFUTING OBSERVATION: `printf x 3>` or `printf x > ;` reporting the confinement message. Two denials with different causes must not collapse into one, or the gate lies about which rule fired.\n  3. GUARD, may only say NO: no other redirection spelling changes verdict. REFUTING OBSERVATION: any of >-x, >>-x, 2>-x, 2>>-x, <>-x, >&-x, &>-x, &>>-x, > '-x' or > \\-x moving off its current confinement deny.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The named oracle holds under an EXECUTED experiment, not a code reading",
-    "The named falsifier was EXECUTED and went red",
-    "No guard regressed; nothing was weakened to buy the green"
+    "A `>|` TARGET IS CLASSIFIED AS A PATH: an in-scope one ALLOWS and an out-of-scope one DENIES WITH THE CONFINEMENT REASON. REFUTING OBSERVATION: `printf x >| docs/cascades/<dir>/ok.txt` still being refused -- it is refused today -- or an out-of-scope `>|` target denying for the DANGLING reason rather than for confinement.",
+    "GUARD, may only say NO: a genuinely target-less redirection still denies for ITS OWN reason. REFUTING OBSERVATION: `printf x 3>` or `printf x > ;` reporting the confinement message. Two denials with different causes must not collapse into one, or the gate lies about which rule fired.",
+    "GUARD, may only say NO: no other redirection spelling changes verdict. REFUTING OBSERVATION: any of >-x, >>-x, 2>-x, 2>>-x, <>-x, >&-x, &>-x, &>>-x, > '-x' or > \\-x moving off its current confinement deny."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

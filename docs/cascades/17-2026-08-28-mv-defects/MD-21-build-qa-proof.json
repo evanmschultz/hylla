@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: MD-21",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: app/playwright.config.ts re-spells every leaf of the embedding declaration as TS literals instead of consuming hylla_test_support's emitter, whose own docstrings exist specifically to make that divergence unspellable. It is now spelled across a LANGUAGE BOUNDARY, where those docstrings cannot be read and no compiler notices - strictly worse than the case they were written to prevent. A declaration duplicated is a declaration that will drift, and this one gates whether the whole e2e tier can start.",
+  "objective": "Grade MD-21 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE MECHANISM IS THIS, NAMED CONCRETELY SO NO BUILDER HAS TO INVENT IT. A Rust test in hylla-test-support WRITES the declaration to a committed JSON file at app/tests/e2e/fixtures/embedding-declaration.json by serializing the SAME emitter the Rust side consumes, and app/playwright.config.ts imports that JSON instead of re-spelling any leaf. The producing step is that test, it runs in the normal Rust suite, and it runs BEFORE Playwright because the file is committed rather than generated at e2e time -- a generation step racing Playwright's own startup is the failure mode this shape exists to avoid. REFUTING OBSERVATION: any embedding-declaration leaf still spelled as a TypeScript literal in app/playwright.config.ts, or a generation step wired into the e2e startup path.\n  2. THE DRIFT CHECK IS THE SAME TEST, AND IT FAILS ON DISAGREEMENT. The Rust test compares the emitter's current output against the committed JSON and FAILS when they differ, so changing a leaf in the emitter reddens the Rust suite until the file is regenerated. A docstring asking a reader not to duplicate is what already existed and was defeated across a language boundary where it could not be read. FALSIFIER, MUST BE RUN AND GO RED: change one leaf in the Rust emitter, do not regenerate, and show the test fails. SECOND FALSIFIER, MUST BE RUN AND GO RED: hand-edit one leaf in the committed JSON and show the same test fails from the other side.\n  3. NO COMPILED FALLBACK is introduced to make the wiring easier. The devserver must still REFUSE to start with the declaration absent - the CorpusWidthUnresolved control probe must still fire.\n  4. THE e2e TIER STILL STARTS UNATTENDED from a cold shell with no api key and no network, graded by running it.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,8 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THE TYPESCRIPT READS THE DECLARATION FROM A CONCRETE, NAMED MECHANISM - not 'a generated artifact or equivalent', which names nothing and would let a builder re-spell the literals and call it single-sourced. No generator, artifact or bridge exists today, so the mechanism is part of the deliverable: RULED, so nothing is delegated: the Rust emitter WRITES A JSON ARTIFACT AT A DECLARED PATH and playwright.config.ts IMPORTS that path. The artifact path, the step that PRODUCES it, and where that step runs relative to Playwright's own startup are all part of the deliverable and must be named in the record before this dispatches - an import of a file nothing writes fails at parse time, before any test runs. Chosen over invoking the emitter from the config because the tier already starts three processes and adding a build-time shell-out to the config would make a Playwright run depend on a cargo build succeeding before Playwright can even parse its own configuration.",
-    "A DRIFT CHECK FAILS when the two sides disagree - not a docstring asking a reader not to duplicate, which is what already existed and was defeated across a language boundary where it could not be read. FALSIFIER: changing a leaf in the Rust emitter and the tier still starting with the old value.",
+    "THE MECHANISM IS THIS, NAMED CONCRETELY SO NO BUILDER HAS TO INVENT IT. A Rust test in hylla-test-support WRITES the declaration to a committed JSON file at app/tests/e2e/fixtures/embedding-declaration.json by serializing the SAME emitter the Rust side consumes, and app/playwright.config.ts imports that JSON instead of re-spelling any leaf. The producing step is that test, it runs in the normal Rust suite, and it runs BEFORE Playwright because the file is committed rather than generated at e2e time -- a generation step racing Playwright's own startup is the failure mode this shape exists to avoid. REFUTING OBSERVATION: any embedding-declaration leaf still spelled as a TypeScript literal in app/playwright.config.ts, or a generation step wired into the e2e startup path.",
+    "THE DRIFT CHECK IS THE SAME TEST, AND IT FAILS ON DISAGREEMENT. The Rust test compares the emitter's current output against the committed JSON and FAILS when they differ, so changing a leaf in the emitter reddens the Rust suite until the file is regenerated. A docstring asking a reader not to duplicate is what already existed and was defeated across a language boundary where it could not be read. FALSIFIER, MUST BE RUN AND GO RED: change one leaf in the Rust emitter, do not regenerate, and show the test fails. SECOND FALSIFIER, MUST BE RUN AND GO RED: hand-edit one leaf in the committed JSON and show the same test fails from the other side.",
     "NO COMPILED FALLBACK is introduced to make the wiring easier. The devserver must still REFUSE to start with the declaration absent - the CorpusWidthUnresolved control probe must still fire.",
     "THE e2e TIER STILL STARTS UNATTENDED from a cold shell with no api key and no network, graded by running it."
   ],
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "MD-21",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

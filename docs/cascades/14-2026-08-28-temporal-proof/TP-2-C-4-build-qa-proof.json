@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-C-4",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE DROPLET THAT ENDS THE UNCONDITIONAL WIPE. Call the graft inside the ingest candidate's existing immediate transaction, after the head, epoch and working-row gates and BEFORE the batch write closes the open windows. An ordering that reads the row after the close reads nothing.",
+  "objective": "Grade TP-2-C-4 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A re-ingest of an artifact whose nodes carry prior enrichment opens the new rows with enrichment NON-NULL. FALSIFIER, and it is the executed baseline: NULL, the current 9 of 9.\n  2. THE CONTROL ARM THE PROBE MEASURED, as its own clause because it is the stronger result: a re-ingest changing ZERO bytes preserves EVERY prior summary and marks NONE review_due.\n  3. VERACITY AND THE PERSISTED EMBEDDING REJECTION ARE CARRIED FORWARD TOO, and this is asserted rather than assumed: a node whose veracity was set to zero by a retraction MUST still read zero after an unrelated re-ingest. A re-ingest that silently un-retracts a retracted node is a correctness failure strictly worse than the summary wipe.\n  4. The graft runs INSIDE the same transaction and BEFORE the batch write. FALSIFIER: the call placed after it.\n  5. A node with no open row - a first ingest, or a newly minted node - is untouched. A first ingest still produces enrichment NULL, never a resurrected value.\n  6. windows_closed and every apply-report count are UNCHANGED by the graft: it rewrites payload fields, never window boundaries.\n  7. The retained checkpoint digest and the replay path behave identically; a matching retry still reports not-newly-applied with no second graft.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-C-4",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

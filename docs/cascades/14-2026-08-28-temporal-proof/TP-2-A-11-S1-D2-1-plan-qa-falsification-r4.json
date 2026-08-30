@@ -6,17 +6,15 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "plan-QA falsification round 4 for TP-2-A-11-S1-D2-1",
-  "objective": "ROUND 4. Read the recorded evidence on this node before starting -- the repairs that landed are real and re-litigating them wastes the round. The round-2 findings were narrow and named, and the substantive one was answered with a genuine instrument: the replay guard now grades off artifact_mutation_epoch rather than set equality, because every write unit bumps that epoch in its own transaction while the replay path issues zero storage calls -- so replay is 0, retry-to-finalize is exactly 1, and a re-firing mark makes them 1 and 2. An idempotent writer defeated the old equality; it cannot defeat this. GRADE THE REPAIRS AGAINST BYTES: is every oracle the acceptance names actually EXECUTED by the validation plan, does each guard only say NO, and does each persistence claim open libsql on disk rather than in memory? Re-derive every anchor.",
+  "objective": "Attack TP-2-A-11-S1-D2-1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. TWO INDEPENDENTLY COMPILING STEPS LAND THE FIELD ON BOTH SIDES OF THE RECEIPT BOUNDARY, AND NOTHING READS ACROSS IT YET. TP-2-A-11-S1-D2-1a puts undetectable_document_roots on IngestReport (crates/hylla-ingest/src/report.rs:1163) and initialises it to empty in assemble_report (crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83). TP-2-A-11-S1-D2-1b puts the same field on ReceiptSeed (checkpoint_receipt.rs:20) and initialises it to empty at the pipeline literal (crates/hylla-ingest/src/pipeline.rs:1262). THE TWO ENDS STAY DISCONNECTED BY DESIGN: assemble_report does NOT read seed.undetectable_document_roots here. That single line is the seam, it lives at checkpoint_receipt.rs:83, and TP-2-A-11-S1-D2-3 owns it. This segment therefore claims plumbing on both ends, NOT end-to-end carriage. REFUTING OBSERVATION: either child leaving the tree red, or either child writing the read that D2-3 owns.\n  2. AN OLD RECEIPT SEED STILL DECODES, AND THE UNDETECTABLE SET COMES BACK EMPTY. Owned by TP-2-A-11-S1-D2-1b. REFUTING OBSERVATION: decode_seed on an envelope whose payload object lacks the new key returning CheckpointReceiptError::Decode instead of a ReceiptSeed with an empty set. This is an OUTCOME, not a rationale: an ingest sitting between apply_ingest_candidate (crates/hylla-ingest/src/pipeline.rs:1287) and finalize_checkpoint_report (:1318) when the binary is upgraded retries through decode_seed at :1365 on the RETAINED old bytes, and a required field with no serde(default) fails that retry.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each round-2 finding is settled against real bytes",
-    "Every oracle the acceptance names is confirmed EXECUTED by the plan",
-    "Every persistence claim is checked for on-disk versus in-memory libsql",
-    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+    "TWO INDEPENDENTLY COMPILING STEPS LAND THE FIELD ON BOTH SIDES OF THE RECEIPT BOUNDARY, AND NOTHING READS ACROSS IT YET. TP-2-A-11-S1-D2-1a puts undetectable_document_roots on IngestReport (crates/hylla-ingest/src/report.rs:1163) and initialises it to empty in assemble_report (crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83). TP-2-A-11-S1-D2-1b puts the same field on ReceiptSeed (checkpoint_receipt.rs:20) and initialises it to empty at the pipeline literal (crates/hylla-ingest/src/pipeline.rs:1262). THE TWO ENDS STAY DISCONNECTED BY DESIGN: assemble_report does NOT read seed.undetectable_document_roots here. That single line is the seam, it lives at checkpoint_receipt.rs:83, and TP-2-A-11-S1-D2-3 owns it. This segment therefore claims plumbing on both ends, NOT end-to-end carriage. REFUTING OBSERVATION: either child leaving the tree red, or either child writing the read that D2-3 owns.",
+    "AN OLD RECEIPT SEED STILL DECODES, AND THE UNDETECTABLE SET COMES BACK EMPTY. Owned by TP-2-A-11-S1-D2-1b. REFUTING OBSERVATION: decode_seed on an envelope whose payload object lacks the new key returning CheckpointReceiptError::Decode instead of a ReceiptSeed with an empty set. This is an OUTCOME, not a rationale: an ingest sitting between apply_ingest_candidate (crates/hylla-ingest/src/pipeline.rs:1287) and finalize_checkpoint_report (:1318) when the binary is upgraded retries through decode_seed at :1365 on the RETAINED old bytes, and a required field with no serde(default) fails that retry."
   ],
   "context_blocks": [],
   "sizing": {
@@ -38,6 +36,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

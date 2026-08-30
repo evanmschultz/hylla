@@ -6,17 +6,14 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "plan-QA falsification round 2 for T0",
-  "objective": "ROUND 2, grading the REPAIRED records. Round 1 refuted all three planners and both lenses agreed. What has changed since: T0-D1 now enumerates T0-D1-d and its aggregate omission is recorded; T0-D1-d's acceptance clause 1 no longer claims the content-anchor prefix appears EXACTLY ONCE across crates/ -- which was FALSE at HEAD against ten hits and made a shipped node fail its own acceptance -- and now says exactly one PRODUCTION spelling with rustdoc and fixtures excluded; T0-D1-d's validation plan no longer prescribes the unsatisfiable single-crate mutation its own comment admitted stayed green; T0-D1-c gained the hylla-ingest path that makes its declared crate reachable and is ordered behind T0-D1-d for the shared file; and the whole T0-D2 chain was RE-CUT into e1 through g, merging the constructor change so it builds alone and dropping two duty-shaped clauses. STILL KNOWN BAD, do not re-report unless the repair is wrong: the T0 ROOT's stale anchors, which describe pre-item-0 behaviour as current. Grade whether the repairs actually hold and whether the new chain composes into deletion detection.",
+  "objective": "Attack T0 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. T0-D1 and T0-D2 complete, T0-build-qa-proof green, and probe legs A-D flip CONTROL-RED to ACCEPT-GREEN with preserved captures.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every child is graded with its single observable named",
-    "Each repair claimed since round 1 is verified against real bytes, not taken on the record's word",
-    "Leaf acceptances are checked for whether they COMPOSE into deletion detection",
-    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+    "T0-D1 and T0-D2 complete, T0-build-qa-proof green, and probe legs A-D flip CONTROL-RED to ACCEPT-GREEN with preserved captures."
   ],
   "context_blocks": [],
   "sizing": {
@@ -38,6 +35,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null

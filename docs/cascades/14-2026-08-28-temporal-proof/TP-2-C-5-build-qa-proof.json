@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-C-5",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE CLAUSE THE WHOLE SUB-PLAN IS GRADED ON. Real on-disk libsql, real bage, the production code-only pipeline, the production submit handler, the production ready feed. The expected set is DECLARED IN THE FIXTURE, never read back from the value under test.",
+  "objective": "Grade TP-2-C-5 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. The fixture is a repo of at least three files declaring, as a hand-written literal list of node ids, exactly which nodes the edit changes. Every assertion compares against that literal. FALSIFIER: any expected set computed from the graph, a fingerprint, or a report.\n  2. THE PROBE'S FALSIFIER AS A FIXTURE FACT: an unchanged sibling IN THE SAME CHANGED FILE, across two snapshots, with prior enrichment present, KEEPS its summary and is ABSENT from the ready batch. The fixture names that node explicitly.\n  3. ARM A, one file changed: the ready feed offers exactly the declared set. The measured baseline to beat is 9 of 9 summaries destroyed with only 2 genuinely changed.\n  4. CONTROL ARM, zero files changed anywhere: the ready feed offers the EMPTY set and every prior summary survives. The measured baseline is 9 of 9 still destroyed.\n  5. Summary PROSE is compared VERBATIM, not merely non-NULL - a carried-forward-but-blanked summary passes a presence check and fails this one.\n  6. Rows enumerated; count(*) banned (DL-192).",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "TP-2-C-5",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

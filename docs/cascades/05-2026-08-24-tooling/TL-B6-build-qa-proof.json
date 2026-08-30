@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "build-QA proof: TL-B6",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Write each agent's audited tool-call summary into the node record it worked on, so the section 5 audit is automatic and cas_retro has data to read.",
+  "objective": "Grade TL-B6 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A dispatch DECLARES which node it serves via a machine-readable marker in the prompt; the hook captures the agent_id to node_id mapping at dispatch time. Nothing infers the node from heuristics.\n  2. At SubagentStop the node record gains a SUMMARY plus a POINTER to the durable JSONL - never the per-call stream inline. Node records are git-tracked and a per-call write would churn history unusably; that is exactly why agent_record.py writes a separate JSONL today.\n  3. The summary records at minimum: tool-use total, error total, per-bucket counts, any out-of-scope call, and the JSONL path. An out-of-scope or denied call MUST appear - HYLLA.md section 5 makes a denied attempt outside the allowlist a dispatch failure, so a summary that omits it supplies false assurance.\n  4. A dispatch with NO node marker still records to JSONL and is reported as UNJOINED. It must not fail the dispatch and must not guess a node - silent non-attachment is the failure mode this unit exists to remove.\n  5. The write is append-only and never rewrites a prior entry, matching the comments[] contract at FORMAT.md.\n  6. Writing into the node MUST NOT break check_nodes.py: whatever key holds the summary is added to the FORMAT.md schema, or the checker rejects it as an unknown key. Verify by running the checker on a node that has a summary.\n  7. Demonstrated end to end on one real dispatch: show the node record before, the dispatch, and the node record after.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -31,6 +31,12 @@
   "require_children_complete": false,
   "target_id": "TL-B6",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
+    }
+  ],
   "outcome": null
 }

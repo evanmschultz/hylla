@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification for MD-35",
-  "objective": "Grade a credential-disclosure fix whose original test was PADDED to miss the defect. The door: declaration_label echoes any at-most-MAX_LEN identifier-charset string verbatim into a rendered error, and the shipped fixture appended ten bytes to a 58-byte credential so it exceeded the bound and got redacted. Confirm the falsifier was RUN and went RED with the UNPADDED value before the fix; that an ordinary label still renders verbatim by equality, not containment; and that the rustdoc no longer calls a 58-byte opaque value short. Check all four renderings AND the source() chain -- closing Display alone is not closing it.",
+  "objective": "Attack MD-35 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A CREDENTIAL-SHAPED LABEL SHORT ENOUGH TO PASS THE LENGTH BOUND IS NOT ECHOED. The exact 58-byte string the existing fixture pads -- identifier-charset throughout and comfortably under MAX_LEN -- appears in NONE of Display, alternate Display, Debug, alternate Debug, or anywhere in the source() chain. REFUTING OBSERVATION: that string surviving into any of those five. This is THE oracle, and it MUST use the unpadded value -- padding it is precisely how this was missed.\n  2. GUARD, may only say NO: an ordinary declaration site such as a plain provider name still renders VERBATIM, asserted by equality rather than containment, so the refusal stays diagnosable. A fix that redacts every label makes the error useless and trades one defect for another.\n  3. GUARD, may only say NO: the rustdoc at providers.rs:136-139 and the code agree. If the door is shut the claim stands; if a residual remains, the claim names it at its true size instead of calling it SHORT.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The unpadded credential is verified absent from all four renderings and the source chain",
-    "An ordinary label still renders verbatim, asserted by equality",
-    "The rustdoc's claim and the code's behaviour are confirmed to agree"
+    "A CREDENTIAL-SHAPED LABEL SHORT ENOUGH TO PASS THE LENGTH BOUND IS NOT ECHOED. The exact 58-byte string the existing fixture pads -- identifier-charset throughout and comfortably under MAX_LEN -- appears in NONE of Display, alternate Display, Debug, alternate Debug, or anywhere in the source() chain. REFUTING OBSERVATION: that string surviving into any of those five. This is THE oracle, and it MUST use the unpadded value -- padding it is precisely how this was missed.",
+    "GUARD, may only say NO: an ordinary declaration site such as a plain provider name still renders VERBATIM, asserted by equality rather than containment, so the refusal stays diagnosable. A fix that redacts every label makes the error useless and trades one defect for another.",
+    "GUARD, may only say NO: the rustdoc at providers.rs:136-139 and the code agree. If the door is shut the claim stands; if a residual remains, the claim names it at its true size instead of calling it SHORT."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,11 @@
       "ts": "2026-08-30T03:58:18Z",
       "author": "orchestrator",
       "body": "REPARENTED TO THE TARGET'S PARENT per FORMAT.md:133-136 -- a qa-* twin is its target's SIBLING, not its child. Carrying parent == target is what made the build-phase ordering edge look like the \u00a75.3 cycle, and it is why an earlier round declined to add that edge and left build-QA able to run against pre-build bytes. Both rules hold once the parent is right."
+    },
+    {
+      "ts": "2026-08-30T04:00:32Z",
+      "author": "orchestrator",
+      "body": "CONTRACT REGENERATED FROM THE TARGET'S CURRENT ACCEPTANCE. Every seal round has found twins grading a contract their target no longer has -- repairing a target and regenerating its twins are two acts and only the first was being done. A twin carrying a superseded clause grades the wrong property AND PASSES, which is the direction that hides defects rather than surfacing them."
     }
   ],
   "outcome": null
