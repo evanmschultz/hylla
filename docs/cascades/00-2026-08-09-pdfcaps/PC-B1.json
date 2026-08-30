@@ -103,6 +103,12 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "the only OTHER bind_at call site in the tree - test-only and cross-crate. Update it here or hylla-ingest will not compile"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:220-260",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "minimal_pdf_bytes builds /Count 1 with a single Kid at :227 and computes xref offsets at :238-257. The TWO-page sibling helper this droplet adds mirrors that shape with /Count 2 and two Kids"
     }
   ],
   "sizing": {

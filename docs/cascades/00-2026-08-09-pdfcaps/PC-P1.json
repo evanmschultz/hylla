@@ -8,6 +8,11 @@
       "ts": "2026-08-30T15:11:00Z",
       "author": "planner",
       "body": "NEW ORDERING EDGE blocked_by PC-B6 - an unnamed serializer. PC-B6 mandated falsifier mutates crates/hylla-config/src/pdf_gate.rs:45 (PDF_GATE_DEFAULTS_TOML max_pages 10000 to 9999) and this node Legs B and C read that same const through the CLI defaults layer. Concurrent execution poisons the control. B6 is doc-only and reverts its own mutation, so running it FIRST also means this probe measures the final tree. LEG C WAS REWRITTEN, not merely re-cited: it requested runtime provenance the types discard - Resolved is dropped at crates/hylla-config/src/pdf_gate.rs:55-68 into crates/hylla-doc/src/gate.rs:67-80, and PageCountExceeded carries only pages and cap (gate.rs:141-148). The leg now observes the FILE LAYER reaching the gate, which is real and which Leg A cannot show."
+    },
+    {
+      "ts": "2026-08-30T18:05:00Z",
+      "author": "planner",
+      "body": "Leg D added as the sole leaf oracle for cascade acceptance clause 4, which PC-B3 and PC-B5 both explicitly decline. ORCHESTRATOR-OWED, crates (no writer): add hylla-mcp - Leg D3 drives crates/hylla-mcp/src/tools/ingest.rs:696-705 while the crates array names only hylla-cli, hylla-doc and hylla-config. ORCHESTRATOR-OWED, context_blocks: the crates/hylla-ingest/src/pipeline.rs:919-929 block is drifted; runner::run_file is at :938-947 and a corrected block is now anchored beside it."
     }
   ],
   "outcome": null,
@@ -26,15 +31,17 @@
   "crates": [
     "hylla-cli",
     "hylla-doc",
-    "hylla-config"
+    "hylla-config",
+    "hylla-mcp"
   ],
   "acceptance": [
-    "Leg A (accept): HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported, the live-wiring test now FAILS, and the captured failure names PdfGateError::PageCountExceeded with cap == 1. The SKIP line (crates/hylla-cli/src/cmd/ingest.rs:772-778) must be ABSENT from stdout - a skipped run proves nothing.",
-    "Leg B (no-regression, REQUIRED GREEN): with no env override the same test passes unchanged - files_ingested == 2, files_skipped == 0, nodes_written > 100. The declared-default path still ingests real PDFs.",
-    "Leg C (the FILE layer reaches the gate): a --config TOML declaring [doc.pdf_gate] max_pages = N, N below the measured page count of the smaller fixture, REJECTS that fixture with PdfGateError::PageCountExceeded { cap: N }. RUNTIME PROVENANCE IS NOT OBSERVABLE HERE AND THIS LEG NO LONGER ASKS FOR IT - the earlier wording requested state the types discard. The conversion drops Resolved provenance on the way into the plain gate struct (crates/hylla-config/src/pdf_gate.rs:55-68 into crates/hylla-doc/src/gate.rs:67-80) and PageCountExceeded carries only pages and cap (crates/hylla-doc/src/gate.rs:141-148). What this leg DOES observe is that the FILE layer - not merely the env layer Leg A uses - reaches the gate at all, which Leg A cannot show. Per-key Provenance stays locked where it is observable, by hylla-config own tests (the file-override case at crates/hylla-config/src/pdf_gate.rs:171).",
+    "Leg A (accept): HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported, the live-wiring test now FAILS, and the captured failure names PdfGateError::PageCountExceeded with cap == 1. The rejection fails the whole ingest rather than being reported as a skip because Route::Doc propagates run_file(...).await? at crates/hylla-ingest/src/pipeline.rs:938-947. The SKIP line (crates/hylla-cli/src/cmd/ingest.rs:772-778) must be ABSENT from stdout - a skipped run proves nothing.",
+    "Leg B (no-regression, REQUIRED GREEN): with no env override the same test passes unchanged - files_ingested == 2, files_skipped == 0, nodes_written greater than 100. The declared-default path still ingests real PDFs.",
+    "Leg C (the FILE layer reaches the gate): a --config TOML declaring [doc.pdf_gate] max_pages = N, N below the measured page count of the smaller fixture, REJECTS that fixture with PdfGateError::PageCountExceeded { cap: N }. RUNTIME PROVENANCE IS NOT OBSERVABLE HERE AND THIS LEG DOES NOT ASK FOR IT - the conversion drops Resolved provenance on the way into the plain gate struct (crates/hylla-config/src/pdf_gate.rs:55-68 into crates/hylla-doc/src/gate.rs:67-80) and PageCountExceeded carries only pages and cap (crates/hylla-doc/src/gate.rs:141-148). What this leg DOES observe is that the FILE layer - not merely the env layer Leg A uses - reaches the gate at all, which Leg A cannot show. Per-key Provenance stays locked where it is observable, by hylla-config own tests (the file-override case at crates/hylla-config/src/pdf_gate.rs:171).",
+    "Leg D (OUT-OF-DOMAIN FAILS LOUD ON BOTH SURFACES - this leg is the ONLY oracle for cascade acceptance clause 4, which PC-B3 and PC-B5 both explicitly decline). D1 CLI ZERO: HYLLA_DOC__PDF_GATE__MAX_PAGES=0 with the Leg A vehicle - run() returns Err whose root cause downcasts to hylla_config::ConfigError::InvalidCap with key doc.pdf_gate.max_pages and value 0, NOT a compiled MAX_PAGES fallback and NOT a successful ingest. D2 CLI NON-INTEGER: the same var set to a non-integer - ConfigError::Deserialize naming the same key. D3 MCP: the same zero declaration against the hylla-mcp resolve_doc_loader path (crates/hylla-mcp/src/tools/ingest.rs:696-705) surfaces IngestToolError::Config carrying the identical ConfigError::InvalidCap. D4 ABSENT: the absent-key half of clause 4 is observed by PC-B5 FALSIFIER 1, whose executed mutation makes BOTH mcp fns fail with ConfigError::MissingKey on doc.pdf_gate.max_file_bytes; cite that captured output here rather than re-running it. Every arm asserts on the TYPED error via downcast, never a string match (HYLLA.md section 8). The domain rule itself lives at crates/hylla-config/src/pdf_gate.rs:88-95 with unit tests at :204-232; what this leg adds is that the two PRODUCTION surfaces actually route through it.",
     "The PC-P0 control output and this node output are placed side by side in the outcome evidence. Accept-without-control is not acceptance.",
     "Raw stdout/stderr of every leg preserved as a durable artifact.",
-    "ORDERING NOTE, load-bearing: this node now blocks on PC-B6. PC-B6 mandated falsifier MUTATES crates/hylla-config/src/pdf_gate.rs:45 (PDF_GATE_DEFAULTS_TOML max_pages 10000 to 9999) and Legs B and C read that same const through the CLI defaults layer. Run concurrently, PC-B6 mutation poisons this control. Both legs must be captured on a tree where that mutation is reverted."
+    "ORDERING NOTE, load-bearing: this node blocks on PC-B6. The PC-B6 mandated falsifier MUTATES crates/hylla-config/src/pdf_gate.rs:45 (PDF_GATE_DEFAULTS_TOML max_pages 10000 to 9999) and Legs B, C and D read that same const through the CLI defaults layer. Run concurrently, the PC-B6 mutation poisons this control. Every leg must be captured on a tree where that mutation is reverted."
   ],
   "context_blocks": [
     {
@@ -75,6 +82,12 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "PdfGateError::PageCountExceeded { pages cap } at :143 raised from gate.rs:244 - the exact typed rejection leg A looks for"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:938-947",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "run_file(...).await? - why the rejection fails the whole ingest instead of being reported as a skip. Supersedes the :919-929 pointer on this node"
     }
   ],
   "sizing": {
@@ -86,7 +99,11 @@
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=1 cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
-    "LEG C INSTRUMENT, previously MISSING -- both other legs are env-driven and the SKIP-guarded vehicle at crates/hylla-cli/src/cmd/ingest.rs:756-835 writes its own config with NO [doc.pdf_gate] table, so nothing here exercised the FILE layer at all. Drive the CLI with an explicit --config TOML carrying [doc.pdf_gate] max_pages = N, N below the measured page count of the smaller fixture, and capture the PdfGateError::PageCountExceeded { cap: N } rejection. RE-DERIVE the flag name and the fixture page count before running; do not assume either. If no CLI path accepts a --config TOML on the ingest surface, that is a FINDING and Leg C is UNOBSERVABLE rather than passing."
+    "LEG C INSTRUMENT: drive the CLI with an explicit --config TOML carrying [doc.pdf_gate] max_pages = N, N below the measured page count of the smaller fixture, and capture the PdfGateError::PageCountExceeded { cap: N } rejection. The SKIP-guarded vehicle at crates/hylla-cli/src/cmd/ingest.rs:756-835 writes its own config with NO [doc.pdf_gate] table, so nothing else here exercises the FILE layer. RE-DERIVE the flag name and the fixture page count before running; do not assume either. If no CLI path accepts a --config TOML on the ingest surface, that is a FINDING and Leg C is UNOBSERVABLE rather than passing.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=0 cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture   # LEG D1: must fail with ConfigError::InvalidCap on doc.pdf_gate.max_pages value 0, never a successful ingest and never a compiled fallback",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=notanumber cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture   # LEG D2: must fail with ConfigError::Deserialize naming the same key",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=0 cargo nextest run -p hylla-mcp -E 'test(doc_loader) or test(pdf_gate)' --no-capture   # LEG D3: the mcp surface must surface IngestToolError::Config carrying the identical ConfigError::InvalidCap",
+    "LEG D4 IS NOT RE-RUN: cite the captured PC-B5 FALSIFIER 1 output, which is the executed MissingKey observation for the absent-key half of cascade acceptance clause 4."
   ],
   "unknowns": [
     "Leg A deliberately drives an EXISTING test to failure via an external env var. It is a probe observation, not a permanent red: the test sets no pdf-gate env itself, so ordinary runs are unaffected. The permanent lock for this behaviour is PC-B3's own new test.",

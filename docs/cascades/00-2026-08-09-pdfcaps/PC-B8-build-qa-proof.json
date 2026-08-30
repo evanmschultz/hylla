@@ -1,0 +1,41 @@
+{
+  "id": "PC-B8-build-qa-proof",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PC-B8 build-QA proof",
+  "objective": "Is the claim supported? TARGET PC-B8.\n\nPC-B8 EXISTS BECAUSE A DEMOTION ARGUMENT WAS REFUTED, and that is what you are guarding. Round 2 answered a multi-oracle finding with: a TryFrom cannot compile without its associated Error, so the error type is ENTAILED by the mapping oracle. A cross-family lens refuted it concretely -- TryFrom entails SOME Error, never a DocLoadError variant whose message names the offending field AND value, and TryFromIntError satisfies a mapping oracle while failing both message clauses. So the split is the repair and a re-merge would be the regression. GRADE THE MESSAGE, NOT THE TYPE: a variant that exists but renders a message naming only the field, or only the value, or that is #[error(transparent)], does not discharge NO SILENT CAPS -- the operator must learn WHICH declared cap was refused and AT WHAT VALUE. Check the variant lands on the EXISTING pub enum at crates/hylla-doc/src/loader.rs:41, which crates/hylla-mcp/src/tools/ingest.rs:74 already carries to the wire, and NOT on a new enum. Check the droplet ships NO conversion -- PC-B7 owns the TryFrom. And check no allow(dead_code) was added: the variant is pub on a pub enum in a lib crate, so needing one would prove the split artificial.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every clause of the target's CURRENT acceptance array is graded individually and quoted from docs/cascades/00-2026-08-09-pdfcaps/PC-B8.json AS IT READS NOW, with a file:line verdict against real bytes. NEVER GRADE FROM A SNAPSHOT OR A DISPATCH BRIEF. Ten twins in this cascade were found embedding copies of their targets' acceptance which an amendment then superseded, so correct code would have FAILED its own grader. If anything you were told contradicts the live record, THE LIVE RECORD WINS and the contradiction is itself a finding.",
+    "Every run reported as evidence is shown to have EXECUTED the oracle rather than skipped it, stated per test as RAN or SKIPPED. GREEN-BY-SKIP IS THIS CASCADE'S SIGNATURE FAILURE: the pdfium-backed tests need the vendored dylib, so a run that skips reports the same green as one that passes. SILENCE is also the product-level failure mode -- ingest succeeds TODAY while discarding the operator's declaration -- so any clause asserting merely that ingest SUCCEEDS is vacuous.",
+    "PC-B8 EXISTS BECAUSE A DEMOTION ARGUMENT WAS REFUTED, and that is what you are guarding. Round 2 answered a multi-oracle finding with: a TryFrom cannot compile without its associated Error, so the error type is ENTAILED by the mapping oracle. A cross-family lens refuted it concretely -- TryFrom entails SOME Error, never a DocLoadError variant whose message names the offending field AND value, and TryFromIntError satisfies a mapping oracle while failing both message clauses. So the split is the repair and a re-merge would be the regression. GRADE THE MESSAGE, NOT THE TYPE: a variant that exists but renders a message naming only the field, or only the value, or that is #[error(transparent)], does not discharge NO SILENT CAPS -- the operator must learn WHICH declared cap was refused and AT WHAT VALUE. Check the variant lands on the EXISTING pub enum at crates/hylla-doc/src/loader.rs:41, which crates/hylla-mcp/src/tools/ingest.rs:74 already carries to the wire, and NOT on a new enum. Check the droplet ships NO conversion -- PC-B7 owns the TryFrom. And check no allow(dead_code) was added: the variant is pub on a pub enum in a lib crate, so needing one would prove the split artificial."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the target's OWN validation_plan, read verbatim from docs/cascades/00-2026-08-09-pdfcaps/PC-B8.json as it reads now -- not a plan reproduced in this record and not one you prefer. A twin running an instrument the target FORBIDS grades a property the target does not claim, and it PASSES, which is the direction that hides defects. Re-derive every line number the target cites; they are hints, never facts.",
+    "Execute the target's declared FALSIFIER and report the REAL red output, naming the mutation and the assertion that failed. A green suite is also what an INERT change produces, so a green run alone grades nothing. A SKIPPED falsifier is not a red falsifier -- it is no falsifier at all. Distinguish a CRASH from a RED SUITE on two observables, traceback count AND case count, since a crash aborts collection and reports fewer cases.",
+    "Report SELECTED test names: nextest test() is a SUBSTRING match that silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run, never a pass. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

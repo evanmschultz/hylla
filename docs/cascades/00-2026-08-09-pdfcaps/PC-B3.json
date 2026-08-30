@@ -13,6 +13,11 @@
       "ts": "2026-08-30T15:10:00Z",
       "author": "planner",
       "body": "NEW ORDERING EDGE blocked_by PC-B5, and it REFUTES this cascade prior claim that PC-B3 and PC-B5 were the one genuinely parallel pair. That claim checked FILES and COMMANDS and skipped the DEPENDENCY EDGE BETWEEN THE CRATES those commands compile. RE-VERIFIED FROM BYTES: crates/hylla-cli/Cargo.toml:29 declares hylla-mcp as a DIRECT path dependency (hylla-doc at :20, hylla-config at :30), so cargo nextest run -p hylla-cli COMPILES hylla-mcp and a concurrent PC-B5 edit to crates/hylla-mcp/src/tools/ingest.rs makes this droplet read an unrelated RED. Direction chosen deliberately: -p hylla-mcp does NOT compile hylla-cli, so PC-B5 first is the cheap serialization. THE SPINE IS NOW FULLY SERIAL: PC-P0 -> PC-B2 -> PC-B1 -> PC-B7 -> PC-B5 -> PC-B3 -> PC-C1 -> PC-B6 -> PC-P1. No parallel pair remains in this cascade; do not re-introduce one on file-disjointness alone."
+    },
+    {
+      "ts": "2026-08-30T18:05:00Z",
+      "author": "planner",
+      "body": "ORCHESTRATOR-OWED, context_blocks: the crates/hylla-ingest/src/pipeline.rs:919-929 block is drifted - runner::run_file is at :938-947. A corrected block is now anchored; the stale one needs retiring."
     }
   ],
   "outcome": null,
@@ -21,7 +26,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "title": "CLI ingest resolves declared caps into the loader",
-  "objective": "PC-FORK ruled OPTION A, so this droplet SHRANK: no local width helper. resolve_doc_loader (crates/hylla-cli/src/cmd/ingest.rs:559-574) resolves the six caps from the SAME cascade it already builds at :560 and hands them to bind_at at :567 via PC-B7's caps.try_into()?. ONE changed symbol, ~12 prod LOC, 1 prod file. The oracle is a declared cap ARRIVING at the gate - silent discard is the failure mode, so ingest merely succeeding proves nothing.",
+  "objective": "Make the CLI ingest surface enforce the operator declared doc.pdf_gate.* caps: resolve_doc_loader resolves the six caps from the cascade it already builds and hands them to PdfiumDocLoader::bind_at through PC-B7 TryFrom. The failure mode is SILENT DISCARD, so ingest merely succeeding proves nothing - the acceptance array on this record is the contract and is not restated here.",
   "risky": true,
   "blocked_by": [
     "PC-P0",
@@ -123,6 +128,12 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "the existing zero/negative-cap InvalidCap tests - why this droplet does not re-prove cap validation"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:938-947",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Route::Doc runs run_file(...).await? - a gate rejection propagates as IngestError and fails the whole ingest rather than being reported as a skip. Supersedes the :919-929 pointer on this node"
     }
   ],
   "sizing": {

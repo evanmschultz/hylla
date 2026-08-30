@@ -1,0 +1,69 @@
+{
+  "id": "PC-B8",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "DocLoadError carries the typed cap-width failure",
+  "objective": "Split out of PC-B7 because a TryFrom entails SOME associated Error, never a DocLoadError variant whose message names the offending field and value - TryFromIntError satisfies a mapping oracle while failing both. This droplet ships that variant on the EXISTING hylla_doc::DocLoadError and nothing else; PC-B7 then names it as its Error. Ordered FIRST so PC-B7 never needs a non-compiling intermediate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B1",
+    "PC-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/loader.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "ORACLE (the ONE observable): one test constructs the new DocLoadError variant with a named cap field and an observed value and asserts its Display string contains BOTH the field name and the value, rendered through the thiserror #[error(...)] attribute. A message naming only one of the two, or a transparent passthrough, fails the assertion. An INERT tree fails this clause: there is no such variant to construct.",
+    "GUARD (says only NO): the variant lives on the EXISTING pub enum hylla_doc::DocLoadError at crates/hylla-doc/src/loader.rs:41 - NOT a standalone error enum and NOT a new enum in hylla-mcp or hylla-cli. crates/hylla-mcp/src/tools/ingest.rs:74 already reads DocLoaderBind(#[from] DocLoadError) so the failure reaches the wire with no mcp-side variant; that is HOW PC-B4 is superseded rather than relocated. REFUTED BY: any new error enum anywhere in the diff.",
+    "GUARD (says only NO): the variant is NOT #[error(transparent)]. NO SILENT CAPS requires the operator learn WHICH declared cap was refused and at WHAT value; the message mirrors the shape hylla-config already uses for InvalidCap at crates/hylla-config/src/pdf_gate.rs:88-101. REFUTED BY: #[error(transparent)] on the new variant.",
+    "GUARD - SCOPE. This droplet ships NO conversion. rg -n 'TryFrom<hylla_config::PdfGateCaps>' crates/ --type rust returns ZERO after it; PC-B7 owns the impl. REFUTED BY: any TryFrom impl in this diff.",
+    "GUARD: cargo check -p hylla-doc --all-targets and cargo clippy -p hylla-doc --all-targets -- -D warnings are green with this droplet ALONE on the tree. The variant is pub on a pub enum in a lib crate so no allow(dead_code) is needed and none may be added - needing one would prove the split artificial."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:39-65",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pub enum DocLoadError at :41 - every existing variant names its cause; the new width variant is a sibling of that contract"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:74",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "DocLoaderBind(#[from] DocLoadError) - the arm that carries this variant to the wire with no new mcp enum"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:88-101",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_cap and its InvalidCap shape - names key AND value; the new message mirrors it"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "test_loc": 12,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -E test(loader)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets -- -D warnings",
+    "rg -n 'TryFrom<hylla_config::PdfGateCaps>' crates/ --type rust   # MUST be ZERO after this droplet",
+    "rg -n 'allow\\(dead_code\\)' crates/hylla-doc/src/loader.rs   # MUST be ZERO",
+    "FALSIFIER MUST BE RUN AND MUST GO RED: replace the new variant #[error(...)] attribute with #[error(transparent)] and re-run cargo nextest run -p hylla-doc -E test(loader). The Display test MUST fail. A green run means the assertion does not actually read the rendered message and the droplet is refuted. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

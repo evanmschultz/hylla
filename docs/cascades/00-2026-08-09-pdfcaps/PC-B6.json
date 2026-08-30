@@ -10,7 +10,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "title": "Retire the 'until hylla-doc consumes this cascade' docstrings",
-  "objective": "hylla-config/src/pdf_gate.rs states in three places that hylla-doc does not yet consume this cascade. Once it does, those sentences become false claims in the exact file a reader consults for the contract. Doc-comment-only edit, 1 touched symbol, ~10 prod LOC, 1 prod file. Also corrects the conditional cycle claim at :17-19.",
+  "objective": "crates/hylla-config/src/pdf_gate.rs promises a follow-up that has landed, so its prose asserts a state that is no longer true in the exact file a reader consults for the contract. Doc-comment-only edit; ZERO executable lines change. The acceptance array on this record enumerates the exact hits and is not restated here.",
   "risky": false,
   "blocked_by": [
     "PC-C1",
