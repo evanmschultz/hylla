@@ -2122,6 +2122,7 @@ mod tests {
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,
+                batch: crate::testing::one_request_limits(),
             },
             TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
             TEST_EMBEDDING_MODEL,
@@ -2740,6 +2741,7 @@ mod tests {
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,
+                batch: crate::testing::one_request_limits(),
             },
             TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
             TEST_EMBEDDING_MODEL,

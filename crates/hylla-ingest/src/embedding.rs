@@ -1334,6 +1334,7 @@ mod tests {
         GuardConfig {
             max_input_tokens: 8192,
             margin: 32,
+            batch: crate::testing::one_request_limits(),
         }
     }
 

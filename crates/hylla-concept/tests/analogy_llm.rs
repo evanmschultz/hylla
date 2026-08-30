@@ -10,8 +10,21 @@
 //! HYLLA_TEST_OLLAMA=1 cargo nextest run -p hylla-concept --run-ignored ignored-only analogy
 //! ```
 
+use std::num::NonZeroUsize;
+
 use hylla_concept::analogy::{ChatAnalogyJudge, EmbedGuard, PrefilterConcept, embed_and_rank};
-use hylla_llm::{AnalogyJudge, CL100K_BASE, ConceptCard, GuardConfig, OpenAiCompat, TokenCounter};
+use hylla_llm::{
+    AnalogyJudge, BatchLimits, CL100K_BASE, ConceptCard, GuardConfig, OpenAiCompat, TokenCounter,
+};
+
+/// Declared aggregate budget wide enough that every survivor rides ONE request,
+/// so this tier keeps measuring the live provider path, never the partition.
+fn one_request_limits() -> BatchLimits {
+    BatchLimits {
+        max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
+        max_batch_items: None,
+    }
+}
 
 /// A permissive Em1 guard (huge cap, real cl100k counter) — nothing is rejected
 /// pre-flight, so the live prefilter path behaves as it did before the guard was
@@ -21,6 +34,7 @@ fn permissive_guard() -> EmbedGuard {
         config: GuardConfig {
             max_input_tokens: 1_000_000,
             margin: 0,
+            batch: one_request_limits(),
         },
         counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
         fallback_policy: "resummarize".into(),
@@ -188,6 +202,7 @@ async fn guarded_prefilter_reports_over_cap_concept_against_real_openai() {
         config: GuardConfig {
             max_input_tokens: 100,
             margin: 0,
+            batch: one_request_limits(),
         },
         counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
         fallback_policy: "resummarize".into(),

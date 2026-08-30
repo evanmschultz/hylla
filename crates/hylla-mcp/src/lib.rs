@@ -832,6 +832,7 @@ mod tests {
             hylla_llm::GuardConfig {
                 max_input_tokens: 4_096,
                 margin: 0,
+                batch: crate::testing::one_request_limits(),
             },
             hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
             CALLER_MODEL,

@@ -11,7 +11,10 @@
 //!      each input against [`GuardConfig::effective_cap`]; over-cap inputs are
 //!      never sent. The counter is injected (NOT a bundled tokenizer dep) so the
 //!      per-model tokenizer wires in via config (Em3) — this crate takes no
-//!      tokenizer dependency and no `hylla-config` dependency.
+//!      tokenizer dependency and no `hylla-config` dependency. The survivors are
+//!      then partitioned by [`crate::batch::plan_batches`] into sub-batches that
+//!      each fit the declared aggregate budget, and the partition is REPORTED
+//!      before the first request (DL-227).
 //!   2. PROVIDER-AUTHORITATIVE (exact): the provider is ground truth. On a
 //!      length-class rejection the guard bisects the sub-batch and retries
 //!      halves, isolating the offender to a singleton slot. This backstops
@@ -27,11 +30,20 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use crate::batch::{BatchLimits, BatchPlan, plan_batches};
 use crate::traits::{Embedder, LlmError};
 
 /// Per-model cap the guard enforces before embedding (SPEC §1.1.25 — thresholds
 /// are per-model, never a universal constant). Constructed by the caller from
 /// config (Em3); this struct carries no `hylla-config` dependency.
+///
+/// No `Default`: an undeclared aggregate budget must never resolve to an
+/// unlimited batch (DL-227), so there is no construction path that yields a
+/// bound the operator did not declare.
+///
+/// ```compile_fail
+/// let _ = hylla_llm::GuardConfig::default();
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuardConfig {
     /// The model's hard input-token limit.
@@ -39,6 +51,11 @@ pub struct GuardConfig {
     /// Safety margin subtracted from the hard limit — absorbs counter drift so
     /// pre-flight rejects a hair early rather than round-tripping a doomed call.
     pub margin: usize,
+    /// Aggregate bounds on ONE request. Sits beside the per-item cap because
+    /// both are per-model thresholds the caller declares — but they answer
+    /// different questions: the cap REJECTS an input, this only shapes how many
+    /// requests carry the survivors.
+    pub batch: BatchLimits,
 }
 
 impl GuardConfig {
@@ -91,6 +108,15 @@ pub enum EmbedOutcome {
 /// whole later returns `Err` and the caller never sees the per-item `TooLong`.
 /// Detection is idempotent: a retried call re-counts and RE-EMITS the same
 /// detections, so the log is a superset-across-retries record, never a lost one.
+///
+/// Survivors are sent as PLANNED SUB-BATCHES, never one unbounded request:
+/// [`GuardConfig::batch`] is the declared aggregate budget and
+/// [`crate::batch::plan_batches`] partitions against it, so an aggregate
+/// overflow is prevented pre-flight instead of arriving as a provider fault the
+/// bisect then mis-attributes to a per-item `TooLong`. Sub-batches are issued
+/// STRICTLY SERIALLY: they write into one shared slot vector, and serial issue
+/// keeps provider request order identical to the reported partition order —
+/// there is no fire-and-forget task and nothing to bound.
 pub async fn guard_embed<F>(
     embedder: &dyn Embedder,
     inputs: &[&str],
@@ -105,6 +131,7 @@ where
 
     // Pre-flight partition: over-cap inputs never leave the machine.
     let mut sendable: Vec<(usize, &str)> = Vec::with_capacity(inputs.len());
+    let mut counts: Vec<usize> = Vec::with_capacity(inputs.len());
     for (i, &text) in inputs.iter().enumerate() {
         let tokens = count_tokens(text);
         if tokens > cap {
@@ -126,10 +153,23 @@ where
             });
         } else {
             sendable.push((i, text));
+            counts.push(tokens);
         }
     }
 
-    embed_bisect(embedder, sendable, cap, &mut out).await?;
+    let plan = plan_batches(&counts, config.batch);
+    report_partition(
+        embedder,
+        &plan,
+        &counts,
+        config.batch.max_batch_tokens.get(),
+    );
+
+    for range in plan {
+        // Serial by construction: each sub-batch reborrows `out`, so the next
+        // request cannot start until this one has recorded its slots.
+        embed_bisect(embedder, sendable[range].to_vec(), cap, &mut out).await?;
+    }
 
     // Every index is filled: pre-flight set the over-cap slots, `embed_bisect`
     // set the rest (embedded or provider-isolated `TooLong`).
@@ -137,6 +177,34 @@ where
         .into_iter()
         .map(|slot| slot.expect("every index filled by pre-flight or bisect"))
         .collect())
+}
+
+/// Emits the pre-flight partition BEFORE the first sub-batch request leaves the
+/// machine (DL-227): a split the operator cannot see is the same NO SILENT CAPS
+/// violation as a truncation the operator cannot see. Emitted AT PARTITION TIME
+/// in the same failure-independent style as the over-cap warning, so a
+/// batch-fatal fault on a later sub-batch cannot erase the record that the input
+/// set was split at all.
+///
+/// A single-range plan is not a split and is not reported: a warning on every
+/// unsplit call would bury the over-cap warnings this same contract exists to
+/// make visible.
+fn report_partition(embedder: &dyn Embedder, plan: &BatchPlan, counts: &[usize], budget: usize) {
+    if plan.len() < 2 {
+        return;
+    }
+    let totals: Vec<usize> = plan
+        .iter()
+        .map(|range| counts[range.clone()].iter().sum())
+        .collect();
+    tracing::warn!(
+        batches = plan.len(),
+        budget,
+        totals = ?totals,
+        model = embedder.model_id(),
+        basis = "preflight_partition",
+        "embedding batch split into sub-requests: reported before the first request (DL-227, §1.1.22 NO SILENT CAPS)"
+    );
 }
 
 /// Embeds `batch` (original-index-tagged) in one request; on a length-class
@@ -274,12 +342,120 @@ fn is_length_error(err: &LlmError) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
     use hylla_test_support::fixture_server::{
         spawn_fixture_server, spawn_repeating_fixture_server,
     };
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Metadata, span};
 
     use super::*;
     use crate::openai_compat::OpenAiCompat;
+
+    /// Budget wide enough that every survivor rides ONE request — the shape the
+    /// per-item-cap tests below were written against, kept unchanged so the
+    /// aggregate budget is not silently under test where the per-item cap is.
+    fn one_request_limits() -> BatchLimits {
+        BatchLimits {
+            max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
+            max_batch_items: None,
+        }
+    }
+
+    fn limits(tokens: usize, items: Option<usize>) -> BatchLimits {
+        BatchLimits {
+            max_batch_tokens: NonZeroUsize::new(tokens).expect("test budget is non-zero"),
+            max_batch_items: items.map(|i| NonZeroUsize::new(i).expect("test item cap non-zero")),
+        }
+    }
+
+    /// ONE ordered timeline shared by the tracing subscriber and the embedder
+    /// double, so "reported BEFORE the first request" is an ordering assertion
+    /// over real interleaved entries rather than two independent recordings.
+    type Timeline = Arc<Mutex<Vec<String>>>;
+
+    /// Flattens an event's fields into `name=value` text; the guard's contract is
+    /// the STRUCTURED fields, so the recorder keeps them rather than the
+    /// formatted message alone.
+    #[derive(Default)]
+    struct FieldText(String);
+
+    impl Visit for FieldText {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push_str(&format!("{}={:?} ", field.name(), value));
+        }
+    }
+
+    struct Recorder {
+        timeline: Timeline,
+    }
+
+    impl tracing::Subscriber for Recorder {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = FieldText::default();
+            event.record(&mut fields);
+            self.timeline
+                .lock()
+                .expect("timeline")
+                .push(format!("event {}", fields.0.trim_end()));
+        }
+        fn enter(&self, _span: &span::Id) {}
+        fn exit(&self, _span: &span::Id) {}
+    }
+
+    /// Records every request the guard actually issues, in order, and can fail a
+    /// chosen one so a batch-fatal fault on a LATER sub-batch is observable.
+    struct RecordingEmbedder {
+        timeline: Timeline,
+        calls: AtomicUsize,
+        fail_on: Option<usize>,
+    }
+
+    impl RecordingEmbedder {
+        fn new(timeline: Timeline, fail_on: Option<usize>) -> Self {
+            Self {
+                timeline,
+                calls: AtomicUsize::new(0),
+                fail_on,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Embedder for RecordingEmbedder {
+        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.timeline
+                .lock()
+                .expect("timeline")
+                .push(format!("request[{n}] {inputs:?}"));
+            if self.fail_on == Some(n) {
+                return Err(LlmError::Transport("sub-batch transport fault".into()));
+            }
+            // Vector value = input length, so a reordered or dropped slot is
+            // detectable from the returned outcomes alone.
+            Ok(inputs
+                .iter()
+                .map(|t| vec![t.chars().count() as f32])
+                .collect())
+        }
+
+        fn model_id(&self) -> &str {
+            "recording-double"
+        }
+    }
 
     #[tokio::test]
     async fn bisect_isolates_every_offender_deterministically_without_api_key() {
@@ -302,6 +478,7 @@ mod tests {
         let cfg = GuardConfig {
             max_input_tokens: 1_000_000,
             margin: 0,
+            batch: one_request_limits(),
         };
         let inputs = ["alpha", "beta", "gamma"];
         let out = guard_embed(&adapter, &inputs, &cfg, |_| 0)
@@ -327,7 +504,8 @@ mod tests {
         assert_eq!(
             GuardConfig {
                 max_input_tokens: 100,
-                margin: 10
+                margin: 10,
+                batch: one_request_limits()
             }
             .effective_cap(),
             90
@@ -335,7 +513,8 @@ mod tests {
         assert_eq!(
             GuardConfig {
                 max_input_tokens: 8,
-                margin: 20
+                margin: 20,
+                batch: one_request_limits()
             }
             .effective_cap(),
             0
@@ -410,6 +589,7 @@ mod tests {
         let cfg = GuardConfig {
             max_input_tokens: 10,
             margin: 0,
+            batch: one_request_limits(),
         };
         // Counter: char count. input[1] (len 40) > cap 10 → TooLong pre-flight.
         let long = "x".repeat(40);
@@ -440,6 +620,7 @@ mod tests {
         let cfg = GuardConfig {
             max_input_tokens: 5,
             margin: 5,
+            batch: one_request_limits(),
         };
         let refs = ["a", "bb", "ccc"];
         let out = guard_embed(&adapter, &refs, &cfg, |s| s.chars().count())
@@ -486,6 +667,7 @@ mod tests {
         let cfg = GuardConfig {
             max_input_tokens: 5,
             margin: 0,
+            batch: one_request_limits(),
         };
         let expected_tokens = counter.count(long.as_str());
         assert!(
@@ -514,6 +696,7 @@ mod tests {
         let cfg = GuardConfig {
             max_input_tokens: 100,
             margin: 0,
+            batch: one_request_limits(),
         };
         let out = guard_embed(&adapter, &[], &cfg, |s| s.len())
             .await
@@ -529,6 +712,7 @@ mod tests {
         let cfg = GuardConfig {
             max_input_tokens: 100,
             margin: 0,
+            batch: one_request_limits(),
         };
         let err = guard_embed(&adapter, &["ok"], &cfg, |s| s.len())
             .await
@@ -573,6 +757,7 @@ mod tests {
         let cfg = GuardConfig {
             max_input_tokens: 1,
             margin: 1,
+            batch: one_request_limits(),
         };
         let long = "word ".repeat(200_000);
         let inputs = ["hello", long.as_str(), "world"];
@@ -604,5 +789,138 @@ mod tests {
         // Provider-isolated → no authoritative local count (finding Em2-5#5).
         assert!(matches!(out[1], EmbedOutcome::TooLong { tokens: None, .. }));
         assert!(matches!(out[2], EmbedOutcome::Embedded(_)));
+    }
+
+    #[tokio::test]
+    async fn over_budget_input_set_becomes_several_in_budget_requests_reported_first() {
+        // DL-227: the aggregate budget is enforced PRE-FLIGHT, so an input set
+        // over it must leave as several in-budget requests — not one unbounded
+        // request the provider rejects — and the split must be reported before
+        // the first of them leaves the machine.
+        let timeline: Timeline = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(Recorder {
+            timeline: Arc::clone(&timeline),
+        });
+        let embedder = RecordingEmbedder::new(Arc::clone(&timeline), None);
+        let cfg = GuardConfig {
+            // Per-item cap far above every input: the AGGREGATE budget is the
+            // only thing that can split this set.
+            max_input_tokens: 1_000,
+            margin: 0,
+            batch: limits(6, None),
+        };
+        let inputs = ["aaa", "bbb", "cc", "d"];
+
+        let out = guard_embed(&embedder, &inputs, &cfg, |s| s.chars().count())
+            .await
+            .expect("no over-cap item and no fault");
+
+        let entries = timeline.lock().expect("timeline").clone();
+        assert!(
+            entries[0].starts_with("event ")
+                && entries[0].contains("batches=2")
+                && entries[0].contains("totals=[6, 3]")
+                && entries[0].contains("preflight_partition"),
+            "partition must be reported BEFORE the first request: {entries:?}"
+        );
+        assert_eq!(
+            entries[1..],
+            [
+                r#"request[0] ["aaa", "bbb"]"#.to_string(),
+                r#"request[1] ["cc", "d"]"#.to_string(),
+            ],
+            "expected two in-budget requests in input order: {entries:?}"
+        );
+
+        // Index-preserving: one outcome per input, in the original order, with
+        // the double's length-valued vector proving no slot was swapped.
+        assert_eq!(
+            out,
+            vec![
+                EmbedOutcome::Embedded(vec![3.0]),
+                EmbedOutcome::Embedded(vec![3.0]),
+                EmbedOutcome::Embedded(vec![2.0]),
+                EmbedOutcome::Embedded(vec![1.0]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn declared_item_cap_splits_independently_of_the_token_budget() {
+        // The two aggregate bounds are INDEPENDENT and neither subsumes the
+        // other: below the token budget the item cap is the only thing that can
+        // split, and a token-only partition would emit an over-length array.
+        let timeline: Timeline = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(Recorder {
+            timeline: Arc::clone(&timeline),
+        });
+        let embedder = RecordingEmbedder::new(Arc::clone(&timeline), None);
+        let cfg = GuardConfig {
+            max_input_tokens: 1_000,
+            margin: 0,
+            batch: limits(1_000, Some(2)),
+        };
+        let inputs = ["a", "b", "c"];
+
+        let out = guard_embed(&embedder, &inputs, &cfg, |s| s.chars().count())
+            .await
+            .expect("nothing over the per-item cap");
+
+        let entries = timeline.lock().expect("timeline").clone();
+        assert!(
+            entries[0].contains("batches=2") && entries[0].contains("totals=[2, 1]"),
+            "item-cap split must be reported like any other: {entries:?}"
+        );
+        assert_eq!(
+            entries[1..],
+            [
+                r#"request[0] ["a", "b"]"#.to_string(),
+                r#"request[1] ["c"]"#.to_string(),
+            ],
+            "no request may exceed the declared item cap: {entries:?}"
+        );
+        assert_eq!(out.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn later_sub_batch_fault_still_errs_after_earlier_detections_are_reported() {
+        // The failure-independent contract under a SPLIT: a transport fault on
+        // sub-batch three must propagate as Err, yet the over-cap detection and
+        // the partition report from before it must already be on the record.
+        let timeline: Timeline = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(Recorder {
+            timeline: Arc::clone(&timeline),
+        });
+        let embedder = RecordingEmbedder::new(Arc::clone(&timeline), Some(2));
+        let cfg = GuardConfig {
+            max_input_tokens: 4,
+            margin: 0,
+            batch: limits(4, None),
+        };
+        let inputs = ["xxxxxxxxxx", "aaaa", "bbbb", "cccc"];
+
+        let err = guard_embed(&embedder, &inputs, &cfg, |s| s.chars().count())
+            .await
+            .expect_err("a transport fault on a sub-batch is batch-fatal");
+        assert!(matches!(err, LlmError::Transport(_)));
+
+        let entries = timeline.lock().expect("timeline").clone();
+        assert!(
+            entries[0].contains("index=0") && entries[0].contains(r#"basis="preflight""#),
+            "over-cap detection must precede every request: {entries:?}"
+        );
+        assert!(
+            entries[1].contains("batches=3") && entries[1].contains("totals=[4, 4, 4]"),
+            "partition must precede every request: {entries:?}"
+        );
+        assert_eq!(
+            entries[2..],
+            [
+                r#"request[0] ["aaaa"]"#.to_string(),
+                r#"request[1] ["bbbb"]"#.to_string(),
+                r#"request[2] ["cccc"]"#.to_string(),
+            ],
+            "the fault must land on the THIRD sub-batch: {entries:?}"
+        );
     }
 }

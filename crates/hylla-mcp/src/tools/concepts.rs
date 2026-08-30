@@ -18,6 +18,8 @@
 //! fragment per call — no server-side LLM state, no hidden defaults, and
 //! per-model thresholds are still sourced from data the caller supplies
 //! rather than a hardcoded constant (SPEC §1.1.25).
+use std::num::NonZeroUsize;
+
 use hylla_llm::OpenAiCompat;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -143,6 +145,17 @@ pub(crate) enum ConceptToolError {
         embed_algo_id: String,
         /// The `model` the resolved entry declares.
         entry_model: String,
+    },
+    /// A declared aggregate batch bound resolved to a value this platform cannot
+    /// use as a request-shape bound. Names the KEYPATH, because the operator must
+    /// edit the declaration in force — Hylla compiles no batch number to fall back
+    /// to (DL-227, §1 HARDCODES-NOTHING).
+    #[error("`{key}` value {value} is not a usable per-request batch bound on this platform")]
+    UnusableBatchBound {
+        /// Keypath that supplied the unusable value.
+        key: String,
+        /// The declared value.
+        value: u64,
     },
 }
 
@@ -861,6 +874,21 @@ impl HyllaServer {
     }
 }
 
+/// Narrows a resolved batch bound to the planner's [`NonZeroUsize`].
+///
+/// Zero is unrepresentable downstream, and coercing it to `1` or to an unbounded
+/// request is exactly the silent cap SPEC §1.1.22 forbids — so it fails loud with
+/// the keypaths even though `hylla-config` already gates both bounds `> 0`.
+fn batch_bound(value: u64, key: &str) -> Result<NonZeroUsize, ConceptToolError> {
+    usize::try_from(value)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .ok_or_else(|| ConceptToolError::UnusableBatchBound {
+            key: key.to_owned(),
+            value,
+        })
+}
+
 /// Resolves the [`hylla_concept::analogy::EmbedGuard`] for the embedding algo
 /// from a `models.<algo>` TOML fragment — cap/margin via
 /// [`hylla_config::ModelEntry::require_max_input_tokens`]/`margin_tokens`
@@ -877,6 +905,13 @@ impl HyllaServer {
 /// `resummarize_attempt` is the caller's validated (≥ 1) 1-based attempt for this
 /// pass (finding S4), stamped onto the guard so the §6.3.2.3 terminal-reject
 /// boundary is reachable.
+///
+/// The aggregate batch bounds resolve from the SAME `models.<embed_algo_id>`
+/// cascade the cap and tokenizer come from, so a caller cannot guard one algo's
+/// input with another algo's request shape. Absent from both the model leaf and
+/// an `embeddings.batch` layer in `models_toml`, resolution is a loud keyed
+/// [`hylla_config::ConfigError`] — an unlimited batch is never the answer, and
+/// there is no compiled number to substitute (DL-227).
 fn build_embed_guard(
     models_toml: &str,
     embed_algo_id: &str,
@@ -904,6 +939,24 @@ fn build_embed_guard(
                 algo_id: embed_algo_id.to_owned(),
             })?;
 
+    // Both keypaths are named because the value falls back from the model leaf to
+    // an `embeddings.batch` layer, and an operator sent to only one of them may
+    // edit a declaration that is not in force.
+    let tokens_keys =
+        format!("models.{embed_algo_id}.max_batch_tokens or embeddings.batch.max_batch_tokens");
+    let items_keys =
+        format!("models.{embed_algo_id}.max_batch_items or embeddings.batch.max_batch_items");
+    let tokens = hylla_config::resolve_max_batch_tokens(&cascade, &entry)?;
+    // `None` item bound = the token budget deciding alone, NOT an unbounded array:
+    // `resolve_algo_model` already folds the `embeddings.batch` layer into the
+    // entry, and a cascade carrying neither layer fails loud on the token axis
+    // above before this line is reached.
+    let items = entry
+        .max_batch_items
+        .as_ref()
+        .map(|items| batch_bound(items.value, &items_keys))
+        .transpose()?;
+
     Ok((
         hylla_concept::analogy::EmbedGuard {
             config: hylla_llm::GuardConfig {
@@ -911,6 +964,10 @@ fn build_embed_guard(
                 // configured positive integer, never an unbounded value.
                 max_input_tokens: cap as usize,
                 margin: margin as usize,
+                batch: hylla_llm::BatchLimits {
+                    max_batch_tokens: batch_bound(tokens.value, &tokens_keys)?,
+                    max_batch_items: items,
+                },
             },
             counter,
             // Canonical token (`FallbackPolicy::as_str()`), so it round-trips into
@@ -2346,8 +2403,64 @@ mod tests {
     /// A well-formed embedding `models.<algo>` fragment with every guard field.
     fn embed_models_toml() -> String {
         "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
-         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n"
+         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
+         max_batch_tokens = 300000\nmax_batch_items = 2048\n"
             .to_owned()
+    }
+
+    #[test]
+    fn batch_limits_trace_to_the_declared_embed_algo_leaf_never_a_literal() {
+        // THE oracle: values found nowhere in this crate's Rust, declared under the
+        // embed algo, with a DIFFERENT pair declared under the ingest algo. A
+        // compiled constant, or a read of the wrong `models.<algo>` entry, cannot
+        // reproduce them.
+        let toml = "[models.embed_content]\nmodel = \"ingest\"\n\
+             max_batch_tokens = 111\nmax_batch_items = 3\n\
+             [models.embed_concepts]\nmodel = \"m\"\nmax_input_tokens = 8192\n\
+             tokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n\
+             max_batch_tokens = 4242\nmax_batch_items = 7\n";
+        let (guard, _) =
+            build_embed_guard(toml, "embed_concepts", "run-b8", 1).expect("declaration resolves");
+
+        assert_eq!(guard.config.batch.max_batch_tokens.get(), 4242);
+        assert_eq!(
+            guard.config.batch.max_batch_items.map(NonZeroUsize::get),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn an_algo_independent_batch_layer_answers_when_the_leaf_declares_none() {
+        // The shipped definition is a DECLARATION the operator supplies through the
+        // same cascade, not a compiled fallback: absent leaf, present layer.
+        let toml = "[embeddings.batch]\nmax_batch_tokens = 555\nmax_batch_items = 9\n\
+             [models.embed_concepts]\nmodel = \"m\"\nmax_input_tokens = 8192\n\
+             tokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n";
+        let (guard, _) =
+            build_embed_guard(toml, "embed_concepts", "run-b8", 1).expect("definition answers");
+
+        assert_eq!(guard.config.batch.max_batch_tokens.get(), 555);
+        assert_eq!(
+            guard.config.batch.max_batch_items.map(NonZeroUsize::get),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn no_declared_batch_budget_is_a_loud_missing_key_never_an_unlimited_request() {
+        let toml = "[models.embed_concepts]\nmodel = \"m\"\nmax_input_tokens = 8192\n\
+             tokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n";
+        let err = build_embed_guard(toml, "embed_concepts", "run-b8", 1)
+            .expect_err("an undeclared batch budget must fail loud");
+
+        assert!(
+            matches!(
+                &err,
+                ConceptToolError::Config(hylla_config::ConfigError::MissingKey(key))
+                    if key == "embeddings.batch.max_batch_tokens"
+            ),
+            "got {err:?}"
+        );
     }
 
     #[tokio::test]
@@ -2555,7 +2668,8 @@ mod tests {
                 // cap 1, margin 1 → effective cap 0: every summary is over-cap.
                 models_toml: "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
                      max_input_tokens = 1\nmargin = 1\ntokenizer = \"cl100k_base\"\n\
-                     fallback_policy = \"resummarize\"\n"
+                     fallback_policy = \"resummarize\"\n\
+                     max_batch_tokens = 300000\nmax_batch_items = 2048\n"
                     .into(),
                 embed_algo_id: "embed_model".into(),
                 run_id: "run-q1".into(),

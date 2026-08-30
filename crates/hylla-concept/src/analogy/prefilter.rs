@@ -298,10 +298,22 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use hylla_llm::{CL100K_BASE, FallbackAction};
+    use std::num::NonZeroUsize;
+
+    use hylla_llm::{BatchLimits, CL100K_BASE, FallbackAction};
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// Declared aggregate budget wide enough that every survivor rides ONE
+    /// request, so these tests keep asserting the per-item cap and the ranking,
+    /// never the partition.
+    fn one_request_limits() -> BatchLimits {
+        BatchLimits {
+            max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
+            max_batch_items: None,
+        }
+    }
 
     /// A permissive guard (huge cap, real cl100k counter) — nothing is rejected
     /// pre-flight, so it exercises the guarded `embed_and_rank` while preserving
@@ -312,6 +324,7 @@ mod tests {
             config: GuardConfig {
                 max_input_tokens: 1_000_000,
                 margin: 0,
+                batch: one_request_limits(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("resummarize"),
@@ -593,6 +606,7 @@ mod tests {
             config: GuardConfig {
                 max_input_tokens: 5,
                 margin: 0,
+                batch: one_request_limits(),
             },
             counter,
             fallback_policy: SmolStr::from("resummarize"),
@@ -642,6 +656,7 @@ mod tests {
             config: GuardConfig {
                 max_input_tokens: 1,
                 margin: 1, // effective cap 0
+                batch: one_request_limits(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("reject"),
@@ -677,6 +692,7 @@ mod tests {
             config: GuardConfig {
                 max_input_tokens: 1,
                 margin: 1, // effective cap 0 → every concept over-cap pre-flight
+                batch: one_request_limits(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("resummarize"),
@@ -709,6 +725,7 @@ mod tests {
             config: GuardConfig {
                 max_input_tokens: 1,
                 margin: 1,
+                batch: one_request_limits(),
             },
             counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
             fallback_policy: SmolStr::from("resummarize"),

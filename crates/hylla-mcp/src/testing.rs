@@ -4,13 +4,23 @@
 //! minting its own runtime would make every declared test value a separate
 //! source of truth for what a content-embedding runtime looks like here.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
 use hylla_llm::{
-    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+    BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError,
+    TokenCounter,
 };
+
+/// Declared aggregate budget wide enough that a fixture's inputs ride ONE
+/// request — these fixtures assert server wiring, never the partition.
+pub(crate) fn one_request_limits() -> BatchLimits {
+    BatchLimits {
+        max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
+        max_batch_items: None,
+    }
+}
 
 /// Test model identity. [`ContentEmbeddingRuntime::new`] demands byte-identity
 /// with `Embedder::model_id`, so the same constant feeds both.
@@ -68,6 +78,7 @@ pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
+            batch: one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
         MODEL,

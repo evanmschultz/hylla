@@ -137,6 +137,7 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
+            batch: hylla_ingest::testing::one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -211,6 +212,7 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
+            batch: hylla_ingest::testing::one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -265,6 +267,7 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
         GuardConfig {
             max_input_tokens: 1,
             margin: 0,
+            batch: hylla_ingest::testing::one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -321,6 +324,7 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
+            batch: hylla_ingest::testing::one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,

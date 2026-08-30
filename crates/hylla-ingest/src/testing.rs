@@ -8,11 +8,12 @@
 //! `cfg(test)` module, and dev-dependency-only so a shipped artifact cannot
 //! contain it.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use hylla_llm::{
-    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+    BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError,
+    TokenCounter,
 };
 
 use crate::embedding::ContentEmbeddingRuntime;
@@ -43,6 +44,16 @@ pub fn dimension() -> NonZeroU32 {
 #[must_use]
 pub fn expected_vector() -> Vec<f32> {
     vec![COMPONENT; DIMENSION as usize]
+}
+
+/// Declared aggregate budget wide enough that a fixture's inputs ride ONE
+/// request — these fixtures assert pipeline behaviour, never the partition.
+#[must_use]
+pub fn one_request_limits() -> BatchLimits {
+    BatchLimits {
+        max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
+        max_batch_items: None,
+    }
 }
 
 /// In-process fixed-vector [`Embedder`].
@@ -77,6 +88,7 @@ pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
+            batch: one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
         MODEL,

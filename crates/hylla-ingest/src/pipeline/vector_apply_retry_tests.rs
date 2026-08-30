@@ -131,6 +131,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
+            batch: crate::testing::one_request_limits(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,

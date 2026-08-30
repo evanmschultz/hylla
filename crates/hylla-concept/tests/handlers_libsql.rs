@@ -13,7 +13,7 @@
 //! configuration, while production `LibsqlStorage` does support vectors.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,7 +31,8 @@ use hylla_concept::handlers::{
 use hylla_concept::{Concept, ConceptSenseId, ConceptSlug, SenseSelection};
 use hylla_config::ThresholdTable;
 use hylla_llm::{
-    AnalogyJudge, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError, TokenCounter, Verdict,
+    AnalogyJudge, BatchLimits, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError,
+    TokenCounter, Verdict,
 };
 use hylla_model::{
     ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeError,
@@ -2200,6 +2201,11 @@ fn permissive_guard() -> EmbedGuard {
         config: GuardConfig {
             max_input_tokens: 1_000_000,
             margin: 0,
+            // Declared wide: these tests lock persistence, never the partition.
+            batch: BatchLimits {
+                max_batch_tokens: NonZeroUsize::new(usize::MAX).expect("non-zero"),
+                max_batch_items: None,
+            },
         },
         counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
         fallback_policy: "resummarize".into(),
