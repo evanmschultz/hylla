@@ -12,11 +12,17 @@ plan's cited bytes exist.
 
     python3 -B .claude/skills/cascade/check_nodes_test.py
 """
-import json, pathlib, re, subprocess, sys, tempfile
+import json, pathlib, re, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 CHECK = HERE / "check_nodes.py"
+
+# The rglob branch is reachable only by a basename that exists UNDER the repo, so the
+# escaping candidate must sit in the tree. The suite mints and removes it: a link some
+# tool left behind is state this repository does not control, and a case resting on one
+# reddens when that tool cleans up — a verdict about the janitor, not about the rule.
+ESCAPE_LINK = "outward_symlink_fixture"
 
 # The one anchor the fixture cites: this suite's own subject, so it moves only when the
 # thing under test moves.
@@ -130,11 +136,17 @@ def case(label, expect, mutate, needle=None, absent=None):
         # list literal, so an escaping exception aborts collection and every case below
         # silently stops existing — a crash reads as no suite at all, not a red one.
         try:
-            mutate(dst)
+            teardown = mutate(dst)
         except Exception as e:
             print(f"FAIL  [{expect:5}] {label}\n        mutation raised: {e!r}")
             return False
-        got, out = run(dst)
+        # A fixture minted INSIDE the repo outlives this tempdir, so its removal cannot
+        # ride on TemporaryDirectory and must survive the checker failing.
+        try:
+            got, out = run(dst)
+        finally:
+            if callable(teardown):
+                teardown()
         ok = (got == expect and all(x in out for x in needles)
               and all(x not in out for x in absents))
         print(f"{'ok  ' if ok else 'FAIL'}  [{expect:5}] {label}")
@@ -244,6 +256,31 @@ def repo_via_symlink(name, line):
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(link)):
             raise AssertionError(f"scratch root {link} is unreachable by PROSE_REF")
         prose(name, f"see {link}/SPEC.md:{line}")(d)
+    return mutate
+
+
+def escaping_candidate(name, ref):
+    """Anchor <ref> at a repo-internal symlink pointing at a file OUTSIDE the repo.
+
+    Both operands are the suite's: the link under REPO, and the tempdir it targets. An
+    existing link is FATAL rather than reused — a leftover means an earlier run died
+    mid-case, and silently adopting it restores exactly the unowned-state coupling this
+    fixture exists to remove.
+
+    -> a teardown callable; the link must outlive the checker subprocess.
+    """
+    def mutate(d):
+        outside = pathlib.Path(tempfile.mkdtemp())
+        target = outside / "target.txt"
+        target.write_text("outside the repository\n" * 5)
+        link = HERE / ESCAPE_LINK
+        link.symlink_to(target)
+        anchor(name, ref)(d)
+
+        def teardown():
+            link.unlink(missing_ok=True)
+            shutil.rmtree(outside, ignore_errors=True)
+        return teardown
     return mutate
 
 
@@ -600,11 +637,11 @@ RESULTS = [
          anchor("PC-B1.json", ".claude/../../GROUNDING_MOMENTS.md"),
          needle="'.claude/../../GROUNDING_MOMENTS.md' — ESCAPES THE REPOSITORY"),
     case("[RB/GA] bare basename whose only rglob candidate symlinks outside the repo",
-         "RED", anchor("PC-B1.json", "apply_patch:5"),
-         needle="'apply_patch:5' — ESCAPES THE REPOSITORY"),
+         "RED", escaping_candidate("PC-B1.json", f"{ESCAPE_LINK}:5"),
+         needle=f"'{ESCAPE_LINK}:5' — ESCAPES THE REPOSITORY"),
     case("[RB/GA] whole-file bare basename is not rescued by the escaping candidate",
-         "RED", anchor("PC-B1.json", "apply_patch"),
-         needle="'apply_patch' — ESCAPES THE REPOSITORY"),
+         "RED", escaping_candidate("PC-B1.json", ESCAPE_LINK),
+         needle=f"'{ESCAPE_LINK}' — ESCAPES THE REPOSITORY"),
     case("[GG] whole-DIRECTORY anchor still resolves", "GREEN",
          anchor("PC-B1.json", ".claude/skills/cascade")),
     case("[GG] whole-file anchor with interior '..' staying inside still resolves",
