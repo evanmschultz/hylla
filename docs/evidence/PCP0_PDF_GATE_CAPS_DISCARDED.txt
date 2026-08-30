@@ -5,7 +5,7 @@ VERDICT: DISCARDED
 
 HYPOTHESIS
   A declared `doc.pdf_gate.max_pages = 1` reaches the hylla-config cascade but is never
-  consumed by the PDF pre-parse gate, so a multi-hundred-page two-PDF corpus ingests
+  consumed by the PDF pre-parse gate, so a 27-and-110-page two-PDF corpus ingests
   clean -- the compiled `PdfGateCaps::default()` ceiling applies instead.
 
 FALSIFIER (what would have REFUTED it)
@@ -108,7 +108,7 @@ OBSERVED vs EXPECTED
   DECLARED  doc.pdf_gate.max_pages = 1
   EFFECTIVE crates/hylla-doc/src/gate.rs MAX_PAGES via PdfGateCaps::default()
             (config-side mirror, crates/hylla-config/src/pdf_gate.rs:45: max_pages = 10000)
-  A cap of ONE page accepted two real multi-hundred-page arXiv PDFs. Test-internal
+  A cap of ONE page accepted two real 27-page and 110-page arXiv PDFs. Test-internal
   assertions that passed: files_ingested == 2 (:823-826), files_skipped == 0 (:827-830),
   nodes_written > 100 (:831-834). No warning, no rejection, no provenance report --
   SILENT DISCARD, exactly the failure mode SPEC §1.1.22 NO SILENT CAPS forbids.
