@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for EB-B11",
   "objective": "Grade EB-B11 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A DECLARED models.<algo>.max_batch_items RESOLVES THROUGH THE REAL CASCADE ONTO ModelEntry, and an ABSENT one RESOLVES THROUGH THE SHIPPED DEFINITION TO A CONCRETE VALUE per DL-227 (docs/MVP_DECISIONS_LOG.md:7743). REFUTING OBSERVATION: a declared value not arriving on ModelEntry; or absence producing a typed error, or a COMPILED-IN constant, instead of the definition's value. A shipped definition is a user-editable asset, which is why it satisfies HARDCODES NOTHING and a literal does not.\n  2. GUARD, may only say NO: the value reaches every declared ROUTE without a providers.rs edit. REFUTING OBSERVATION: a route whose resolved ModelEntry lacks the field -- that would mean providers.rs:282/:389 does not retain the entry as measured, and EB-B2 was retired on exactly that measurement being true.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B11"
@@ -52,5 +52,17 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "C1 SUPPORTED, both directions, through the REAL cascade via resolve_algo_model. Field: crates/hylla-config/src/models.rs:227 pub max_batch_items: Option<Resolved<u64>>, populated at :677. Resolution arm :602-609: declared leaf models.<algo>.max_batch_items first, else BATCH_ITEMS_DEFINITION_KEY = embeddings.batch.max_batch_items (:496) \u2014 the key EB-B1e's shipped asset carries. DECLARED direction: test :983 declared_max_batch_items_reaches_the_entry_with_its_declaring_layer, env leaf 64, provenance Env(HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_ITEMS) \u2014 the declaring layer, not Default. ABSENT direction: test :1004 absent_max_batch_items_resolves_through_the_shipped_definition -> 2048, Provenance::Default; no typed error, no compiled literal.",
+      "C1 HARDCODES-NOTHING, executed declaration-level falsifier already resident: test :1015 editing_the_definition_asset_changes_the_bound_that_arrives edits the ASSET (2048 -> 7) and asserts the value arriving on ModelEntry becomes 7. The resolved number therefore tracks the operator-editable asset \u2014 no unoverridable constant can hide behind it. rg over crates/hylla-config/src/ finds 2048 only in the asset (batch_budget.rs:35), a rustdoc example (models.rs:14-15) and tests.",
+      "KEYPATH HONESTY. Shared helper positive_cap at models.rs:502-514 takes the key as a parameter. Declared arm passes &items_key (:604) so the error names models.<algo>.max_batch_items \u2014 the key the operator wrote; definition arm passes BATCH_ITEMS_DEFINITION_KEY (:607). Test-locked in both directions: :1032 asserts key == models.embed.max_batch_items value 0; :1045 asserts key == embeddings.batch.max_batch_items value -3. The error names the key the operator wrote, never the arm that noticed.",
+      "C2 GUARD SUPPORTED, no providers.rs edit. git show 57c64686 --stat: the ONLY code file is crates/hylla-config/src/models.rs (+151 -6); providers.rs untouched. Re-derived retention site: providers.rs:288-290 ResolvedProviderModel { pub model: ModelEntry, .. }, whose rustdoc :284-286 states the full entry is retained so consumers cannot drop caps. Every route therefore carries max_batch_items by construction; no route-specific plumbing was needed or added.",
+      "MODEL_ENTRY_LEAF_FIELDS widened models.rs:693 [&str; 9], with max_batch_items inserted at :698 in ModelEntry declaration order; algo_probe_keys (:713-723) derives from it, so the probe inventory and the read set stay single-sourced. Test :1550 algo_probe_keys_are_the_bare_key_plus_nine_leaves PASS, and it asserts the literal ordered key list incl. models.embed_content.max_batch_items (:1557).",
+      "SUITE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast -> Summary [0.139s] 160 tests run: 160 passed, 0 skipped (expected 160, measured 160, no crash). Targeted: 17/17 PASS incl. the five new models::tests batch-item cases and algo_probe_keys_are_the_bare_key_plus_nine_leaves. NOTE: -p hylla-config has no [features] gate distinguishing --all-features here; the plain and all-features sets are the same 160.",
+      "SIZING re-derived from git show 57c64686 -- crates/hylla-config/src/models.rs (+151 -6, 1 file): prod_symbols 5 (ModelEntry.max_batch_items field, BATCH_ITEMS_DEFINITION_KEY, positive_cap, the resolve arm, MODEL_ENTRY_LEAF_FIELDS 8 -> 9); prod_loc ~55 added of which ~25 are rustdoc; test_loc ~96; prod_files 1."
+    ],
+    "ts": "2026-08-30T05:24:00Z"
+  }
 }
