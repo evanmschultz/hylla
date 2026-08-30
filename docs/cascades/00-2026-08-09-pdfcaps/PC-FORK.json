@@ -93,5 +93,6 @@
   "unknowns": [
     "RULED Option A, and the record's own dependency claim is now FALSE: crates/hylla-doc DOES depend on hylla-config, declared at crates/hylla-doc/Cargo.toml:15. Any sentence in this record asserting the absence of that edge describes the pre-ruling tree."
   ],
-  "require_children_complete": false
+  "require_children_complete": false,
+  "seams": []
 }

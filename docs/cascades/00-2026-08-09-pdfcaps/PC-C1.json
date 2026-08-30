@@ -43,14 +43,16 @@
     "PC-B2",
     "PC-B3",
     "PC-B5",
-    "PC-SEAL",
-    "PC-B8",
-    "PC-B8-build-qa-proof",
-    "PC-B8-build-qa-falsification",
     "PC-B7a",
-    "PC-B7b",
+    "PC-B7a-build-qa-falsification",
     "PC-B7a-build-qa-proof",
-    "PC-B7a-build-qa-falsification"
+    "PC-B7b",
+    "PC-B7b-build-qa-falsification",
+    "PC-B7b-build-qa-proof",
+    "PC-B8",
+    "PC-B8-build-qa-falsification",
+    "PC-B8-build-qa-proof",
+    "PC-SEAL"
   ],
   "paths": [],
   "crates": [
@@ -117,5 +119,6 @@
   "unknowns": [
     "The coverage skip is fn coverage() at xtask/src/main.rs:149 with the skip branch at :150-157. The previously cited :132-141 is the nextest-to-cargo-test fallback, not the skip."
   ],
-  "require_children_complete": true
+  "require_children_complete": true,
+  "seams": []
 }

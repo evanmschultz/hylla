@@ -129,5 +129,6 @@
     "If the vendored dylib is absent the test early-returns with an eprintln SKIP and leg A would pass VACUOUSLY. The probe MUST assert the SKIP line is ABSENT from stdout before recording leg A as RED.",
     "Probe execution is a build-running role; per CASCADE_METHODOLOGY 5.1 the planner runs nothing that builds. Orchestrator or the dispatched probe runner executes these commands."
   ],
-  "require_children_complete": false
+  "require_children_complete": false,
+  "seams": []
 }

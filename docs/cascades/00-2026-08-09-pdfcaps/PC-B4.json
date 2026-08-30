@@ -84,5 +84,6 @@
     "usize::try_from(u64) is infallible on 64-bit, so this arm is UNREACHABLE on the dev machine and gets no test of its own. It exists to make the truncation impossible to write, not to be exercised - stated explicitly so build-QA does not read the missing test as an omission.",
     "If PC-FORK rules Option A the conversion error becomes hylla-doc's, and this droplet is SUPERSEDED rather than merely resized."
   ],
-  "require_children_complete": false
+  "require_children_complete": false,
+  "seams": []
 }

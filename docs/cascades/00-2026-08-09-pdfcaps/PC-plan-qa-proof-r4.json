@@ -1,7 +1,7 @@
 {
   "id": "PC-plan-qa-proof-r4",
   "cascade": "pdfcaps",
-  "parent": "pdfcaps",
+  "parent": "PC",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,

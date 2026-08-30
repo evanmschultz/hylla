@@ -16,6 +16,7 @@
     "crates/hylla-doc/src/gate.rs"
   ],
   "crates": [
+    "hylla-config",
     "hylla-doc"
   ],
   "acceptance": [

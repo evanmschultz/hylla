@@ -122,5 +122,6 @@
   "unknowns": [
     "DEFAULT_CONFIG_TOML is crates/hylla-cli/src/cmd/common.rs:52. build_cascade is :69 and its three existing defaults pushes are :72, :74, :76, so the pdf-gate layer is the FOURTH."
   ],
-  "require_children_complete": false
+  "require_children_complete": false,
+  "seams": []
 }

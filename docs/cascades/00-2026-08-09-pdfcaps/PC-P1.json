@@ -116,5 +116,6 @@
     "Leg C's threshold N is UNMEASURED - neither fixture's page count was measured by this planner. Measure both PDFs' page counts before choosing N; do not invent a number.",
     "OWED FOLLOW-ON UNIT, not an open gap in this cascade. Both production early returns precede cap resolution, so on the branch where no doc loader is constructed an out-of-domain cap declaration is accepted silently. THE PARENT ACCEPTANCE NOW CARRIES THAT QUALIFICATION EXPLICITLY, so this is scoped rather than unobserved -- a child may not narrow the parent, and here it does not have to. Closing it means moving resolution ABOVE the early returns, which the ordering guards forbid and which would make every NON-PDF ingest fail on a pdf-gate cap. Owed as its own unit."
   ],
-  "require_children_complete": false
+  "require_children_complete": false,
+  "seams": []
 }

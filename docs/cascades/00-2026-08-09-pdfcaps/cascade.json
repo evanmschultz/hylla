@@ -104,5 +104,6 @@
     "hylla-config/src/pdf_gate.rs:17-19 claims a hylla-config -> hylla-doc dep would be 'a crate cycle'. That is only true once hylla-doc depends on hylla-config; today hylla-config's Cargo.toml:11-19 carries ZERO hylla deps. Routed to PC-B6 as a docstring correction, not a code change.",
     "PC-P0/PC-P1 require the vendored native library at vendor/pdfium/lib/libpdfium.dylib (present on this machine, 7150544 bytes) and fixtures/papers/*.pdf (two real arXiv PDFs present). On a machine without the dylib the probes report SKIP and this cascade CANNOT close - SKIP is never acceptance."
   ],
-  "require_children_complete": true
+  "require_children_complete": true,
+  "seams": []
 }

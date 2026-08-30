@@ -49,10 +49,11 @@
   "objective": "Make the MCP ingest surface enforce the operator declared doc.pdf_gate.* caps: seed resolve_doc_loader env-only cascade with hylla_config::PDF_GATE_DEFAULTS_TOML, resolve the six caps from it, and hand them to PdfiumDocLoader::bind_at through PC-B7 TryFrom. Closes the second and last silent-discard path. The acceptance array on this record is the contract and is not restated here.",
   "risky": true,
   "blocked_by": [
-    "PC-FORK",
     "PC-B1",
-    "PC-SEAL",
-    "PC-B7a"
+    "PC-B7a",
+    "PC-B7b",
+    "PC-FORK",
+    "PC-SEAL"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"
@@ -205,5 +206,6 @@
         }
       }
     }
-  ]
+  ],
+  "seams": []
 }

@@ -76,5 +76,6 @@
     ],
     "ts": "2026-08-30T11:12:36Z"
   },
-  "qa_phase": "plan"
+  "qa_phase": "plan",
+  "seams": []
 }

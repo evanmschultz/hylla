@@ -90,5 +90,6 @@
   "unknowns": [
     "Depends on PC-FORK's ruling for the site it names - hence blocked_by PC-C1, after both wiring paths exist. A correction is a NEW claim (11.3): whoever writes it re-derives the dependency facts rather than trusting this record."
   ],
-  "require_children_complete": false
+  "require_children_complete": false,
+  "seams": []
 }
