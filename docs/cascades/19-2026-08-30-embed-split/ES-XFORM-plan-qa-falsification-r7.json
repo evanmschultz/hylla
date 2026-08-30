@@ -1,0 +1,31 @@
+{
+  "id": "ES-XFORM-plan-qa-falsification-r7",
+  "cascade": "ES",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ES-XFORM plan-QA falsification r7",
+  "objective": "Can the claim be false? TARGET ES-XFORM, ROUND 7.\n\nROUND 7. ROUND 6 ENDED WITH ALL NINE CROSS-FAMILY LENSES REFUTING -- INCLUDING SEVEN WHOSE PROOF LENS HAD SAID SUPPORTED. Every planner was then amended under RULINGS R15 THROUGH R34. YOUR JOB IS TO CHECK THAT THE AMENDMENTS ACTUALLY LANDED IN EXECUTABLE FIELDS, not to accept that they did.\n\nWHAT THE RULINGS SETTLED (do not re-litigate; say settled and move on):\nR15/R16 the pipeline arm DELETES the superseded overlap-at-or-above-effective-limit threshold and its universal every-fragment size cap; it CONSUMES the resolver-validated R10 conjunction and validates nothing.\nR17 the restated origin is excluded PRE-PLAN, with the complete seen/eligible/prepared/split/rejected partition stated.\nR18 report truth is an ORACLE, not a guard; own droplet, own production falsifier.\nR19 the operator-visible projection is REQUIRED -- a counter reachable only from a test is not a report.\nR20 A FALSIFIER MAY NOT RECOMPUTE THE ASSERTION. Recomputing a check a second way and showing it passes demonstrates arithmetic, not a defect. Every required RED mutates PRODUCTION.\nR21 the R11 quantifier excludes BOTH incident pairs of a carved-out fragment, and the fixture must actually CONSTRUCT the excluded case.\nR22 one fixed fixture cannot discharge a universal partition; generative coverage is owed.\nR23 the shared ID rule loses its exhaustive limiters; the SPEC text is an EXAMPLE, not a closure.\nR24 the candidate parameter is DROPPED and derived from the origin's own version start.\nR25/R26 co-owned seam entries are BYTE-IDENTICAL including note, and the note states that the NODE-window predicate and its join are absent -- NOT that there is no window predicate.\nR27 a universal capability owes an observable for its SECOND close shape; telemetry is not an observable.\nR28/R29 the host-side layer push must be graded by MECHANISM and ORDER, because an outcome-only oracle is satisfied by an architecture the ruling forbids; the two hosts may collide on a shared file.\nR30 owners are ONE-OR-MORE with direct edges between co-owners; the seal's exactly-one rule is REPEALED.\nR31 the clause map assigns R9 and R14.\nR32 the retrieval bar is stated ARM-RELATIVELY; a universal form goes RED on a conforming packer.\nR33 precedence is defaults < TOML < settings.db < env -- an operator must always be able to escape a persisted value.\nR34 a child carrying five observables becomes a SUB-PLAN; guards that carry their own production mutation and assertion set are oracles.\n\nATTACK: (1) RULING-vs-FIELD DRIFT -- is each ruling this target owns in acceptance or validation_plan, or only in a comment? (2) ORACLE vs GUARD -- an ORACLE fails on an INERT change; a GUARD is satisfied by one and can only say NO; a clause carrying its own falsifier is a SECOND oracle and must SPLIT. (3) UNSATISFIABLE or VACUOUS acceptance. (4) CROSS-RECORD CONTRADICTION -- co-owned seams must agree from both sides, field for field. (5) QUANTIFIER HONESTY -- an ENUMERATED observation cannot settle a UNIVERSAL clause; a clause quantified over EMITTED items cannot catch a packer that stops emitting. (6) FALSIFIER INTEGRITY -- every required RED must mutate the IMPLEMENTATION, and any assertion required to stay GREEN must really do so.\n\nRULES OF EVIDENCE: RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. If you cannot verify something, say UNVERIFIED and why. Never infer. Counts are telemetry, NEVER a veto (DL-241/DL-242).\n\nRead ES-XFORM's record IN FULL, then its round-6 twins' outcome.evidence for what was already found, then every segment it shares a seam or a file with.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-XFORM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
