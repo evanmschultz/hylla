@@ -1,0 +1,91 @@
+{
+  "id": "ES-PAGE",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Doc page chunking converts from characters to declared tokens, keeps paragraph alignment, and stops minting positional ids",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. SCOPE = crates/hylla-ingest/src/builder/chunk.rs ONLY. THIS FILE IS THE SHIPPED DES-120 VIOLATOR and SPEC.md:298 S names two of its symbols as the exact gap DES-120 closes. WHAT SHIPS AND IS WRONG, RE-DERIVE EVERY LINE: ChunkParams sizes in Unicode scalar values (:52 target_max_chars, :56 overlap_chars, documented at :39-41); Default supplies 1000 and 100 (:66-67) with no declaration path over them; build_page_chunks mints format chunk-{n} from the enumeration index (:169) for every paper page. SPEC.md:287-288 call a compiled character constant an INV-001 violation and SPEC.md:290 rejects positional numbering that renumbers downstream chunks on an upstream insert. WHAT SHIPS AND IS RIGHT AND MUST SURVIVE: chunk_text (:197) is pure and total, packs maximal runs of non-blank lines (:198 paragraphs, :203-230), emits a lone over-limit paragraph WHOLE rather than truncating (:187-189), and computes the overlap from the PASS-1 BASE chunk so overlap never compounds (:190-193, :232-246). It is the ONLY paragraph-aligned packer in the tree and SPEC.md:292 requires paragraph alignment wherever the source permits - crates/hylla-doc/src/split.rs is sentence-then-clause with no paragraph tier. THE OVERLAP SNAP IS THE ONE TO REPLACE: overlap_tail (:289) scans FORWARD to the first whitespace, which is a WORD boundary over CHARS; SPEC.md:288 and :292 require a TOKEN boundary against the declared per-model tokenizer. ES-DECL owns the DECLARATION of the token budget and the token overlap; this segment CONSUMES both as resolved parameters. ES-BOUND owns the same conversion for the PROSE SPLIT path in hylla-doc; keep the two boundary rules from diverging by consuming the same declared values, not by sharing code across a crate boundary hylla-doc cannot cross. NOT IN SCOPE: the split transformation and split fragment ids (ES-XFORM); code splitting (ES-CODE); the pipeline wiring (ES-WIRE).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-BOUND",
+    "ES-DECL",
+    "ES-P1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/chunk.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE: page chunking sizes every candidate in TOKENS of the declared per-model tokenizer and packs against a RESOLVED DECLARED budget rather than a compiled number. At HEAD crates/hylla-ingest/src/builder/chunk.rs:52 and :56 count Unicode scalar values and :66-67 supply a compiled Default of 1000 and 100, so an INERT change fails this. The observable is a fixture whose character count and token count DIVERGE by construction - CJK or emoji-bearing paragraphs - packed at a declared token budget that a character packer would partition differently. SPEC.md:297's owed gate split_boundaries_are_token_based, page arm.",
+    "SUBTREE ORACLE, a SECOND observable that forces its OWN droplet: a page chunk id does NOT change when content is inserted UPSTREAM WITHIN THE SAME PAGE. At HEAD :169 mints the segment from the enumeration index, so an upstream insert renumbers every downstream id - the shape SPEC.md:290 rejects by name. An insertion in a DIFFERENT page is NOT this observable: it does not renumber and a positional scheme passes it. TWO ORACLES, TWO DROPLETS.",
+    "SUBTREE ORACLE, a THIRD observable that forces its OWN droplet: adjacent page chunks share the DECLARED TOKEN overlap and the shared run begins at a TOKEN boundary of the declared tokenizer. At HEAD the overlap is a character count snapped forward to whitespace (:289 overlap_tail, :191), which is a WORD boundary over CHARS and not a token boundary. SPEC.md:297's owed gate adjacent_chunks_share_the_declared_overlap, page arm.",
+    "SUBTREE GUARD, can only say NO: paragraph alignment SURVIVES the conversion. REFUTING OBSERVATION: a token-sized packer that cuts inside a paragraph while a paragraph boundary was available under the declared budget, or the loss of the emit-a-lone-over-limit-paragraph-WHOLE behaviour at :187-189 - SPEC.md:292 requires paragraph alignment wherever the source permits and this file is the only paragraph-aligned packer in the tree.",
+    "SUBTREE GUARD, can only say NO: no compiled numeric default for the page token budget or the page overlap survives that a user cannot override by declaration. REFUTING OBSERVATION: a const or a Default impl in crates/hylla-ingest supplying either value - HYLLA.md first rule, violated even when the value is the one we want, and a missing DECLARATION must fail loud rather than fall back to a number the binary chose.",
+    "SUBTREE GUARD, can only say NO: ids stay hierarchical artifact/page/section/chunk-index per SPEC.md:274 INV-083 and are composed through crates/hylla-ingest/src/builder/ids.rs build_id, never hand-joined and never derived from a content hash. REFUTING OBSERVATION: a content-derived id, which COLLIDES on two page chunks carrying identical text; or a hand-joined string bypassing build_id.",
+    "SUBTREE GUARD, can only say NO: chunk_text stays PURE and TOTAL - identical (text, resolved declaration) always yields identical output. REFUTING OBSERVATION: an I/O call, a clock read, or a config read inside chunk.rs; the idempotent-re-ingest guarantee stable ids rest on is stated at :195-196 and SPEC.md:275 makes it the INV-083 determinism gate."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:287-292",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 token cap, token overlap, paragraph alignment"
+    },
+    {
+      "ref": "SPEC.md:298",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "S names overlap_chars and overlap_tail as the gap"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:39-67",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "character sizing and the compiled Default"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:158-178",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_page_chunks positional chunk-n minting"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:180-247",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "paragraph packing and base-chunk overlap, the correct half"
+    },
+    {
+      "ref": "SPEC.md:274-275",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "INV-083 hierarchical chunk ids, determinism gate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND, every child of this node validates with: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names - nextest test() is a SUBSTRING match and a zero-selection run is a FAILED run. -p hylla-ingest is ONE SHARED LANE held in turn by ES-P1, ES-PAGE, ES-CODE, ES-XFORM, ES-WIRE and ES-ACC; blocked_by is what orders them and they are SERIAL work. NEVER mktemp -d (DL-167).",
+    "FALSIFIER for the token-sizing child, MUST BE RUN AND GO RED: restore character sizing by counting chars().count() instead of the injected declared-tokenizer counter. Re-run against the divergent-count fixture; the token-sizing assertion MUST fail. Restore and re-run green. A fixture whose char and token counts agree proves nothing - the divergence is the instrument.",
+    "FALSIFIER for the id child, MUST BE RUN AND GO RED: mint the chunk segment from the enumeration index exactly as chunk.rs:169 does, then insert a paragraph UPSTREAM WITHIN THE SAME PAGE in the fixture. The id-stability assertion MUST fail. Restore and re-run green.",
+    "FALSIFIER for the overlap child, MUST BE RUN AND GO RED: replace the token-boundary snap with overlap_tail's forward-scan-to-whitespace (:289). Re-run; the begins-at-a-token-boundary assertion MUST fail on a fixture where a tokenizer token spans a whitespace-free run. Restore and re-run green. Separately set the declared overlap to zero and confirm adjacent chunks share nothing - that path must stay byte-identical to a no-overlap packing.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. A ChunkParams signature change reaches every caller, and a per-crate command is blind to the devserver bin (crates/hylla-fe-api/Cargo.toml:47-49 required-features).",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

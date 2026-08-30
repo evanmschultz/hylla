@@ -29,9 +29,9 @@
     "hylla-model"
   ],
   "acceptance": [
-    "ORACLE, the ONE observable: an enumerated table, one row per boundary-deciding value introduced by this cascade, each row carrying the exact file:line of the value, the keypath a user declares to override it, and EXECUTED evidence that the declaration wins over the shipped definition. A row with no executed override evidence is a FINDING, not a pass. An inert audit that lists the values without exercising the override fails this clause.",
+    "ORACLE, the ONE observable: an enumerated table, one row per boundary-deciding value introduced by this cascade, each row carrying the exact file:line of the value, the keypath a user declares to override it, and EXECUTED evidence that the declaration wins over the shipped definition. A row with no executed override evidence is a FINDING, not a pass. An inert audit that lists the values without exercising the override fails this clause. THE ENUMERATION MUST REACH crates/hylla-ingest/src/builder/chunk.rs: at HEAD its Default supplies 1000 and 100 (:66-67) and ES-PAGE converts them, so a table omitting the page-chunk budget and page overlap has audited the new surface and skipped the shipped one.",
     "GUARD, can only say NO: zero production bytes change. REFUTING OBSERVATION: any modified file under crates/ or app/ in the diff at audit end.",
-    "GUARD, can only say NO: no dead SPEC citation and no history-narrating comment survives in this cascade's diff. REFUTING OBSERVATION: a 1.1.30 or 14.1 SPEC reference, or a comment naming a date, a round, or a DL number as narrative (HYLLA.md 8)."
+    "GUARD, can only say NO: no dead SPEC citation and no history-narrating comment survives in the PRODUCTION diff. REFUTING OBSERVATION: a reference to a SPEC section id that resolves to nothing in SPEC.md, or a comment naming a date, a round, or a DL number as narrative (HYLLA.md 8). SCOPE IS crates/ AND app/ ONLY - docs/cascades/ is EXCLUDED, because these records must name the dead ids in order to forbid them and a records-wide grep self-hits, which is a false finding rather than a defect."
   ],
   "context_blocks": [
     {
@@ -66,7 +66,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "READ-ONLY. Enumeration by rg over the cascade's own diff; each override proven by a real config cascade resolve, run as: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast. Runs LAST, on a quiet tree, with every sibling complete - no lane contention because nothing else is in flight. NEVER mktemp -d (DL-167).",
+    "READ-ONLY. Enumeration by rg over the cascade's own production diff; each override proven by a real config cascade resolve, run as CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast, plus CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk) or test(content_runtime)' --no-fail-fast for the page-chunk and effective_limit values. Runs LAST on a quiet tree with every sibling complete, so there is no lane contention. NEVER mktemp -d (DL-167).",
+    "CITATION-HYGIENE GREP, and its SCOPE is what makes it valid: rg -n '1\\.1\\.30|14\\.1' crates/ app/src app/src-tauri/src, NOT the repository root and NOT docs/cascades/ - these node records name those dead ids in order to forbid them, so an unscoped grep returns its own prohibition as a finding. Separately rg -n 'DL-[0-9]|corrected|was .* now|round [0-9]' over the production diff's touched comment spans.",
     "FALSIFIER, MUST BE RUN AND GO RED: for each enumerated value, temporarily delete its definition-layer push and confirm the resolve fails LOUD with a typed keyed error rather than silently answering a compiled constant. A value that keeps resolving after its definition layer is removed IS the compiled-constant violation and is a BLOCKING finding. Restore each."
   ],
   "unknowns": [],

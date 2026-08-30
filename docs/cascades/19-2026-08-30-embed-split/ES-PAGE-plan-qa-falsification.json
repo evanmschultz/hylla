@@ -1,0 +1,31 @@
+{
+  "id": "ES-PAGE-plan-qa-falsification",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ES-PAGE plan-QA falsification",
+  "objective": "Can the claim be false? TARGET ES-PAGE.\n\nES-PAGE WAS MINTED BECAUSE BOTH ROOT LENSES FOUND THE SAME HOLE: crates/hylla-ingest/src/builder/\nchunk.rs is the SHIPPED DES-120 violator and NO segment owned it, so the whole cascade could land\nand doc pages would still chunk by characters under a compiled default and still mint renumbering\nids. This node is that repair, so grade it as the thing that closes a proven gap -- not as new scope.\n\nWHAT SHIPS AND IS WRONG, RE-DERIVE EVERY LINE: ChunkParams sizes in Unicode SCALAR VALUES\n(:52 target_max_chars, :56 overlap_chars, documented :39-41); Default supplies 1000 and 100\n(:66-67) with NO declaration path over them; build_page_chunks mints format chunk-{n} from the\nENUMERATION INDEX (:169) for every paper page. SPEC.md:287-288 call a compiled character constant\nan INV-001 violation; SPEC.md:290 rejects positional numbering that renumbers downstream chunks on\nan upstream insert; SPEC.md:298 S names two of this file's symbols as the exact gap DES-120 closes.\n\nTHIS NODE ALSO OWNS DES-120:292 PARAGRAPH ALIGNMENT, which no segment owned and which ES-BOUND\nactively guarded against. chunk.rs is the only paragraph-aligned packer in the tree, so alignment\nmust SURVIVE the conversion rather than be replaced. A repair that fixes sizing and ids while\nlosing paragraph alignment has traded one DES-120 violation for another.\n\nWHAT MUST SURVIVE: chunk_text is pure and its existing tests are the regression net. Check the node\ndoes not authorize rewriting behaviour it only needed to re-parameterize.\n\nGRADE THE PARTITION, NOT ONLY THE NODE. ES-PAGE shares the -p hylla-ingest lane with ES-CODE,\nES-XFORM and ES-WIRE, and its file sits in the same builder/ directory as ids.rs (ES-XFORM's) and\nthe code-split work (ES-CODE's). Verify the ordering edges make that safe and that no sibling's\npaths still swallow this file.\n\nTHE BAR IS RETRIEVAL, NOT ARITHMETIC: under the token cap is NECESSARY AND NOT SUFFICIENT, and\nfragments too small or incoherent to match a query satisfy the cap while destroying the retrieval\nembeddings exist to serve. DL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT\nchange FAILS it, and one an inert change SATISFIES is a GUARD that can only say NO; a clause\ncarrying its own falsifier is a second oracle; COUNTS ARE TELEMETRY AND NEVER A VETO.\n\nGOVERNING CONTRACT = SPEC.md:283-298 DES-120, never a cascade record's prose and never this text;\nwhere they disagree DES-120 WINS and the record is the defect. Read the target's acceptance from\ndocs/cascades/19-2026-08-30-embed-split/ES-PAGE.json AS IT READS NOW -- never from a snapshot or a brief. RE-DERIVE every cited path,\nsymbol and line. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167). A\nzero-selection nextest run is a FAILED run, never a pass.\n\nOpen your verdict with `ES-PAGE: REFUTED|SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-PAGE",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -14,15 +14,28 @@
   ],
   "paths": [
     "crates/hylla-config/src/models.rs",
-    "crates/hylla-config/src/lib.rs"
+    "crates/hylla-config/src/lib.rs",
+    "crates/hylla-config/src/batch_budget.rs",
+    "crates/hylla-config/src/cascade.rs",
+    "crates/hylla-ingest/src/content_runtime.rs",
+    "crates/hylla-mcp/src/tools/settings.rs",
+    "crates/hylla-cli/src/cmd/common.rs"
   ],
   "crates": [
-    "hylla-config"
+    "hylla-config",
+    "hylla-ingest",
+    "hylla-mcp",
+    "hylla-cli",
+    "hylla-llm"
   ],
   "acceptance": [
-    "SUBTREE ORACLE: a cascade in which the operator declares a per-model overlap in TOKENS and a per-kind token budget, and declares neither in a config file the binary compiled, resolves both through the shipped definition layer; and effective_limit resolves to min(per-kind token budget, embedding effective cap). At HEAD neither leaf exists, so an INERT change fails this.",
-    "SUBTREE GUARD, can only say NO: an operator declaration of either new leaf OUTRANKS the shipped definition. REFUTING OBSERVATION: a declared value that resolves to the definition value instead - that is the EB-R2 layer-order defect inverted.",
-    "SUBTREE GUARD, can only say NO: no compiled numeric default for the overlap or the per-kind budget exists that a user cannot override by declaration. REFUTING OBSERVATION: a const or a Default impl in crates/hylla-config supplying either value outside the definition TOML."
+    "SUBTREE ORACLE A, and it forces its OWN droplet: an operator declares a per-model NEIGHBOUR OVERLAP in TOKENS on the same declaration path as the cap, and that declared value resolves at the consumer. At HEAD rg overlap_tokens over crates/, app/src and app/src-tauri/src returns ZERO and AlgoModelSetting (crates/hylla-config/src/models.rs:325-352, RE-DERIVE) carries seven fields - model :328, reasoning_effort :332, max_input_tokens :336, embedding_dim :340, tokenizer :343, fallback_policy :347, margin :351 - and no overlap leaf, so an INERT change fails this. SPEC.md:292.",
+    "SUBTREE ORACLE B, a SECOND independent observable that forces its OWN droplet: an operator declares a PER-KIND TOKEN BUDGET and it resolves per node KIND. Deleting a per-model leaf cannot falsify this and mutating this cannot falsify ORACLE A - that is why they are separate children. THE THREE-SITE RULE DOES NOT APPLY HERE AND A BUILDER INHERITING IT UNCONDITIONALLY MUST REPORT BLOCKED: ModelEntry (models.rs:204-246) and AlgoModelSetting (:325-352) are indexed PER ALGO - keypaths are built models.{algo_id}.* (:528, :537, :562, :581, :602, RE-DERIVE) and the env projection is MODELS__{ALGO}__{FIELD} (:460-465) - while SPEC.md:294's budget is indexed by node KIND. The per-kind budget needs its OWN keypath family, which this segment names, plus its definition layer; it does NOT land on the per-algo write DTO.",
+    "SUBTREE ORACLE C, a THIRD independent observable that forces its OWN droplet: effective_limit resolves to min(per-kind token budget, embedding effective cap) at a SINGLE site, and that site is crates/hylla-ingest/src/content_runtime.rs (resolve_embedding_guard_deps :200-267 and resolve_content_embedding_runtime :305-352, RE-DERIVE), which is the ONE shared cascade-to-ContentEmbeddingRuntime resolver and the only place GuardConfig is actually built. IT CANNOT LAND IN hylla-config: crates/hylla-config carries no hylla-* dependency, so GuardConfig::effective_cap (crates/hylla-llm/src/guard.rs:67-68, RE-DERIVE) is unreachable from there, and recomputing max_input_tokens minus margin inside hylla-config would mint a SECOND source of truth for effective_cap. REFUTING OBSERVATION: a second effective_cap computation anywhere, or a min() whose operands are not exactly those two.",
+    "SUBTREE GUARD, can only say NO: an operator declaration of any new leaf OUTRANKS the shipped definition. REFUTING OBSERVATION: a declared value that resolves to the definition value instead - the definition layer MUST be pushed as the LEAST-SPECIFIC cascade layer (crates/hylla-config/src/cascade.rs push appends MORE specific, resolve_raw walks rev, RE-DERIVE both).",
+    "SUBTREE GUARD, can only say NO: NO COMPILED NUMERIC DEFAULT for the overlap or the per-kind budget exists that a user cannot override by declaration. A shipped user-editable DEFINITION is the permitted shape and is NOT a compiled default - HYLLA.md first rule makes definition-supplied defaults the correct shape and a compiled constant the violation even when its value is the one we want; the existing precedent is EMBED_BATCH_DEFAULTS_TOML (crates/hylla-config/src/batch_budget.rs:32, RE-DERIVE). REFUTING OBSERVATION: a const or a Default impl in crates/hylla-config supplying either value OUTSIDE the definition TOML.",
+    "SUBTREE GUARD, can only say NO: a leaf that is absent from BOTH the operator declaration AND the shipped definition fails loud with the typed ConfigError::MissingKey naming the exact keypath, never a zero and never a silent fall-through. REFUTING OBSERVATION: a resolver returning a value when neither layer supplies one - that is the EB-R2 shape inverted and it is the half most easily dropped in a sub-plan pass.",
+    "SUBTREE GUARD, can only say NO: a new leaf on the per-MODEL write DTO lands on ALL THREE of ModelEntry read side, AlgoModelSetting plus validate() (:371) plus to_layer_pairs (:458-489), and the definition layer. REFUTING OBSERVATION: a leaf on fewer than three - the EB-R2 shape. NOTE THE STANDING COUNTER-EXAMPLE, which is a defect and not a precedent to copy: max_batch_tokens and max_batch_items are on ModelEntry and the definition layer and are ABSENT from AlgoModelSetting, so they are FE-unreachable today."
   ],
   "context_blocks": [
     {
@@ -63,15 +76,27 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "LANE COMMAND, every child of this node validates with: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast. This is DISJOINT from ES-PROV's -p hylla-model lane, so those two segments run CONCURRENTLY. It is NOT disjoint from -p hylla-ingest or -p hylla-doc, which compile hylla-config (crates/hylla-ingest/Cargo.toml:20, crates/hylla-doc/Cargo.toml:15) - hence blocked_by ES-P1 and hence ES-BOUND blocked on this.",
-    "Every child's FALSIFIER, MUST BE RUN AND GO RED: delete the definition-layer push for the new leaf and re-run; the resolve test MUST fail with the typed MissingKey for the exact keypath. Restore and re-run green. A green suite is also what an inert change produces.",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. HYLLA.md 2.1: a per-crate command is blind to the devserver bin (crates/hylla-fe-api/Cargo.toml:47-49 required-features), and a new ConfigError variant lands E0004 on the only exhaustive SettingsError match."
+    "LANE COMMAND for the ORACLE A and ORACLE B children: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast. DISJOINT from ES-PROV's -p hylla-model lane, so those two segments run CONCURRENTLY. NOT disjoint from -p hylla-ingest, -p hylla-doc or -p hylla-fe-api, all of which compile hylla-config - hence blocked_by ES-P1 and hence ES-BOUND and ES-PAGE downstream. Report SELECTED test names; a zero-selection run is a FAILED run. NEVER mktemp -d (DL-167).",
+    "LANE COMMAND for the ORACLE C child ONLY, and it is a DIFFERENT lane: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(content_runtime)' --no-fail-fast. effective_limit lands in crates/hylla-ingest/src/content_runtime.rs, so that child holds the SHARED ingest lane and is SERIAL with ES-P1, ES-PAGE, ES-CODE, ES-XFORM, ES-WIRE and ES-ACC - it may NOT run beside its own ORACLE A and ORACLE B siblings either, because -p hylla-ingest compiles hylla-config.",
+    "FALSIFIER for ORACLE A and ORACLE B, run once PER CHILD and MUST GO RED: delete that child's definition-layer push and re-run; the resolve test MUST fail with the typed ConfigError::MissingKey for that exact keypath (cascade.rs:63 is the sole mint, RE-DERIVE). Restore and re-run green. A single mutation covering both leaves is NOT acceptable - it proves nothing about the leaf it did not touch.",
+    "FALSIFIER for ORACLE C, MUST BE RUN AND GO RED: replace min with max in the effective_limit resolver. Re-run against a fixture where the per-kind budget is STRICTLY BELOW the embedding effective cap so the two differ; the assertion MUST fail. Restore and re-run green. A fixture where the two are equal proves nothing.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. A new AlgoModelSetting field is an E0063 field-growth break at every exhaustive struct LITERAL and destructure, notably the ModelSettingDto conversions at crates/hylla-mcp/src/tools/settings.rs:126 and :158 (RE-DERIVE), which are the orch-MCP wire and are OUTSIDE this segment's declared paths - the sub-planner MUST name their owner before dispatching. It is NOT an E0004: E0004 is a non-exhaustive match, and no exhaustive match over ConfigError exists in the devserver - the devserver's exhaustive match at crates/hylla-fe-api/src/bin/devserver.rs is over SettingsError, which merely BOXES ConfigError inside fixed variants (crates/hylla-settings/src/error.rs:161, RE-DERIVE)."
   ],
-  "unknowns": [],
+  "unknowns": [
+    "RULING OWED, do not guess: does a MISSING declaration resolve from the shipped definition, or fail loud? The cross-family lens reads DES-120 SPEC.md:287/:292 as a declared-value contract making definition-supplied resolution wrong. HYLLA.md's first rule reads the opposite: defaults ship as user-editable DEFINITIONS and a COMPILED constant is the violation. Both cannot hold for the same leaf.",
+    "Must the per-KIND budget be FE-reachable under SPEC.md:287? ES-FE scopes itself to the cap and the overlap only, so no node owns it.",
+    "Who owns the relational check between the declared overlap and effective_limit? Neither ES-DECL nor ES-BOUND claims it."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T13:00:00Z",
+      "author": "planner",
+      "body": "ROUTED UNKNOWN, orchestrator ruling needed, do NOT let a sub-planner guess. (1) DEFINITION-vs-DECLARED-VALUE. A cross-family lens reads DES-120 SPEC.md:287 and :292 as requiring a DECLARED value, and therefore reads a missing declaration resolving from a shipped definition as a contract violation. HYLLA.md first rule reads the opposite way: our defaults ship as downloadable user-editable DEFINITIONS and a compiled constant is the violation. The acceptance array takes the HYLLA.md reading, which HYLLA.md's own precedence note makes binding on EXECUTION, and adds the fail-loud clause that closes the gap the other reading worries about: absent from BOTH layers is a typed MissingKey. If the developer wants declaration-or-nothing with no definition layer for these two leaves, that is a NEW ruling and this segment changes. (2) FE-REACHABILITY OF THE PER-KIND BUDGET. SPEC.md:287 makes the CAP FE-reachable and says nothing about a per-kind budget; ES-FE scopes itself to the cap and the overlap. No node owns per-kind FE reachability and none should until this is ruled. (3) WHERE the overlap-versus-effective_limit relation is validated - at this declaration surface or at the ES-BOUND consumer. Both segments now carry the fail-loud requirement; exactly one should own the check."
+    }
+  ],
   "outcome": null
 }

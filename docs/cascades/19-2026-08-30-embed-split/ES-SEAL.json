@@ -18,6 +18,8 @@
     "ES-DECL-plan-qa-proof-r2",
     "ES-FE-plan-qa-falsification-r2",
     "ES-FE-plan-qa-proof-r2",
+    "ES-PAGE-plan-qa-falsification",
+    "ES-PAGE-plan-qa-proof",
     "ES-PROV-plan-qa-falsification-r2",
     "ES-PROV-plan-qa-proof-r2",
     "ES-WIRE-plan-qa-falsification-r2",
@@ -32,8 +34,12 @@
   ],
   "crates": [],
   "acceptance": [
-    "The whole-tree sweep passes every listed check, each reported individually rather than as a single verdict, with the seam-deferral hunt naming what it examined.",
-    "GUARD, may only say NO: no builder in this cascade has dispatched before this node completes. REFUTING OBSERVATION: any build droplet carrying an outcome while this seal is pending."
+    "The whole-tree sweep passes every listed check, each REPORTED INDIVIDUALLY rather than as a single verdict, with the seam-deferral hunt naming what it examined: acyclic blocker graph; no two sibling droplets sharing a file without a DIRECT blocked_by, a transitive chain not being sufficient; leaf acceptance composing into the cascade outcome; no orphan droplets; every blocked_by resolving and NONE pointing at a terminal-failed record; no duplicate id.",
+    "PARTITION CHECK, run against ES.acceptance's clause-to-owner map and reported clause by clause: every normative clause of SPEC.md:283-298 and every GATE-OWED gate resolves to EXACTLY ONE owner. REFUTING OBSERVATION: a clause named in two owners' acceptance arrays with no DIRECT blocked_by between them - overlap without an edge is as much a defect as a gap - or a clause named in none. The clauses this has already been refuted on are :292 in both its overlap and its paragraph-alignment halves, :294, :295, and the distribution of :297.",
+    "LANE-DISJOINTNESS CHECK, and it is a SCHEDULING check not a file check: for every pair of nodes with no blocked_by path between them, their validation_plan lane COMMANDS are disjoint. REFUTING OBSERVATION: two unordered nodes whose lanes both compile the same crate - the known trap is crates/hylla-fe-api/Cargo.toml:21, which makes -p hylla-fe-api compile hylla-ingest, so ES-FE is inside the ingest ordering and not beside it. A validation_plan reading run the tests is a DEFECT here, because it cannot be checked against a sibling.",
+    "SEAM-DEFERRAL HUNT, naming what it examined: a droplet whose declared paths do not cover every site its change FORCES. The two surfaces cargo check --workspace --all-features cannot see are app/src-tauri, which is workspace-EXCLUDED at Cargo.toml:5, and the devserver bin, which is gated required-features at crates/hylla-fe-api/Cargo.toml:47-49. THE KNOWN FORCED SITES IN THIS CASCADE, each of which must have a named owner before the seal passes: crates/hylla-llm/src/token_counter.rs for the token-offset surface ES-BOUND needs; crates/hylla-ingest/src/content_runtime.rs for the declaration-to-runtime seam ES-DECL and ES-WIRE both need; crates/hylla-mcp/src/tools/settings.rs ModelSettingDto conversions and crates/hylla-mcp/src/registry.rs for the new DTO leaf and the INV-085 pinning test; crates/hylla-config/src/batch_budget.rs and crates/hylla-cli/src/cmd/common.rs for the definition-layer asset and its production push site; crates/hylla-model/src/query.rs and crates/hylla-storage-libsql/src/reads.rs for ES-PROV's queryable predicate; crates/hylla-ingest/src/parser.rs for ES-CODE's only non-duplicative parse seam; and the NodeCore field-growth sweep set if ES-PROV chooses the on-NodeCore shape.",
+    "GOVERNING-CONTRACT CHECK: no node plans a CHARACTER-based cap, a positional chunk id, or a compiled constant a user cannot override by declaration, and the split lands at or before crates/hylla-ingest/src/pipeline.rs:1135 where the prepared batch is built from cs.nodes - NOT merely before the digest at :1167. REFUTING OBSERVATION: a guard worded before :1167, which admits a fragment inside cs but absent from prepared, publishing with no embedding row.",
+    "GUARD, may only say NO: no builder in this cascade has dispatched before this node completes. REFUTING OBSERVATION: any build droplet carrying an outcome while this seal is pending. ES-P1 is NOT such a droplet: it is a read-only probe whose own acceptance guards zero production bytes, and DL-212's barrier gates BUILDERS - it therefore runs AHEAD of this seal and this seal does not block on it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -55,6 +61,11 @@
       "ts": "2026-08-30T11:32:30Z",
       "author": "orchestrator",
       "body": "ES-SEAL's blocked_by currently lists the sixteen plan-QA twins ONLY. That is a STAGING state, not the final barrier. All seven segments (ES-BOUND, ES-CODE, ES-DECL, ES-FE, ES-PROV, ES-WIRE, ES-XFORM) are `segment`/`plan` nodes whose own objectives say DECOMPOSE FURTHER, and none has children yet. Per the cascade skill 3 step 2 the seal is the WHOLE-TREE sweep run when planning reaches the leaves TREE-WIDE, so this seal MUST be re-pointed to include every child planner's plan-QA pair once the segments decompose. Firing it against the present blocker set would seal a tree that has no leaves and would let builders dispatch against undecomposed sub-plans -- the exact failure DL-212 exists to prevent."
+    },
+    {
+      "ts": "2026-08-30T13:10:00Z",
+      "author": "planner",
+      "body": "BLOCKER SET IS INCOMPLETE AND ONLY THE ORCHESTRATOR CAN COMPLETE IT. A new segment ES-PAGE now owns crates/hylla-ingest/src/builder/chunk.rs, the shipped DES-120 violator that no prior segment converted. It needs its own plan-QA pair, ES-PAGE-plan-qa-proof and ES-PAGE-plan-qa-falsification, and this seal must block on both - QA twins are the orchestrator's alone per CASCADE_METHODOLOGY 4.6, so a planner cannot mint them. SEPARATELY, the staging note above still holds: all eight segments say DECOMPOSE FURTHER and none has children, so this seal must be re-pointed at every child planner's plan-QA pair once the segments decompose. ES-P1 was UNBLOCKED from this seal: it is a read-only probe writing zero production bytes and DL-212 gates BUILDERS, while ES-WIRE gives a sub-planner a PLANNING-time dependency on ES-P1's answer - keeping the edge closed the cycle SEAL to P1 to DECL to DECL's children back to SEAL."
     }
   ],
   "outcome": null

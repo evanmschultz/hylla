@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "ES-WIRE",
-    "ES-SEAL"
+    "ES-SEAL",
+    "ES-FE"
   ],
   "paths": [
     "crates/hylla-ingest/tests/embedding_pipeline.rs"
@@ -20,8 +21,9 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "ORACLE, the ONE observable: after ingesting a fixture whose single over-cap content node carries a distinctive passage placed beyond the first fragment's boundary, a vector query for that passage returns a hit whose node is a FRAGMENT with ordered fragment index greater than zero and whose split origin is the original node. At HEAD the ingest itself fails with SplitDeferred and publishes nothing, so an INERT change fails this clause.",
-    "GUARD, can only say NO: the live tier SKIPS LOUD rather than false-PASSing. REFUTING OBSERVATION: the live test passing with no configured route, or failing on an unreachable declared endpoint instead of skipping - the typed transport-vs-semantic distinction is LlmError, never a string match (HYLLA.md 8, DL-166).",
+    "ORACLE, ONE observable shape instantiated over TWO fixtures - it is one oracle, not two, because both instantiations share a single assertion, a single mutation that refutes them, and a single failure mode: after ingesting a fixture whose single over-cap content node carries a distinctive passage placed BEYOND the first fragment's boundary, a vector query for that passage returns a hit whose node is a FRAGMENT with ordered fragment index greater than zero and whose split origin is the original node. THE TWO FIXTURES ARE A PROSE NODE AND A CODE NODE, and the code arm is not optional: SPEC.md:289 exempts no kind, and every code-side clause in this cascade grades token fit and syntactic-boundary membership, which a CST-leaf shredding satisfies while destroying queryability. At HEAD the ingest itself fails with SplitDeferred and publishes nothing, so an INERT change fails both instantiations.",
+    "GUARD, can only say NO: the declared cap and the declared overlap this test uses ARRIVE THROUGH THE PERSISTED SETTINGS ROW, the same path the FE writes, not through a config file the test wrote. REFUTING OBSERVATION: a fixture that declares the values in a TOML the harness authored - that path leaves the FE-declaration-to-retrieval chain ungraded by every node in the cascade, since ES-FE stops at the guard and this test would stop at the config layer.",
+    "GUARD, can only say NO: the live tier SKIPS LOUD rather than false-PASSing. REFUTING OBSERVATION: the live test passing with no configured route, or FAILING on an unreachable declared endpoint instead of skipping - the typed transport-versus-semantic distinction is LlmError, never a string match (HYLLA.md 8, DL-166).",
     "GUARD, can only say NO: no row count in this test is taken from the external sqlite3 binary's count(*) or count(rowid) on node_embeddings, and no top_k probe uses a k at or below the expected row count. REFUTING OBSERVATION: either shape appearing in the test - DL-192 measured the misplan as ANALYZE-state dependent, not reliably zero.",
     "GUARD, can only say NO: the deterministic tier is not presented as evidence for model semantics. REFUTING OBSERVATION: a test name or assertion claiming retrieval QUALITY from the embedder double - HYLLA.md 3 permits it only as plumbing evidence under the shared contract suite."
   ],
@@ -58,10 +60,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test embedding_pipeline --no-fail-fast. Report SELECTED test names - a run selecting zero is a FAILED run. SHARED LANE with ES-CODE, ES-XFORM and ES-WIRE, ordered behind ES-WIRE by blocked_by; it runs CONCURRENTLY with ES-FE, whose -p hylla-fe-api lane hylla-ingest does not compile. NEVER mktemp -d (DL-167).",
-    "FALSIFIER, MUST BE RUN AND GO RED - THE MUTATION THAT REINTRODUCES THE DEFECT: make the split emit ONLY the first fragment and drop the remainder (the silent-truncation shape). Re-run; the non-first-fragment retrieval assertion MUST fail because the passage no longer exists in any indexed node. Restore and re-run green. A green suite is also what an INERT change produces, so this red is the evidence, not the green.",
-    "SECOND REQUIRED RED: set the declared overlap to zero and place the passage so it straddles a fragment boundary; the hit MUST be lost, demonstrating SPEC.md:292's claim that zero-overlap chunking loses exactly those hits. Restore the declared overlap.",
-    "LIVE TIER, run once and record the artifact: the same test with the OpenRouter route declared. Preserve the raw stdout under docs/evidence/ - a claimed measurement with no retained artifact is not evidence."
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test embedding_pipeline --no-fail-fast. Report SELECTED test names - a run selecting zero is a FAILED run. SHARED ingest lane, LAST in the chain behind ES-P1, ES-PAGE, ES-CODE, ES-XFORM and ES-WIRE. IT IS NOT CONCURRENT WITH ES-FE: crates/hylla-fe-api/Cargo.toml:21 depends on hylla-ingest, so the ES-FE lane compiles the crate this test exercises - hence blocked_by ES-FE. ES-WIRE has already RETIRED the two SplitDeferred lock tests in this file, so this droplet adds and does not fight them. NEVER mktemp -d (DL-167).",
+    "FALSIFIER, MUST BE RUN AND GO RED ON BOTH FIXTURES - THE MUTATION THAT REINTRODUCES THE DEFECT: make the split emit ONLY the first fragment and drop the remainder, the silent-truncation shape. Re-run; the non-first-fragment retrieval assertion MUST fail for the prose fixture AND the code fixture, because the passage no longer exists in any indexed node. Restore and re-run green. A green suite is also what an INERT change produces, so this red is the evidence, not the green.",
+    "SECOND REQUIRED RED: set the declared overlap to zero and place the passage so it STRADDLES a fragment boundary; the hit MUST be lost, demonstrating SPEC.md:292's claim that zero-overlap chunking loses exactly those hits. Restore the declared overlap.",
+    "THIRD REQUIRED RED, the retrieval-versus-arithmetic instrument for the code arm: lower the code fragment floor so the code fixture divides into single-construct-or-smaller fragments that still FIT the cap. The code retrieval assertion MUST fail while every token-arithmetic and boundary-membership assertion in ES-CODE stays green. Restore. Without this red nothing in the cascade distinguishes a working code split from a shredding one.",
+    "LIVE TIER, run once and record the artifact: the same test with the OpenRouter-hosted openai/text-embedding-3-small route declared (HYLLA.md 8; Ollama is out of scope). Preserve the raw stdout under docs/evidence/ - a claimed measurement with no retained artifact is not evidence."
   ],
   "unknowns": [],
   "seams": [],

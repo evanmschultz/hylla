@@ -16,16 +16,22 @@
   "paths": [
     "crates/hylla-fe-api/src",
     "app/src-tauri/src",
-    "app/src"
+    "app/src",
+    "crates/hylla-mcp/src/authority_gate.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/tools/settings.rs"
   ],
   "crates": [
-    "hylla-fe-api"
+    "hylla-fe-api",
+    "hylla-mcp"
   ],
   "acceptance": [
-    "SUBTREE ORACLE: a per-model token cap and a per-model token overlap SET THROUGH THE FE SURFACE are the values the ingest guard enforces on a subsequent ingest - change the value in the FE, and the effective_cap and the emitted overlap change with it. At HEAD the overlap leaf does not exist on any surface, so an INERT change fails this. SPEC.md:297's first falsifier is an FE-set limit that does not reach the ingest guard.",
-    "SUBTREE GUARD, can only say NO: an FE write carrying the new overlap leaf is ACCEPTED rather than rejected by deny_unknown_fields, and an FE write carrying a typo'd leaf is still REJECTED LOUD. REFUTING OBSERVATION: either half inverted - a silently dropped unknown key is the SPEC.md fail-loud violation the deny_unknown_fields at crates/hylla-config/src/models.rs:324 exists to prevent.",
-    "SUBTREE GUARD, can only say NO: a new per-algorithm row uses create-only atomic storage semantics end to end; a stale UI list never authorizes overwrite. REFUTING OBSERVATION: a create path that upserts (HYLLA.md 9).",
-    "SUBTREE GUARD, can only say NO: no compiled default cap or overlap is presented in the UI as a value the user did not declare. REFUTING OBSERVATION: a placeholder number the FE writes back on save without an explicit user action - HYLLA.md first rule, and the shipped definition must remain the least-specific layer rather than a pre-filled field."
+    "SUBTREE ORACLE A, and it forces its OWN droplet PER SURFACE - this segment spans three independent surfaces (the app/src settings UI, the Tauri commands in app/src-tauri/src, and the devserver HTTP shim in crates/hylla-fe-api/src) and a conjunctive oracle cannot be inherited by any one of them: a per-model token CAP and a per-model token OVERLAP SET THROUGH THAT SURFACE are the values the ingest guard enforces on a subsequent ingest - change the value on that surface and effective_cap and the emitted overlap change with it. At HEAD rg overlap_tokens over crates/, app/src and app/src-tauri/src returns ZERO and AlgoModelSetting carries no overlap leaf, so an INERT change fails this. SPEC.md:297's first falsifier is an FE-set limit that does not reach the ingest guard.",
+    "SUBTREE ORACLE B, a SECOND independent observable that forces its OWN droplet, and it is an ORACLE not a guard: an FE write carrying the new overlap leaf is ACCEPTED. An INERT tree REJECTS it, because AlgoModelSetting is serde deny_unknown_fields (crates/hylla-config/src/models.rs:324, RE-DERIVE) and the field does not exist - so inert FAILS this clause and it cannot be labelled a guard.",
+    "SUBTREE GUARD, can only say NO: an FE write carrying a TYPO'D leaf is still REJECTED LOUD. REFUTING OBSERVATION: a silently dropped unknown key - deny_unknown_fields exists to prevent exactly that, and widening the DTO must not widen it into a shrug.",
+    "SUBTREE GUARD, can only say NO, and it is the INV-085 half no node in this cascade states: the new declaration leaf is NOT reachable from a gated agent profile. REFUTING OBSERVATION: a lagom-pinned spawn successfully writing a models.{algo_id} setting row. THE HONEST BASELINE, so the child does not mis-scope: the enforcement seam is crates/hylla-mcp/src/authority_gate.rs enforce_orch_only (RE-DERIVE), which refuses on the tool CLASS - all three hylla_settings_model_* map to AuthorityClass::Sm in crates/hylla-mcp/src/registry.rs - and is STRUCTURAL, not a denylist, so adding a leaf cannot weaken it. The defect being repaired is the ABSENCE OF A PINNING TEST while three new operator-writable surfaces ship, not a live authority hole. SPEC.md:280.",
+    "SUBTREE GUARD, can only say NO: a new per-algorithm row uses create-only atomic storage semantics end to end; a stale UI list is a UX preflight and NEVER overwrite authority; edit retains explicit upsert. REFUTING OBSERVATION: a create path that upserts (HYLLA.md 9).",
+    "SUBTREE GUARD, can only say NO: no compiled default cap or overlap is presented in the UI as a value the user did not declare. REFUTING OBSERVATION: a placeholder number the FE writes back on save without an explicit user action - HYLLA.md first rule, and the shipped definition stays the least-specific cascade layer rather than a pre-filled field."
   ],
   "context_blocks": [
     {
@@ -60,10 +66,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast. --all-features is MANDATORY: without it 16 devserver tests silently do not run (crates/hylla-fe-api/Cargo.toml:47-49). This lane is DISJOINT from -p hylla-ingest, which does not compile hylla-fe-api, so this segment runs CONCURRENTLY with ES-ACC.",
-    "BLIND SURFACES, both required before green (HYLLA.md 2.1): CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets, then CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast.",
-    "PLAYWRIGHT, against a REAL devserver, never a binding-less Vite: env -C app pnpm test:e2e. ONLY ONE Playwright agent may run in the whole cascade at a time - port 4952 and one corpus are shared. Record the run; a verdict is not a pass without it (HYLLA.md 9).",
-    "FALSIFIER, MUST BE RUN AND GO RED: break the wire between the persisted row and the resolved cascade layer for the new leaf - persist it and stop projecting it into to_layer_pairs. Re-run the end-to-end assertion; the FE-set value MUST stop reaching the guard and the test MUST fail. Restore and re-run green. That mutation reproduces SPEC.md:297's an-FE-set-limit-that-does-not-reach-the-ingest-guard exactly."
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast. --all-features is MANDATORY: crates/hylla-fe-api/Cargo.toml:47-49 gates the devserver bin behind required-features, so without it the devserver tests do not run at all. MEASURED SPLIT, re-derive rather than trusting any figure: without --all-features 45 run 45 passed; with it 63 run 63 passed; 18 tests are HIDDEN by omitting the flag. THIS LANE IS NOT DISJOINT FROM -p hylla-ingest - crates/hylla-fe-api/Cargo.toml:21 depends on hylla-ingest, so this segment compiles the crate ES-P1, ES-PAGE, ES-CODE, ES-XFORM, ES-WIRE and ES-ACC all test. It runs INSIDE the shared ingest ordering, not beside it; ES-ACC is blocked_by this segment for that reason.",
+    "BLIND SURFACES, both required before green (HYLLA.md 2.1, app/src-tauri is workspace-EXCLUDED at Cargo.toml:5): CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets, then CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast.",
+    "PLAYWRIGHT, against a REAL devserver, never a binding-less Vite (HYLLA.md 9). Name the SPEC, not the suite: env -C app pnpm test:e2e -- tests/e2e/settings-models.spec.ts. Naming the suite lets a skip hide inside a green run. settings-models.spec.ts carries no corpus-scope skip guard, unlike search.spec.ts and graph-scale.spec.ts, so it genuinely exercises the devserver on :4952 in a default run. ONLY ONE Playwright agent may run in the whole cascade at a time - port 4952 and one corpus are shared. Record the run; a verdict is not a pass without it.",
+    "FALSIFIER, MUST BE RUN AND GO RED, AND IT MUST BE NODE-LOCAL: mutate THIS segment's own seam, not the shared wire. For the UI child, stop emitting the leaf in the panel's toWire projection; for the devserver child, drop it in the HTTP store_model_setting shim; for the Tauri child, drop it in the settings command. Re-run the end-to-end assertion for THAT surface; the set value MUST stop reaching the guard. Restore and re-run green. MUTATING AlgoModelSetting::to_layer_pairs IS NOT ACCEPTABLE HERE - crates/hylla-config/src/models.rs is ES-DECL's path, and that mutation goes red identically for ES-DECL and ES-WIRE, proving nothing about any FE surface.",
+    "FALSIFIER for the INV-085 guard, MUST BE RUN AND GO RED: remove the Sm class mapping for the settings-model write tools in crates/hylla-mcp/src/registry.rs and confirm a lagom-pinned spawn then SUCCEEDS in writing the row - the reservation assertion MUST fail. Restore and re-run green."
   ],
   "unknowns": [],
   "seams": [],

@@ -9,9 +9,7 @@
   "objective": "MEASURE BEFORE ANY BUILDER TOUCHES THE INGEST PATH. The whole cascade rests on one unverified assumption: that the DES-120:295 split can be applied to the ChangeSet cs in crates/hylla-ingest/src/pipeline.rs (built :1114-1119, RE-DERIVE) before request_digest (:1167, RE-DERIVE) without breaking the same-candidate replay branch (:1188-1198) or the write_digest at :1278. UNKNOWNS THIS PROBE MUST DECIDE, each with a captured artifact: (1) is request_digest a pure function of the ChangeSet contents such that a DETERMINISTIC split yields a STABLE digest across two identical runs - i.e. does re-running the same oversized fixture twice produce byte-identical request digests once fragments are injected; (2) does crates/hylla-ingest/src/pipeline/checkpoint_digest.rs (RE-DERIVE its embedding arm, hinted at :263-264 ContentFallback ordinals) fold the fallback POLICY into the digest, which would make a policy flip a digest conflict rather than a behaviour change; (3) does the EmbeddingPreparationReport / EmbeddingReceiptSeed path (crates/hylla-ingest/src/embedding.rs:352, crates/hylla-ingest/src/report.rs, RE-DERIVE) have a representable shape for a node that was SPLIT rather than embedded or rejected, or must a new receipt variant be minted; (4) whether eligible_content_count (crates/hylla-ingest/src/pipeline.rs:1126, RE-DERIVE) counts the ORIGINAL or the FRAGMENTS after a split, since the DL-161 hard-fail at crates/hylla-ingest/src/pipeline.rs:1128 keys off it. NO PRODUCTION BYTES CHANGE. Scratch harness under a throwaway path only, deleted in-session; nothing under crates/ is edited. Report answers with captured stdout, not prose.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [
-    "ES-SEAL"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs",
     "crates/hylla-ingest/src/pipeline/checkpoint_digest.rs",
@@ -21,8 +19,9 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "ORACLE, the ONE observable: a CAPTURED on-disk transcript answering all four unknowns with executed output - specifically, two runs of the same oversized fixture through the real preparation path with deterministically injected fragment nodes produce request digests that are byte-identical to each other, or they do not, and the transcript SHOWS the two digests. An inert probe reporting prose without two printed digests fails this clause.",
-    "GUARD, can only say NO: git status over crates/ is clean at probe end - the probe changes ZERO production bytes. REFUTING OBSERVATION: any modified file under crates/ in the diff."
+    "ORACLE, the ONE observable: a CAPTURED on-disk transcript answering all four unknowns with EXECUTED output - specifically, two runs of the same oversized fixture through the real preparation path with deterministically injected fragment nodes produce request digests that are byte-identical to each other, or they do not, and the transcript SHOWS the two digests. An inert probe reporting prose without two printed digests fails this clause.",
+    "GUARD, can only say NO: this probe writes ZERO production bytes, which is why it runs AHEAD of ES-SEAL rather than behind it - DL-212's unconditional barrier gates BUILDERS, and a read-only measurement that mutates nothing cannot ship the plan defect that barrier exists to catch. REFUTING OBSERVATION: any modified file under crates/ or app/ in git status at probe end; any scratch harness surviving the session; any node in this cascade recording a production diff before ES-SEAL completes.",
+    "GUARD, can only say NO: unknown (4) is answered with a DECISION and its evidence, not with an observation. The transcript must state whether eligible_content_count (crates/hylla-ingest/src/pipeline.rs:1126, RE-DERIVE) counts the ORIGINAL or the FRAGMENTS after a split, and show the DL-161 hard-fail at :1128 still firing under the chosen reading. REFUTING OBSERVATION: a transcript that measures the digest and leaves the count question to the sub-planner - ES-WIRE routes that question here and cannot proceed without the answer."
   ],
   "context_blocks": [
     {

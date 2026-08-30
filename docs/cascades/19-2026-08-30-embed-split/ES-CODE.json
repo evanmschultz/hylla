@@ -10,21 +10,25 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "ES-BOUND"
+    "ES-BOUND",
+    "ES-PAGE"
   ],
   "paths": [
-    "crates/hylla-ingest/src/builder",
-    "crates/hylla-doc/src/split.rs"
+    "crates/hylla-doc/src/split.rs",
+    "crates/hylla-ingest/src/builder/code_split.rs",
+    "crates/hylla-ingest/src/parser.rs"
   ],
   "crates": [
     "hylla-ingest",
     "hylla-doc"
   ],
   "acceptance": [
-    "SUBTREE ORACLE: an over-cap CODE node whose content exceeds effective_limit is divided into fragments that each fit, and EVERY fragment boundary falls on a syntactic boundary of the real parse - no fragment ends inside a construct. At HEAD code content over cap is never split at all, so an INERT change fails this. SPEC.md:297 F names the refutation directly: a code node split mid-construct.",
-    "SUBTREE GUARD, can only say NO: when the finest available syntactic boundary still leaves an indivisible over-limit run, the original is KEPT INTACT and terminal exhaustion is persisted ONCE with its token count - never a loop, never a truncation, never a new kind. REFUTING OBSERVATION: a second exhaustion write for the same node, or a fragment that is a byte prefix of the original rather than a syntactic unit.",
-    "SUBTREE GUARD, can only say NO: the prose cascade is NOT reused for code. REFUTING OBSERVATION: split_prose reached on a code node, or a sentence/clause terminator (crates/hylla-doc/src/split.rs:39,43 SENTENCE_TERMS, CLAUSE_TERMS) deciding a code boundary - SPEC.md:291 says the prose cascade is not transferable.",
-    "SUBTREE GUARD, can only say NO: crates/hylla-doc/src/split.rs:21-24's PROSE-TIER ONLY paragraph must NOT survive asserting that code nodes are never split and that over-cap code content goes to reject. DL-223 superseded it. REFUTING OBSERVATION: that paragraph still present, or a replacement that narrates the change (HYLLA.md 8 bans dated provenance and was-X-now-Y in comments)."
+    "SUBTREE ORACLE: an over-cap CODE node whose declared-tokenizer count exceeds effective_limit is divided into fragments that each fit, and EVERY fragment boundary falls on a boundary of a NAMED, NON-MISSING bage node AT OR ABOVE A DECLARED STRUCTURAL LEVEL. THE BOUNDARY CLASS IS THE CONTRACT AND IT MUST BE NAMED, not paraphrased as never-cuts-mid-construct: every byte offset lies inside SOME node including the root, so the strict reading is unsatisfiable and the loose reading - cut between adjacent leaf tokens - satisfies a naive assertion while emitting one-token fragments. The child names the eligible kind set for each language it supports and asserts membership, not merely alignment. At HEAD lower_content_outcomes (crates/hylla-ingest/src/embedding.rs:773, RE-DERIVE) has NO node-kind branch and no code-split symbol exists in the crate, so an INERT change fails this. THE SAME CHILD RETIRES crates/hylla-doc/src/split.rs:21-24's PROSE-TIER ONLY paragraph, which asserts code nodes are never split and over-cap code content goes to reject - that assertion is part of the same seam and HYLLA.md 8 bans replacing it with narrative about what it used to say. SPEC.md:289, :291, and SPEC.md:297's owed gate over_cap_code_node_exits_with_vector_or_report, which this segment owns by name.",
+    "SUBTREE GUARD, can only say NO, and it is the RETRIEVAL bar a boundary-only oracle cannot reach: every emitted code fragment carries at least one COMPLETE declared-level construct and measures at or above a declared minimum token floor. REFUTING OBSERVATION: a fragment that is a bare token, a lone delimiter, or a run below the floor - a CST-leaf shredding satisfies fit plus boundary membership while destroying queryability, which is the failure DL-246 says arithmetic cannot see. Where a single indivisible construct exceeds the floor-plus-limit relation, that is exhaustion, not a licence to shred.",
+    "SUBTREE GUARD, can only say NO: the DECLARED TOKEN OVERLAP applies to code too, with NO kind carve-out. Adjacent code fragments share the declared overlap and the shared run begins at a token boundary. REFUTING OBSERVATION: a zero-overlap code split under a nonzero declared overlap - SPEC.md:292 names no kind exemption and SPEC.md:297's adjacent_chunks_share_the_declared_overlap gate has a code arm. THE TENSION IS REAL AND THE CHILD MUST RESOLVE IT IN CODE, NOT IN PROSE: an overlapping prefix must itself begin somewhere, so overlap start and syntactic boundary membership can conflict; the resolution is that the overlap begins at the nearest declared-level boundary at or before the token-count target, and the child asserts both properties on the same fragment.",
+    "SUBTREE GUARD, can only say NO: terminal exhaustion is a PURE RETURN VALUE from this segment, mirroring ProseSplit::Exhausted{token_count} (crates/hylla-doc/src/split.rs:56-65, RE-DERIVE) - this segment PERSISTS NOTHING. REFUTING OBSERVATION: a Storage type, an apply() call, or a write of split state in this segment's diff. The typed persisted state is ES-PROV's and the single write is ES-XFORM folded into ES-WIRE's one ChangeSet; a clause here demanding a storage observable is unsatisfiable by any ES-CODE child.",
+    "SUBTREE GUARD, can only say NO: the prose cascade is NOT reused for code. REFUTING OBSERVATION: split_prose reached on a code node, or SENTENCE_TERMS (crates/hylla-doc/src/split.rs:39) or CLAUSE_TERMS (:43) deciding a code boundary - SPEC.md:291 says the prose cascade is not transferable.",
+    "SUBTREE GUARD, can only say NO: the parse is WHOLE-FILE, through the ONE per-run Adapter. crates/hylla-ingest/src/parser.rs constructs Adapter::new() once per run (:245) and its FileParser (:230) owns the registered grammars; parse_file (:254) consumes the Tree into ParsedFile (:158-180) which exposes blocks, sites and content but NOT the Tree, so a child confined to builder/ can only reach a syntax tree by minting a SECOND Adapter. resolve_locator_text (crates/hylla-ingest/src/embedding.rs:1215, RE-DERIVE) already holds the FULL FILE BYTES, so a whole-file parse needs no extra read. REFUTING OBSERVATION: a second Adapter::new() call site, or a SPAN-ONLY re-parse, which yields the ERROR and missing nodes parser.rs documents as the recovery class and would make the boundary class meaningless."
   ],
   "context_blocks": [
     {
@@ -59,11 +63,16 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names. This lane is SHARED with ES-XFORM, ES-WIRE and ES-ACC, so those three are ordered behind it by blocked_by - they are serial work, not parallel work. NEVER mktemp -d (DL-167).",
-    "FALSIFIER, MUST BE RUN AND GO RED: replace the syntactic boundary selection with a fixed-token-window cut at effective_limit. Re-run; the never-cuts-mid-construct assertion MUST fail against a real bage parse of a real fixture file. Restore and re-run green.",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings"
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names; nextest test() is a SUBSTRING match and a zero-selection run is a FAILED run. This is the SHARED ingest lane held in turn by ES-P1, ES-PAGE, ES-CODE, ES-XFORM, ES-WIRE and ES-ACC - blocked_by is what orders them and they are SERIAL work. NEVER mktemp -d (DL-167).",
+    "FALSIFIER, MUST BE RUN AND GO RED, AND THE FIXTURE IS PINNED BY NAME AND LANGUAGE: replace the boundary selection with a fixed-token-window cut at effective_limit. Re-run against the named fixture file; the boundary-class-membership assertion MUST fail against a real bage parse. Restore and re-run green. PINNING IS NOT OPTIONAL - an unpinned fixture lets a fixed window coincidentally land on a boundary and the falsifier goes green for the wrong reason. The child names the exact fixture path and Lang, and asserts the fixture's construct layout makes a window cut land mid-construct by construction.",
+    "SECOND REQUIRED RED, for the retrieval floor: lower the declared minimum fragment floor to one token and re-run; the floor assertion MUST fail on a fixture whose finest declared-level boundaries would otherwise shred. Restore. Without this red the boundary oracle is satisfiable by CST-leaf shredding.",
+    "THIRD REQUIRED RED, for the code overlap: set the declared overlap to a nonzero token count and make the code overlap branch a no-op. Re-run; the adjacent-code-fragments-share assertion MUST fail. Restore.",
+    "MECHANICAL GATE for the stale-paragraph obligation, so it is not review-only: rg -n 'PROSE-TIER ONLY' crates/hylla-doc/src/split.rs MUST return zero hits after the code-rule child lands, and rg -n 'DL-|corrected|was .* now' over the touched span MUST also return zero - HYLLA.md 8 bans dated provenance and was-X-now-Y in comments, so a replacement narrating the change fails this gate as surely as the original surviving does.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings; then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features."
   ],
-  "unknowns": [],
+  "unknowns": [
+    "The code-split rule needs a HOME and the narrowed paths name crates/hylla-ingest/src/builder/code_split.rs, which DOES NOT EXIST YET -- anchor_state new. The whole-directory claim was removed because it swallowed ids.rs (ES-XFORM) and chunk.rs (ES-PAGE), which would have made three segments collide on one path with no ordering edge. A sub-planner may rename this file, but it may NOT widen back to the directory."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
