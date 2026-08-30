@@ -1,0 +1,55 @@
+{
+  "id": "ES-SEAL",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "whole-tree seal before any embed-split builder dispatches",
+  "objective": "DL-212 makes this an UNCONDITIONAL barrier at any depth: no builder dispatches anywhere in this cascade until BOTH lenses pass here, however green a local subtree looks. The former depth-based exemption is DELETED -- pdfcaps was depth 2, got no whole-tree check, and shipped a plan that silently discarded operator config for weeks. Sweep: acyclic blocker graph; no two sibling droplets sharing a file without a DIRECT blocked_by (a transitive chain does not satisfy 5.5); leaf acceptance composing into the cascade outcome; no orphan droplets; every blocked_by resolving and NONE pointing at a terminal-failed record; no duplicate id; and the SEAM-DEFERRAL HUNT, which is what a sibling seal was refuted on eleven consecutive rounds for -- a droplet whose declared paths do not cover every site its change forces, especially across the two surfaces cargo check --workspace --all-features cannot see (app/src-tauri is workspace-EXCLUDED; the devserver bin is gated required-features). THE GOVERNING CONTRACT IS SPEC.md:283-298 DES-120, never a cascade records prose. Verify no node plans a CHARACTER-based cap or a positional chunk id, both forbidden by SPEC.md:287-290, and that the split lands BEFORE crates/hylla-ingest/src/pipeline.rs:1167 where the ChangeSet and prepared batch are digested together.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-BOUND-plan-qa-falsification",
+    "ES-BOUND-plan-qa-proof",
+    "ES-CODE-plan-qa-falsification",
+    "ES-CODE-plan-qa-proof",
+    "ES-DECL-plan-qa-falsification",
+    "ES-DECL-plan-qa-proof",
+    "ES-FE-plan-qa-falsification",
+    "ES-FE-plan-qa-proof",
+    "ES-PROV-plan-qa-falsification",
+    "ES-PROV-plan-qa-proof",
+    "ES-WIRE-plan-qa-falsification",
+    "ES-WIRE-plan-qa-proof",
+    "ES-XFORM-plan-qa-falsification",
+    "ES-XFORM-plan-qa-proof",
+    "ES-plan-qa-falsification",
+    "ES-plan-qa-proof"
+  ],
+  "paths": [
+    "docs/cascades/19-2026-08-30-embed-split"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The whole-tree sweep passes every listed check, each reported individually rather than as a single verdict, with the seam-deferral hunt naming what it examined.",
+    "GUARD, may only say NO: no builder in this cascade has dispatched before this node completes. REFUTING OBSERVATION: any build droplet carrying an outcome while this seal is pending."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/19-2026-08-30-embed-split must read GREEN, but a GREEN checker is a FLOOR and not the seal -- it cannot see seam deferral, an oracle an inert change satisfies, or a plan that contradicts DES-120. Re-derive every cited path and line."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

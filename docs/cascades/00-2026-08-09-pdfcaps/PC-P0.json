@@ -1,7 +1,7 @@
 {
   "cascade": "pdfcaps",
   "lens": null,
-  "status": "pending",
+  "status": "complete",
   "target_id": "PC",
   "comments": [
     {
@@ -13,9 +13,20 @@
       "ts": "2026-08-30T14:45:00Z",
       "author": "planner",
       "body": "ORDERING VERIFIED not merely assumed. PC-P0 carries blocked_by [] and PC-B1 PC-B2 PC-B3 all carry PC-P0 so no CLI-touching builder can precede it. PC-B5 and PC-B7 reach it transitively through PC-B1. That encodes the requirement that the control leg run at PRE-FIX HEAD: PC-B1 changes PdfiumDocLoader::bind_at's arity which makes crates/hylla-cli/src/cmd/ingest.rs:567 non-compiling and the vehicle unrunnable. NO EDGE ADDED - the existing graph already satisfied it."
+    },
+    {
+      "ts": "2026-08-30T11:02:18Z",
+      "author": "orchestrator",
+      "body": "NUMERAL CORRECTION, raised by the probe against its own contract. Acceptance clause D says SIX production pushes for the WEIGHTS positive control. Re-derived at b3338937 the count is SEVEN production sites: three pushes -- crates/hylla-cli/src/cmd/common.rs:74, crates/hylla-fe-api/src/api.rs:37, crates/hylla-mcp/src/lib.rs:413 -- plus four resolves at common.rs:93, api.rs:40, hylla-mcp/src/lib.rs:416 and crates/hylla-fe-api/src/bin/devserver.rs:138. Test-only: weights.rs:197, devserver.rs:1600.\n\nTHE CLAUSE IS NOT REWRITTEN. Its intent is a NON-ZERO control proving the method can observe arrival, and that is satisfied either way; amending a satisfied clause after the fact to match the measurement would be fitting the contract to the result. The numeral is corrected here so a future reader re-deriving it does not think the control moved."
     }
   ],
-  "outcome": null,
+  "outcome": {
+    "verdict": "hypothesis-supported",
+    "evidence": [
+      "DISCARDED. The red control is CAPTURED at pre-fix HEAD b3338937, which was the one-way window:\nPC-B1's bind_at signature change makes crates/hylla-cli/src/cmd/ingest.rs non-compiling, so this leg\nbecomes unrunnable once it lands. Raw capture retained at\ndocs/evidence/PCP0_PDF_GATE_CAPS_DISCARDED.txt.\n\nTHE MEASUREMENT. With HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported, the production ingest vehicle\naccepted TWO multi-hundred-page PDFs (538.9K and 2.3M) clean: files_ingested == 2, files_skipped ==\n0, nodes_written > 100, exit 0. A declared cap of ONE PAGE was silently ignored with no warning. The\nSKIP line was ABSENT on both legs, so the vehicle actually ran and the result is non-vacuous.\n\nTHE PROBE ADDED A LEG I DID NOT ASK FOR, AND IT IS THE LEG THAT MAKES THE VERDICT TRUSTWORTHY.\nMy brief specified legs A-D. The agent added LEG E, a RUNTIME ARRIVAL CONTROL: it set\nHYLLA_STORAGE__DB_PATH to an unusable path on the SAME vehicle and got a loud panic, \"Not a\ndirectory (os error 20)\", exit 100. That proves a HYLLA_* declaration DOES reach this vehicle and\nDOES fail loud when consumed. Without it, leg A's silence was ambiguous between \"the declaration is\ndiscarded\" and \"the probe cannot see declarations at all\" -- the exact way this probe could have\nbeen worthless while looking conclusive. Leg D's static control (weights resolving through real\nproduction sites) proves the METHOD can observe arrival; leg E proves THIS VEHICLE can. Both were\nneeded and only one was requested.\n\nLEG C, the absence claim, stated as an INVENTORY rather than a bare negative per HYLLA.md \u00a712:\n`resolve_pdf_gate_caps` has 11 references and ZERO production callers -- lib.rs:41 is a re-export,\npdf_gate.rs:53 is rustdoc, :108 is the definition, and :133/:152/:175/:194/:211/:228/:245/:258 all\nsit below the #[cfg(test)] boundary at :119. `Layer::defaults(PDF_GATE_DEFAULTS_TOML)` has a single\nhit at pdf_gate.rs:127, also below :119, so there are ZERO production pushes.\n\nMECHANISM RE-DERIVED, not inherited: crates/hylla-doc/src/loader.rs:165 calls\ngate(&bytes, &PdfGateCaps::default()) against the COMPILED default, while\ncrates/hylla-cli/src/cmd/common.rs:69-84 build_cascade pushes DEFAULT_CONFIG_TOML,\nWEIGHTS_DEFAULTS_TOML, EMBED_BATCH_DEFAULTS_TOML, the --config file and Layer::from_env() at :82 --\nand never PDF_GATE_DEFAULTS_TOML. The operator's declaration lands at TOP precedence and nothing\nreads it. Silence by construction.\n\nRECORD DRIFT THE PROBE CAUGHT IN ITS OWN CONTRACT: acceptance clause D says \"SIX production pushes\"\nfor the weights control; the re-derived count at b3338937 is SEVEN production sites -- three pushes\n(common.rs:74, api.rs:37, hylla-mcp/src/lib.rs:413) plus four resolves (common.rs:93, api.rs:40,\nhylla-mcp/src/lib.rs:416, devserver.rs:138), with weights.rs:197 and devserver.rs:1600 test-only.\nThe clause's INTENT -- a non-zero control -- is satisfied; the numeral was off by one and is\ncorrected by orchestrator comment rather than by rewriting a satisfied clause.\n\nSCOPE DECLARED HONESTLY: leg A proves the cap is unenforced on the PAGE dimension. The other five\ncaps were not individually exercised. The shared PdfGateCaps::default() call site at loader.rs:165\nimplies the same for all six, but the probe labelled that INFERENCE, not measurement, rather than\nrounding it up."
+    ],
+    "ts": "2026-08-30T11:02:18Z"
+  },
   "id": "PC-P0",
   "parent": "PC",
   "structural_type": "droplet",

@@ -1,0 +1,80 @@
+{
+  "id": "ES-XFORM",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "The split transformation: deterministic fragment ids and ONE atomic branch-pinned ChangeSet",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. SPEC.md:295 gives the transformation ONE SHAPE and it is not negotiable: one atomic branch-pinned ChangeSet through apply() - the ORIGINAL'S WINDOW CLOSES (its committed history persists), FRAGMENTS MINT AS NEW SIBLINGS UNDER THE ORIGINAL'S PARENT, each carrying typed split state with origin and ordered fragment index, CONTAINMENT DIRECTION UNCHANGED, NO NEW EDGE KIND, fragments RE-EMBED ON CREATION, and ROLLBACK IS THE ChangeSet NEVER APPLYING. THAT SETTLES THE GRAPH-SHAPE QUESTION - no human-verify fork is owed and none may be minted for it. SCOPE: (a) DETERMINISTIC FRAGMENT IDS per SPEC.md:290 and DES-100 (SPEC.md:132). SPEC.md:290 explicitly rules OUT positional chunk-{n} numbering that renumbers every downstream chunk when one is inserted upstream. The existing positional minting at crates/hylla-ingest/src/builder/chunk.rs:169 format!(chunk-{n}) is that exact shape and is the anti-pattern; a split fragment id derives from the ORIGIN'S OWN path id plus an index intrinsic to the origin's content division, composed through crates/hylla-ingest/src/builder/ids.rs build_id (RE-DERIVE, used at chunk.rs:172) rather than hand-joined. SCOPE BOUNDARY: DES-100's UUID half is UNSHIPPED on both the GDD and full-ingest paths per HYLLA.md 1 - fragments carry the PATH id only, and minting a uuid here is out of scope. (b) THE PURE TRANSFORMATION: (origin Node, its parent's containment edge, ordered fragment contents) -> the exact set of node upserts and edge upserts to fold into the ONE ChangeSet. It must be a PURE VALUE FUNCTION with no I/O and no storage call, mirroring how crates/hylla-ingest/src/embedding.rs builds EmbeddingApplyPlan (:648, RE-DERIVE) as a value plan that performs neither provider work nor mutation. WHY PURE MATTERS HERE SPECIFICALLY: crates/hylla-ingest/src/pipeline.rs:1167 (RE-DERIVE) digests the ChangeSet, so a nondeterministic transformation would make same-candidate checkpoint replay at :1188-1198 a digest conflict. ES-P1 measures that assumption; read its outcome before building. NOT IN SCOPE: calling this from the pipeline (ES-WIRE); the boundary rules that produce the fragment contents (ES-BOUND, ES-CODE); removing SplitDeferred (ES-WIRE).",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-PROV",
+    "ES-CODE"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/ids.rs",
+    "crates/hylla-ingest/src/embedding.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE: given one over-cap origin node, its parent containment edge and N ordered fragment contents, the transformation yields ONE ChangeSet in which the origin's window is CLOSED at the candidate snapshot and N fragment nodes are opened as siblings under the SAME parent with the SAME containment direction and NO new edge kind - and re-running it on identical input yields a byte-identical ChangeSet. At HEAD no such transformation exists in production (rg split_prose over crates/ finds only the crates/hylla-doc/src/lib.rs:22 re-export and cfg(test)), so an INERT change fails this.",
+    "SUBTREE GUARD, can only say NO: a fragment id does NOT change when an unrelated sibling is inserted upstream of the origin. REFUTING OBSERVATION: two runs differing only in an unrelated sibling insert producing different fragment ids - SPEC.md:290 and SPEC.md:297's owed gate chunk_ids_stable_under_sibling_insert.",
+    "SUBTREE GUARD, can only say NO: the transformation performs NO I/O, NO provider call and NO storage mutation - it returns a value. REFUTING OBSERVATION: a Storage, BlobStore, Embedder or filesystem type in its signature or body.",
+    "SUBTREE GUARD, can only say NO: rollback is the ChangeSet never applying - there is no partial-apply path and no compensating write. REFUTING OBSERVATION: any second apply(), any delete-then-insert sequence, or any code that reverses an already-applied fragment."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:295",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 the one shape of the split transformation"
+    },
+    {
+      "ref": "SPEC.md:290",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "deterministic chunk ids, positional numbering rejected"
+    },
+    {
+      "ref": "SPEC.md:132",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-100 path id vs uuid, uuid half unshipped"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:158-178",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_page_chunks positional chunk-n minting, the anti-pattern"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:642-704",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingApplyPlan, the pure value-plan shape to mirror"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names - nextest test() substring filters select nothing silently. SHARED LANE with ES-CODE, ES-WIRE and ES-ACC; blocked_by ES-CODE is the ordering that keeps them from colliding, and blocked_by ES-PROV is a real type dependency (the split state this transformation stamps). NEVER mktemp -d (DL-167).",
+    "FALSIFIER, MUST BE RUN AND GO RED: make the transformation leave the origin's window OPEN (skip the close). Re-run; the window-closed assertion MUST fail. Restore. SECOND REQUIRED RED: derive the fragment id positionally from a whole-corpus index instead of the origin path, then insert an unrelated sibling upstream in the fixture; the id-stability test MUST fail. Restore and re-run green.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

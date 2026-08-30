@@ -1,0 +1,85 @@
+{
+  "id": "ES-WIRE",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Wire the split into ingest BEFORE the request digest, and retire SplitDeferred so sibling vectors are never discarded",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. THIS SEGMENT OWNS THE PRODUCTION INGEST PATH AND EVERY CHILD IS RISKY. TWO SEAMS, AND THEY ARE NOT ONE DROPLET: (A) PRE-DIGEST SPLIT. crates/hylla-ingest/src/pipeline.rs (RE-DERIVE every line) builds the ONE ChangeSet cs at :1114-1119, rejects undeclared eligible content at :1125-1130, prepares embedding inputs at :1135-1160, DIGESTS cs AND the prepared batch at :1167, replays a same-candidate checkpoint at :1188-1198, calls guard_embed at :1225, lowers at :1236 and applies ONCE at :1289 with changes:cs and embeddings:writes. SPEC.md:295 requires the split to be ONE atomic branch-pinned ChangeSet and cs is the only ChangeSet reaching apply, so the split MUST fold into cs BEFORE crates/hylla-ingest/src/pipeline.rs:1167. It is knowable there: crates/hylla-llm/src/guard.rs:129-158 already counts every input locally with the declared TokenCounter against GuardConfig::effective_cap (:67) before anything leaves the machine, and the boundary rules are deterministic. A split applied AFTER that digest breaks replay. (B) RETIRING SplitDeferred. crates/hylla-ingest/src/embedding.rs:847-851 returns EmbeddingLowerError::SplitDeferred when the declared policy is Split and any slot came back over-cap, discarding the vectors of siblings that embedded fine - the error's own doc says so at :746-751 and :768-772. Once (A) lands, the only slots that can still arrive over-cap are crates/hylla-llm/src/guard.rs:261 provider-isolated TooLong with tokens None - offenders a stale or mismatched local counter wrongly passed, which by construction could not be pre-split. DL-161 and SPEC.md:297 F permit exactly one fate for those: a PERSISTED, REPORTED rejection (NodeCore::embedding_rejected, crates/hylla-model/src/node.rs:371) plus the FallbackEvent (crates/hylla-llm/src/fallback.rs:192) - never a discarded batch and never a silent pass. THAT IS A SEPARATE OBSERVABLE FROM (A) AND SPLITS INTO ITS OWN DROPLET. THE SIBLING-DISCARD FIX IS NOT OPTIONAL AND IS NOT DEFERRED - it is seam (B). WHAT MUST NOT REGRESS: the DL-161 hard-fail at crates/hylla-ingest/src/pipeline.rs:1128 (an ingest carrying eligible content with no declaration is refused before mutation) - a sub-planner must decide, using ES-P1's answer, whether eligible_content_count at crates/hylla-ingest/src/pipeline.rs:1126 counts the ORIGINAL or the FRAGMENTS after a split, and lock whichever it chooses. ALSO: SPEC.md:280 INV-085 reserves split from gated agent profiles and requires a user and an orch entry point; this segment must not open a split surface on an agent-reachable profile.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-XFORM",
+    "ES-DECL",
+    "ES-BOUND"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-ingest/src/report.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE (A): an ingest of a fixture containing a content node whose declared-tokenizer count exceeds effective_limit, under fallback_policy = split, PUBLISHES - the origin's window is closed and its fragments exist in the committed band each carrying an embedding row read back out of real embedded libsql. At HEAD that ingest fails with EmbeddingLowerError::SplitDeferred and publishes nothing, so an INERT change fails this.",
+    "SUBTREE ORACLE (B), a SECOND observable that forces its own droplet: when a provider-isolated over-cap slot arrives under fallback_policy = split (crates/hylla-llm/src/guard.rs:261 TooLong with tokens None, unreachable by pre-flight), the batch is NOT discarded - every sibling that embedded keeps its vector AND is written, and the offender exits with a persisted embedding_rejected plus its reported FallbackEvent. At HEAD crates/hylla-ingest/src/embedding.rs:847-851 discards the whole batch, so an INERT change fails this too. TWO ORACLES, TWO DROPLETS.",
+    "SUBTREE GUARD, can only say NO: the split folds into cs BEFORE request_digest. REFUTING OBSERVATION: a fragment node added to a ChangeSet at or after crates/hylla-ingest/src/pipeline.rs:1167 (RE-DERIVE), or a second ChangeSet reaching apply_ingest_candidate - SPEC.md:295 says one atomic branch-pinned ChangeSet.",
+    "SUBTREE GUARD, can only say NO: NOTHING reaches the provider above the declared effective cap. REFUTING OBSERVATION: an input in a request array whose declared-tokenizer count exceeds GuardConfig::effective_cap - DL-246's first falsifier.",
+    "SUBTREE GUARD, can only say NO: every split is REPORTED. REFUTING OBSERVATION: a split that produces fragments with no FallbackEvent and no entry in the run report - HYLLA.md NO SILENT CAPS, SPEC.md:292's reported-fallback contract. A split that happens quietly is as bad as a truncation.",
+    "SUBTREE GUARD, can only say NO: the DL-161 hard-fail at crates/hylla-ingest/src/pipeline.rs:1125-1130 still refuses an ingest carrying eligible content with no embedding declaration, BEFORE any mutation. REFUTING OBSERVATION: that path publishing, or its typed IngestError::MissingEmbeddingDeclaration no longer reachable."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1114-1300",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "cs then digest then replay then guard_embed then lower then one atomic apply"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:717-858",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingLowerError SplitDeferred and lower_content_outcomes"
+    },
+    {
+      "ref": "crates/hylla-llm/src/guard.rs:120-180",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pre-flight local count, the pre-digest knowability"
+    },
+    {
+      "ref": "crates/hylla-llm/src/guard.rs:248-262",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "provider-isolated TooLong tokens None, the residual seam B owns"
+    },
+    {
+      "ref": "SPEC.md:295-297",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "one atomic ChangeSet and the DES-120 falsifiers"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names. SHARED LANE with ES-CODE, ES-XFORM and ES-ACC - blocked_by ES-XFORM is what orders them; this is serial work, not parallel work. Acceptance evidence is REAL-INFRA: real embedded libsql, real bage, real-data fixtures (HYLLA.md 3). NEVER mktemp -d (DL-167).",
+    "FALSIFIER FOR (A), MUST BE RUN AND GO RED: restore the pre-digest split call site to a no-op so over-cap content reaches lowering unsplit. Re-run; the publish-with-fragments test MUST fail with SplitDeferred. Restore and re-run green - that mutation reproduces the exact defect at HEAD.",
+    "FALSIFIER FOR (B), MUST BE RUN AND GO RED: reinstate the ContentFallback::Split early-return guard at crates/hylla-ingest/src/embedding.rs:847-851 that raises SplitDeferred whenever fallback_events is nonempty. Re-run; the siblings-keep-their-vectors test MUST fail. Restore and re-run green.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings; then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features - removing or adding an EmbeddingLowerError variant lands E0004 outside this crate (HYLLA.md 2.1)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

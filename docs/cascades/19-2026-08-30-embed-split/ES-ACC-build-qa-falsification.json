@@ -1,0 +1,43 @@
+{
+  "id": "ES-ACC-build-qa-falsification",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ES-ACC build-QA falsification",
+  "objective": "Can the claim be false? TARGET ES-ACC: RETRIEVAL ACCEPTANCE: material carried by a NON-FIRST fragment is FOUND by vector search after a split ingest\n\nTHE DEFECT: crates/hylla-ingest/src/embedding.rs returns EmbeddingLowerError::SplitDeferred, so the `split` fallback DOES NOT SPLIT -- it aborts the batch, DISCARDS sibling vectors that already succeeded, and defers to an FE-only operation, i.e. a human. Oversized content therefore gets no vector at all.\n\nTHE GOVERNING CONTRACT IS SPEC.md:283-298 DES-120 (DL-218, DL-223), NOT the prose of any cascade record: :287 the cap is a user-declared per-model TOKEN limit reachable from the FE -- a CHARACTER-count split violates INV-001; :289 over-cap CODE splits too; :290 deterministic chunk ids; :292 declared neighbour overlap; :294 effective_limit = min(...); :295 ONE atomic branch-pinned ChangeSet; :297 four named gates. Grade against DES-120 and say so where a record and the spec disagree.\n\nTWO TRAPS THE PLANNING PASS ALREADY FELL INTO ONCE EACH, so check them explicitly. (a) crates/hylla-ingest/src/builder/chunk.rs is CHARACTER-based (:39-41 says Unicode SCALAR VALUES) and its positional chunk-{n} ids are the shape SPEC.md:290 REJECTS -- it is the anti-pattern to port FROM, never to reuse. (b) The split must run BEFORE crates/hylla-ingest/src/pipeline.rs:1167, where the ChangeSet and the prepared batch are digested together, with the single atomic apply at :1289. Landing it at the lowering site instead is AFTER that digest and breaks same-candidate replay at :1188-1198.\n\nTHE BAR IS RETRIEVAL, NOT ARITHMETIC. Under the token cap is NECESSARY AND NOT SUFFICIENT: a split producing fragments too small or incoherent to match a query satisfies the cap and destroys the retrieval embeddings exist to serve. RE-DERIVE every cited line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-ACC"
+  ],
+  "paths": [
+    "crates/hylla-ingest/tests/embedding_pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "The single positive oracle is named, and it is shown whether an INERT change satisfies it (DL-241/DL-242). A clause asserting only that ingest SUCCEEDS is vacuous here, because ingest succeeds today -- silence is the failure mode.",
+    "Any splitting logic is checked for a CHARACTER-based cap or a positional chunk id, both of which SPEC.md:287-290 forbid, and for a compiled constant a user cannot override by declaration (HYLLA.md \u00a71, violated even when the value is the one we want).",
+    "Every cited path, symbol and line is re-derived; this repo has shipped fabricated citations and an earlier brief in THIS cascade carried several wrong hints."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Name the mutation that reintroduces the defect and the test it must break, then RUN it and report the real red output. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-ACC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

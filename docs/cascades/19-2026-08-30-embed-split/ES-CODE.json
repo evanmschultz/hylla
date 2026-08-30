@@ -1,0 +1,73 @@
+{
+  "id": "ES-CODE",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Over-cap CODE content splits too, on a syntactic boundary rule that never cuts mid-construct",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. THIS IS THE CLAUSE THE DISPATCH BRIEF LOST AND DES-120 RULES: SPEC.md:289 - over-cap CODE content SPLITS, exactly as prose does (DL-223). A corpus that silently drops its largest units from semantic search has lost the property the product exists to provide, so NO over-cap kind is exempt. SPEC.md:291 - code splitting RESPECTS SYNTACTIC STRUCTURE and never cuts mid-construct; the prose sentence-then-clause cascade is NOT TRANSFERABLE and code needs its own boundary rule. WHAT THIS CONTRADICTS IN THE EXISTING TREE, and a builder must not simply obey the stale comment: crates/hylla-doc/src/split.rs:21-24 states PROSE-TIER ONLY, that code nodes are NEVER split, that over-cap code content goes to reject, and that the module is never handed code content. DL-223 SUPERSEDES that paragraph. The comment is now FALSE and leaving it while adding code splitting elsewhere is the repair-the-prose-and-leave-the-executable-half defect; whichever child owns the code rule also owns retiring that paragraph, and HYLLA.md 8 bans replacing it with narrative about what it used to say. WHY THIS SEGMENT LIVES IN hylla-ingest AND NOT hylla-doc: the syntactic boundary needs the parser, and bage is already a direct dependency of hylla-ingest (crates/hylla-ingest/src/embedding.rs:14 uses bage::hashing and bage::region; RE-DERIVE the manifest entry) while crates/hylla-doc/Cargo.toml lists NO bage. DEPS NEEDED: none, IF the rule lands in hylla-ingest. If a sub-planner concludes the rule must live in hylla-doc so hylla-enrich can share it the way split.rs:4-10 argues for the prose rule, that requires adding bage to crates/hylla-doc/Cargo.toml - a MANIFEST CHANGE, which builders NEVER make. ESCALATE TO THE ORCHESTRATOR rather than adding it. INPUT THAT ALREADY EXISTS: an over-cap code node reaches this path with a real byte-addressable Locator (crates/hylla-ingest/src/embedding.rs:76 EmbeddingReadRequest carries path, start_byte, end_byte, expected_raw_hash, expected_region_hash - RE-DERIVE), which is exactly what a re-parse needs, and which doc.Chunk and doc.Page nodes do NOT have (they are minted locator None). CONSTRAINTS INHERITED: SPEC.md:294 effective_limit is the same min; SPEC.md:292's declared token overlap applies here too - an answer straddling a boundary must still match one fragment whole; SPEC.md:277 INV-084 no new kind; terminal exhaustion when even the finest syntactic boundary leaves an indivisible over-limit run persists ONCE, no loops.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-BOUND"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder",
+    "crates/hylla-doc/src/split.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE: an over-cap CODE node whose content exceeds effective_limit is divided into fragments that each fit, and EVERY fragment boundary falls on a syntactic boundary of the real parse - no fragment ends inside a construct. At HEAD code content over cap is never split at all, so an INERT change fails this. SPEC.md:297 F names the refutation directly: a code node split mid-construct.",
+    "SUBTREE GUARD, can only say NO: when the finest available syntactic boundary still leaves an indivisible over-limit run, the original is KEPT INTACT and terminal exhaustion is persisted ONCE with its token count - never a loop, never a truncation, never a new kind. REFUTING OBSERVATION: a second exhaustion write for the same node, or a fragment that is a byte prefix of the original rather than a syntactic unit.",
+    "SUBTREE GUARD, can only say NO: the prose cascade is NOT reused for code. REFUTING OBSERVATION: split_prose reached on a code node, or a sentence/clause terminator (crates/hylla-doc/src/split.rs:39,43 SENTENCE_TERMS, CLAUSE_TERMS) deciding a code boundary - SPEC.md:291 says the prose cascade is not transferable.",
+    "SUBTREE GUARD, can only say NO: crates/hylla-doc/src/split.rs:21-24's PROSE-TIER ONLY paragraph must NOT survive asserting that code nodes are never split and that over-cap code content goes to reject. DL-223 superseded it. REFUTING OBSERVATION: that paragraph still present, or a replacement that narrates the change (HYLLA.md 8 bans dated provenance and was-X-now-Y in comments)."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:289",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DL-223 over-cap CODE splits too, no kind exempt"
+    },
+    {
+      "ref": "SPEC.md:291",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "code respects syntactic structure, prose cascade not transferable"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:21-24",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the PROSE-TIER ONLY paragraph DL-223 superseded"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:74-121",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingReadRequest, the locator a re-parse needs"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names. This lane is SHARED with ES-XFORM, ES-WIRE and ES-ACC, so those three are ordered behind it by blocked_by - they are serial work, not parallel work. NEVER mktemp -d (DL-167).",
+    "FALSIFIER, MUST BE RUN AND GO RED: replace the syntactic boundary selection with a fixed-token-window cut at effective_limit. Re-run; the never-cuts-mid-construct assertion MUST fail against a real bage parse of a real fixture file. Restore and re-run green.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

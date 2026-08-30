@@ -1,0 +1,79 @@
+{
+  "id": "ES-AUDIT",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "audit",
+  "lens": null,
+  "title": "AUDIT: no compiled split policy, no silent split, no unreported cap, across the whole delivered subtree",
+  "objective": "READ-ONLY AUDIT over the combined tree once every sibling is complete. It exists because the two invariants this cascade is most likely to violate are invisible to any single droplet's own suite. TARGET ONE - HYLLA HARDCODES NOTHING (HYLLA.md first rule, DL-196, DL-197): enumerate EVERY numeric constant, const, Default impl and fallback value introduced anywhere in this cascade's diff that participates in deciding a boundary - the per-model token cap, the per-kind token budget, the neighbour overlap, the effective_limit min, the fragment target size, any exhaustion threshold. For each, prove by execution that a user declaration OVERRIDES it and that the shipped value lives in a user-editable DEFINITION pushed as the LEAST-SPECIFIC cascade layer, never as a compiled constant a declaration cannot outrank. A compiled constant is a violation EVEN WHEN ITS VALUE IS THE ONE WE WANT. This exact defect shipped twice in docs/cascades/03-2026-08-10-emb-batch (EB-R2, EB-R6) and must not ship a third time. TARGET TWO - NO SILENT ANYTHING (HYLLA.md NO SILENT CAPS, SPEC.md:292 reported fallback): prove that every split, every fragment mint, every terminal exhaustion and every over-cap rejection produces an observable report, and that the report survives a later batch-fatal fault the way crates/hylla-llm/src/guard.rs:102-110 (RE-DERIVE) already guarantees for over-cap detection. A split that happens quietly is as bad as a truncation. TARGET THREE - CITATION HYGIENE: SPEC 1.1.30 and 14.1 DO NOT EXIST in SPEC.md; the live isolation invariant is SPEC.md:673 INV-200 and HYLLA.md carries the stale pointer. Prove no node record, comment, docstring or test name minted by this cascade propagates a dead SPEC citation, and prove no comment carries a date, a round, a DL number as narrative, or a description of a prior version of the code (HYLLA.md 8 - Hylla ingests this repo and a history-laden comment poisons the summary it feeds). CHANGES NOTHING. Findings only, severity-gated; a finding is a node record for the orchestrator, never an edit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-ACC",
+    "ES-FE",
+    "ES-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-config/src/models.rs",
+    "crates/hylla-doc/src/split.rs",
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/builder",
+    "crates/hylla-model/src/node.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-doc",
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "ORACLE, the ONE observable: an enumerated table, one row per boundary-deciding value introduced by this cascade, each row carrying the exact file:line of the value, the keypath a user declares to override it, and EXECUTED evidence that the declaration wins over the shipped definition. A row with no executed override evidence is a FINDING, not a pass. An inert audit that lists the values without exercising the override fails this clause.",
+    "GUARD, can only say NO: zero production bytes change. REFUTING OBSERVATION: any modified file under crates/ or app/ in the diff at audit end.",
+    "GUARD, can only say NO: no dead SPEC citation and no history-narrating comment survives in this cascade's diff. REFUTING OBSERVATION: a 1.1.30 or 14.1 SPEC reference, or a comment naming a date, a round, or a DL number as narrative (HYLLA.md 8)."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/03-2026-08-10-emb-batch/EB-R2.json",
+      "anchor_state": "existing",
+      "kind": "cascade",
+      "label": "definition layer never pushed, a valid declaration answered MissingKey"
+    },
+    {
+      "ref": "docs/cascades/03-2026-08-10-emb-batch/EB-R6.json",
+      "anchor_state": "existing",
+      "kind": "cascade",
+      "label": "one axis declared, the other left silently unbounded"
+    },
+    {
+      "ref": "SPEC.md:673",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "INV-200, the LIVE isolation invariant replacing the dead 1.1.30 and 14.1 citations"
+    },
+    {
+      "ref": "crates/hylla-llm/src/guard.rs:102-110",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "failure-independent detection reporting, the standard split reporting must meet"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Enumeration by rg over the cascade's own diff; each override proven by a real config cascade resolve, run as: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast. Runs LAST, on a quiet tree, with every sibling complete - no lane contention because nothing else is in flight. NEVER mktemp -d (DL-167).",
+    "FALSIFIER, MUST BE RUN AND GO RED: for each enumerated value, temporarily delete its definition-layer push and confirm the resolve fails LOUD with a typed keyed error rather than silently answering a compiled constant. A value that keeps resolving after its definition layer is removed IS the compiled-constant violation and is a BLOCKING finding. Restore each."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

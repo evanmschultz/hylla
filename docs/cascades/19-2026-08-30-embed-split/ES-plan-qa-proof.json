@@ -1,0 +1,38 @@
+{
+  "id": "ES-plan-qa-proof",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ES plan-QA proof",
+  "objective": "Is the claim supported? TARGET ES, the embed-split cascade root and its whole decomposition.\n\nTHE DEFECT: crates/hylla-ingest/src/embedding.rs returns EmbeddingLowerError::SplitDeferred, so the `split` fallback DOES NOT SPLIT -- it aborts the batch, DISCARDS sibling vectors that already succeeded, and defers to an FE-only operation. Oversized content gets no vector.\n\nGOVERNING CONTRACT IS SPEC.md:283-298 DES-120 (DL-218, DL-223), never a cascade record's prose: :287 the cap is a user-declared per-model TOKEN limit reachable from the FE, so a CHARACTER count violates INV-001; :289 over-cap CODE splits too; :290 deterministic chunk ids; :292 declared neighbour overlap; :294 effective_limit = min(...); :295 ONE atomic branch-pinned ChangeSet; :297 four named gates.\n\nTWO TRAPS THE PLANNING PASS HIT ONCE EACH: crates/hylla-ingest/src/builder/chunk.rs is CHARACTER-based (:39-41) with positional chunk-{n} ids that SPEC.md:290 REJECTS -- port FROM it, never reuse it; and the split must land BEFORE crates/hylla-ingest/src/pipeline.rs:1167, where the ChangeSet and prepared batch are digested together (single atomic apply :1289), or same-candidate replay at :1188-1198 breaks.\n\nTHE BAR IS RETRIEVAL, NOT ARITHMETIC: under the cap is necessary and NOT sufficient. RE-DERIVE every cited line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/19-2026-08-30-embed-split"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The decomposition is graded as a whole: every leaf's acceptance composes into the cascade outcome, and no required work falls between two nodes with neither owning it.",
+    "No node plans a CHARACTER-based cap, a positional chunk id, or a compiled constant a user cannot override by declaration -- each forbidden by SPEC.md:287-290 and HYLLA.md \u00a71."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path, symbol and line. State a production-caller inventory rather than a bare absence claim (HYLLA.md \u00a712)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

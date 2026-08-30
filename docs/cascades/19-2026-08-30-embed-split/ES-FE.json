@@ -1,0 +1,75 @@
+{
+  "id": "ES-FE",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "The declared cap and the declared token overlap are reachable FROM THE FE and reach the ingest guard",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. SPEC.md:287 is explicit and the dispatch brief omitted it: the cap above which a node splits is a user-declared per-model token limit REACHABLE FROM THE FE, not only a config file. SPEC.md:297 names the falsifier first: an FE-set limit that does not reach the ingest guard; and a chunk boundary a user cannot declare. WHAT ALREADY SHIPS: crates/hylla-config/src/models.rs:325-352 AlgoModelSetting is documented at :303-322 as the FE and orch-MCP-editable write DTO for a models.<algo_id> table, already carrying max_input_tokens, margin, tokenizer, fallback_policy and embedding_dim; validate() at :371 reuses the read-side domains; to_layer_pairs projects into the exact leaves resolve_algo_model reads. It is serde deny_unknown_fields at :324, so the ES-DECL overlap leaf MUST be added to this DTO or an FE write carrying it fails loud. WHAT THIS SEGMENT OWNS: the surfaces between that DTO and the operator - crates/hylla-fe-api, the Tauri commands and the devserver HTTP shim named at crates/hylla-settings/src/lib.rs:51-65 (RE-DERIVE), and the app/ settings UI - so a value set in the FE demonstrably resolves at the ingest guard rather than stopping at a row. HYLLA.md 9's create-only atomic semantics for new per-algorithm model-setting rows apply verbatim: a stale UI list is a UX preflight and NEVER overwrite authority; edit retains explicit upsert. HYLLA.md 2.1: cargo nextest run -p hylla-fe-api runs 44 of its 60 tests and SKIPS all 16 devserver tests unless --all-features is passed, because crates/hylla-fe-api/Cargo.toml:47-49 gates the devserver bin on a required feature - a per-crate command without --all-features is BLIND here. app/src-tauri is EXCLUDED from the workspace (Cargo.toml:5) and Playwright is not a Cargo target at all, so both GATE_BLIND_SURFACES steps are required before this segment is called green. FE QA is Playwright against a REAL backend, never a binding-less standalone Vite (HYLLA.md 9), and only ONE Playwright agent runs at a time - they share port 4952 and one corpus.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL",
+    "ES-WIRE"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src",
+    "app/src-tauri/src",
+    "app/src"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE: a per-model token cap and a per-model token overlap SET THROUGH THE FE SURFACE are the values the ingest guard enforces on a subsequent ingest - change the value in the FE, and the effective_cap and the emitted overlap change with it. At HEAD the overlap leaf does not exist on any surface, so an INERT change fails this. SPEC.md:297's first falsifier is an FE-set limit that does not reach the ingest guard.",
+    "SUBTREE GUARD, can only say NO: an FE write carrying the new overlap leaf is ACCEPTED rather than rejected by deny_unknown_fields, and an FE write carrying a typo'd leaf is still REJECTED LOUD. REFUTING OBSERVATION: either half inverted - a silently dropped unknown key is the SPEC.md fail-loud violation the deny_unknown_fields at crates/hylla-config/src/models.rs:324 exists to prevent.",
+    "SUBTREE GUARD, can only say NO: a new per-algorithm row uses create-only atomic storage semantics end to end; a stale UI list never authorizes overwrite. REFUTING OBSERVATION: a create path that upserts (HYLLA.md 9).",
+    "SUBTREE GUARD, can only say NO: no compiled default cap or overlap is presented in the UI as a value the user did not declare. REFUTING OBSERVATION: a placeholder number the FE writes back on save without an explicit user action - HYLLA.md first rule, and the shipped definition must remain the least-specific layer rather than a pre-filled field."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:287",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "the cap is FE-reachable, not only a config file"
+    },
+    {
+      "ref": "SPEC.md:297",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 falsifiers incl. FE-set limit not reaching the guard"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:303-352",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AlgoModelSetting, the FE and orch-MCP write DTO"
+    },
+    {
+      "ref": "crates/hylla-settings/src/lib.rs:51-65",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the models namespace shared by Tauri commands and the devserver shim"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast. --all-features is MANDATORY: without it 16 devserver tests silently do not run (crates/hylla-fe-api/Cargo.toml:47-49). This lane is DISJOINT from -p hylla-ingest, which does not compile hylla-fe-api, so this segment runs CONCURRENTLY with ES-ACC.",
+    "BLIND SURFACES, both required before green (HYLLA.md 2.1): CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets, then CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast.",
+    "PLAYWRIGHT, against a REAL devserver, never a binding-less Vite: env -C app pnpm test:e2e. ONLY ONE Playwright agent may run in the whole cascade at a time - port 4952 and one corpus are shared. Record the run; a verdict is not a pass without it (HYLLA.md 9).",
+    "FALSIFIER, MUST BE RUN AND GO RED: break the wire between the persisted row and the resolved cascade layer for the new leaf - persist it and stop projecting it into to_layer_pairs. Re-run the end-to-end assertion; the FE-set value MUST stop reaching the guard and the test MUST fail. Restore and re-run green. That mutation reproduces SPEC.md:297's an-FE-set-limit-that-does-not-reach-the-ingest-guard exactly."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
