@@ -1,0 +1,43 @@
+{
+  "id": "TG-F24",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the unparseable-segment fallback is the failed-open shape again",
+  "objective": "MEASURED AND REPRODUCED: g\\it push #' ALLOWS on the unconfined arm. The trailing #' makes shlex raise on an unbalanced quote while bash treats # as a comment and runs git push. The unparseable-segment fallback in command_verdict then falls back to a RAW REGEX WORD SEARCH -- the IDENTICAL failed-open shape TG-F20 just deleted from main(), surviving in the one branch that has no tokens to reason over. THE DIRECTION OF FAILURE IS THE DEFECT: a segment the gate cannot parse is UNDECIDABLE, and an undecidable segment must DENY. The known cost is real and must be weighed rather than waved through: denying every shlex-unparseable segment for unconfined personas also denies ordinary commands carrying a # comment, so either the tokenizer becomes comment-aware or the over-deny is accepted deliberately. Decide with an accept-vs-control probe, and if the over-deny is chosen, LOCK the controls.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-F23",
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A segment the tokenizer cannot parse DENIES rather than falling back to a raw-text search. REFUTING OBSERVATION: any unparseable spelling that ALLOWS where its executed program would DENY. An INERT tree fails this."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: restore the raw-regex fallback, confirm exactly the new cases fail, distinguish red-suite from crash on traceback count AND case count, restore and hash-verify.",
+    "Accept-vs-control probe on the over-deny: name the ordinary commands that now refuse, and either lock them as accepted controls or show the tokenizer handles them. Real hook, stdout JSON parsed, both persona arms."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

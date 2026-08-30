@@ -1,0 +1,43 @@
+{
+  "id": "TG-F23",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ANSI-C quoting hides the program from the tokenizer",
+  "objective": "MEASURED AND REPRODUCED: gi$''t push ALLOWS on the unconfined arm. Bash ANSI-C quoting expands $'' to EMPTY, so bash executes git push, while the tokenizer renders the token as gi$t and no verdict recognises it. This is a TOKENIZER-FIDELITY seam, distinct from TG-F22's verdict seam: the command word IS in argv and IS resolvable, but the tokenizer disagrees with bash about what the word is. Any fix belongs in tokenization, and the oracle is the tokenizer's output, not the gate's decision.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F22",
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The tokenizer renders a command word the way bash would execute it, so an ANSI-C-quoted spelling of a gated program resolves to that program. REFUTING OBSERVATION: a spelling bash executes as git that the tokenizer renders as anything else. An INERT tree fails this."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: revert the tokenizer change, confirm exactly the new cases fail, distinguish red-suite from crash on both observables, restore and hash-verify.",
+    "Assert on the TOKENIZER's output directly as well as on the hook decision -- a gate that denies for an unrelated reason is not evidence the token resolved correctly."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

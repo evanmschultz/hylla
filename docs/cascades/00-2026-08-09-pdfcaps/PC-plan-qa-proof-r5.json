@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-proof-r5",
+  "cascade": "pdfcaps",
+  "parent": "pdfcaps",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PC-SEAL plan-QA proof round 5",
+  "objective": "Is the claim supported? TARGET PC-SEAL, ROUND 5.\n\nFOUR ROUNDS AND THIRTY-ONE FINDINGS PRECEDE YOU. READ ALL EIGHT PRIOR VERDICTS IN FULL FIRST, field\noutcome.evidence: PC-plan-qa-{proof,falsification}-r4, then -r3, -r2, and the unsuffixed round-1\npair. ROUND 4 WAS A SPLIT VERDICT -- proof SUPPORTED, falsification REFUTED -- and per DL-212 the\nrefutation is the verdict, so the seal did not clear.\n\nONE FINDING IS OWED TO AN AMENDMENT AND IS THE REASON THIS ROUND EXISTS: THE CONSTANT GUARDS REJECT\nCORRECT TESTS. A zero-hit clause covering production AND test is jointly unsatisfiable with code\nthat must legitimately construct a default in a control arm, and one node simultaneously mandates\nliteral MAX_* environment keys in its tests while forbidding MAX_* hits -- which forces grep-gaming\nrather than correctness. RE-DERIVE THE LIVE HIT COUNTS YOURSELF before grading any zero-hit or\nexact-count clause, and check each carve-out admits the hits correct code must produce. A guard\ncorrect code cannot satisfy is a DEFECT IN THE GUARD.\n\nTWO FINDINGS WERE THE ORCHESTRATOR'S AND ARE ALREADY REPAIRED -- verify rather than assume. All\nfourteen build-QA twins were rewritten PER TARGET after a blanket template made one node's graders\ndemand a property its target does not own, and all fourteen now mirror their target's paths and\ncrates where twelve previously declared none. The orchestrator's records are IN SCOPE and are NOT\nself-certifying: check EVERY twin for a restatement of its target's contract in acceptance,\nvalidation_plan OR objective, and check each twin's paths still match its target's.\n\nTHE ONE OPEN INTER-LENS DISAGREEMENT: whether PC-B7 remains two-oracle. The proof lens holds that\nbinding the conversion through an explicit annotated Result folds the associated Error into the ONE\noracle; the cross-family lens holds that co-locating a runtime field-equality assertion and a\ncompile-time associated-type assertion in one test does not make them one oracle. Both accepted the\nsibling node's repair. ADJUDICATE IT AGAINST DL-241/DL-242 AND SAY WHICH, rather than restating the\ndisagreement.\n\nALSO OWED, all MINOR: green-by-skip survives in one leg's PAIRED CONTROLS, which say only MUST BE\nGREEN while the vehicle early-returns and the runner reports PASS; one arm names an error variant\nwhose Display renders the key but NOT the value, so a correct run self-reports a FINDING against\nthat leg's own key-and-value rule; one leg's two halves are not evidentially symmetric, one captured\non a production path and the other inside a test module; and with the pdfium library path unset an\nout-of-domain cap declaration is accepted SILENTLY on both surfaces, observed by no clause.\n\nDL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, one an inert\nchange SATISFIES is a GUARD; a clause carrying its own falsifier is a second oracle; COUNTS ARE\nTELEMETRY AND NEVER A VETO. SILENCE is this cascade's failure mode. RE-DERIVE every cited path,\nsymbol and line. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d.\n\nOpen with `PC-SEAL: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

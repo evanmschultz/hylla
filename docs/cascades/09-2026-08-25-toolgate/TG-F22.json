@@ -1,0 +1,43 @@
+{
+  "id": "TG-F22",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "eval runs a command string that never reaches the verdict",
+  "objective": "MEASURED AND REPRODUCED BY THE ORCHESTRATOR: on the UNCONFINED arm, eval 'git push' ALLOWS while git push DENIES. eval runs its argument as a command string exactly as sh -c does, but eval is not in SHELL_CMDS and the shell-payload re-entry never reaches it, so the payload is never re-verdicted. THIS IS A ONE-WORD SPELLING OF THE ENTIRE TG-F20 HOLE and is the highest-severity residual left in the gate. HYLLA.md section 6 makes every subagent read-only on git UNCONDITIONALLY, so this is a direct route around a capability boundary, not a convenience gap. The fix shape is to treat eval as a shell-payload carrier and re-enter the verdict on its argument, exactly as sh -c is handled -- NOT to add eval to a denylist, since deny-by-name is not a capability boundary.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-F20",
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A command whose program is supplied through eval is verdicted on the PAYLOAD, not allowed because the outer word is eval. REFUTING OBSERVATION: any eval spelling that ALLOWS where the payload alone would DENY. An INERT tree fails this -- eval 'git push' allows today."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported before and after.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: remove eval from the payload-carrier set, confirm EXACTLY the new cases fail and no others, distinguish red-suite from crash on traceback count AND case count, restore and hash-verify.",
+    "Real hook, real path, stdout JSON parsed -- never the exit code, since every row exits 0. BOTH persona arms; the unconfined arm is where this lives."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
