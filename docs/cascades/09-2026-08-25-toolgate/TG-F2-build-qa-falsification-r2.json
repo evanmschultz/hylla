@@ -1,0 +1,33 @@
+{
+  "id": "TG-F2-build-qa-falsification-r2",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "TG-F2 build-QA rerun",
+  "objective": "Can the claim be false? TARGET TG-F2, RERUN. The prior record for this lens is terminal, so this node carries the live contract. READ docs/cascades/09-2026-08-25-toolgate/TG-F2-build-qa-falsification.json (outcome.evidence) AND the opposite lens twin in full first -- the two lenses find largely DISJOINT defects, so work BOTH lists. GRADE THE LIVE RECORD from docs/cascades/09-2026-08-25-toolgate/TG-F2.json AS IT READS NOW, never a snapshot or a brief; if anything contradicts it, THE LIVE RECORD WINS and the contradiction is a finding. THIS IS A CAPABILITY BOUNDARY: subagent_gate.py fails closed and enforces HYLLA.md section 6, which makes every subagent read-only on git UNCONDITIONALLY. Exercise the REAL hook on the REAL path and PARSE ITS STDOUT JSON -- NEVER the exit code, since every row exits 0 including denies. Cover BOTH persona arms; the write arm masks defects on one arm only, which is how three bypasses stayed invisible. Require the declared FALSIFIER to have been RUN and observed RED, distinguishing a RED SUITE from a CRASH on traceback count AND case count. DL-241/DL-242: one seam one oracle; ORACLE iff an INERT change FAILS it; counts are telemetry, never a veto. RE-DERIVE every cited path, symbol and line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -11,7 +11,13 @@
   "risky": true,
   "blocked_by": [
     "TG-F20",
-    "TG-SEAL"
+    "TG-SEAL",
+    "TG-M1a",
+    "TG-R1a",
+    "TG-R1b",
+    "TG-F6",
+    "TG-M2",
+    "TG-F15"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",

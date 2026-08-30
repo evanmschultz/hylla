@@ -12,7 +12,8 @@
   "blocked_by": [
     "TG-E1",
     "TG-E1-build-qa-proof",
-    "TG-E1-build-qa-falsification"
+    "TG-E1-build-qa-falsification",
+    "TG-F13"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py (production)",

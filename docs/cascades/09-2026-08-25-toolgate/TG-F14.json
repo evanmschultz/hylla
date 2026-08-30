@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "TG-F11"
+    "TG-F11",
+    "TG-M2"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",

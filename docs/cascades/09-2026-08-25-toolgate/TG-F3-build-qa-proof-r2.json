@@ -1,0 +1,33 @@
+{
+  "id": "TG-F3-build-qa-proof-r2",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "TG-F3 build-QA rerun",
+  "objective": "Is the claim supported? TARGET TG-F3, RERUN.\n\nThe prior record for this lens is terminal, so this node carries the live contract. READ docs/cascades/09-2026-08-25-toolgate/TG-F3-build-qa-proof.json (outcome.evidence) AND the opposite lens twin in full before anything else -- the two lenses find largely DISJOINT defects, so work BOTH lists.\n\nGRADE THE LIVE RECORD. Read the target acceptance and validation_plan from docs/cascades/09-2026-08-25-toolgate/TG-F3.json AS THEY READ NOW, never from a snapshot or a brief. If anything you were told contradicts the live record, THE LIVE RECORD WINS and the contradiction is itself a finding.\n\nTHIS IS A CAPABILITY BOUNDARY. subagent_gate.py fails closed by design and enforces HYLLA.md section 6, which makes every subagent read-only on git UNCONDITIONALLY. Grade accordingly: a gap here is a security defect, not a convenience issue. Exercise the REAL hook on the REAL path and PARSE ITS STDOUT JSON -- NEVER read the exit code as the verdict, since every row exits 0 including every deny. Cover BOTH persona arms; the write arm masks defects on one arm only, which is how three bypasses stayed invisible.\n\nRequire the declared FALSIFIER to have been RUN and observed RED, and distinguish a RED SUITE from a CRASH on TWO observables -- traceback count AND case count -- since a crash aborts collection and reports FEWER cases, which misreads as a smaller failure. A green suite is also what an INERT change produces, so a green run alone grades nothing.\n\nDL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, one an inert change SATISFIES is a GUARD; counts are telemetry, never a veto. RE-DERIVE every cited path, symbol and line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

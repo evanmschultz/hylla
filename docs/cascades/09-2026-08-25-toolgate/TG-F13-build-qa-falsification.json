@@ -1,0 +1,36 @@
+{
+  "id": "TG-F13-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG-SEAL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "TG-F13 build-QA falsification",
+  "objective": "Can the claim be false? TARGET TG-F13.\n\nGRADE THE LIVE RECORD. Read the target's acceptance and validation_plan from docs/cascades/09-2026-08-25-toolgate/TG-F13.json AS THEY READ NOW, never from a snapshot, a brief, or this record -- a grader that embeds a copy of its target's contract fails correct code the moment the target is amended, which has cost sibling cascades three rounds. If anything you were told contradicts the live record, THE LIVE RECORD WINS and the contradiction is itself a finding.\n\nTHIS IS A CAPABILITY BOUNDARY, NOT A CONVENIENCE. subagent_gate.py fails closed by design and is the enforcement point for HYLLA.md section 6, which makes every subagent read-only on git UNCONDITIONALLY, overriding any spawn instruction. A gap here is a security defect.\n\nEVIDENCE RULES THAT HAVE CAUGHT REAL DEFECTS IN THIS CASCADE. Exercise the REAL hook on the REAL path and PARSE ITS STDOUT JSON -- NEVER read the exit code as the verdict, because every row exits 0 including every deny. Cover BOTH persona arms: the write arm masks defects on one arm only, and that is precisely how several bypasses stayed invisible for rounds. Require the declared FALSIFIER to have been RUN and observed RED, and distinguish a RED SUITE from a CRASH on TWO observables -- traceback count AND case count -- since a crash aborts collection and reports FEWER cases, which misreads as a smaller failure. A green suite is also what an INERT change produces, so a green run alone grades nothing.\n\nA GREP GUARD IS ONLY AS GOOD AS ITS CARVE-OUT. Before grading any zero-hit or exact-count clause, RE-DERIVE THE LIVE COUNT and check the carve-out admits the hits correct code must produce. A guard correct code cannot satisfy is a DEFECT IN THE GUARD, not a failure of the code -- report it that way.\n\nA capability-ABSENCE claim is BLOCKED until an accept-vs-control probe has attempted refutation, and --help is NOT a sufficient oracle since real flags are hidden from it.\n\nDL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, one an inert change SATISFIES is a GUARD that can only say NO; COUNTS ARE TELEMETRY AND NEVER A VETO. RE-DERIVE every cited path, symbol and line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F13"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F13",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -9,7 +9,11 @@
   "objective": "TWO MEASURED BYPASSES, ONE ROOT CAUSE: the gate loses track of command position. VERIFIED BY THE ORCHESTRATOR against the real hook at its real path, suspect-versus-control, no payload executed. (a) `echo notes list | xargs git` ALLOWS while `xargs git notes list` DENIES -- xargs is in WRAPPERS and _effective_cmd_index skips it, so _git_command_verdict reaches j >= len(tokens) and returns None as 'bare git -- harmless', except the subcommand is arriving on stdin. The same shape defeats the WRITE arm: `echo /etc/zzz | xargs tee` ALLOWS while `tee /etc/zzz` DENIES, because write_segment_verdict sees tee with zero argv targets. (b) `timeout -s cat 5 git notes list` ALLOWS while `git notes list` DENIES -- _effective_cmd_index skips tokens matching -* but NOT the VALUE of a value-taking wrapper flag, so `cat` becomes the command word, lands on the allowlist, and the real `git` that follows is never in command position again. THIS IS NOT A SPELLING PROBLEM AND MUST NOT BE FIXED BY ADDING SPELLINGS. TG-F15 already established the lesson on PY_SAFE_OPTS: a denylist of dangerous forms fails open on the form nobody thought of, twice. The gate must model each wrapper's OPTION GRAMMAR -- which flags take values -- or refuse the wrapper. `env -u FOO git notes list` and `eval`, `find -exec`, `g\\it` all DENY today ONLY because the confined write-arm allowlist catches them second; under a KNOWN_UNCONFINED_AGENTS persona the write arm never runs and `env -u FOO git notes list` ALLOWS -- measured.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F6",
+    "TG-F15"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
     ".claude/hooks/subagent_gate_test.py"

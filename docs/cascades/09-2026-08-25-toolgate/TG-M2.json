@@ -10,9 +10,10 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
+    "TG-F6",
     "TG-M1",
+    "TG-M1-build-qa-falsification-r2",
     "TG-M1-build-qa-proof",
-    "TG-M1-build-qa-falsification",
     "TG-M1a"
   ],
   "paths": [
@@ -41,7 +42,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/hooks/subagent_gate_test.py - exact narrowest command, no other suite covers this file"
+    "python3 -B .claude/hooks/subagent_gate_test.py - exact narrowest command, no other suite covers this file",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the mutation that reintroduces the defect this droplet closed, apply it in place, and report the REAL red output plus the exact test that broke. A green suite is also what an INERT change produces, so a green run alone shows nothing. Distinguish a RED SUITE from a CRASH on TWO observables -- traceback count AND case count -- since a crash aborts collection and reports FEWER cases, which misreads as a smaller failure. Restore and hash-verify the file afterwards."
   ],
   "unknowns": [],
   "seams": [],

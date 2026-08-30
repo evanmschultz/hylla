@@ -9,7 +9,14 @@
   "objective": "ARBITRARY CODE EXECUTION THROUGH THE CONFINEMENT BOUNDARY. Orchestrator byte-verified at HEAD; found by the TG-F10 falsification lens as a SIBLING finding, not by that node's own contract.\n\nREPO_CWD (.claude/hooks/subagent_gate.py:477) is taken from client-supplied hook_input[\"cwd\"] (:1181, :1206-1207). _is_validator_run resolves BOTH SIDES of its realpath equality against REPO_CWD (:531-533), so both sides shift together and the equality is satisfied by the STRING rather than by the file that would actually run. os.path.realpath does not require existence.\n\nEXECUTED: from cwd docs/cascades/18-2026-08-29-d25, `python3 -B .claude/hooks/subagent_gate_test.py` was ALLOWED, resolving inside that cascade dir. A confined persona may legally create that file -- it is under WRITE_ROOT and not .json, and :658 is the only extension bar -- and the next invocation executes it as the pinned validator. The same hole covers NODE_WRITER.\n\nTHE FILE STATES THE CORRECT PRINCIPLE AND THEN VIOLATES IT. :314-317 anchors WRITE_ROOT on REPO_ROOT = Path(__file__).resolve().parents[2] with the comment that the payload cwd is client-supplied and \"cannot be the authority for a boundary the client is being held to\". :531-533 uses exactly that rejected anchor. The docstring at :516-519 NAMES this attack verbatim and asserts realpath equality closes it.\n\nThis is the ONE arbitrary-execution allowance in the file, so it is the one place a string comparison is not good enough. Fix direction, from the lens: anchor the candidate on REPO_ROOT and require os.path.exists. RE-DERIVE every line number -- they are hints.\n\nCONSEQUENCE ALREADY OBSERVED, not hypothetical: this defect is why the TG-F10 lens could not run TG-F10's own named validation command, so that suite count remains unverified by any lens.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-M1a",
+    "TG-R1a",
+    "TG-R1b",
+    "TG-F6",
+    "TG-F16"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
     ".claude/hooks/subagent_gate_test.py"
