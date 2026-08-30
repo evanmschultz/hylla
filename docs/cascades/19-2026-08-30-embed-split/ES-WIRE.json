@@ -101,7 +101,7 @@
   ],
   "unknowns": [
     "STRUCTURAL CONSTRAINT on child decomposition: counting pre-digest needs the RESOLVED input text, which exists only after resolve_embedding_inputs reads from disk, while guard_embed runs after the digest. The compliant sequence is resolve, count, split, REBUILD the ChangeSet, RE-PLAN and RE-RESOLVE for the fragments, then digest. That loop is named nowhere and shapes every child.",
-    "RULED AND CLOSED. The POSITIVE half of INV-085 is an OWED FOLLOW-ON UNIT outside this cascade; acceptance index 9 carries the ruling and the reason. ES-FE never took the ownership. No node here grades it.",
+    "RULED AND CLOSED. The POSITIVE half of INV-085 is an OWED FOLLOW-ON UNIT outside this cascade; acceptance index 10 carries the ruling and the reason. ES-FE never took the ownership. No node here grades it.",
     "RULED AND CLOSED. The INV-085 negative-half regression guard lives with the owner of packaging/lagom/enrichment.toml, gdd-editor.toml and researcher.toml; no node in this cascade lists that directory and this segment mints no test for them. No paths widening is owed."
   ],
   "seams": [],

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ES plan-QA proof r9",
   "objective": "Is the claim supported? TARGET ES, ROUND 9.\n\nROUND 9. IN ROUND 8 SOL REFUTED ALL TEN ARMS AND THE OPUS PROOF LENS RETURNED SUPPORTED ON SEVEN OF THEM. Under DL-212 the refutation is the verdict, so every arm was remediated. THAT DIVERGENCE IS WHY BOTH FAMILIES RUN: a same-family pass would have sealed seven arms an independent lens refutes. Do not assume the other lens agrees with you.\n\nWHAT CHANGED TREE-WIDE, AND YOU MUST CHECK IT RATHER THAN ACCEPT IT:\n(1) THE DECOMPOSITION LANDED. ES-BOUND, ES-CODE and ES-PAGE now have real child droplet records with real ordering edges and per-child sizing, where round 8 had prose only. Verify each child is ONE SEAM WITH ONE ORACLE plus guards, that its oracle FAILS an inert change, and that its required REDs mutate PRODUCTION with the assertion FIXED.\n(2) A BUILD-QA TWIN IS A WRITER. It inherits its target's paths and re-runs its production-mutating REDs. Successors are now ordered behind their predecessor's twins, and SAME-TARGET twin pairs are SERIALIZED because two twins of one target are two writers of one file. check_nodes.py models both mechanically now -- treat it as a FLOOR, never your oracle.\n(3) paths ENTRIES WERE REPAIRED. Directory entries claiming write scope and comma-joined entries both defeated the exact-string overlap compare; ES-ACC, ES-AUDIT, ES-FE and ES-PROV were rewritten to real file lists. ES-PROV's hylla-test-support scope is DELIBERATELY UNDECLARED and recorded as owed rather than guessed -- check that the gap is stated, not hidden.\n(4) SEVERAL BYTE-FALSE ABSENCE CLAIMS WERE STRUCK across the root, ES-XFORM, ES-PROV and ES-DECL. HUNT FOR MORE: a record asserting that ANOTHER record LACKS something acquires maintenance debt the moment that gap closes, and nothing re-checks it.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. An ORACLE is a clause an INERT change FAILS. A GUARD is inert-satisfied and can only say NO. A clause carrying its OWN production falsifier AND its own assertion set is a SECOND oracle and must SPLIT. A required RED must MUTATE PRODUCTION with the assertion FIXED, and must be COMPILE-STABLE -- a mutation that type-errors can never go red. An entry that edits a fixture, zeroes a declaration, moves fixture placement, or rewrites an assertion is a CONTROL and belongs outside the required-RED set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Counts are TELEMETRY, NEVER a veto -- two lenses disagreed on a count last round and BOTH were partly wrong, so re-derive your own and adopt nobody's figure. Say UNVERIFIED and why for anything you could not check.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -27,5 +27,11 @@
   "target_id": "ES",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS, ROUND 9.\n\nSUPPORTED, two SUBSTANTIVE, one MINOR. The SPEC.md:293 owner set was INDEPENDENTLY re-derived by requiring the cite in the ACCEPTANCE array, confirming THREE owners and refuting the fourth name in the orchestrator's own directive -- ES-XFORM's :293 hits are in COMMENTS. R30 pairwise-direct verified for that set and for every other multi-owner set in the map.\n\nBOTH FINDINGS ARE ROUND 8'S DEFECT INVERTED. The seal was repaired and the root was not, so the root then enumerated NINE items under the label EIGHT by inventing a -p hylla-model CHILD that does not exist -- that is a LANE of the sweep child, not a child. And the ES-XFORM blocker enumeration omitted ES-BOUND, the edge added this very round, inside a clause opening 'Re-derived from the live records'. BOTH REPAIRED.\n\nTHE STANDING LESSON, now stated in two consecutive rounds: A PROSE ENUMERATION OF STRUCTURED EDGES IS A SECOND COPY OF THE GRAPH AND GOES STALE THE MOMENT AN EDGE IS ADDED. No executable check catches the root's copy, because the seal's guard is scoped to the seal."
+    ],
+    "ts": "2026-08-30T21:13:05Z"
+  }
 }
