@@ -1,0 +1,43 @@
+{
+  "id": "EB-B13",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "tauri and devserver cascades carry the same unpushed-definition regression",
+  "objective": "THE SAME MEASURED REGRESSION EB-B12 FIXED FOR THE CLI, on the two other production cascade builders. Byte-verified by the orchestrator: app/src-tauri/src/hylla.rs:221 and :490 push ONLY hylla_config::WEIGHTS_DEFAULTS_TOML, and that cascade feeds resolve_content_embedding_runtime at :318; crates/hylla-fe-api/src/bin/devserver.rs:482 builds Cascade::standard from DEFAULT_ADDR_TOML plus WEIGHTS_DEFAULTS_TOML only, with the same resolver called at :494, and :1587 repeats the pattern. Neither pushes EMBED_BATCH_DEFAULTS_TOML, so both fail with 'required config key embeddings.batch.max_batch_tokens was not set in any layer (no silent default)'. THE DEVSERVER ONE REACHES THE E2E TIER: playwright.config.ts's webServer starts that binary, so the Playwright suite is exposed even though the workspace gate cannot see it. EXCLUDED ON EVIDENCE, do not touch: crates/hylla-fe-api/src/api.rs is a weights-only read-only cascade with no embedding resolution and its only nearby site is cfg(test).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B12"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "BOTH SURFACES RESOLVE A BATCH BOUND WITH NO DECLARATION, through the shipped definition. REFUTING OBSERVATION: either cascade still omitting the definition layer; or the repair made by DECLARING a bound in a fixture or a config file rather than pushing the layer, which would green a test and leave real operators unable to ingest.",
+    "GUARD, may only say NO: a DECLARED bound still overrides the definition and still reports its declaring layer, on both surfaces. REFUTING OBSERVATION: the definition pushed at a depth that shadows Layer::from_env or a config file -- precedence is the contract, and inverting it is silent.",
+    "GUARD, may only say NO: no compiled number at either push site. REFUTING OBSERVATION: an integer literal beside either cascade construction; the value belongs to EMBED_BATCH_DEFAULTS_TOML, which an operator may edit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "app/src-tauri is EXCLUDED from the workspace and the devserver bin is gated required-features = [devserver], so BOTH of your files are invisible to a plain workspace run. Run CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast (361 tests today) AND CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast -- without --all-features the devserver bin is not even built.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED on each surface separately: remove the push and confirm the MissingKey failure returns. Two surfaces, two mutations -- a single mutation cannot show both pushes are load-bearing. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS: denominator unchanged and zero compile aborts; use --no-fail-fast."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -23,8 +23,9 @@ use std::num::NonZeroU32;
 use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
-    Cascade, DataDirs, Layer, PathProvenance, Resolved, ResolvedPath, WEIGHTS_DEFAULTS_TOML,
-    WeightsConfig, models, resolve_data_dirs, resolve_git_identity, resolve_weights_config,
+    Cascade, DataDirs, EMBED_BATCH_DEFAULTS_TOML, Layer, PathProvenance, Resolved, ResolvedPath,
+    WEIGHTS_DEFAULTS_TOML, WeightsConfig, models, resolve_data_dirs, resolve_git_identity,
+    resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::SettingsDb;
@@ -50,24 +51,31 @@ use hylla_storage_libsql::LibsqlStorage;
 /// with the empty-storage-default model.
 const DEFAULT_CONFIG_TOML: &str = "[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
 
-/// Builds the shared cascade every subcommand uses: built-in defaults (this
-/// crate's [`DEFAULT_CONFIG_TOML`] + `hylla-config`'s [`WEIGHTS_DEFAULTS_TOML`],
-/// disjoint keys, folded as ONE conceptual defaults layer) < an optional
-/// `--config` TOML file < the process environment.
+/// Builds the shared cascade every subcommand uses: shipped definitions (this
+/// crate's [`DEFAULT_CONFIG_TOML`] + `hylla-config`'s [`WEIGHTS_DEFAULTS_TOML`]
+/// and [`EMBED_BATCH_DEFAULTS_TOML`], disjoint keys, folded as ONE conceptual
+/// defaults layer) < an optional `--config` TOML file < the process environment.
 ///
-/// The weights defaults live IN this shared cascade (not a private one built at
-/// resolve time) precisely so `--config`/env override the rerank tuning through
-/// the exact same precedence as every other key — `hylla serve` reads the
-/// operator's `[weights]` values, not silent compiled-in constants, and
-/// `config show` reports them alongside everything else. `resolve_weights_config`
-/// would otherwise fail-loud `MissingKey` since `DEFAULT_CONFIG_TOML` carries
-/// only `gdd.wal_dir`.
+/// The shipped definitions live IN this shared cascade (not private ones built at
+/// resolve time) precisely so `--config`/env override them through the exact same
+/// precedence as every other key — `hylla serve` reads the operator's `[weights]`
+/// values, not silent compiled-in constants, and `config show` reports them
+/// alongside everything else. `resolve_weights_config` would otherwise fail-loud
+/// `MissingKey` since `DEFAULT_CONFIG_TOML` carries only `gdd.wal_dir`.
+///
+/// The embed-batch definition is what makes `hylla ingest` work with NO declared
+/// batch bound: `resolve_max_batch_tokens` reads the cascade and compiles no
+/// fallback, so a CLI that never pushed this layer could not ingest at all.
 pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> {
     let mut cascade = Cascade::new();
     cascade
         .push(Layer::defaults(DEFAULT_CONFIG_TOML).context("build the built-in defaults layer")?);
     cascade
         .push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).context("build the weights defaults layer")?);
+    cascade.push(
+        Layer::defaults(EMBED_BATCH_DEFAULTS_TOML)
+            .context("build the embed-batch defaults layer")?,
+    );
     if let Some(path) = config_path {
         cascade.push(Layer::from_file(path).context("load the --config TOML layer")?);
     }
