@@ -32,7 +32,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "python3 -B .claude/hooks/subagent_gate_test.py plus python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/09-2026-08-25-toolgate"
+    "python3 -B .claude/hooks/subagent_gate_test.py plus python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/09-2026-08-25-toolgate",
+    "FALSIFIER ROUTING, MEASURED AND LOAD-BEARING FOR THIS CASCADE ONLY. The hook you are grading REFUSES any non-pinned python3 for the gated QA personas, so a QA-persona lens CANNOT mutate this file and CANNOT re-run a differential. If you are running as a gated QA persona, say so plainly and report the falsifier leg as UNVERIFIED-BY-THIS-LENS -- never as passed, and never by accepting the builder recorded run as though you had observed it. The falsifier leg belongs to an UNCONFINED probe persona, or to the cross-family lens, which reaches the repo through codex rather than through this hook and is therefore not subject to it. Everything else in this plan -- reading current bytes, running the suite, and driving the real hook to parse its stdout JSON -- IS available to you and is still required."
   ],
   "unknowns": [],
   "seams": [],
