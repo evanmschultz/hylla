@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-proof-r9",
+  "cascade": "PC",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "PC-SEAL plan-QA proof r9",
+  "objective": "Is the claim supported? TARGET PC-SEAL, ROUND 9.\n\nROUND 9 ON THE SEAL. Round 8 ran BOTH lenses and BOTH REFUTED, converging independently on a CRATE-COMPILE serializer that a file-overlap check cannot see. That is repaired, along with two validator blind spots the round exposed.\n\nREMEDIATED SINCE ROUND 8, AND YOUR JOB IS TO CHECK THESE RATHER THAN ACCEPT THEM:\n(1) The ordering edge so the static child cannot run concurrently with a sibling whose lane transitively compiles the same crate, plus the missing confluence edges and a crate widening.\n(2) The runtime child's cast locator was a SECOND STATIC ORACLE and ALIAS-INTOLERANT -- an aliased import of the identical source type left the runtime test green while failing the locator, refuting a CONFORMING implementation. Locators are now labelled GRADES NOTHING and the spelling ban is deleted on BOTH children.\n(3) A leaf composed into NO parent acceptance clause. Resolved by ADDING the parent contract rather than re-scoping, on the ground that the cascade's own wiring creates the falsity.\n(4) R39: the retained control artifact's page-count descriptor was FALSE (27 and 110, not multi-hundred-page). Corrected in the artifact and the record. The control STANDS.\n\nALSO OPEN AND WORTH ATTACKING: twenty stale references to the retired pre-split droplet survive across five LIVE records, including one whose acceptance pins two field names and a width to the RETIRED node's oracle. They must be repointed BY MEANING, never mechanically.\n\nGRADE THE SEAL AS A WHOLE-TREE SWEEP: acyclic blocker graph, every blocked_by resolves, no duplicate id, no orphan droplet, leaf acceptance composing into the cascade outcome, and the seam-deferral hunt. RE-DERIVE every line you cite. A GUARD is satisfied by an INERT change and can only say NO; a clause carrying its OWN production falsifier and its own assertion set is an ORACLE and must split. A required RED mutates PRODUCTION; a fixture-adequacy CONTROL is labelled CONTROL and excluded from the required-RED set. Counts are telemetry, NEVER a veto.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

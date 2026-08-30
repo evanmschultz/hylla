@@ -11,8 +11,8 @@
   "risky": false,
   "blocked_by": [
     "PC-FORK",
-    "PC-plan-qa-falsification-r8",
-    "PC-plan-qa-proof-r8"
+    "PC-plan-qa-falsification-r9",
+    "PC-plan-qa-proof-r9"
   ],
   "paths": [],
   "crates": [],
