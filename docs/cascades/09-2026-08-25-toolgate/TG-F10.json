@@ -1,0 +1,40 @@
+{
+  "id": "TG-F10",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the clobber redirection target is never classified",
+  "objective": "THE BASH CLOBBER REDIRECTION `>|` IS NEVER CLASSIFIED AS A PATH AT ALL. The pipe is consumed as a command separator before _redirections can see the target, so the segment reaches the DANGLING arm and is refused for having no visible target. MEASURED BY SOL AND RE-EXECUTED INDEPENDENTLY BY THE ORCHESTRATOR, reading the stdout permissionDecision: `printf x >|-x` DENIES with the DANGLING reason; so does `printf x >| docs/cascades/09-2026-08-25-toolgate/-x`; AND SO DOES `printf x >| docs/cascades/09-2026-08-25-toolgate/ok.txt`, WHICH IS PLAINLY IN SCOPE. Both forms are valid Bash -- bash -n exits 0. READ THE SEVERITY TWO WAYS AND DO NOT CONFLATE THEM. SECURITY: safe. Nothing escapes through `>|`; the gate fails closed. But it does so BY ACCIDENT, because the target vanished, not because confinement judged it -- and the message therefore names a cause that is not the real one, which is its own defect on a surface whose whole job is to say why. USABILITY: broken, and this is the half that bites. A confined persona cannot use `>|` for a write it is ENTITLED to make. HYLLA and TG-F3's own guard clause both say a gate that refuses working commands gets routed around, and that costs more than the gap it closed. TG-F3's objective claims the CLASS is closed because flagness now belongs to callers that can see position. This is the counter-example: a redirection form whose target never reaches a caller. Every other spelling tested clean -- >-x, >>-x, 2>-x, 2>>-x, <>-x, >&-x, &>-x, &>>-x, quoted and backslash-escaped -- all deny with the correct confinement reason. The 182-case suite is GREEN and does not cover `>|`, which is exactly how this rode through.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F9"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A `>|` TARGET IS CLASSIFIED AS A PATH: an in-scope one ALLOWS and an out-of-scope one DENIES WITH THE CONFINEMENT REASON. REFUTING OBSERVATION: `printf x >| docs/cascades/<dir>/ok.txt` still being refused -- it is refused today -- or an out-of-scope `>|` target denying for the DANGLING reason rather than for confinement.",
+    "GUARD, may only say NO: a genuinely target-less redirection still denies for ITS OWN reason. REFUTING OBSERVATION: `printf x 3>` or `printf x > ;` reporting the confinement message. Two denials with different causes must not collapse into one, or the gate lies about which rule fired.",
+    "GUARD, may only say NO: no other redirection spelling changes verdict. REFUTING OBSERVATION: any of >-x, >>-x, 2>-x, 2>>-x, <>-x, >&-x, &>-x, &>>-x, > '-x' or > \\-x moving off its current confinement deny."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py -- report the count DIFFERENTIALLY against the 182 baseline. Add coverage for `>|` in BOTH directions; its absence is why a green suite carried this. FALSIFIER, MUST BE RUN AND GO RED: drive the three measured payloads and confirm the in-scope one now ALLOWS and the out-of-scope ones deny FOR CONFINEMENT; then drive `printf x 3>` and confirm it still denies for DANGLING. Read the stdout permissionDecision, NEVER the exit code, which is 0 in both directions. The payload needs hook_event_name=PreToolUse plus agent_id and agent_type or the hook short-circuits before your code and the harness reports a false green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

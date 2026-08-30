@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification for SE-B23",
   "objective": "Grade the decoupling of the validator's test fixture from live cascade state. The discriminating question is NOT whether the suite passes -- it is whether the suite still DISCRIMINATES. A fixture rebuilt by hand is an opportunity to quietly drop the awkward cases, so check that every case present before is present after and that each still fails against a broken checker. Confirm no test reads docs/cascades/ any more, and confirm the coupling falsifier was actually run in both directions.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "SE-B23",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "Sol HIGH cross-family. Raw JSONL\ndocs/evidence/TG_SE_SOL_FALSIFICATION.jsonl.\n\nCLAUSE 1 HOLDS: fixture synthesized, 109 cases both sides, zero references to docs/cascades, pdfcaps,\n00-2026 or shutil, suite finishes 109/109.\n\nCLAUSE 2, THE GUARD, IS FALSE: AT LEAST THREE RETAINED CASES ARE VACUOUS. Disabling the cycle rule, the\nfilename/id rule, or the dangling-blocker rule in a checker copy leaves the suite at 109/109 GREEN. The\nnamed cases stay RED, but for UNRELATED reasons that substitute for the broken rule -- with the cycle\nrule gone the fixture still reddens on 'not transitively blocked_by the seal'; with filename/id gone it\nreddens on DANGLING blocked_by; with the dangling rule gone it reddens on the seal reachability check. A\ncase that cannot distinguish its own rule from its neighbours is not testing that rule.\n\nTHE CONTROLS ARE WHAT MAKE THIS CONCLUSIVE rather than a claim about a harness: disabling unknown-key\ngives 108/109 with its own case red; disabling anchor_state gives 108/109 likewise; disabling THE\nUNIVERSAL LENS SWEEP gives 107/109 with exactly SE-B16's two cases red. So the mutation harness detects\ngenuine discrimination -- it simply does not exist for those three rules.\n\nTHIS IS WHY THE TWO-LENS POLICY EXISTS, and it is the cleanest demonstration this project has produced.\nThe same-family proof lens graded SE-B23 SUPPORTED after nine delta probes, and was RIGHT about every\nrule it probed -- but it could not run a broken checker, because the subagent gate refuses a QA persona\npython3 on non-pinned paths, so it substituted delta probes and said so. Sol, running read-only from\nin-memory blobs, performed the exact experiment the guard clause calls for and refuted it. Neither lens\nwas careless; the proof lens was structurally unable to run the decisive test.\n\nSECOND FINDING, beyond the already-tracked .codex/ dependency: two lowercased-path controls depend on a\nCASE-INSENSITIVE filesystem -- this checkout reports original_exists, lower_exists and samefile all true.\nNot repository-controlled; those cases change meaning on a case-sensitive checkout.\n\nRemediation owned by SE-B26.\n\nSOL RAN READ-ONLY: mktemp -d returned Operation not permitted, so it loaded exact `git show` blobs into\nprocess-memory copies under virtual paths and discarded them at exit. No real checker, gate, record or\nfixture was modified, and no cargo ran. That constraint is WHY it could do what the same-family lens\ncould not: it never needed to write a broken copy to disk."
+    ],
+    "ts": "2026-08-30T00:52:26Z"
+  }
 }

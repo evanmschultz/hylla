@@ -1,0 +1,37 @@
+{
+  "id": "TG-F3-build-qa-falsification-r2",
+  "cascade": "toolgate",
+  "parent": "TG-F3",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification rerun for TG-F3",
+  "objective": "REPLACEMENT RERUN. The round-1 falsification twin REFUTED its target and is terminal (DL-212); this node is what the closeout blocks on instead. Read the failed twin's outcome.evidence first -- it names exactly what was refuted and by which executed experiment -- then grade the REMEDIATED state, not the original claim. DO NOT RE-LITIGATE THE REFUTATION. It stands. Your question is whether the remediation droplet closed it, and whether closing it broke anything that previously worked. Drive the artefact; a verdict from reading the source is not evidence on either of these surfaces. If the persona gate refuses you an experiment the grading needs -- python3 on a non-pinned path is the known case -- say so and name it a blocker rather than substituting a weaker probe. That substitution is precisely how the defect being remediated here survived its first review.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The refuted clause now holds under an EXECUTED experiment",
+    "Nothing that previously worked regressed",
+    "Any experiment the grading needed and could not run is NAMED, never substituted"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Reproduce the refuting observation recorded on the round-1 twin and confirm it no longer reproduces. Then re-run the guards the remediation could plausibly have broken. Report exact observed output for both."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

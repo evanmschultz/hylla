@@ -1,0 +1,37 @@
+{
+  "id": "TG-F10-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG-F10",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TG-F10",
+  "objective": "Grade a fix to a path-classification helper whose failure mode is a CORRECT VERDICT FOR THE WRONG REASON. That is the specific thing to hunt: a deny that happens to be right because the target disappeared. Drive the hook with real payloads and read the stdout permissionDecision, never the exit code. Check BOTH directions -- an in-scope write must now succeed, which is the half a security-minded reviewer skips.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The named oracle holds under an EXECUTED experiment, not a code reading",
+    "The named falsifier was EXECUTED and went red",
+    "No guard regressed; nothing was weakened to buy the green"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Drive the artefact yourself and report exact observed output. FALSIFIER for this twin's own work: reproduce the defect the target claims to have closed and confirm it no longer reproduces."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

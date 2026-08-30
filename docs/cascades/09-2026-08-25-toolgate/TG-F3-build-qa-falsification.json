@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification for TG-F3",
   "objective": "Grade a fix to the CAPABILITY BOUNDARY every subagent in this project runs behind. A false pass here is worse than a missing rule, because the method treats the gate as the thing that makes 'git is orchestrator-only' true rather than merely stated. THE TRAP: every one of these holes existed because a NAME or a SPELLING stood in for a capability. A fix that enumerates one more spelling has reproduced the defect. Ask whether the new mechanism is structural -- would it hold against a spelling nobody has thought of yet? Run every named falsifier yourself against the real gate, and check the usability guards as hard as the oracle: a gate people route around protects nothing.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "TG-F3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "Sol HIGH cross-family. Raw JSONL\ndocs/evidence/TG_SE_SOL_FALSIFICATION.jsonl.\n\nTHE WHOLE-CLASS CLAIM IS FALSE. TG-F3's objective says the class is closed because flagness now belongs\nto the callers, which can see position. The BASH CLOBBER FORM `>|` is never classified at all: the pipe\nis consumed as a command separator before _redirections can see the target.\n\nORCHESTRATOR RE-EXECUTED AND FOUND IT BROADER THAN SOL SHOWED. All three of these DENY with the DANGLING\nreason, not the confinement reason:\n  printf x >|-x\n  printf x >| docs/cascades/09-2026-08-25-toolgate/-x\n  printf x >| docs/cascades/09-2026-08-25-toolgate/ok.txt   <-- PLAINLY IN SCOPE\nSo `>|` is unusable for a confined persona in EVERY direction, including writes it is entitled to make.\nBoth forms are valid Bash: bash -n exit 0.\n\nREAD THE SEVERITY CORRECTLY, TWO WAYS.\nSecurity direction: SAFE. It denies. Nothing escapes through `>|`, and the gate fails closed exactly as\nit must -- but it does so BY ACCIDENT, because the target vanished, not because confinement judged it.\nA correct outcome for the wrong reason is not the same as the rule holding, and the message names a\ncause that is not the real one.\nUsability direction: BROKEN, and that is the one that bites. A gate refusing writes a persona is\nentitled to make is what gets a gate routed around, which HYLLA and TG-F3's own guard clause both call\nworse than the gap it closed.\n\nCONFIRMED NOT A REGRESSION: every other dash spelling Sol drove -- >-x, >>-x, 2>-x, 2>>-x, <>-x, >&-x,\n&>-x, &>>-x, > '-x', > \\-x -- denies with the correct confinement reason, and the parent commit\n020c7b40^ reproduces the original ALLOW on `printf x > -x`. The guard held: rg -n, cp -r and mkdir -p all\nstill allow. The 182-case suite passes and DOES NOT COVER the `>|` classification, which is why a green\nsuite carried this.\n\nRemediation owned by TG-F10.\n\nSOL RAN READ-ONLY: mktemp -d returned Operation not permitted, so it loaded exact `git show` blobs into\nprocess-memory copies under virtual paths and discarded them at exit. No real checker, gate, record or\nfixture was modified, and no cargo ran. That constraint is WHY it could do what the same-family lens\ncould not: it never needed to write a broken copy to disk."
+    ],
+    "ts": "2026-08-30T00:52:26Z"
+  }
 }

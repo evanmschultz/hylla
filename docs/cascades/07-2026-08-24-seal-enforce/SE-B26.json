@@ -1,0 +1,40 @@
+{
+  "id": "SE-B26",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "three checker cases cannot distinguish their rule from its neighbours",
+  "objective": "AT LEAST THREE CASES IN check_nodes_test.py ARE VACUOUS: they cannot distinguish their own rule from their neighbours. Disabling the CYCLE rule, the FILENAME/ID rule, or the DANGLING-BLOCKER rule in a checker copy leaves the suite at 109/109 GREEN. The named cases stay RED, but for UNRELATED reasons that substitute for the broken rule: with cycle gone the fixture still reddens on 'not transitively blocked_by the seal'; with filename/id gone it reddens on DANGLING blocked_by; with the dangling rule gone it reddens on seal reachability. THE CONTROLS ARE WHAT MAKE THIS CONCLUSIVE rather than a claim about a harness. Disabling unknown-key gives 108/109 with its own case red; disabling anchor_state gives 108/109 likewise; disabling the universal lens sweep gives 107/109 with exactly SE-B16's two cases red. The harness detects genuine discrimination. It simply does not exist for those three rules. HOW THIS SURVIVED IS THE POINT, AND IT IS A METHOD FINDING AS MUCH AS A CODE ONE. The same-family proof lens graded SE-B23 SUPPORTED after nine delta probes and was right about every rule it probed -- but it could not run a BROKEN checker, because the subagent gate refuses a QA persona python3 on non-pinned paths. It substituted delta probes and said so. The cross-family lens, running read-only from in-memory git blobs, performed the exact experiment the guard clause calls for. Neither lens was careless; one was structurally unable to run the decisive test. A SECOND, SEPARATE COUPLING: two lowercased-path controls depend on a CASE-INSENSITIVE filesystem -- this checkout reports original_exists, lower_exists and samefile all true. Not repository-controlled; those cases change meaning on a case-sensitive checkout. Distinct from SE-B25's ephemeral .codex/ symlink, and from the wider live-repo path citations the proof lens listed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL",
+    "SE-B23"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EACH OF THE THREE CASES REDDENS WHEN AND ONLY WHEN ITS OWN RULE IS DISABLED. REFUTING OBSERVATION: disabling the cycle, filename/id, or dangling-blocker rule in a checker COPY and still measuring 109/109 -- which is what happens today. The fixture each case uses must isolate its rule, so no neighbour can substitute.",
+    "GUARD, may only say NO: the case count does not fall and no case is deleted. REFUTING OBSERVATION: a vacuous case removed rather than given an isolating fixture. Deleting the coverage is not the same as fixing it.",
+    "GUARD, may only say NO: the cases that already discriminate still do. REFUTING OBSERVATION: unknown-key, anchor_state or the universal lens sweep no longer reddening their own cases when disabled -- those three are the working controls and must stay working."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py must run to completion at 109 or more, and the count must be reported. FALSIFIER, MUST BE RUN AND GO RED, and it is a MUTATION MATRIX rather than a single run: for EACH of the three rules, disable it in a COPY of check_nodes.py and confirm the suite now drops below 109 with THAT case red. Then re-run the three working controls and confirm they still behave. Never modify the real checker. Also decide the case-insensitivity dependency deliberately: either make the two lowercased-path controls independent of filesystem case folding, or state in the record why they may keep it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

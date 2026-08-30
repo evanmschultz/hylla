@@ -1,0 +1,37 @@
+{
+  "id": "SE-B26-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE-B26",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for SE-B26",
+  "objective": "Grade a fix to the validator's own suite whose defect was INVISIBLE TO A GREEN RUN. Do not accept a case count as evidence of anything. Disable each rule in a COPY of the checker and watch which cases move; a case that stays red when its rule is gone has not been fixed. If you cannot execute a broken copy -- the persona gate may refuse python3 on non-pinned paths -- say so plainly and name it as a blocker rather than substituting a weaker probe.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The named oracle holds under an EXECUTED experiment, not a code reading",
+    "The named falsifier was EXECUTED and went red",
+    "No guard regressed; nothing was weakened to buy the green"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Drive the artefact yourself and report exact observed output. FALSIFIER for this twin's own work: reproduce the defect the target claims to have closed and confirm it no longer reproduces."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B26",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
