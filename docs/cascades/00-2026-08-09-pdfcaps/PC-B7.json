@@ -1,0 +1,93 @@
+{
+  "id": "PC-B7",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla-doc single-sources the config-to-gate caps conversion",
+  "objective": "PC-FORK ruled OPTION A: crates/hylla-doc/Cargo.toml:15 now carries hylla-config, so the u64->usize width mapping lives ONCE in hylla-doc instead of being mirrored per caller. Add impl TryFrom<hylla_config::PdfGateCaps> for gate::PdfGateCaps plus the typed width-overflow error it needs, so PC-B3 and PC-B5 each shrink to caps.try_into()?. Supersedes PC-B4, which put the same error on hylla-mcp's side and would have needed a hylla-cli twin. 2 blocks in 1 file: the error type and the TryFrom impl.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B1",
+    "PC-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE: one test builds a hylla_config::PdfGateCaps whose six Resolved<u64> values are SIX DISTINCT sentinels (no two equal; none equal to a gate.rs MAX_* constant) converts it and asserts the resulting hylla_doc::gate::PdfGateCaps equals the expected struct field-for-field. A dropped field a defaulted field or two fields crossed all surface as an inequality. An INERT tree fails this clause: there is no TryFrom to call.",
+    "GUARD: every narrowing arm is usize::try_from - never an 'as' cast. rg -n ' as usize| as u64' crates/hylla-doc/src/gate.rs returns ZERO hits.",
+    "GUARD: the width failure is a NEW variant on the EXISTING hylla_doc::DocLoadError (crates/hylla-doc/src/loader.rs:41) carrying the conversion error from gate.rs - never a standalone error type. WHY THIS EXACT PLACEMENT: crates/hylla-mcp/src/tools/ingest.rs:74 already reads DocLoaderBind(#[from] DocLoadError) so PC-B5 needs no IngestToolError variant of its own - that is precisely how PC-B4 is superseded rather than merely moved. REFUTED BY: any new error enum in hylla-mcp or hylla-cli for this failure.",
+    "GUARD: the message names the offending FIELD and the observed VALUE and is NOT #[error(transparent)] - a bare TryFromIntError names neither and NO SILENT CAPS requires the operator learn which declared cap was refused. usize::try_from(u64) is total on 64-bit so this arm is unreachable on this machine and gets no test; it exists to make the truncation impossible to write.",
+    "GUARD: cargo check -p hylla-doc --all-targets and cargo clippy -p hylla-doc -- -D warnings are green with this droplet ALONE on the tree - no allow(dead_code) and no sibling droplet required."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the TARGET struct (six fields: five usize + max_decompression_ratio u64) and its impl Default at :82-93 which STAYS - tests construct tighter caps from it"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:54-68",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the SOURCE struct: six Resolved<u64>, widths deliberately u64 so the config layer never carries a platform-dependent usize"
+    },
+    {
+      "ref": "crates/hylla-doc/Cargo.toml:15",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "hylla-config = { path = ../hylla-config } - the PC-FORK Option-A edge, ALREADY LANDED by the orchestrator; cargo check -p hylla-doc --all-targets green against it"
+    },
+    {
+      "ref": "crates/hylla-config/Cargo.toml:11-19",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "zero hylla dependencies - why the new edge introduces no cycle"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:88-101",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_cap - the fail-loud-per-rule shape (InvalidCap names key AND value) this droplet's overflow message mirrors"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:95-99",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PdfGateError's own doc: every variant names the cap AND the observed value; the new conversion error is a sibling of that contract, not a member of PdfGateError (a width failure is not a gate rejection)"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 32,
+    "test_loc": 25,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -E 'test(gate)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets -- -D warnings",
+    "rg -n ' as usize| as u64' crates/hylla-doc/src/gate.rs",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED: in the TryFrom impl swap the max_pages source field for max_object_count (a single-token cross-wire that still compiles, still narrows through usize::try_from, and still passes clippy), then re-run cargo nextest run -p hylla-doc -E 'test(gate)'. The sentinel-value test MUST fail on the max_pages field. If it stays green the sentinels are not distinct and the oracle proves nothing; revert the mutation before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T14:25:00Z",
+      "author": "planner",
+      "body": "ORCHESTRATOR-OWED FIELD REPAIR. node.py exposes paths only at create time and this node was minted before the DocLoadError placement was settled. paths MUST read exactly: crates/hylla-doc/src/gate.rs AND crates/hylla-doc/src/loader.rs - the TryFrom sits beside PdfGateCaps in gate.rs while the new error variant sits on DocLoadError at loader.rs:41 so hylla-mcp's existing DocLoaderBind(#[from] DocLoadError) at tools/ingest.rs:74 carries it to the wire with no new mcp variant. loader.rs is also PC-B1's file which is why blocked_by carries PC-B1. SCHEDULING: PC-B7 and PC-B1 both validate through -p hylla-doc so the blocked_by edge is a test-command serializer not a courtesy."
+    }
+  ],
+  "outcome": null
+}

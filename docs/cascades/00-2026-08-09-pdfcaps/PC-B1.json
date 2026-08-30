@@ -3,7 +3,13 @@
   "lens": null,
   "status": "pending",
   "target_id": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T14:35:00Z",
+      "author": "planner",
+      "body": "NEW ORDERING EDGE blocked_by PC-B2 - a SCHEDULING fix not a file dependency. PC-B2 validates with cargo check -p hylla-cli and this droplet's bind_at signature change makes hylla-cli non-compiling at cmd/ingest.rs:567. Run concurrently and PC-B2 reads RED for a reason that has nothing to do with PC-B2. The two touch disjoint files which is exactly why file-overlap was not enough to catch it: the collision is in the COMMAND. Full serial spine is now PC-P0 -> PC-B2 -> PC-B1 -> PC-B7 -> {PC-B3 || PC-B5} -> PC-C1 -> PC-P1 with PC-B6 after PC-C1. PC-B3 and PC-B5 are the one genuinely parallel pair: -p hylla-cli and -p hylla-mcp are disjoint."
+    }
+  ],
   "outcome": null,
   "id": "PC-B1",
   "parent": "PC",
@@ -14,7 +20,8 @@
   "risky": true,
   "blocked_by": [
     "PC-P0",
-    "PC-SEAL"
+    "PC-SEAL",
+    "PC-B2"
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",
@@ -25,39 +32,18 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "PdfiumDocLoader::bind_at takes the caps as a required second parameter; there is no constructor on PdfiumDocLoader that supplies caps implicitly.",
-    "`rg -n 'PdfGateCaps::default' crates/hylla-doc/src/loader.rs` returns ZERO hits.",
-    "New test: constructing the loader with max_pages = 1 and loading the crate's existing hand-built PDF fixture returns an Err whose source is PdfGateError::PageCountExceeded { pages, cap: 1 } - and the SAME bytes under default caps still load Ok. Both arms in one test; the Ok arm is the control that proves the Err arm is not a broken fixture.",
-    "cargo check -p hylla-doc green and cargo nextest run -p hylla-doc green.",
-    "hylla-cli and hylla-mcp are EXPECTED RED after this droplet (the signature change); that is PC-B3/PC-B5's scope. Report it as BLOCKED-by-sibling-WIP observation only - never edit those files here (section 5.1)."
+    "ORACLE: one test with both arms. RED ARM: a PdfiumDocLoader constructed with max_pages = 1 loading the crate's existing hand-built PDF fixture (crates/hylla-doc/src/loader.rs:220 minimal_pdf_bytes) returns Err whose source is PdfGateError::PageCountExceeded { cap: 1 }. CONTROL ARM: the SAME bytes under PdfGateCaps::default() still load Ok - the control is what proves the red arm is a cap doing its job rather than a broken fixture. An INERT tree fails the red arm: loader.rs:165 hands the gate a compiled default.",
+    "GUARD: PdfiumDocLoader::bind_at takes the caps as a REQUIRED parameter. Not an Option; not a defaulted builder; no second constructor supplies them implicitly. A caller that forgets caps must fail to COMPILE because a silently-defaulted ceiling is the whole defect. REFUTED BY: any impl block on PdfiumDocLoader offering a caps-free construction.",
+    "GUARD: rg -n 'PdfGateCaps::default' crates/hylla-doc/src/loader.rs returns ZERO hits. gate.rs:82-93 keeps its impl Default - tests construct tighter caps from it and PC-C1 enumerates it as the one legitimate survivor.",
+    "GUARD: cargo check -p hylla-doc --all-targets and cargo nextest run -p hylla-doc are green; crates/hylla-ingest/tests/builder_doc.rs:311 - the only other bind_at call site in the tree - is updated in THIS droplet so cargo nextest run -p hylla-ingest -E 'test(builder_doc)' is green too.",
+    "OBSERVATION CLAUSE: after this droplet cargo check -p hylla-cli and -p hylla-mcp are RED at exactly TWO sites - hylla-cli/src/cmd/ingest.rs:567 and hylla-mcp/src/tools/ingest.rs:703 - and nowhere else. Enumerate the errors. Any error outside those two call sites is a FINDING and stops the droplet; never edit those files here (CASCADE_METHODOLOGY 5.1). PC-B3 and PC-B5 own the repairs."
   ],
   "context_blocks": [
-    {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/loader.rs:119-150",
-      "importance": "primary",
-      "label": "PdfiumDocLoader { pdfium } + bind_at - the struct gains a caps field (new - not in tree) and bind_at gains the parameter",
-      "anchor_state": "new"
-    },
-    {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/loader.rs:155-165",
-      "importance": "primary",
-      "label": "DocLoader::load - line 165 gate(&bytes, &PdfGateCaps::default()) becomes gate(&bytes, &self.caps)",
-      "anchor_state": "existing"
-    },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:66-93",
       "importance": "primary",
       "label": "PdfGateCaps derives Copy, so the field costs no clone; Default stays for tests and is NOT removed",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/gate.rs:141-148",
-      "importance": "supporting",
-      "label": "PdfGateError::PageCountExceeded { pages, cap } - the variant the new test asserts",
       "anchor_state": "existing"
     },
     {
@@ -69,17 +55,46 @@
     },
     {
       "kind": "code",
-      "ref": "crates/hylla-ingest/tests/builder_doc.rs:311",
-      "importance": "primary",
-      "label": "the only OTHER bind_at call site in the tree (test-only, cross-crate) - must be updated in this droplet or hylla-ingest will not compile",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:129-132",
       "importance": "supporting",
       "label": "bind_at's existing docstring already explains why this type takes resolved values rather than reading config itself - extend it, do not contradict it",
       "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:119-150",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "PdfiumDocLoader { pdfium } at :119-121 gains a caps field; bind_at at :143 gains the required parameter. Its docstring at :129-132 already explains why this type takes RESOLVED values rather than reading config - extend that reasoning never contradict it"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:155-165",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "DocLoader::load - :165 gate(&bytes &PdfGateCaps::default()) becomes gate(&bytes &self.caps). This ONE line is the defect"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PdfGateCaps derives Copy at :66 so the field costs no clone; impl Default at :82-93 STAYS - tests build tighter caps from it"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:141-148",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PdfGateError::PageCountExceeded { pages cap } at :143 - the variant the RED ARM asserts. Raised at gate.rs:244"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:207-295",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "mod tests at :207; minimal_pdf_bytes at :220; the existing bind_at call at :287 inside pdfium_loads_a_real_pdf_into_all_three_layers at :282 which must be updated"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs:311",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the only OTHER bind_at call site in the tree - test-only and cross-crate. Update it here or hylla-ingest will not compile"
     }
   ],
   "sizing": {
@@ -89,9 +104,11 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-doc",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(builder_doc)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-doc --all-targets",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(builder_doc)'",
+    "rg -n 'PdfGateCaps::default' crates/hylla-doc/src/loader.rs",
+    "FALSIFIER MUST BE RUN AND MUST GO RED: in DocLoader::load restore the compiled ceiling - hand the gate PdfGateCaps::default() while LEAVING the new caps field and the required bind_at parameter in place. Everything still compiles and clippy stays green: the field is read nowhere but constructed everywhere. Re-run cargo nextest run -p hylla-doc. The RED ARM must fail with the fixture loading Ok. A green suite under that mutation means the test asserts on construction rather than on the cap reaching the gate - which is the exact silent-discard shape this cascade exists to close. Revert before reporting."
   ],
   "unknowns": [
     "COUNTING JUDGMENT, stated so plan-QA can attack it: a strict reading counts the struct, bind_at and load as THREE changed symbols, which trips the DL-143 >=3 rule. Splitting them produces a non-compiling intermediate - a private caps field with no reader trips dead_code under clippy -D warnings - so the split would be worse than the budget it satisfies. The unit is ~14 prod LOC in 1 file. If plan-QA rules the count is 3, escalate to orch rather than splitting.",

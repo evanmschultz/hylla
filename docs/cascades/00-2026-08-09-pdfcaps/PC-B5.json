@@ -16,13 +16,13 @@
   "structural_type": "droplet",
   "kind": "build",
   "title": "MCP ingest resolves declared caps into the loader",
-  "objective": "Make hylla-mcp's resolve_doc_loader seed its env-only cascade with PDF_GATE_DEFAULTS_TOML and hand the resolved caps to bind_at, closing the second and last silent-coercion path. 2 blocks: the mirrored width-mapping helper and the changed resolve_doc_loader. ~40 prod LOC, 1 prod file.",
+  "objective": "PC-FORK ruled OPTION A so this droplet SHRANK: no mirrored width helper. crates/hylla-mcp/src/tools/ingest.rs:696-705 seeds its env-only cascade at :697 with hylla_config::PDF_GATE_DEFAULTS_TOML instead of the empty string it ships today, resolves the six caps from it, and hands them to bind_at at :703 via PC-B7's caps.try_into()?. Closes the second and last silent-discard path. ONE changed symbol plus one extracted resolver so the resolved value is observable; ~14 prod LOC in 1 prod file.",
   "risky": true,
   "blocked_by": [
     "PC-FORK",
     "PC-B1",
-    "PC-B4",
-    "PC-SEAL"
+    "PC-SEAL",
+    "PC-B7"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"
@@ -33,33 +33,19 @@
     "hylla-doc"
   ],
   "acceptance": [
-    "Cascade::standard(\"\", None) at :513 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None) - the defaults layer this surface currently ships empty.",
-    "resolve_doc_loader resolves the caps from that same cascade and passes them to bind_at; the env layer still overrides, so HYLLA_DOC__PDF_GATE__* declarations reach the gate on the MCP surface too.",
-    "The width mapping uses usize::try_from mapped to PC-B4's typed variant; `rg -n ' as usize' crates/hylla-mcp/src/tools/ingest.rs` returns ZERO hits.",
-    "New test: with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 set, the resolved caps handed to the loader carry max_pages == 1 - asserted on the resolved value, not on a success report. With the var unset the resolved value is the documented default 10000.",
-    "New test: a declared max_pages of 0 surfaces as IngestToolError::Config(ConfigError::InvalidCap{..}) before any bind attempt."
+    "ORACLE: the caps VALUE this surface would hand the loader is directly observable and asserted on - never on an ingest succeeding. Extract the resolution as a private fn returning hylla_doc::gate::PdfGateCaps and test it in two arms. DECLARED ARM: with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 set the returned caps carry max_pages == 1. DEFAULT ARM: with the var unset they carry max_pages == 10000 - which also proves the defaults layer is seeded at all. An INERT tree fails BOTH arms: today the fn does not exist and Cascade::standard is passed an empty defaults string so every cap is MissingKey.",
+    "GUARD: crates/hylla-mcp/src/tools/ingest.rs:697 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None). The second argument stays None - the module doc at :689-695 states this surface has no config-file layer of its own and the change must not silently add one. REFUTED BY: any Some(path) in that call.",
+    "GUARD: the u64->usize narrowing is PC-B7's TryFrom in hylla-doc - not a helper mirrored from hylla-cli and not an 'as' cast. rg -n ' as usize| as u64' crates/hylla-mcp/src/tools/ingest.rs returns ZERO hits.",
+    "GUARD: caps resolution precedes the PdfiumDocLoader::bind_at call at :703 so a typed ConfigError short-circuits with the process-global pdfium OnceCell untouched. hylla-config already locks InvalidCap on a zero cap (crates/hylla-config/src/pdf_gate.rs:205-260) and PC-B7 owns the width error; neither is re-proved here. REFUTED BY: a diff in which bind_at precedes the resolve.",
+    "GUARD: no new variant is added to IngestToolError. Its Config(#[from] ConfigError) arm already covers every hylla-config failure and PC-B7's width error reaches the wire through the existing DocLoaderBind/From path - the mcp-side variant PC-B4 planned is SUPERSEDED."
   ],
   "context_blocks": [
-    {
-      "kind": "code",
-      "ref": "crates/hylla-mcp/src/tools/ingest.rs:505-521",
-      "importance": "primary",
-      "label": "resolve_doc_loader - :513 Cascade::standard(\"\", None), the empty defaults layer, and :519 the bind_at call",
-      "anchor_state": "existing"
-    },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/cascade.rs:29-41",
       "importance": "primary",
       "label": "Cascade::standard(default_toml, file_path) - defaults < optional file < env; passing the pdf-gate defaults as default_toml is the whole change",
       "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
-      "ref": "crates/hylla-mcp/src/tools/ingest.rs:523-535",
-      "importance": "supporting",
-      "label": "pdfium_lib_dir - the existing MIRRORS-docstring twin of hylla-cli's helper; to_gate_caps (new - not in tree) follows the same convention",
-      "anchor_state": "new"
     },
     {
       "kind": "code",
@@ -81,6 +67,48 @@
       "importance": "supporting",
       "label": "the docstring stating this surface has no config-file layer of its own - the change must not silently add one",
       "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:689-705",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_doc_loader - :697 Cascade::standard(empty defaults) and :703 the bind_at call. Both change here"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:505-521",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - resolve_doc_loader now lives at :689-705. Do not read this range"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:523-535",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - pdfium_lib_dir now lives at :715-724 and Option A retires the mirrored-helper plan it was cited for"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:74",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "DocLoaderBind(#[from] DocLoadError) - the existing arm that carries PC-B7's width error to the wire. This is WHY no new IngestToolError variant is needed and PC-B4 is superseded"
+    },
+    {
+      "ref": "crates/hylla-config/src/cascade.rs:33-52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Cascade::standard(default_toml file_path) at :33 - defaults < optional file < env. Passing PDF_GATE_DEFAULTS_TOML as default_toml is the whole seeding change"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:38-46",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PDF_GATE_DEFAULTS_TOML - the six keys and the 10000 max_pages the DEFAULT ARM asserts"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "PC-B7's TryFrom target; this droplet calls caps.try_into()? and mirrors nothing"
     }
   ],
   "sizing": {
@@ -91,13 +119,33 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(doc_loader) or test(pdf_gate)' --no-capture",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-mcp",
-    "rg -n ' as usize| as u64' crates/hylla-mcp/src/tools/ingest.rs"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-mcp --all-targets",
+    "rg -n ' as usize| as u64' crates/hylla-mcp/src/tools/ingest.rs",
+    "FALSIFIER MUST BE RUN AND MUST GO RED: revert :697 to the empty-string defaults layer it ships today while leaving the resolver and the bind_at wiring in place. The DEFAULT ARM must fail - not with a wrong number but with ConfigError::MissingKey on doc.pdf_gate.max_file_bytes - and the DECLARED ARM must STAY GREEN because the env layer still supplies max_pages. If the default arm stays green the defaults layer was never load-bearing and the seeding guard proves nothing; if the declared arm also goes red the two arms are not independent. Revert the mutation before reporting."
   ],
   "unknowns": [
     "Shares crates/hylla-mcp/src/tools/ingest.rs with PC-B4 - blocked_by is set for exactly that reason (section 7).",
     "Tests here mutate process env. hylla-cli's existing pattern (ingest.rs:606-613) documents nextest's process-per-test isolation as the SAFETY justification; if hylla-mcp's test binary does not get the same isolation for these cases, prefer asserting on a hand-built Cascade over set_var and say so in the report.",
     "Seam-deferral check (5.5) EXECUTED on crates/hylla-mcp/src/tools/ingest.rs: ZERO TODO/FIXME/unimplemented!/todo!/DEFERRED/'blocked on'/empty-module hits."
   ],
-  "require_children_complete": false
+  "require_children_complete": false,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-30T14:30:00Z",
+      "by": "planner",
+      "basis": "OPTION A deletes the mirrored width helper. Remaining symbols: the changed resolve_doc_loader and one extracted private caps resolver - extracted BECAUSE the oracle asserts on the resolved VALUE and a fn returning Option<PdfiumDocLoader> exposes none.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 14,
+        "test_loc": 30,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 14
+        }
+      }
+    }
+  ]
 }

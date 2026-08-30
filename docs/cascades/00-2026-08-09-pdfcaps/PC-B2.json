@@ -23,10 +23,10 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "build_cascade pushes a third defaults layer built from hylla_config::PDF_GATE_DEFAULTS_TOML, BEFORE the --config file layer and the env layer, so a declared value still wins.",
-    "New test: build_cascade(None) resolves all six doc.pdf_gate.* keys with Provenance::Default and the documented values (268435456 / 1000000 / 32 / 100 / 1073741824 / 10000).",
-    "New test: a --config TOML declaring [doc.pdf_gate] max_pages = 500 resolves max_pages == 500 with Provenance::File while max_file_bytes stays Default - precedence proven, not assumed.",
-    "The docstring on build_cascade names the pdf-gate keys alongside the weights keys; a folded layer nobody documented is the next reader's trap."
+    "ORACLE: one test with two arms over build_cascade (crates/hylla-cli/src/cmd/common.rs:69). DEFAULT ARM: build_cascade(None) resolves all six doc.pdf_gate.* keys through hylla_config::resolve_pdf_gate_caps with the documented values 268435456 / 1000000 / 32 / 100 / 1073741824 / 10000 and Provenance::Default on every one. FILE ARM: a --config TOML declaring [doc.pdf_gate] max_pages = 500 resolves max_pages == 500 with Provenance::File while max_file_bytes STAYS 268435456 with Provenance::Default - precedence proven per key rather than assumed. An INERT tree fails both arms with ConfigError::MissingKey because the keys are not in any layer today.",
+    "GUARD: the new layer is pushed AFTER the DEFAULT_CONFIG_TOML and WEIGHTS_DEFAULTS_TOML pushes (common.rs:73-74) and BEFORE the --config file layer and the env layer. resolve_raw walks layers in reverse push order so a later defaults push OUTRANKS an earlier one; the three key sets are disjoint which is what makes the order safe. REFUTED BY: the FILE ARM resolving 10000.",
+    "GUARD: DEFAULT_CONFIG_TOML (common.rs:55) is NOT touched. Its docstring calls it deliberately minimal - only gdd.wal_dir - and the pdf-gate defaults ride as their own hylla-config-owned layer exactly like the weights layer so that claim stays true. REFUTED BY: any pdf_gate key inside DEFAULT_CONFIG_TOML.",
+    "GUARD: build_cascade's docstring at :55-68 names the pdf-gate key group alongside the weights group. It already enumerates which const supplies which keys; a third folded layer nobody listed there is the next reader's trap."
   ],
   "context_blocks": [
     {
@@ -58,18 +58,46 @@
       "anchor_state": "existing"
     },
     {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:69-88",
+      "anchor_state": "existing",
       "kind": "code",
-      "ref": "crates/hylla-cli/src/cmd/common.rs:960-975",
-      "importance": "supporting",
-      "label": "the existing folded-weights-keys test - the shape the two new tests mirror",
-      "anchor_state": "existing"
+      "label": "build_cascade at :69 - the insertion point is immediately after the WEIGHTS_DEFAULTS_TOML push at :74"
     },
     {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:55-68",
+      "anchor_state": "existing",
       "kind": "code",
+      "label": "build_cascade's docstring - already explains WHY defaults are folded here rather than resolved in a private cascade. Same reasoning verbatim; extend the key list"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:25-30",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the hylla_config import block that gains PDF_GATE_DEFAULTS_TOML - WEIGHTS_DEFAULTS_TOML is at :27"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:960-975",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - the folded-weights tests now live at :991-1031. Do not read this range"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:989-1018",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_weights_resolves_the_shipped_defaults_with_no_config at :995 and resolve_weights_config_file_overrides_a_default_key at :1006 - the exact two-arm shape both new tests mirror"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:29-46",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PDF_GATE_DEFAULTS_TOML at :38 - the six keys and their values. Its own docstring at :33-37 says binaries fold this into their defaults layer; this droplet is the CLI half of that sentence"
+    },
+    {
       "ref": "crates/hylla-config/src/cascade.rs:54-64",
-      "importance": "supporting",
-      "label": "resolve_raw walks layers in reverse push order, so a later-pushed defaults layer OUTRANKS an earlier one - push order matters and disjoint keys make it safe here",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_raw at :54 walks layers in reverse push order - why push order matters and why disjoint key sets make it safe"
     }
   ],
   "sizing": {
@@ -79,8 +107,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(cascade)'",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(cascade) or test(pdf_gate)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --all-targets",
+    "FALSIFIER MUST BE RUN AND MUST GO RED: delete the new Layer::defaults(PDF_GATE_DEFAULTS_TOML) push from build_cascade and leave everything else - the import the docstring and both tests. hylla-cli still compiles. Re-run the filter above: BOTH arms must fail with ConfigError::MissingKey on doc.pdf_gate.max_file_bytes. If either stays green the test is resolving through some other layer and the droplet proves nothing about build_cascade. SECOND MUTATION also RED: keep the push but change max_pages to 9999 in the assertion source of truth - the DEFAULT ARM must fail on the value not merely on presence. Revert both before reporting.",
+    "rg -n 'pdf_gate' crates/hylla-cli/src/cmd/common.rs"
   ],
   "unknowns": [
     "DEFAULT_CONFIG_TOML (common.rs:55) is documented as 'deliberately MINIMAL - only gdd.wal_dir'. This droplet does NOT touch it; the pdf-gate defaults ride as their own hylla-config-owned layer, exactly like the weights layer, so the minimality claim about that const stays true.",

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "prove Ollama truncates silently on a live route",
   "objective": "PROVE OLLAMA SILENTLY TRUNCATES, ON A LIVE ROUTE, BEFORE ANYONE BUILDS DETECTION FOR IT. A PROBE: zero production LOC, and its whole product is a preserved raw response. WHY A SECOND PROBE RATHER THAN REUSING EB-P1. The orchestrator wired EB-B10 to EB-P1 because both are completed probes about embedding limits, WITHOUT CHECKING WHAT P1 ACTUALLY MEASURED. P1 captured an OpenRouter AGGREGATE-TOKEN 400 -- a LOUD REFUSAL from a different provider. EB-B10 is about OLLAMA SILENTLY TRUNCATING, which is the opposite failure mode: no error at all. A loud 400 from one provider establishes nothing about silent truncation by another, and matching on the shape of the node instead of the content of its evidence is exactly how a tree acquires a citation that looks satisfied and is not. WHAT MAKES THE QUESTION ANSWERABLE AT ALL: crates/hylla-llm/src/openai_compat.rs discards the response's usage block and returns vectors only, so a truncated response is INDISTINGUISHABLE from a complete one downstream. The probe MUST capture the RAW HTTP body, not the adapter's return value -- capturing the adapter's output answers nothing, and that is the trap.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -33,5 +33,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "BLOCKED",
+    "evidence": [
+      "DEVELOPER RULING, 2026-08-30: OLLAMA IS OUT OF SCOPE. Verbatim: \"ollama is NOT a\nconcern. it isn't running. and won't be. we don't need to prove against that.\"\n\nCONSEQUENCE, and it is exactly what this node's own acceptance mandated: EB-P2 reports BLOCKED with\nno Ollama route. That was never a failure state -- the record required this outcome if no route\nexisted, and none does. `ollama` is installed at /opt/homebrew/bin/ollama but the server is not\nrunning and ~/.ollama/models/manifests/registry.ollama.ai/library/ is EMPTY, so no model is pulled.\nRunning the probe would have required a one-time outward download to the developer's machine, which\nis theirs to authorize and has now been declined.\n\nWHAT IS GENUINELY LOST, stated plainly rather than papered over: Hylla ships no detection for an\nembedding provider that SILENTLY TRUNCATES. crates/hylla-llm/src/openai_compat.rs discards the\nresponse usage block and returns vectors only, so a truncated response is INDISTINGUISHABLE from a\ncomplete one downstream. That gap is real and remains open for any provider with that behaviour --\nit is simply no longer gating this cascade, because the one provider we could have measured it\nagainst is not part of this deployment.\n\nWHAT IS NOT LOST: the LOUD failure mode is covered. EB-P1 captured an OpenRouter aggregate-token 400\n-- a real refusal, preserved as raw evidence -- and the per-model max_input_tokens pre-flight guard,\nthe typed per-item InputTooLong, batch-isolates-offender and the reported resummarize|split|reject\nfallback (SPEC \u00a76.3.2) all ship and are test-locked. The unmeasured case is silence, not error.\n\nSEQUENCING: EB-B10 is unreachable and closes with it. EB-C1 is unblocked from both EB-B10 twins so\nemb-batch closeout no longer waits on a provider the developer has ruled out of scope."
+    ],
+    "ts": "2026-08-30T10:38:35Z"
+  }
 }

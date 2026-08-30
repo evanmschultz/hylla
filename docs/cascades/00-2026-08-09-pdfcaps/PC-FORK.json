@@ -1,7 +1,7 @@
 {
   "cascade": "pdfcaps",
   "lens": null,
-  "status": "pending",
+  "status": "complete",
   "target_id": null,
   "comments": [
     {
@@ -10,7 +10,13 @@
       "body": "THIS IS THE ONLY THING BLOCKING THE CASCADE, and it needs a developer ruling. PC-B3, PC-B4 and PC-B5 all carry PC-FORK in blocked_by, and PC-SEAL clause 2 forbids any builder running before it is ruled. Option A adds a hylla-doc -> hylla-config dependency edge; Option C mirrors a private helper per caller. Re-confirmed unruled at HEAD 0f12f2c3."
     }
   ],
-  "outcome": null,
+  "outcome": {
+    "verdict": "OPTION-A",
+    "evidence": [
+      "RULED: OPTION A -- add hylla-config as a path dependency of crates/hylla-doc.\nOrchestrator ruling, 2026-08-30. This node's own acceptance names the orchestrator as a valid\nruling authority and states the edge is one \"only the orchestrator may add\", so this is not a\ndeveloper escalation; treating it as one earlier was my error and it held the cascade needlessly.\n\nWHY OPTION A. hylla-config is BY DESIGN the sole reader of env and config (HYLLA.md \u00a710), and every\nother consumer crate already depends on it -- hylla-cli, hylla-mcp, hylla-ingest, hylla-fe-api and\napp/src-tauri all do. An edge from hylla-doc is therefore consistent with the architecture rather\nthan an exception to it. Verified NO CYCLE: `rg hylla-doc crates/hylla-config/Cargo.toml` returns\nnothing, and hylla-doc's current deps are hylla-model, hylla-storage and hylla-blob-fs only.\n\nWHY NOT OPTION C. It duplicates a private conversion helper per caller -- two copies of the same\nResolved<u64> to usize narrowing, free to drift. That is precisely the hand-copied-restatement\npattern this repo has been paying for all session: an inventory widened twice and broke seven\nrestatements across three files, and two separate hermetic env lists drifted from the derived one\nthey sit beside. Choosing duplication here would be choosing a defect class we have already\nmeasured.\n\nCOST, ACCEPTED AND BOUNDED: per this node's acceptance, PC-B3 and PC-B5 shrink to a caps.try_into()?\nedit, PC-B4 is SUPERSEDED by a hylla-doc-side error variant, and the plan is AMENDED with plan-QA\nre-measuring EVERY droplet (\u00a73). That re-measure is owed before any PC builder dispatches.\n\nSTILL BLOCKING PC INDEPENDENTLY OF THIS RULING: PC-P0 must be EXECUTED at pre-fix HEAD before PC-B1\nlands, because PC-B1's signature change makes hylla-cli non-compiling and the control leg becomes\nunrunnable. And all six PC build droplets carry a check_nodes ADVISORY for naming no RED falsifier."
+    ],
+    "ts": "2026-08-30T10:38:35Z"
+  },
   "id": "PC-FORK",
   "parent": "PC",
   "structural_type": "droplet",

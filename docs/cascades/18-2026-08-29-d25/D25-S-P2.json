@@ -1,0 +1,43 @@
+{
+  "id": "D25-S-P2",
+  "cascade": "d25",
+  "parent": "D25-S",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "does an isolated RunDir agent still hold subscription auth",
+  "objective": "DL-246 declares that summary and concept generation run on the harness's OWN subscription session (AuthMode::Subscription, crates/hylla-harness/src/profile.rs:58-65), NEVER an API key. UNVERIFIED AND LOAD-BEARING: whether a Claude Code agent spawned into an ISOLATED RunDir -- its own config_seed, own settings, own MCP config -- still RESOLVES that subscription auth. Claude Code credentials live OUTSIDE a seeded config dir, so a clean isolated profile may present an unauthenticated session. Universal agent isolation is REQUIRED (SPEC 1.1.30, 14.1), not optional, so if the two are irreconcilable that is a DESIGN FORK for the developer -- it is NOT resolved by quietly reintroducing an API key, which DL-246 explicitly forbids. ZERO production LOC: the whole product is preserved raw evidence. ACCEPT-VS-CONTROL IS MANDATORY per HYLLA.md section 12: a capability-presence claim needs a control arm showing the method detects success when it is there. --help is not a sufficient oracle.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/adapters/claude.rs",
+    "crates/hylla-harness/src/spawn.rs",
+    "crates/hylla-harness/src/defaults.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "A REAL claude process spawned through the production isolated-RunDir path either COMPLETES a trivial generation on subscription auth, or FAILS with the captured verbatim auth error. Either outcome is a PASS for this probe -- what fails it is an inconclusive run or an inferred answer.",
+    "CONTROL ARM RECORDED: the same spawn under whatever configuration is known to authenticate, proving the method can observe success. An experiment that only ever sees failure cannot distinguish a broken route from a broken probe.",
+    "GUARD, may only say NO: no ANTHROPIC_API_KEY is present in the spawned child environment on either arm. REFUTING OBSERVATION: the probe passing because an ambient key silently authenticated it, which would answer a different question than the one asked and would look like success."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Preserve the RAW captured output as a durable artifact under docs/evidence/ -- a claimed observation with no retained capture is not evidence (DL-107/DL-108). Record the exact argv, the seeded config dir, and the child env key NAMES (never values). Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

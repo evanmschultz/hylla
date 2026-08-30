@@ -1,10 +1,22 @@
 {
   "cascade": "pdfcaps",
   "lens": null,
-  "status": "pending",
+  "status": "failed",
   "target_id": null,
-  "comments": [],
-  "outcome": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T14:10:00Z",
+      "author": "planner",
+      "body": "SUPERSEDED BY PC-B7 under PC-FORK's OPTION-A ruling, which this node's own unknowns[1] anticipated verbatim. The mcp-side width error only existed because Option C would have mirrored the conversion per caller; Option A puts one TryFrom in hylla-doc (crates/hylla-doc/Cargo.toml:15 now carries hylla-config, cargo check -p hylla-doc --all-targets green) and the error belongs beside it. NOT ATTEMPTED, NOT FAILED. node.py STATUSES has no 'superseded' value (node.py:25 = pending|in_progress|complete|failed|blocked) and pending->complete is an illegal transition (node.py:28), so 'failed' is the only terminal that stops dispatch; the verdict token carries the real meaning. ORCHESTRATOR-OWED: PC-B4-build-qa-proof.json and PC-B4-build-qa-falsification.json are now orphaned twins, and PC-B7 has none."
+    }
+  ],
+  "outcome": {
+    "verdict": "SUPERSEDED",
+    "evidence": [
+      "Retired by PC-FORK OPTION-A, never dispatched and never built. Its successor is PC-B7 (hylla-doc gate.rs: one TryFrom + one typed width error), which PC-B3 and PC-B5 now consume instead of each mirroring a helper. 'failed' is a TOOLING ARTIFACT: node.py exposes no 'superseded' status and refuses pending->complete; read the verdict, not the status."
+    ],
+    "ts": "2026-08-30T14:11:00Z"
+  },
   "id": "PC-B4",
   "parent": "PC",
   "structural_type": "droplet",

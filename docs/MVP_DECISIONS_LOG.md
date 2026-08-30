@@ -8686,3 +8686,150 @@ no such thing; it requires one blend on every surface.
 reporting the omission; the two surfaces ranking the same retracted node differently; a retracted
 never-served node out-ranking a live node in a corpus with recorded activation — which the shipped
 formula permits today.*
+
+## DL-246 · NOTHING may be embedded above the model's input limit — oversized nodes SPLIT (dev-ruled 2026-08-30)
+
+> **⚠ THIS ENTRY RESTATED SETTLED POLICY AND THAT WAS AN ERROR.** The auth and generation half below
+> is **DL-193** (2026-08-09) and was ruled a session earlier: *ALL summary + concept GENERATION routes
+> through the HARNESS (OAuth), never `ChatModel`* — see also line 4511, *"ALL thinking runs through a
+> harness on OAUTH/subscription — never an API key."* The developer's response to seeing it recorded
+> as new: *"this is a very old ruling. if it is new to you that is scary. it should be what you were
+> working toward the whole time."* Correct. It is retained here ONLY because this log is append-only
+> by design; **cite DL-193 for auth and generation, never this entry.**
+>
+> **⚠ AND THE SPLIT HALF IS NOT NEW EITHER — a QA lens refuted that claim too, and it was right.**
+> **`SPEC.md:283-298` DES-120 (ratified by DL-218 and DL-223) ALREADY SPECIFIES THIS AND IS STRICTLY
+> STRONGER THAN ANYTHING BELOW.** It carries constraints this entry lost: `:287` the cap is a
+> user-declared per-model **TOKEN** limit reachable from the FE — *not* a character count, and a
+> character-count split would violate INV-001; `:289` over-cap **CODE** splits too, not documents
+> only; `:290` deterministic chunk ids; `:292` declared neighbour overlap; `:294`
+> `effective_limit = min(...)`; `:295` ONE atomic branch-pinned `ChangeSet`; `:297` four named gates;
+> plus an `*S:*` line recording what is NOT shipped. **DL-41 (`:816-829`, 2026-07-14)** had already
+> ruled the per-model `max_input_tokens` pre-flight guard with reported `split|reject` fallback and
+> made node-split policy user+orch-decidable. **BUILD TO DES-120. A builder acting on this entry's
+> prose alone would ship a character-count split.**
+>
+> **WHAT IS ACTUALLY RULED HERE, and it is small:** the developer CLOSED the arm-selection question
+> and restated that oversized content must end up searchable. Everything else is prior art.
+> The arm question is CLOSED and is not open for further evaluation:
+> Anthropic built-in models for summaries, OpenAI-via-OpenRouter for embeddings, full stop. Hylla is a
+> HARNESS OF HARNESSES — Claude Code, Codex and others already let their users choose endpoints and
+> models, so Hylla does not need to prove those paths. We build ONE route to prove the tool and the
+> concept.
+
+**THE ROUTE DECLARATIONS — AND THESE ARE OUR DECLARATIONS, NOT HYLLA SELECTING FOR ANYONE.** The
+route Hylla's own dev, dogfood and acceptance evidence uses is **OpenRouter-hosted OpenAI
+embeddings**, and it is the only one we build and prove against. **That does NOT make it a
+compiled or preferred provider: DL-161 governs, and Hylla chooses NO provider, model or dimension —
+the user declares all three, and a MISSING declaration is invalid input, never a silent default.**
+OpenAI-direct remains an equivalent supported route (HYLLA.md §8); it is simply not the route our
+evidence was measured on. "Full stop" in the banner above scopes OUR build-and-prove lane, not the
+user's options — Hylla is a harness of harnesses precisely so that choice stays theirs.
+Summary and concept GENERATION run as
+spawned harness agents on a **sliding scale**: the smaller model for per-node summaries, the larger
+for concept mapping and cross-domain connections.
+
+**THE DEFAULT DECLARATION IS CLAUDE CODE BUILT-IN: sonnet for summaries, opus for concept mapping
+and connections, reached over MCP, authenticated by the harness's OWN SESSION — `AuthMode::Subscription`
+(`crates/hylla-harness/src/profile.rs:58-65`), NEVER `AuthMode::ApiKey`.** The developer named a
+second viable arm and did not pick it: `codex exec` with the smaller model for summaries and Sol for
+concept mapping. Both arms MUST stay expressible, because the first rule makes the shipped choice a
+DEFINITION and not a compiled lock — we ship the Claude default as a downloadable, user-editable
+declaration, and a user who prefers the Codex arm changes the declaration, never the binary.
+
+**WHY THE AUTH CLAUSE IS THE LOAD-BEARING HALF.** Users BYO harness and BYO subscription; Hylla
+builds no LLM infrastructure. An API key on the generation path would (a) bill the user twice for
+capacity their subscription already covers, and (b) drag a credential onto a path that has no reason
+to hold one. `HarnessProfile.env` is already `#[serde(skip)]` and never persisted
+(`profile.rs:132-138`), so subscription mode is also the shape with the smallest credential surface:
+there is no key to inject, leak, or forget to scrub. This is the same distinction DL-161 draws for
+embeddings — a graph-VALIDITY requirement is not a provider policy — applied to generation: *that*
+generation is agent-driven is invariant (DL-193); *which* model and *whose* auth is declared.
+
+**THE SLIDING SCALE HAS TWO HALF-SURFACES THAT DO NOT MEET — THE BRIDGE IS OWED WORK.** An earlier
+draft of this entry claimed no new config family was owed. **That was FALSE and a QA lens refuted it
+against real bytes.** `models.<algo_id>` does carry `model` plus `reasoning_effort` in the domain
+`low|medium|high|xhigh` (`crates/hylla-config/src/models.rs`), and a `HarnessProfile` does carry a
+per-invocation `--model` — but **NOTHING RESOLVES ONE INTO THE OTHER.** `crates/hylla-harness` and
+`crates/hylla-runtime` declare NO `hylla-config` dependency (the harness manifest says so
+deliberately: *"Reads NO std::env (hylla-config = sole env authority)"*), no `ModelEntry` consumer
+exists in either crate, and `routes.rs` states the intent outright: *"no model, URL, timeout, or
+output mode is synthesized here."* **Counterexample:** an operator sets
+`models.summarization.model` in the FE and the spawn still emits the compiled
+`CLAUDE_DEFAULT_MODEL` from `crates/hylla-harness/src/defaults.rs`. Tiering is NOT a declaration
+change today.
+
+**AND THE "USER-EDITABLE DECLARATION" IS HALF TRUE, WHICH IS WORSE THAN FALSE.** The persisted,
+user-editable seed at `crates/hylla-settings/src/harness.rs` carries `argv: ["claude", "-p"]` with
+**NO `--model` at all** — that is the row a user actually edits. The profile that DOES carry
+`--model` lives in `hylla-harness/src/defaults.rs` and, per DL-193's own audit, `default_claude()`
+**has zero production callers**. No definition ASSET for harness profiles ships: `packaging/lagom/`
+holds lagom seals, not profiles. Honest status against INV-001: **DB-row editable at runtime YES;
+shipped definition asset NO.** Claiming the latter is the exact hardcodes-nothing violation this
+ruling exists to prevent, so it is recorded as OWED rather than asserted as done.
+
+**A SHIPPED PROFILE ALREADY CONTRADICTS THE AUTH CLAUSE.** `default_ingestion()` in
+`crates/hylla-harness/src/defaults.rs` inherits `AuthMode::ApiKey` with `key_env_var =
+"OPENROUTER_API_KEY"` and a compiled third-party model, for exactly the ingestion-class workload
+DL-193 routes onto subscription auth — and per HYLLA.md §10 that row's `env` is synthesized empty,
+so it cannot resolve its key either. It is named here so it cannot hide: either it is superseded and
+owed a deletion unit, or the auth clause has an exception nobody has written down.
+
+**UNVERIFIED, AND PROBE-GATED BEFORE ANY BUILDER RELIES ON IT.** Whether a Claude Code agent spawned
+into an ISOLATED RunDir — its own `config_seed`, its own settings, its own MCP config — still resolves
+subscription auth is NOT established. Claude Code credentials live outside a seeded config dir, so a
+clean isolated profile may present an unauthenticated session, and universal agent isolation
+(`SPEC.md:673` **INV-200** — *not* the `§1.1.30`/`§14.1` pointers an earlier draft used, which are
+DEAD: `grep -n "1\.1\.30" SPEC.md` returns ZERO, SPEC.md having moved to lettered sections with
+`INV-nnn`/`DES-nnn` ids. HYLLA.md §1 carries the same stale pointer and owes a sweep) is REQUIRED
+rather than optional. A capability-presence claim here is blocked by §12 until an accept-vs-control
+probe runs. If isolation and subscription auth prove irreconcilable, that is a design fork for the
+developer, not something to resolve by quietly reintroducing an API key.
+
+**THE PROBE MUST ALSO SETTLE A DOCSTRING THAT ASSERTS THE OPPOSITE.**
+`crates/hylla-harness/src/adapters/claude.rs` already states as design that *"Subscription rides
+claude's OWN OAuth/keychain session — nothing for Hylla to materialize, hence no auth.json copy
+leg."* That is an UNPROVEN assertion pointing the other way from this entry, and INV-216 forbids
+citing either direction as shipped until the probe runs. The CODEX arm, by contrast, IS established:
+`crates/hylla-harness/tests/isolation_live.rs` seeds the operator's `auth.json` into an isolated
+`CODEX_HOME` at 0600, bails UNKNOWN rather than false-passing when it is absent, and asserts a
+terminal Success. The Claude arm has no equivalent — its only live isolation test is ApiKey by
+construction.
+
+**WHAT THIS SUPERSEDES, NAMED as HYLLA.md's precedence header requires.** Closing the arm question to
+Anthropic built-ins overrides **DL-41** (*"codex gpt-5.6-luna via SUBSCRIPTION auth …
+reasoning_effort=low for summaries, raised for concept mapping"*) and the *"Summaries = terra … via
+codex exec"* line at `:4507-4510`. Both are superseded for the SHIPPED DEFAULT only; the Codex arm
+must remain EXPRESSIBLE, and note `defaults.rs` documents why the codex profile carries no `--model`
+(pinning *"would silently drift from what subscription default actually means"*), so that arm is not
+expressible as written and would need its own declaration work if anyone chooses it.
+
+**SCOPE SEPARATION, so two model policies are not read as one.** HYLLA.md §5's MODEL POLICY governs
+the models that BUILD Hylla — our own orchestration lane, where sonnet has no carve-out (DL-152) and
+haiku and luna are banned. THIS entry governs the models the PRODUCT SPAWNS for summaries and concept
+mapping. Different scopes, no conflict.
+
+**THE ACTUAL NEW RULING — NOTHING IS EMBEDDED ABOVE THE MODEL'S INPUT LIMIT, AND OVERSIZED CONTENT
+IS SPLIT RATHER THAN DROPPED.** Developer, verbatim: *"just make sure that NOTHING is beyond the limit
+of the context of the embeddings model and what would actually work for search, so we have logic that
+breaks up nodes that are too large to make sure embeddings search works and so on."*
+
+This is a SEARCH-VALIDITY requirement, not a politeness. An oversized node has three possible fates and
+only one of them is acceptable: silently truncated (the vector then describes a prefix, and search
+returns confident nonsense — the failure mode nobody can see), rejected (the node becomes
+unsearchable, violating EMBEDDINGS REQUIRED per DL-161), or **SPLIT into pieces that each fit and each
+carry a real vector**. Split is the ruling. The `split` arm of the §6.3.2
+`resummarize|split|reject` fallback is therefore the DEFAULT for content that exceeds the cap, and the
+outcome MUST be reported, never silent.
+
+**AND THE PIECES MUST BE SEARCHABLE, NOT MERELY SMALL.** "Under the token cap" is necessary and NOT
+sufficient — a split that shreds content into fragments too small or too incoherent to match a query
+satisfies the cap and destroys the retrieval the embeddings exist to serve. The bar is what actually
+works for search.
+
+*Falsifiable: content reaching the embeddings provider above the declared `max_input_tokens`; an
+oversized node silently truncated, or dropped with no persisted and REPORTED rejection; an eligible
+content node exiting ingest with no vector and no report (DL-161); a split that satisfies the cap while
+producing fragments that cannot serve retrieval. And for the DL-193 half restated above: a spawned
+summary or concept agent whose profile carries `auth_mode = ApiKey`, or whose environment resolves
+`ANTHROPIC_API_KEY`.*
