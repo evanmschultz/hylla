@@ -166,12 +166,14 @@ reads correct in every case; nothing runs it.
   `crates/hylla-enrich/src/scc.rs:20` uses `petgraph::algo::tarjan_scc` — so never state the absence
   unqualified.
 
-**⚠ HEAD IS NOT PUSHED — 31 COMMITS AHEAD OF `origin/main`, and the gate is RED.** Re-derive before
-acting: `git rev-parse --short HEAD` and `origin/main` disagree, and `git log --oneline
-origin/main..HEAD | wc -l` is the count that matters. **DO NOT PUSH on the strength of this file.**
-The last full §2.1 run passed env-guard, fmt, clippy, all six nextest partitions (2,901 tests, zero
-failures), doctests, coverage, size, `tauri-check` and `tauri-test`, and **FAILED `step e2e` at 19
-failed / 106 passed**, so `GATE_RESULT: FAIL`.
+**⚠ HEAD IS NOT PUSHED — 36 COMMITS AHEAD OF `origin/main` at `8e9c23bb`, and NO GREEN GATE HAS RUN
+SINCE.** Re-derive before acting: `git fetch origin` then `git rev-list --count origin/main..HEAD`.
+**DO NOT PUSH on the strength of this file.** The last full §2.1 run passed env-guard, fmt, clippy,
+all six nextest partitions (2,901 tests, zero failures), doctests, coverage, size, `tauri-check` and
+`tauri-test`, and FAILED `step e2e` at 19 failed / 106 passed, so `GATE_RESULT: FAIL`. **Two of the
+four e2e causes below have since been fixed and committed, taking a standalone tier run from 16
+failed to 1 failed — but the FULL gate has not been re-run, so there is no `GATE_RESULT: PASS` to
+push behind.**
 
 **ROOT CAUSE DIAGNOSED AND THE FAILURES ARE PRE-EXISTING — NOT product regressions.** Structural since
 `ba2f9b6f` (2026-08-27), when the tier stopped reusing an operator-run devserver. `playwright.config.ts:151-153`
@@ -183,7 +185,14 @@ declarations. **The FE is behaving correctly and must not be changed:** `useGrap
 run's own accessibility snapshot, and `:152-154` documents why it fail-louds rather than rendering a
 false empty. `graph-hud` never mounts, so every `bootGraph` spec falls over.
 **So §2.1's "`step e2e` SUPPLIES ITS OWN BACKEND" is HALF TRUE, and the missing half is the defect:
-it supplies the backend, not the corpus.** Owned by `GF-B3`.
+it supplies the backend, not the corpus.**
+**FIXED — `GF-B3`, commit `8e9c23bb`.** `app/tests/e2e/corpus-scope.ts` asks `GET /artifacts` and
+SKIPS `search.spec.ts` and `graph-scale.spec.ts` naming the absent scope; a non-OK response THROWS,
+so a dead backend cannot be laundered into a skip. Measured 16 failed → 1 failed, skips +21, every
+skip named. The DL-104 fixture is 283 MB, gitignored and SHA-pinned, so provisioning was rejected:
+`--db` alongside `--seed-fixture` would ingest into it and destroy the identity `graph-scale.spec.ts`
+asserts. **Those two specs therefore guard nothing in a default run — a green `step e2e` is not
+evidence for FE2 search or FE3b scale.** `app/tests/e2e/README.md` carries the reuse recipe.
 **THE TIER HAS A FALSE-GREEN SURFACE, which is how it was ever green:** `playwright.config.ts:6` sets
 `reuseExistingServer` from `HYLLA_E2E_REUSE_SERVER !== "0"`, so it DEFAULTS TRUE — anything already
 listening on `:4952` is silently reused. A developer with a dogfood devserver passes; a clean machine
@@ -191,8 +200,10 @@ and hosted CI fail on the same commit. Owned by `GF-B4`.
 **THE CORPUS IS SHARED AND MUTATING under six parallel workers** — sibling specs POST `/ingest`
 mid-run — so `artifacts.spec.ts:48` failed at mobile purely because mobile ran it first, at 1.3s,
 before any sibling had ingested; it passed at the other two viewports. Owned by `GF-B5`.
-**THE REMAINING FAILURES ARE A REAL, USER-FACING PRODUCT DEFECT — PROBE-CONFIRMED, DETERMINISTIC 10/10
-IN BOTH PARALLEL AND SERIAL ARMS. THIS IS WHY THE PUSH IS HELD.**
+**THE REMAINING FAILURES WERE A REAL, USER-FACING PRODUCT DEFECT — PROBE-CONFIRMED, DETERMINISTIC
+10/10 IN BOTH PARALLEL AND SERIAL ARMS. FIXED, `MD-40`, commit `4c84f7db`** (`GraphCanvas.tsx`
+records the pick point and reclaims a covered click within `PICK_OWNERSHIP_PX`, invalidated by any
+user-driven zoom). The diagnosis is kept because it is the reason the fix is shaped as it is:
 **DOUBLE-CLICKING A NODE TO FOLD IT SILENTLY DOES NOTHING WHENEVER THAT NODE SITS UNDER WHERE THE
 DETAIL PANEL OPENS.** The FIRST click opens the panel; the panel then covers the click point and
 SWALLOWS the second click. No fold, no error, no feedback.
@@ -202,7 +213,7 @@ tablet 768px: panel `x=448 width=320`, covers the pick point, `elementFromPoint`
 `node-detail-summary-state` instead of the canvas, `foldedAfter=0`. At desktop 1280px the same scan
 lands at `x=640`, the panel occupies `960..1280`, and the fold WORKS (`foldedAfter=1 hidden=1`).
 **Viewport is not the cause — panel-versus-pick-point GEOMETRY is.** On a 768px window the panel is
-42% of the canvas. Owned by `MD-40`.
+42% of the canvas.
 **RULED OUT BY THE SAME PROBE, so do not re-chase:** camera and world position byte-identical across
 the gesture; re-hover returned the same node still `hasChildren=true`; the child exists via
 `/graph_view` 200; ZERO `/ingest` ran, so the `graph_head`-refetch hypothesis is refuted outright; and
@@ -212,7 +223,8 @@ click never arrives.
 Cosmos's own pick does not resolve to the ids it names — desktop measured `hoverHits 3, idMatches 0`,
 every candidate resolving to that node's childless child. Tablet mis-resolves identically and passes
 only by coincidence, so `graph-canvas.spec.ts:511` is not exercising what it claims AT ANY VIEWPORT.
-Owned by `MD-41`.
+Owned by `MD-41`, **and it is the ONE remaining e2e failure** — the oracle is `idMatches`, never a
+green spec, because the spec already passes at two viewports without measuring anything.
 **AND ONE GENUINE FLAKE, worth separating precisely because its neighbours are not flake:**
 `scanForNode` costs ~12s serial and ~29s under six workers against a 30s budget — passes landed at
 28.8-29.5s, failures at exactly 30.0/30.1s. Owned by `MD-42`.

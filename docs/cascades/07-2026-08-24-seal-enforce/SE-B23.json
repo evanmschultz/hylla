@@ -10,8 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-SEAL",
-    "SE-B21"
+    "SE-SEAL"
   ],
   "paths": [],
   "crates": [],
@@ -34,6 +33,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T00:06:34Z",
+      "author": "orchestrator",
+      "body": "PROMOTED AHEAD OF SE-B21: the hazard this droplet describes is no longer latent. check_nodes_test.py now CRASHES at case index 11 with FileNotFoundError on SEAL.json, because SRC is the live pdfcaps dir and that dir gained PC-SEAL.json, so ensure_seal stops synthesizing the file the case unlinks. RESULTS is a list literal, so the exception aborts the whole module and every case past index 11 is unreachable. SE-B16 shipped two cases into that dead region and they have never executed. The checker's own suite is down."
+    }
+  ],
   "outcome": null
 }

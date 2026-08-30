@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a redirect target starting with a dash is not a flag",
   "objective": "_confined at .claude/hooks/subagent_gate.py:335 returns True -- treat as unconfined, allow -- for any path matching p.startswith('-') and p != '-'. IN REDIRECTION POSITION BASH HAS NO FLAGS; the target is always a word. Measured: printf x > -x and printf x > -crates.rs both ALLOW and both create a real file, while the bare printf x > - denies. Executed in scratch, a file named -x was created. From the repo root that is a write outside the confined subtree. TG-R1a closed the lone-dash case and is correctly graded SUPPORTED for it -- the clause named a symptom rather than the class, which is why this survived.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-SEAL",
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "commit 020c7b40. _confined lost the positional-blind dash heuristic (subagent_gate.py:359-361); flagness now belongs to the two callers, which can see position -- redirection targets are always words, argument-position flags are already dropped before the call. ORCHESTRATOR RE-VERIFIED BOTH DIRECTIONS INDEPENDENTLY, reading the stdout permissionDecision rather than the exit code: '> -x', '> -crates.rs', '> -', '>-x', '2> -x' and \"> '-x'\" all DENY; 'rg -n pattern crates/', 'cp -r docs/cascades/a docs/cascades/b', 'mkdir -p docs/cascades/x' and a write to docs/cascades/ok.txt all still ALLOW. Suite 166 -> 182 passing, re-run by the orchestrator. No -x file was ever created: the driver feeds the hook stdin and never executes the command. Audit clean: file_ops 10, bash 11, graphify 2, git_mutations 0, out_of_scope 0; the single error was the command classifier denying a sed pipe."
+    ],
+    "ts": "2026-08-29T23:59:19Z"
+  }
 }

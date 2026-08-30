@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the e2e tier asserts against a corpus the harness never provisions",
   "objective": "FIFTEEN OF NINETEEN GATE FAILURES ARE THIS, and none of them is a product defect. app/playwright.config.ts:151-153 starts the devserver with --seed-fixture and NO --db, so crates/hylla-fe-api/src/bin/devserver.rs:160-173 opens IN MEMORY and seed_fixture_repo at :189-196 ingests only crates/hylla-model/src as the single artifact hylla-fixture/hylla-model. Meanwhile search.spec.ts:31 deep-links GRAPH_URL to artifact_id=hylla&branch=main and graph-scale.spec.ts targets an immutable hylla@main at 65,275 declarations / 179,128 raw nodes. That is a DOGFOOD corpus the harness never creates. THE FE IS BEHAVING CORRECTLY AND MUST NOT BE CHANGED: app/src/features/graph/useGraphData.ts:158 renders the alert 'Unknown graph scope hylla@main -- not in the ingested corpus', and :152-154 documents why it fail-louds rather than rendering a false empty. graph-hud is simply never mounted, so every spec calling bootGraph fails. The captured accessibility snapshot from the failing run carries that alert verbatim. HYLLA.md \u00a72.1 CLAIMS 'step e2e SUPPLIES ITS OWN BACKEND ... so the tier gates with no operator setup'. That is HALF TRUE and the missing half is the whole defect: it supplies the backend, not the corpus these specs assert against. STRUCTURAL SINCE ba2f9b6f (2026-08-27), when the tier stopped reusing an operator-run devserver.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "GF-SEAL"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "commit 8e9c23bb. corpus-scope.ts guards search.spec.ts + graph-scale.spec.ts on GET /artifacts; a non-OK response THROWS rather than skipping, so a dead backend cannot be laundered into a skip. Measured e2e: 16 failed -> 1 failed, skips +21, every skip named. Remaining failure is graph-canvas.spec.ts:511, the mis-resolving pick seam owned by MD-41. Builder ran both falsifier directions incl. provisioning a scratch copy to prove the guard is not an always-skip, then re-hashed the DL-104 fixture clean. It also corrected app/tests/e2e/README.md and HYLLA.md 2.1's 'supplies its own backend' claim beyond the literal file list; ACCEPTED -- leaving those stale would recreate the defect the guard exists to prevent. Audit clean: file_ops 18, bash 37, git_mutations 0, out_of_scope 0."
+    ],
+    "ts": "2026-08-29T23:53:03Z"
+  }
 }

@@ -1,0 +1,37 @@
+{
+  "id": "TG-F8-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG-F8",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TG-F8",
+  "objective": "Grade a fix to the CAPABILITY BOUNDARY itself -- the hook that makes orchestrator-only-git real. The failure mode to hunt is a gate that reports the right verdict for the wrong reason, or that buys the deny by newly refusing ordinary commands. Drive the hook yourself with real payloads rather than reading the source; read the stdout permissionDecision, never the exit code. Confirm the named falsifier was RUN and went red.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An empty argument-position write target denies, and the reason names it",
+    "The named falsifier was EXECUTED and went red",
+    "No previously-allowed command newly denies, and DANGLING keeps its own reason"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the delta against 182. FALSIFIER for this twin's own work: construct the empty-target case yourself and confirm it no longer allows."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

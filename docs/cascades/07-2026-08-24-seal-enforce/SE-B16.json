@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a proof twin must not stand in for a falsification twin",
   "objective": "check_nodes.py:103 tests kind MEMBERSHIP, 'not in (qa-proof, qa-falsification)', and never CORRESPONDENCE between a twin's DERIVED ID and its kind. Executed by an external lens: setting one twin's kind to qa-proof while leaving its sibling as qa-proof measured GREEN with zero problems. TWO PROOF LENSES THEREFORE PASS AS A PAIR. That is precisely the same-family blind spot the two-lens policy exists to prevent -- measured 2026-08-04, when round 2 of two consecutive Opus passes refuted round 1 and found a false root cause round 1 had passed over. A checker that cannot tell a pair from a duplicate makes the policy unenforceable, and it has been unenforceable for as long as this rule has existed.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-SEAL"
@@ -34,5 +34,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "commit eda9cc8b. THE RULE ALREADY EXISTED (f3975cdd); its REACH did not. lens_kind_defect was called only from require_twins (plan targets and complete ones) and twin_defect (a closeout's blocker list), so A PENDING BUILD DROPLET'S TWINS WERE REACHED BY NEITHER -- which is exactly the shape acceptance clause 1 named. check_nodes.py:238-249 now sweeps every id matching _TWIN_LENS independent of who points at it, fails closed, and _lens_kind_reported keeps one cause to one line. ORCHESTRATOR RE-VERIFIED BOTH DIRECTIONS INDEPENDENTLY on fresh scratch copies of pdfcaps: PC-B1-build-qa-falsification set to qa-proof and PC-B1-build-qa-proof set to qa-falsification each give problems=1 RESULT: RED, each message naming the id and the mismatched kind. Guard held -- no correctly-paired set newly fails across all 19 directories. CAVEAT, ACCEPTED WITH IT: check_nodes_test.py CRASHES at case index 11 (FileNotFoundError on SEAL.json) both before and after, because the suite builds its fixture from the LIVE pdfcaps dir which gained PC-SEAL.json; the two new cases sit past index 50 and are UNREACHABLE DEAD CODE until SE-B23 decouples the fixture. The droplet's oracle is therefore the executed falsifier, not the suite. Audit clean: file_ops 9, bash 26, graphify 2, git_mutations 0, out_of_scope 0."
+    ],
+    "ts": "2026-08-30T00:06:05Z"
+  }
 }
