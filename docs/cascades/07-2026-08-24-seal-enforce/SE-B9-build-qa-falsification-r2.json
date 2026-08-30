@@ -9,7 +9,9 @@
   "objective": "ROUND 2. The prior round REFUTED this droplet against executed evidence -- read its recorded outcome first rather than re-deriving from scratch. The repair is owned by a NEW droplet, not by an edit here, so grade whether that repair actually lands and whether the original defect can still be reproduced. A checker false GREEN is worse than a missing rule, because the method treats a green checker as evidence.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SE-B9"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

@@ -1,0 +1,35 @@
+{
+  "id": "SE-B27a-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE-B27a",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for SE-B27a",
+  "objective": "Grade the shipped advisory rule against SE-B27a's acceptance.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The advisory fires on a dispatchable unanchored ref, every guard stays silent, and no directory's exit code changed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the suite differentially against 109; re-run check_nodes.py over all 19 directories and compare exit codes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B27a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

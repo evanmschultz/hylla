@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "SE-plan-qa-proof",
-    "SE-plan-qa-falsification"
+    "SE-plan-qa-falsification",
+    "SE-B27M-plan-qa-proof",
+    "SE-B27M-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

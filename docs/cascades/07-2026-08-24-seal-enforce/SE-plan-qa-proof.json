@@ -9,7 +9,9 @@
   "objective": "Verify the split plan before any builder dispatches.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SE"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

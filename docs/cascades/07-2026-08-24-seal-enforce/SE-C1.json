@@ -77,7 +77,9 @@
     "SE-B27-build-qa-proof",
     "SE-B27-build-qa-falsification",
     "SE-B28-build-qa-proof",
-    "SE-B28-build-qa-falsification"
+    "SE-B28-build-qa-falsification",
+    "SE-B27a-build-qa-proof",
+    "SE-B27a-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

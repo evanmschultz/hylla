@@ -1,0 +1,41 @@
+{
+  "id": "EB-SEAL-plan-qa-proof-r2",
+  "cascade": "emb-batch",
+  "parent": "EB-SEAL",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "seal proof round 2 for emb-batch",
+  "objective": "Whole-tree seal sweep, round 2, after the round-1 repairs.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The tree may be sealed"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Whole-tree sweep per CASCADE_METHODOLOGY 5.5."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "NOT SUPPORTED",
+    "evidence": [
+      "NOT SUPPORTED, round 2. Mechanical half GREEN (71 nodes, 0 problems). The round-1 repairs HOLD and were\nverified, and the builder's byte-level corrections are confirmed: prefilter.rs has ZERO production sites\n(all five inside cfg(test) opening at :299), embedding.rs:600 is a false positive where a brace opens a\nfn body, hylla-mcp/src/tools/testing.rs does not exist. The real production set is EXACTLY TWO.\n\nFINDING-1, BLOCKING -- THE WINDOW'S OWNER WAS AMBIGUOUS. B1a->B1e->B1g->B4 IS expressed in the tree, so\ndispatching B4 over a pending B1g was an EXECUTION violation of mine, not a tree defect. But clause 7\nmade B4 the node that closes the window, while the only two remaining E0063 sites ARE B6's and B8's\noracles -- so B4 could only go green by doing their semantic work, after which B6 and B8 would have no\nproduction edit left and would pass INERT, DL-242's named builder-STOP condition. REPAIRED: the two\nproduction sites removed from B4's paths, clause 7 rewritten to name the end at (EB-B6 parallel EB-B8).\n\nFINDING-2, BLOCKING -- EB-B11'S ORACLE COULD NOT FAIL. Its clause 1 asserted a planner-level property\nthat is ALREADY GREEN against unmodified code: batch.rs's own table covers an items bound splitting\nwhere the token budget would not. Its named falsifier was the same shape, so it was green before any\nchange. No clause named a config keypath, a resolver symbol, a Cascade layer, or a construction site --\nnothing reaching the declaration-to-planner gap the node exists for. REPAIRED: clause 1 and the\nfalsifier are now DECLARATION-LEVEL, resolving through a real Cascade into GuardConfig.batch at a named\nproduction site.\n\nFINDING-3, BLOCKING -- EB-B11 REPRODUCED THE DEFECT THE SEAL REPAIRED ELSEWHERE: paths [] and crates []\non a build droplet, verbatim what I had just filled on EB-B3a and EB-B10 in the same pass. It hid a real\ncollision -- EB-B2 owns models.rs for the max_batch_items leaf while B11 claimed the leaf end to end,\nboth pending, no ordering edge, and invisible to the checker precisely because B11 declared no paths.\nREPAIRED: paths, crates and sizing stated; ownership of the leaf ruled to EB-B11; EB-B2 ordered after it.\nTHIS IS THE SECOND TIME THIS SESSION A REPAIR OF MINE CARRIED THE DEFECT IT WAS REPAIRING -- the first\nwas D25-R3f, minted to cure an empty-paths/zero-sizing node and minted with empty paths and zero sizing.\n\nFINDING-4, BLOCKING -- EB-B2's unfalsifiable clause was DIAGNOSED AND NOT REPAIRED. Recording an owed\nrewrite in a comment is not a repair, and the seal is the barrier that exists to stop it reaching a\nbuilder. REPAIRED: the retire arm deleted, the absent-key clause rewritten to the DL-227 shape.\n\nFINDING-5, MAJOR -- MY EB-R1 CORRECTION WAS CLAIMED BUT NEVER MADE, so the record asserted both a\ncorrection and the uncorrected text. Cause, and it is a class rather than a slip: outcome.evidence is a\nLIST and I ran .replace on it as if it were a string, so the edit silently did nothing while the comment\nclaimed success. REPAIRED per element and verified against written bytes. Every repair in this round was\nwritten with an assertion that re-reads the file afterwards.\n\nFINDING-6, MINOR -- EB-B8's objective still called prefilter.rs one of two production sites and still\nlisted it in paths. REPAIRED: dropped, objective corrected to the one production site concepts.rs:909.\n\nSizing telemetry reported, never a veto: three build droplets carried 0/0/0/0. Two are now stated; the\nthird is EB-B10, filled in round 1."
+    ],
+    "ts": "2026-08-30T02:12:18Z"
+  }
+}

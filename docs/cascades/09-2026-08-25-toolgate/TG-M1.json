@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Gate: parameterize containment and add a mechanism-keyed verdict arm",
   "objective": "Give the write verdict a second question it can answer - is this a shell write into the repo - without yet changing WHO asks it, so the new arm is provable on its own before reachability moves.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "TG-R1",
@@ -57,5 +57,11 @@
       "body": "Acceptance clause ADDED from TG-R1's build-QA rather than opened as a separate droplet: this node already edits the same file and the same suite, and a one-case lock does not warrant its own node with its own twins. Routed here because TG-R1 is complete and reopening a closed droplet to add a test would rewrite settled history."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit b11098f9. Suite 221 -> 229, exit 0.\n\nsubagent_gate.py:279 MECHANISM_ROOT = \"\" -- the repo itself as a root, empty because REPO_ROOT joined\nwith no subpath IS the repo (probe-verified: Path('/a') / '' -> PosixPath('/a')). It cannot mean\ncontainment, since confining a persona to the whole repo confines nothing, so that root selects the\nother question. :283 MECHANISM_DENY names Edit and Write as the required mechanism. :463\n_confined(path, root=WRITE_ROOT) preserves the resolved-components ancestry test VERBATIM.\n:506 write_segment_verdict(tokens, segment, root=WRITE_ROOT), mechanism = root == MECHANISM_ROOT.\n\nTHE ONE SUBTLE CALL, AND IT WAS THE RIGHT ONE: the .json node-record exclusion is now asked only of\nthe cascade root. Left unguarded it would have made every in-repo .json read as OUTSIDE the repo in\nmechanism mode -- a fail-open in the arm being added. CONFINED_TOOLS is skipped in mechanism mode\nbecause the personas that arm will serve legitimately run any toolchain, and refusing by name is the\nboundary HYLLA section 1 rules out.\n\nmain() IS UNTOUCHED -- no hunk in it. The arm is unreachable end to end, which is TG-M2's, and that\nis what the two-node split was for.\n\nCONFINED-PERSONA BEHAVIOUR CHANGE: NONE. All 221 baseline cases pass unchanged; confined personas\nroute through the default root, so every existing call site takes the identical path.\n\nBOTH FALSIFIERS EXECUTED, BOTH RED, BOTH RESTORED, AND THE CRASH/RED DISTINCTION WAS KEPT EXPLICITLY.\n(A) mechanism inversion at :540 -> 227/229, two named FAILs, run completed and printed its full tally,\nno traceback. (B) device-set widening -> 228/229 exit 1, the single FAIL being the new /dev/tty\ncontrol -- which is the executed proof that control CAN fail; the four positive device cases stayed\ngreen under it, exactly the blind spot the clause named.\n\nSTALE HINTS RE-DERIVED, as the node instructed: _confined was :448 not :178, write_segment_verdict\n:489 not :213, MUTATING_CMDS :277 not :108. Plan-time counts 74/10/84 were stale against the real\n209/12/221. The :249-254 \"NOT a verb denylist\" citation was accurate.\nInjection refused and reported unprompted."
+    ],
+    "ts": "2026-08-30T03:20:25Z"
+  }
 }

@@ -11,9 +11,14 @@
   "risky": false,
   "blocked_by": [
     "TG-SEAL",
-    "TG-F5"
+    "TG-F5",
+    "TG-R1a",
+    "TG-R1b"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "A REDIRECT THAT RESOLVES TO A NODE RECORD IS REFUSED REGARDLESS OF SPELLING OR INDIRECTION. REFUTING OBSERVATION: a redirect to PC-B7.JSON, or through a symlink whose own name lacks the suffix, allowing -- both allow today.",
@@ -35,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:03:05Z",
+      "author": "orchestrator",
+      "body": "PATHS AND CRATES WERE EMPTY ON A BUILD DROPLET, filled by the orchestrator before dispatch. This is not tidiness: check_nodes.py's concurrent-write detector finds two siblings sharing a file by comparing declared paths, so an empty list SILENTLY DISABLES the detector for this node against every sibling. The same defect was found on EB-B3a and EB-B10 in another cascade and filling them immediately exposed five real collisions that had been invisible."
+    }
+  ],
   "outcome": null
 }

@@ -9,7 +9,9 @@
   "objective": "ROUND 2. Read this node's recorded outcome first. SE-B14 closed its three named entry-level anchor_text routes -- both lenses confirmed that -- but its post-implementation hunt was required to find EVERY silent route and missed a CONTAINER-level one: check_nodes.py:49 reads context_blocks with 'or []', so a null value is silently an empty list and every anchor rule inside is skipped over a node that looks validated. Executed evidence: a normalized valid cascade with context_blocks null measured GREEN, zero problems. SE-B18 owns the repair. Grade whether that repair lands, whether the original input can still be reproduced, and whether an empty list [] still passes -- an over-broad rule here reddens the whole tree and is worse than the defect.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SE-B14"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

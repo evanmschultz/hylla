@@ -9,7 +9,9 @@
   "objective": "ROUND 2, and this one matters more than its size suggests. The prior proof lens called SE-B9 supported; an executed falsification refuted it. check_nodes.py:103 tests kind MEMBERSHIP, never CORRESPONDENCE between a twin's derived id and its kind, so setting a falsification twin's kind to qa-proof measured GREEN with zero problems -- TWO PROOF LENSES PASS AS A PAIR. That defeats DL-212 itself. SE-B16 owns the repair. Grade whether it lands, and reproduce the substitution yourself against a scratch copy rather than reading the rule.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SE-B9"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

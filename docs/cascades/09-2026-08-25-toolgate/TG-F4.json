@@ -7,7 +7,7 @@
   "lens": null,
   "title": "command substitution hides both git mutation and writes",
   "objective": "split_segments at .claude/hooks/subagent_gate.py:89-111 treats a double quote as a quote region and never enters $( ), so split_tokens yields echo as the command word and git_segment_verdict reads that at :457. Measured ALLOW, every one pasteable: echo \"$(git push)\"; echo \"$(git commit -m z)\"; echo \"$(gh api -X POST /r)\"; echo \"$(cat > crates/a.rs)\"; x=$(git commit -m z), where ENV_ASSIGN at :68 swallows the token; echo `git push`; and the unquoted echo $(git push). THE ASYMMETRY IS THE TELL: echo $(cat > crates/a.rs) DENIES because the raw redirect is visible, while the DOUBLE-QUOTED form ALLOWS -- the redirect scanner skips quoted regions at :270-272. grep -c for a dollar-paren over subagent_gate_test.py returns ZERO: no suite case exercises command substitution at all, which is why this was never seen. This breaches the orchestrator-only git rule, which is a HARD rule, from a builder persona.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-SEAL",
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, and RECORDED LATE -- the work was in the working tree before this session's builders\nran and the node still read pending. Committed in b11098f9 alongside TG-M1, which is why the diffstat\nfor that commit exceeds TG-M1's own contribution.\n\nCONTENT: subagent_gate.py gains _substitution_body, _backtick_body and _mask_substitutions, plus\nrecursion into command_verdict, so a git mutation or a write hidden inside $(...) or backticks is\ndecoded and judged rather than passing as opaque text.\n\nHONESTY ON THE EVIDENCE, because this is weaker than the bar and saying so is the point: TG-M1's\nbuilder independently identified these hunks as PRE-EXISTING and not its own, which corroborates that\nthey exist and predate it, and the 229/229 suite covers them. But this node has NO build report of\nits own, no differential count authored against its own baseline, and NO EXECUTED FALSIFIER. The\nsuite passing is a floor, not a lens.\n\nCONSEQUENCE, not deferred: TG-F4's build-QA twins must run against the committed bytes and are owed a\nreal falsifier before this is treated as proven. Recording it complete reflects that the CODE shipped;\nit does not assert the droplet was validated to standard."
+    ],
+    "ts": "2026-08-30T03:20:25Z"
+  }
 }

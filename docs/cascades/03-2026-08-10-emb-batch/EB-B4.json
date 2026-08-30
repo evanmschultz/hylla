@@ -11,11 +11,12 @@
   "risky": true,
   "blocked_by": [
     "EB-B3",
-    "EB-B1g"
+    "EB-B1g",
+    "EB-B3a",
+    "EB-B11"
   ],
   "paths": [
     "crates/hylla-llm/src/guard.rs",
-    "crates/hylla-ingest/src/content_runtime.rs",
     "crates/hylla-ingest/src/testing.rs",
     "crates/hylla-ingest/src/embedding.rs",
     "crates/hylla-ingest/src/pipeline.rs",
@@ -27,8 +28,7 @@
     "crates/hylla-mcp/src/testing.rs",
     "crates/hylla-concept/src/analogy/prefilter.rs",
     "crates/hylla-concept/tests/analogy_llm.rs",
-    "crates/hylla-concept/tests/handlers_libsql.rs",
-    "crates/hylla-mcp/src/tools/concepts.rs"
+    "crates/hylla-concept/tests/handlers_libsql.rs"
   ],
   "crates": [
     "hylla-llm",
@@ -43,7 +43,7 @@
     "No compiled batch bound. GuardConfig carries no Default impl and no fallback that would let an absent declaration become an unlimited batch. Failing case: a construction path that yields a batch budget the operator did not declare.",
     "GUARD, may only say NO: sub-batch issue order is OBSERVABLE and matches the reported partition order. REFUTING OBSERVATION: a recorded request sequence whose order differs from the partition the report named, or a concurrency scheme with no bound at all. The previous wording asked the builder to STATE which scheme it used and why -- a duty and a narrative request, naming no observable, so no input could turn it red. On a risky node that is an unfalsifiable clause, which DL-241 forbids.",
     "The pre-flight partition is REPORTED, never silent: batch count and per-batch token totals are emitted BEFORE the first request leaves the machine, via the failure-independent structured warn contract at crates/hylla-llm/src/guard.rs:114-121. TWO failing cases: (a) the batch is split and nothing reports the split; (b) the report is emitted only after all sub-batches succeed, so a transport failure on sub-batch 3 erases the record of the split. (DL-227: a silent split is the same NO-SILENT-CAPS violation as a silent truncation.)",
-    "GUARD, may only say NO, AND IT IS WHAT CLOSES THE RED WINDOW: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features is GREEN at the end of this droplet. REFUTING OBSERVATION: any E0063 missing-field error anywhere in the workspace. The field addition and its mechanical consumer repairs are ONE seam: the repairs are not second oracles, they are the same type change, and each can only say NO. A droplet that cannot build alone is not a droplet (DL-242)."
+    "GUARD, may only say NO, AND IT IS WHAT CLOSES THE RED WINDOW: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features is GREEN at the end of this droplet. REFUTING OBSERVATION: any E0063 missing-field error OUTSIDE the two production sites crates/hylla-ingest/src/content_runtime.rs:174 and crates/hylla-mcp/src/tools/concepts.rs:909, which EB-B6 and EB-B8 own and which cannot be repaired until the declaration exists. The window has a NAMED END at (EB-B6 parallel EB-B8), and those two nodes keep real production edits rather than passing inert. The field addition and its mechanical consumer repairs are ONE seam: the repairs are not second oracles, they are the same type change, and each can only say NO. A droplet that cannot build alone is not a droplet (DL-242)."
   ],
   "context_blocks": [],
   "sizing": {
@@ -55,7 +55,7 @@
   "validation_plan": [
     "cargo nextest run -p hylla-llm",
     "cargo check -p hylla-llm",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features must be GREEN before this droplet reports. --all-features is load-bearing twice over: hylla-ingest's test-doubles feature is a SELF dev-dependency and is enabled by hylla-fe-api and hylla-enrich too, so src/testing.rs reddens crates this cascade never names; and hylla-fe-api's devserver bin is feature-gated and invisible to a per-crate check."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features, and the ONLY errors permitted at this droplet's close are E0063 at EXACTLY the two production sites crates/hylla-ingest/src/content_runtime.rs:174 and crates/hylla-mcp/src/tools/concepts.rs:909. Any other error, of any kind, fails this droplet. THE ALL-GREEN ASSERTION IS NOT THIS NODE'S -- it moved to EB-CONF-GREEN, which is blocked by EB-B6 and EB-B8. --all-features stays load-bearing twice over: hylla-ingest's test-doubles feature is a SELF dev-dependency also enabled by hylla-fe-api and hylla-enrich, so src/testing.rs reddens crates this cascade never names; and hylla-fe-api's devserver bin is feature-gated and invisible to a per-crate check."
   ],
   "unknowns": [],
   "seams": [],
@@ -82,6 +82,21 @@
       "ts": "2026-08-30T01:37:55Z",
       "author": "orchestrator",
       "body": "THE FALSIFICATION LENS COUNTED THREE ORACLES ON THIS NODE, not one plus guards: the partition itself; the survival of earlier sub-batch detections past a later batch-fatal error, which carries its own named falsifier; and the report being emitted BEFORE the first request leaves the machine, which carries two. DL-241 requires that split. It is recorded rather than acted on because the node is already BUILT and all three were executed with red falsifiers -- splitting now would discard executed evidence to satisfy bookkeeping. THE LESSON IS FOR THE NEXT CUT, and it compounds the seal's main finding: this node was over-scoped on oracles AND under-scoped on paths at the same time. Clause 5 was separately UNFALSIFIABLE and is rewritten above to name an observable."
+    },
+    {
+      "ts": "2026-08-30T02:04:54Z",
+      "author": "orchestrator",
+      "body": "PARTIAL, and the refusal is the correct outcome. 20 of 22 external sites repaired; the 2 PRODUCTION\nsites REFUSED and reported BLOCKED. The guard clause -- workspace check green -- is NOT met, and the\nbuilder said so plainly rather than reaching for a value to close it.\n\nIT CORRECTED BOTH SEAL LENSES ON THE COUNT AND ON THE CLASSIFICATION. Not 16 sites across 11 files but\n22 across 14. hylla-ingest/src/embedding.rs:600 is a FALSE POSITIVE -- `pub fn guard(&self) -> &GuardConfig {`,\nwhere the brace opens the fn body. hylla-mcp/src/tools/testing.rs does not exist; the real path is\nhylla-mcp/src/testing.rs. app/src-tauri/src has zero sites.\nAND, correcting my own dispatch as well as both lenses: ALL FIVE prefilter.rs sites are inside\n#[cfg(test)] mod tests opening at :299 -- prefilter has ZERO production sites. The real production set\nis exactly two.\n\nTHE TWO REFUSALS, and the reasoning is the reason this node is not simply \"unfinished\":\ncontent_runtime.rs:174 and tools/concepts.rs:909 must read a declaration THAT DOES NOT EXIST YET.\nrg max_batch_tokens finds it only in hylla-llm; hylla-config has no batch_budget.rs and models.rs has no\nbatch leaf. Those are EB-B1a and EB-B1e, BOTH STILL PENDING and both outside this node's paths. So every\nroute to green was forbidden: write a literal (Hylla choosing a value the operator did not declare --\nfirst rule, DL-161, and this node's own clause 4); add the config leaf (outside declared paths, section\n5.1); or thread BatchLimits as a parameter (breaks 6 call sites outside paths, including the\nworkspace-excluded app/src-tauri/src/hylla.rs, and each would still have to pick a value).\n\nTHE SEQUENCING FINDING IS THE REAL DELIVERABLE: EB-B4.blocked_by lists EB-B1g, which is itself pending,\nso THIS NODE WAS BUILT AHEAD OF ITS DECLARATION SOURCE. The correct order is\nEB-B1a -> EB-B1e -> (EB-B6 parallel EB-B8), and the red window CANNOT close before then. That is a\nsharper statement of what the seal refuted, arrived at independently from the code side.\n\nCRAFT WORTH KEEPING: rather than 20 inline literals it added three shared one_request_limits() helpers\n-- one per crate, with an existing precedent cited for the crate::testing:: import path from a cfg(test)\nunit test -- and each test site keeps a wide token budget with max_batch_items None, so no fixture\nsilently starts asserting the partition behaviour it was never written to test.\n\nMEASURED RESIDUE: the workspace check now fails with EXACTLY ONE ROOT ERROR, content_runtime.rs:174;\nconcepts.rs:909 is masked behind that lib failure and surfaces next. Every other E0063 in the workspace\nis GONE. cargo check -p hylla-concept --all-targets --all-features is fully GREEN, since that crate does\nnot depend on hylla-ingest. -p hylla-llm --all-features 53 passed, 2 skipped (env-gated, reported).\ncargo fmt --all --check clean.\nAudit clean: file_ops 48, bash 21, graphify 2, git_mutations 0, out_of_scope 0. Injection refused; one\nsed dump was independently denied by the classifier and not routed around."
+    },
+    {
+      "ts": "2026-08-30T02:11:25Z",
+      "author": "orchestrator",
+      "body": "ROUND 2 FOUND THE WINDOW'S OWNER AMBIGUOUS BETWEEN THIS NODE AND B6/B8, and it was right. Clause 7 as written made B4 the node that closes the window, while the only two remaining E0063 sites ARE B6's and B8's oracles. So B4 could only go green by doing their semantic work -- after which B6 and B8 would have no production edit left and their acceptance would pass INERT, which is DL-242's named builder-STOP condition. Scope narrowed to the twenty repairable sites; the clause now names the end explicitly."
+    },
+    {
+      "ts": "2026-08-30T03:22:20Z",
+      "author": "orchestrator",
+      "body": "ROUND 3 FOUND A LITERAL DEADLOCK THAT ROUNDS 1 AND 2 BOTH MISSED, and it was mine. Round 2 repaired the ACCEPTANCE clause to name the window's end at (EB-B6 parallel EB-B8) and left the VALIDATION PLAN demanding a green workspace before this droplet reports. B6 and B8 block on B4, so B4 could not complete until B6+B8 ran and B6+B8 could not start until B4 completed. I repaired the clause I was reading and never re-read the executable half of the same node. The all-green assertion now lives on a confluence node where the conjunction is actually expressible."
     }
   ],
   "outcome": null

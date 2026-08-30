@@ -9,7 +9,9 @@
   "objective": "Grade a fix to the GATE ITSELF -- the tier that decides whether anything may be pushed. The failure mode to hunt is a fix that makes the tier GREEN without making it MEANINGFUL: a spec that skips silently, a reuse that is still inferred rather than declared, an assertion weakened until order stops mattering. Any of those trades a loud wrong answer for a quiet one, which on a gate is strictly worse. Confirm every skip is NAMED, and run the tier yourself rather than reading its config.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "GF-B3"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

@@ -13,28 +13,52 @@
     "EB-SEAL",
     "EB-B1"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-config/src/models.rs",
+    "crates/hylla-config/src/batch_budget.rs",
+    "crates/hylla-ingest/src/content_runtime.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-ingest"
+  ],
   "acceptance": [
-    "A DECLARED max_batch_items REACHES plan_batches AND BINDS. With an items bound declared and a token budget that alone would not split, the planner emits more than one range. REFUTING OBSERVATION: a declared items bound producing a single oversized range -- which is what a None does today.",
+    "A DECLARED max_batch_items RESOLVES THROUGH A REAL CASCADE INTO GuardConfig.batch.max_batch_items AT A NAMED PRODUCTION CONSTRUCTION SITE. The oracle is DECLARATION-LEVEL, not planner-level. REFUTING OBSERVATION: a declared items bound that does not arrive at crates/hylla-ingest/src/content_runtime.rs's GuardConfig, or arrives as None. THE PLANNER-LEVEL VERSION OF THIS CLAUSE WAS ALREADY GREEN AND COULD NOT FAIL: crates/hylla-llm/src/batch.rs's own table already covers an items bound splitting where the token budget would not, so a clause asserting that tests nothing this node changes.",
     "GUARD, may only say NO: the bound is USER-DECLARED end to end and Hylla chooses no value. REFUTING OBSERVATION: a compiled 2048 anywhere on the path, or a default substituted when the key is absent. R1's numbers are PROVIDER FACTS a declaration may reference, never constants to bake in -- and OpenRouter, our canonical evidence route, documents none of them and merely relays OpenAI's, so they are not even contractual.",
-    "GUARD, may only say NO: an ABSENT items declaration stays absent rather than becoming a silent None-means-unbounded. REFUTING OBSERVATION: the absent case reaching the provider unbounded with no report. If unbounded is the declared intent it must be DECLARED, because the failure mode is a batch-fatal provider refusal mid-ingest, not a graceful degradation."
+    "GUARD, may only say NO: an ABSENT items declaration stays absent rather than becoming a silent None-means-unbounded. REFUTING OBSERVATION: the absent case reaching the provider unbounded with no report. If unbounded is the declared intent it must be DECLARED, because the failure mode is a batch-fatal provider refusal mid-ingest, not a graceful degradation.",
+    "THE ABSENT max_batch_items RESOLVES THROUGH THE SHIPPED DEFINITION TO A CONCRETE VALUE, per DL-227. ORCHESTRATOR RULING, because EB-B2 and this node CONTRADICTED each other and a builder cannot be sent into a contradiction: B2 required absence to resolve through the shipped definition, this node rejected a default and demanded a typed refusal or an explicitly declared unbounded. DL-227 is the ratified ruling and HYLLA's precedence rule makes the record govern intent, so DL-227's shape wins and THIS node conforms. A shipped definition is a user-editable asset, not a compiled constant, so it does not violate the first rule. REFUTING OBSERVATION: a COMPILED-IN constant supplying the value, or a bare None reaching plan_batches with nothing in the definition or the log distinguishing 'the operator declared no item bound' from 'nobody said'."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 0,
-    "prod_loc": 0,
-    "test_loc": 0,
-    "prod_files": 0
+    "prod_symbols": 3,
+    "prod_loc": 85,
+    "test_loc": 110,
+    "prod_files": 3
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config --all-features, reporting the SELECTED test names -- nextest test() is a substring match on the full test name including module path and selects nothing SILENTLY, so a zero-selection run is a failed run, not a pass. FALSIFIER, MUST BE RUN AND GO RED: construct R1's measured counterexample -- 3,000 items averaging 100 tokens against a 300,000-token budget with an items bound of 2048 -- and confirm the planner returns MORE THAN ONE range. Then drop the items declaration and confirm the single oversized range returns, which is the defect reproduced. Deterministic fixtures are legitimate for the planner itself; do NOT claim provider behaviour from them (HYLLA section 8)."
+    "FALSIFIER, MUST BE RUN AND GO RED, AND IT MUST BE DECLARATION-LEVEL: remove the max_batch_items leaf from the declaration and confirm the value arriving at the production GuardConfig changes -- either to a typed refusal or to None, whichever the design lands on. A planner-level falsifier is NOT acceptable here: crates/hylla-llm/src/batch.rs already splits on an items bound, so that falsifier is green before any change and proves nothing."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T02:11:25Z",
+      "author": "orchestrator",
+      "body": "I MINTED THIS NODE TO CURE A DEFECT AND REPRODUCED TWO OF THEM IN IT. Round 2 found acceptance clause 1 ALREADY GREEN against unmodified code -- batch.rs's table row covers an items bound splitting where the token budget would not -- so the clause, and the falsifier built in its shape, could not fail. It also found paths and crates EMPTY on a build droplet, which is verbatim the defect I filled on EB-B3a and EB-B10 in the same repair pass, and which silently disables the concurrent-write detector. That is the SECOND time in this session a repair of mine carried the defect it was repairing (the first was D25-R3f). Both fixed here: the oracle is now declaration-level and the scope is stated. THE UNDERLYING GAP WAS NEVER TYPE SUPPORT -- BatchLimits already carries max_batch_items and plan_batches already enforces it. The gap is declaration-to-planner, and only a declaration-level oracle can see it."
+    },
+    {
+      "ts": "2026-08-30T02:14:32Z",
+      "author": "orchestrator",
+      "body": "SOL'S REMAINING LIVE FINDING ON THIS NODE. Its paths and its planner-level oracle were already repaired while Sol was running, so those two items in its report are stale. This one is not: batch.rs defines None as 'token budget alone decides', so my clause demanding that absence neither default nor go unbounded named no representation for the state it wanted. Added as a clause the droplet must resolve rather than leaving the builder to guess between a refusal and an explicit unbounded."
+    },
+    {
+      "ts": "2026-08-30T03:22:20Z",
+      "author": "orchestrator",
+      "body": "ABSENCE SEMANTICS RULED, because round 3 found this node and EB-B2 requiring OPPOSITE things of the same state. DL-227 governs: absence resolves through the shipped definition. My round-2 clause here demanded a typed refusal or an explicit unbounded and thereby contradicted a ratified ruling -- exactly the defect I had just repaired IN EB-B2, reintroduced one node over."
+    }
+  ],
   "outcome": null
 }

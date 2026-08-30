@@ -1,0 +1,38 @@
+{
+  "id": "EB-CONF-GREEN",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "confluence",
+  "kind": "build",
+  "lens": null,
+  "title": "the workspace compiles again",
+  "objective": "THE WORKSPACE COMPILES AGAIN. This node exists because the assertion is a CONJUNCTION of two droplets and no single droplet can carry it. EB-B4 adds a required field to a Copy struct with no Default, breaking every construction site; it repairs the twenty-one mechanical ones and STOPS, because the last two are production constructors that must read a declaration EB-B6 and EB-B8 own. Round 3 of the seal found EB-B4's validation still demanding an all-green workspace before it reported, while B6 and B8 block on B4 -- a literal deadlock: B4 could not finish until B6+B8 ran, and B6+B8 could not start until B4 finished. Moving the assertion here is what breaks it. THE RED WINDOW IS A GLOBAL SERIALIZER, WHICH IS WHY THIS NODE IS NOT BOOKKEEPING: while it is open, every Rust suite, every droplet QA twin across five cascades, and the whole e2e tier cannot run. It also nearly produced a false green -- the e2e tier's devserver reuse defaulted ON, so a developer with a devserver already bound would have run that tier GREEN over a workspace that does not compile.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B6",
+    "EB-B8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features is GREEN, with ZERO errors of any kind. REFUTING OBSERVATION: any error at all, E0063 or otherwise. --all-features is load-bearing: hylla-ingest's test-doubles feature is a SELF dev-dependency also enabled by hylla-fe-api and hylla-enrich, and hylla-fe-api's devserver bin is feature-gated and invisible to a per-crate check."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features, exit 0. Then cargo nextest run --workspace --all-features to confirm the suites the red window was blocking actually run -- a green check says NOTHING about a trait-default runtime failure."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

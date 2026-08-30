@@ -1,0 +1,35 @@
+{
+  "id": "SE-B27M-plan-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE-B27M",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan proof for SE-B27M",
+  "objective": "Grade SE-B27M's decomposition of the 339-field anchor migration.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The decomposition is sound and every dispatchable unanchored ref is owned by exactly one droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive the per-directory counts against real bytes; attack the claim that each droplet's oracle is mechanical."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B27M",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

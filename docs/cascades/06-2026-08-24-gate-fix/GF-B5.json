@@ -10,9 +10,13 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-SEAL"
+    "GF-SEAL",
+    "GF-B4"
   ],
-  "paths": [],
+  "paths": [
+    "app/playwright.config.ts",
+    "app/tests/e2e/artifacts.spec.ts"
+  ],
   "crates": [],
   "acceptance": [
     "THE ASSERTION IS INDEPENDENT OF WORKER ORDER: either each worker gets its own corpus, or the assertion rests only on what the declared seed guarantees. REFUTING OBSERVATION: the same test passing or failing according to which viewport ran it first -- exactly what was measured.",
@@ -33,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:03:05Z",
+      "author": "orchestrator",
+      "body": "PATHS AND CRATES WERE EMPTY ON A BUILD DROPLET, filled by the orchestrator before dispatch. This is not tidiness: check_nodes.py's concurrent-write detector finds two siblings sharing a file by comparing declared paths, so an empty list SILENTLY DISABLES the detector for this node against every sibling. The same defect was found on EB-B3a and EB-B10 in another cascade and filling them immediately exposed five real collisions that had been invisible."
+    }
+  ],
   "outcome": null
 }

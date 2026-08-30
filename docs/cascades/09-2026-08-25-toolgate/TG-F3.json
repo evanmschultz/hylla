@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:07:45Z",
+      "author": "orchestrator",
+      "body": "RESOLVED BY TG-F10 (bef7eb28), EXECUTED PROBE, NOT INFERRED FROM THE COMMIT MESSAGE.\n\nThe falsification lens refuted the whole-class claim because the bash clobber form `>|` was never\nclassified: split_segments cut on the bar as a separator, the redirection target vanished, and the\nwrite was refused as DANGLING -- a correct outcome for the wrong reason, and BROKEN in the usability\ndirection, refusing in-scope writes the persona was entitled to make.\n\nTG-F10 taught split_segments that the bar of `>|` is the second half of one token, and taught\n_redirections to step over it. Re-probed against the REAL hook at its pinned path; a copy trips its\nown path pin and denies for internal failure, so a copy is not an oracle.\n\nTHE FIRST PROBE RUN WAS INVALID AND IS RECORDED RATHER THAN DISCARDED. It ran every case as\ncas_rs_build and read that persona's ALLOWs as a fail-open reaching /etc/passwd. cas_rs_build is in\nKNOWN_UNCONFINED_AGENTS (subagent_gate.py:265-268) BY DESIGN, so the run varied persona and operator\ntogether and could attribute neither. Corrected: `>` is the CONTROL for `>|`, the operator is the\nonly variable, every case runs under both a confined lens and a builder.\n\nRESULT: 10 comparisons, ZERO MISMATCHES. Under cas_rs_qa_falsification both operators ALLOW the\nin-scope path and DENY all four of /etc/passwd, ../escape.txt, a node record, and dash-led -x. Under\ncas_rs_build both ALLOW throughout. `>|` is classified exactly as `>` -- the whole-class claim TG-F3\nmade and could not previously support. The split verdict is discharged."
+    }
+  ],
   "outcome": {
     "verdict": "SHIPPED",
     "evidence": [

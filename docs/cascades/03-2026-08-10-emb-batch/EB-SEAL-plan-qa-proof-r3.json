@@ -1,0 +1,41 @@
+{
+  "id": "EB-SEAL-plan-qa-proof-r3",
+  "cascade": "emb-batch",
+  "parent": "EB-SEAL",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "seal proof round 3 for emb-batch",
+  "objective": "Whole-tree seal sweep, round 3.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The tree may be sealed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Whole-tree sweep per CASCADE_METHODOLOGY 5.5."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "NOT SUPPORTED",
+    "evidence": [
+      "NOT SUPPORTED, round 3 -- recorded as the OPUS lens on a tree whose refutation came from the\ncross-family lens. Declared honestly: the substantive round-3 findings are Sol's, not this lens's, and\nthe same-family blind spot is exactly why the policy pairs them.\n\nThe mechanical half passes and says nothing: check_nodes.py reports 73 nodes, 0 problems, GREEN. Five\nblocking semantic defects sat underneath that green, including a literal circular deadlock between a\nnode's acceptance and its own validation plan. A checker that validates structure cannot see whether a\ndroplet's work still needs doing, whether two nodes demand opposite things of one state, or whether a\ndeclared scope can reach the code its acceptance describes -- and all three were present.\n\nFull findings and the applied repairs are recorded on EB-SEAL-plan-qa-falsification-r3."
+    ],
+    "ts": "2026-08-30T03:25:54Z"
+  }
+}

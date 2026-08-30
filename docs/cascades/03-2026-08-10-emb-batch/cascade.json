@@ -26,7 +26,7 @@
   ],
   "acceptance": [
     "A real-provider ingest over the doc corpus that previously returned HTTP 400 completes with every eligible content node carrying an embedding row, verified by enumerating node_embeddings with count(node_id) or row enumeration - never count(*) (DL-192).",
-    "No compiled-in batch size, token budget, or item count exists anywhere in the shipped tree: every bound traces EITHER to a user declaration at the per-model override leaf models.<algo_id>.max_batch_tokens, OR to the shipped default definition at the ALGO-INDEPENDENT keypath, resolved through the hylla-config cascade with defaults-layer provenance (DL-231). Failing case: a literal integer batch bound in production Rust with no declaration path; or a defaults layer that seeds any key under models.*, which would flip every vector-less install into MissingEmbeddingDim via the presence probe at crates/hylla-config/src/models.rs:669-671.",
+    "No compiled-in batch size, token budget, or item count exists anywhere in the shipped tree: every bound traces EITHER to a user declaration at the per-model override leaf models.<algo_id>.max_batch_tokens (and, for the item bound, max_batch_items), OR to the shipped default definition at the ALGO-INDEPENDENT keypath, resolved through the hylla-config cascade with defaults-layer provenance (DL-231). Failing case: a literal integer batch bound in production Rust with no declaration path; or a defaults layer that seeds any key under models.*, which would flip every vector-less install into MissingEmbeddingDim via the presence probe at crates/hylla-config/src/models.rs:669-671.",
     "The DL-161 hard-fail is closed on the CLI ingest surface: no code path publishes an ingest containing eligible content nodes with zero embedding rows and no reported rejection."
   ],
   "context_blocks": [],
@@ -54,6 +54,11 @@
       "ts": "2026-08-12",
       "author": "orchestrator",
       "body": "ROOT ACCEPTANCE CLAUSE 2 CORRECTED - it contradicted DL-231 and BOTH seal lenses caught it independently. The clause required every bound to trace 'to a user declaration under models.embed_content', which is precisely what DL-231 rules OUT for the DEFAULT: seeding models.* in a defaults layer flips every vector-less install into MissingEmbeddingDim. Several leaves deliberately delivered the opposite of this clause, so the root could not compose. The clause now covers both legal sources (per-model override OR algo-independent default) and names the presence-probe hazard as its failing case."
+    },
+    {
+      "ts": "2026-08-30T03:23:12Z",
+      "author": "orchestrator",
+      "body": "ROOT ACCEPTANCE NAMED ONLY max_batch_tokens AS THE OVERRIDE SOURCE FOR EVERY TOKEN OR ITEM BOUND, so the item bound EB-R1 measured live at 2048 had no override source at the root -- the leaf work in EB-B11 composed into a root promise that did not mention it. Corrected: applied=True"
     }
   ],
   "outcome": null

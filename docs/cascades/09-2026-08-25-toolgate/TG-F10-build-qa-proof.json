@@ -9,7 +9,9 @@
   "objective": "Grade a fix to a path-classification helper whose failure mode is a CORRECT VERDICT FOR THE WRONG REASON. That is the specific thing to hunt: a deny that happens to be right because the target disappeared. Drive the hook with real payloads and read the stdout permissionDecision, never the exit code. Check BOTH directions -- an in-scope write must now succeed, which is the half a security-minded reviewer skips.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TG-F10"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

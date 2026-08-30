@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1a"
+    "EB-B1a",
+    "EB-B1d"
   ],
   "paths": [
     "crates/hylla-config/src/batch_budget.rs",

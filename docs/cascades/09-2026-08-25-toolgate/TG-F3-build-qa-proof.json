@@ -9,7 +9,9 @@
   "objective": "Grade a fix to the CAPABILITY BOUNDARY every subagent in this project runs behind. A false pass here is worse than a missing rule, because the method treats the gate as the thing that makes 'git is orchestrator-only' true rather than merely stated. THE TRAP: every one of these holes existed because a NAME or a SPELLING stood in for a capability. A fix that enumerates one more spelling has reproduced the defect. Ask whether the new mechanism is structural -- would it hold against a spelling nobody has thought of yet? Run every named falsifier yourself against the real gate, and check the usability guards as hard as the oracle: a gate people route around protects nothing.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TG-F3"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

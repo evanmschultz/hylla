@@ -57,7 +57,8 @@
   "paths": [
     "docs/evidence/",
     "HYLLA.md",
-    "docs/HANDOFF.md"
+    "docs/HANDOFF.md",
+    "app/tests/e2e/README.md"
   ],
   "crates": [],
   "acceptance": [
@@ -87,6 +88,11 @@
       "ts": "2026-08-30T01:37:55Z",
       "author": "orchestrator",
       "body": "This closeout described the declaration as REQUIRED. DL-227 rules it NOT required, so the node that documents the cascade would have documented the opposite of the governing ruling -- and a closeout is exactly where a wrong word becomes the record everyone cites afterwards. Corrected."
+    },
+    {
+      "ts": "2026-08-30T03:23:12Z",
+      "author": "orchestrator",
+      "body": "PATHS OMITTED THE OPERATOR-FACING EXAMPLE THIS NODE PROMISES TO UPDATE. Under CASCADE_METHODOLOGY 5.1 an error in a file outside declared paths means report BLOCKED and STOP, so the closeout would have been unable to make the edit its own objective names. app/tests/e2e/README.md added."
     }
   ],
   "outcome": null

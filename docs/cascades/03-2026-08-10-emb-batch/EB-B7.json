@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Retire the CLI duplicate resolver and close the Ok-of-None vector-less downgrade",
   "objective": "TWO resolvers exist. The shared DL-161-conformant one is crates/hylla-ingest/src/content_runtime.rs:239, whose own module docstring at crates/hylla-ingest/src/content_runtime.rs:3-6 states it exists BECAUSE the CLI-local copy was the DL-161 defect. The CLI-local copy is still live at crates/hylla-cli/src/cmd/common.rs:277, it is anyhow-string-based rather than typed, and at crates/hylla-cli/src/cmd/common.rs:281-283 it returns Ok of None whenever no embedding dim resolved. crates/hylla-cli/src/cmd/ingest.rs:190 calls the CLI copy and crates/hylla-cli/src/cmd/ingest.rs:192 then proceeds with a pipeline carrying no embedding runtime, which is the vector-less publish HYLLA section 1 EMBEDDINGS REQUIRED forbids for an ingest containing eligible content. Delete the duplicate, route crates/hylla-cli/src/cmd/ingest.rs:189 through the shared resolver, and let its typed rejection reach the CLI edge. RISKY: this changes ingest from succeeding to hard-failing on configurations that previously worked.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "EB-B6",
@@ -44,5 +44,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "ALREADY-IMPLEMENTED",
+    "evidence": [
+      "RETIRED AS ALREADY IMPLEMENTED -- not built, not skipped, and NOT dispatched, because\ndispatching it would have been INERT and DL-242 names an acceptance an inert change satisfies as a\nbuilder STOP condition.\n\nRound 3 of the seal found the production work already present in UNMODIFIED git bytes, and the\norchestrator byte-verified it rather than taking the finding on trust: `git status --porcelain` reports\nboth crates/hylla-cli/src/cmd/ingest.rs and crates/hylla-mcp/src/tools/ingest.rs CLEAN, and the cited\ncode is there -- the CLI resolves the shared content-embedding runtime (cmd/ingest.rs:272-276) and\ncarries the declared/undeclared control test (:708-712), while MCP ingest attaches the runtime the\nSERVER was built with rather than one resolved per call (tools/ingest.rs:633-639). Git attributes\nthese to 4b1cbe8d and 8067ce01, both predating every seal round.\n\nWHY THIS IS A PLANNING DEFECT WORTH RECORDING RATHER THAN A TIDY-UP: the node was cut against an\nassumed gap that had already been closed, and NOTHING in three seal rounds of mechanical checking\ncaught it -- check_nodes.py validates structure, not whether a droplet's work still needs doing. Two\nconsecutive lenses also missed it. The existing commits stand as the evidence; no builder is sent to\nre-do them."
+    ],
+    "ts": "2026-08-30T03:23:12Z"
+  }
 }

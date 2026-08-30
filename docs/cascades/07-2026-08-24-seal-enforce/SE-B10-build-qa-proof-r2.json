@@ -9,7 +9,9 @@
   "objective": "ROUND 2. The prior proof lens called SE-B10 supported; an executed falsification refuted it. check_nodes.py:537 filters on _token_head at the match START only, so a capture whose RIGHT edge is not a token boundary still BINDS and produces a false RED on prose that should be ignored -- B10's own requirement was that such a capture be DISCARDED. The suite has a left-edge case and no right-edge discriminator. SE-B20 owns the repair. Check BOTH directions: the malformed prose must be ignored, and a genuine trailing-punctuation reference must still bind and still be checked. Turning a false RED into a false GREEN would be worse than the defect.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SE-B10"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

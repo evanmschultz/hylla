@@ -6,22 +6,23 @@
   "kind": "build",
   "lens": null,
   "title": "Declare models.embed_content.max_batch_items when EB-R1 proves an independent input-count limit",
-  "objective": "CONDITIONAL on EB-R1. If EB-R1 establishes that a declared route caps the NUMBER of inputs per request independently of the token budget, add max_batch_items as a second declared per-model threshold on the identical path EB-B1 took through crates/hylla-config/src/models.rs. If EB-R1 returns NO independent count limit on any declared route, this node is RETIRED rather than built, and the batch planner respects the token budget alone. Same file as EB-B1, hence blocked on it.",
+  "objective": "ROUTE-BY-ROUTE APPLICATION OF THE DECLARED COUNT LIMIT, and NOTHING ELSE. The models.<algo>.max_batch_items CONFIG LEAF is EB-B11's end to end; this node no longer adds it. SCOPE CORRECTED FROM providers, not models: round 3 found this node's sole path was crates/hylla-config/src/models.rs while provider routing actually lives in providers.rs, so its remaining acceptance could not reach the code it described -- the scope-cannot-reach defect. Why the node survives rather than retiring: providers genuinely differ in their array caps, EB-R1 measured 2048 items live on ours, so one global bound is wrong and per-route application is real work.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "EB-B1",
-    "EB-R1"
+    "EB-R1",
+    "EB-B11"
   ],
   "paths": [
-    "crates/hylla-config/src/models.rs"
+    "crates/hylla-config/src/providers.rs"
   ],
   "crates": [
     "hylla-config"
   ],
   "acceptance": [
-    "EB-R1 has returned, and this node either cites its route-by-route count-limit finding as the reason to build, or is retired citing the same finding. Failing case: built on the assumption that a count limit exists.",
-    "If built: a declared max_batch_items resolves to a NonZeroU32 with provenance, and an absent key is a typed loud error naming the algo. No compiled default.",
+    "THE ROUTE-BY-ROUTE COUNT LIMIT IS OBSERVED FOR EVERY DECLARED ROUTE. REFUTING OBSERVATION: a route whose declared count limit is not applied. The previous wording -- build OR be retired, citing the same finding either way -- was satisfied by building or by DELETING, so no input could turn it red. EB-R1 returned YES, so the conditional is discharged and the retire arm is GONE rather than pending.",
+    "GUARD, may only say NO: an ABSENT key resolves through the shipped DEFINITION to a concrete value, per DL-227. REFUTING OBSERVATION: absence producing a typed loud error instead -- that is the pre-DL-227 shape this clause used to require, and shipping it would contradict the governing ruling.",
     "If built: an unknown key under models.embed_content still rejects."
   ],
   "context_blocks": [],
@@ -54,6 +55,16 @@
       "ts": "2026-08-30T01:37:55Z",
       "author": "orchestrator",
       "body": "RULED: BUILD. This node's own decision rule fired and nobody pulled the trigger. Its acceptance says the node either cites a route-by-route count-limit finding as the reason to build OR IS RETIRED citing the same finding -- an array satisfied by building or by deleting, i.e. one that cannot fail. EB-R1 RETURNED YES: two independent caps, verified live accept-vs-control at 2048 OK / 2049 refused, and the arithmetic showing neither cap subsumes the other. So the conditional is discharged in favour of BUILD, and the either/or clause is void rather than pending. SECOND, and the orchestrator's own earlier comment said this had to happen BEFORE dispatch: the clause reading 'an absent key is a typed loud error naming the algo, no compiled default' is the precise shape DL-227 rules out. It must be rewritten to the DL-227 shape before a builder sees it. THE WIRING HALF IS NOT THIS NODE'S ANY MORE -- EB-B11 owns declaration-to-planner end to end. B2 keeps whatever route-specific behaviour survives that split, and if nothing does, retiring it is then a real decision rather than a way to satisfy an unfalsifiable clause."
+    },
+    {
+      "ts": "2026-08-30T02:11:25Z",
+      "author": "orchestrator",
+      "body": "REPAIRED, NOT JUST DIAGNOSED. Round 2 was right that recording an owed rewrite in a comment is not a repair, and that the seal is precisely the barrier that exists to stop an unfalsifiable clause reaching a builder. Clause 0's retire arm is deleted; the absent-key clause is rewritten to the DL-227 shape. OWNERSHIP RULED, which round 2 flagged as unassigned between two live nodes: EB-B11 owns the models.<algo>.max_batch_items config leaf end to end. This node keeps only route-by-route application. The ordering edge is added so the two cannot race on crates/hylla-config/src/models.rs."
+    },
+    {
+      "ts": "2026-08-30T03:22:20Z",
+      "author": "orchestrator",
+      "body": "REPOINTED, NOT RETIRED. Round 3 offered retire-or-repoint and the deciding fact is that provider array caps genuinely differ, so route-by-route application is real work rather than bookkeeping. The config leaf stays EB-B11's; this node keeps only the routing half, and its path now names the file that routing lives in."
     }
   ],
   "outcome": null

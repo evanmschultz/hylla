@@ -47,6 +47,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T03:07:45Z",
+      "author": "orchestrator",
+      "body": "CORROBORATING MEASUREMENT FROM AN ORCHESTRATOR PROBE -- this node's gap is real and reachable\ntoday, not theoretical.\n\nWith agent_type cas_rs_build, `printf x > docs/cascades/09-2026-08-25-toolgate/TG-F5.json` ALLOWS.\nSo does `printf x > /etc/passwd` and `printf x > ../escape.txt`. Under cas_rs_qa_falsification all\nthree DENY. The whole difference is the unconditional early return this node exists to remove.\n\nNAME THE SEVERITY HONESTLY IN BOTH DIRECTIONS. The out-of-repo allows are NOT the finding: a builder\nholds Write and Edit and edits production code across the repo, so the shell grants it no authority\nit lacks, and TG-M1's containment arm is deliberately scoped to writes INTO the repo for that reason.\nTHE NODE-RECORD ALLOW IS THE FINDING. A builder writing its own node record is SELF-CERTIFICATION --\nit can set its own status to complete or author its own outcome verdict -- and CASCADE_METHODOLOGY\n4.6 makes the ORCHESTRATOR author QA nodes precisely to prevent an author defining the test it is\ngraded by.\n\nCEILING, so this node is not oversold when it lands: closing the shell route is a NARROWING, not a\nseal. Write and Edit reach the same file. The tool-side route stays the orchestrator's full\ntool-call audit, and the node record should say so rather than imply the rule is now enforced."
+    }
+  ],
   "outcome": null
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MCP ingest attaches an embedding runtime instead of publishing vector-less",
   "objective": "SEPARATE DL-161 SURFACE DEFECT, byte-verified while planning this cascade and included so it cannot be lost. crates/hylla-mcp/src/tools/ingest.rs:457 constructs an IngestPipeline and never calls with_content_embedding. The only production call of with_content_embedding in the whole tree is crates/hylla-cli/src/cmd/ingest.rs:191, so every MCP-driven ingest publishes with zero embedding rows. The shared resolver at crates/hylla-ingest/src/content_runtime.rs:239 exists precisely to make every surface resolve identically, per its docstring at crates/hylla-ingest/src/content_runtime.rs:3-6. ORCHESTRATOR CALL: this is adjacent to the batching defect, not caused by it, and may belong to its own cascade.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B6",
@@ -48,5 +48,11 @@
       "body": "ORDERED AFTER EB-B8 by the seal. Both run the hylla-mcp suite -- B8's validation names -p hylla-concept and -p hylla-mcp, B9's names -p hylla-mcp and cargo check -p hylla-mcp -- and neither blocked on the other, so both became ready together and could overlap. CASCADE_METHODOLOGY section 2.3 requires the plan to give one a blocked_by on the other. check_nodes.py cannot catch this: it detects shared PATHS, not shared TEST SCOPE, which is precisely why the seal sweep exists as a human-judgement pass rather than a rerun of the checker."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "ALREADY-IMPLEMENTED",
+    "evidence": [
+      "RETIRED AS ALREADY IMPLEMENTED -- not built, not skipped, and NOT dispatched, because\ndispatching it would have been INERT and DL-242 names an acceptance an inert change satisfies as a\nbuilder STOP condition.\n\nRound 3 of the seal found the production work already present in UNMODIFIED git bytes, and the\norchestrator byte-verified it rather than taking the finding on trust: `git status --porcelain` reports\nboth crates/hylla-cli/src/cmd/ingest.rs and crates/hylla-mcp/src/tools/ingest.rs CLEAN, and the cited\ncode is there -- the CLI resolves the shared content-embedding runtime (cmd/ingest.rs:272-276) and\ncarries the declared/undeclared control test (:708-712), while MCP ingest attaches the runtime the\nSERVER was built with rather than one resolved per call (tools/ingest.rs:633-639). Git attributes\nthese to 4b1cbe8d and 8067ce01, both predating every seal round.\n\nWHY THIS IS A PLANNING DEFECT WORTH RECORDING RATHER THAN A TIDY-UP: the node was cut against an\nassumed gap that had already been closed, and NOTHING in three seal rounds of mechanical checking\ncaught it -- check_nodes.py validates structure, not whether a droplet's work still needs doing. Two\nconsecutive lenses also missed it. The existing commits stand as the evidence; no builder is sent to\nre-do them."
+    ],
+    "ts": "2026-08-30T03:23:12Z"
+  }
 }
