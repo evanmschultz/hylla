@@ -266,7 +266,7 @@ contains it:
 
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:564",
+      "ref": ".claude/skills/cascade/check_nodes.py:608",
       "anchor_state": "existing",
       "anchor_text": "CB_REF = re.compile",
       "label": "the structured-ref pattern"
