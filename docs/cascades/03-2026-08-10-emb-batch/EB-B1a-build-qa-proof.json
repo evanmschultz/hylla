@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B1a",
   "objective": "Grade EB-B1a against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A TOML fixture declaring models.embed_content.max_batch_tokens resolves through a REAL Cascade and Layer into ModelEntry.max_batch_tokens as Some Resolved u64 carrying the DECLARING layer provenance, in the style of the fixture at crates/hylla-config/src/models.rs:696-711. Failing case: the value resolves but reports Provenance Default when a file or env layer supplied it.\n  2. A declared zero or negative value is a typed loud ConfigError naming the exact keypath and the value, mirroring the non-positive cap arm test at crates/hylla-config/src/models.rs:836. Failing case: zero resolves to Some and reaches a caller as a batch budget.\n  3. An ABSENT key leaves the field None and is NOT an error at this layer. DL-227 part 2 rules out the required-key arm, so resolve_algo_model MUST keep resolving for every algo that declares no batch budget. Failing case: an existing fixture such as crates/hylla-config/src/models.rs:724 starts failing because the new leaf became mandatory.\n  4. No compiled number is introduced in crates/hylla-config/src/models.rs. Failing case: an integer literal appears in this file as a batch-budget default or sentinel.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B1a"

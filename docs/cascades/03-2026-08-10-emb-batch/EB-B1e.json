@@ -11,7 +11,7 @@
   "risky": false,
   "blocked_by": [
     "EB-B1a",
-    "EB-B1d"
+    "EB-B1b"
   ],
   "paths": [
     "crates/hylla-config/src/batch_budget.rs",
@@ -64,6 +64,11 @@
       "ts": "2026-08-30T05:16:00Z",
       "author": "orchestrator",
       "body": "THE CLAUSE POINTED AT A FILE THAT DOES NOT EXIST, and then allowed a self-authored provisional statement as a substitute -- which is the clause defeating itself. Repointed to EB-R1.json, verified to carry both 300000 and 2048. Round 8 raised this and my repair named the missing artefact without checking it existed; round 9 caught that."
+    },
+    {
+      "ts": "2026-08-30T07:33:59Z",
+      "author": "orchestrator",
+      "body": "UNBLOCKED FROM EB-B1d, which is write-side and is being folded into EB-B1c behind EB-CONF-GREEN. This node is READ-side -- the shipped defaults definition plus the fail-loud resolver -- and EB-B6 needs only that the value be READABLE off ModelEntry. Waiting on the write DTO was ordering the compile path behind work the compile path does not use."
     }
   ],
   "outcome": null

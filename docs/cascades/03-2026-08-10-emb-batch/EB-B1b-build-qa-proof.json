@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B1b",
   "objective": "Grade EB-B1b against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. algo_probe_keys returns NINE keys for embed_content, the bare key plus eight leaves, and the test at crates/hylla-config/src/models.rs:1335 is renamed off the word seven and asserts nine. Failing case: the probe inventory still reports eight keys while resolve_algo_model reads eight leaves, so a config declaring ONLY max_batch_tokens reads as absent.\n  2. No consumer grows a hand-copied field list. crates/hylla-cli/src/cmd/common.rs:192, crates/hylla-fe-api/src/bin/devserver.rs:135 and app/src-tauri/src/hylla.rs:269 all still join the const. Failing case: a literal field list appears in any consumer, which is the drift the const docstring exists to prevent.\n  3. The stale counts are corrected at crates/hylla-config/src/models.rs:599, crates/hylla-config/src/models.rs:620 and app/src-tauri/src/hylla.rs:451. Failing case: a docstring still claims SEVEN leaf fields or EIGHT cascade keys after the array holds eight.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B1b"
