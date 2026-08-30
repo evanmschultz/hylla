@@ -12,7 +12,8 @@
   "blocked_by": [
     "ES-XFORM",
     "ES-DECL",
-    "ES-BOUND"
+    "ES-BOUND",
+    "ES-CODE"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs",
