@@ -555,6 +555,95 @@ CASES = [
     ("nice adjustment on a read", "nice -n 5 git log", BUILD, "ALLOW"),
     ("stdbuf attached value on a read", "stdbuf -oL git log", BUILD, "ALLOW"),
     ("setsid on a read", "setsid git status", BUILD, "ALLOW"),
+    # --- the git arm reached only commands whose RAW TEXT spelled `git` on a
+    # word boundary. Every case below was measured ALLOWING under BUILD and
+    # DENYING under PLAN, suspect-versus-control: the write arm caught the
+    # leftovers for a confined persona, so the hole was invisible there and
+    # total for the personas whose write freedom leaves the git rule alone.
+    # Each spelling is asserted on BOTH arms — a BUILD-only pin would not show
+    # the asymmetry, and a PLAN-only pin was already green.
+    #
+    # QUOTING. A quote or an escape is erased before execution, so the word the
+    # shell runs is `git` however many of them are threaded through it.
+    ("a backslash inside the command word — THE MEASURED BYPASS",
+     "g\\it notes list", BUILD, "DENY"),
+    ("the same spelling under a confined persona", "g\\it notes list", PLAN,
+     "DENY"),
+    ("an empty double-quote pair inside the command word",
+     'gi""t push', BUILD, "DENY"),
+    ("an empty double-quote pair, confined arm", 'gi""t push', PLAN, "DENY"),
+    ("a single-quoted first letter", "'g'it push", BUILD, "DENY"),
+    ("a single-quoted first letter, confined arm", "'g'it push", PLAN, "DENY"),
+    ("every letter escaped", "\\g\\i\\t push", BUILD, "DENY"),
+    ("gh spelled with an escape", "g\\h pr merge 1", BUILD, "DENY"),
+    ("gh spelled with an escape, confined arm", "g\\h pr merge 1", PLAN,
+     "DENY"),
+    # INDIRECTION. No quoting trick here at all: the word `git` is absent from
+    # the launcher's own position, so a lexical test of the raw string has
+    # nothing to match even when the launcher is spelled out in full.
+    ("a launcher hides the command word from a raw-text test",
+     "env -u FOO g\\it push", BUILD, "DENY"),
+    ("xargs takes the escaped spelling from stdin", "echo push | xargs g\\it",
+     BUILD, "DENY-UNNAMEABLE"),
+    ("an env assignment before the escaped spelling", "PATH=/x g\\it push",
+     BUILD, "DENY"),
+    # A FOURTH SHAPE: the command word is reached through shell GRAMMAR the raw
+    # text never puts next to `git` — a nested payload, a subshell, a compound
+    # construct, a separator. command_word_indices already resolves all of
+    # these; the prefilter is what kept them from ever being asked.
+    ("a shell payload carrying the escaped spelling", "bash -c 'g\\it push'",
+     BUILD, "DENY"),
+    ("a subshell carrying the escaped spelling", "(g\\it push)", BUILD,
+     "DENY"),
+    ("a compound construct carrying the escaped spelling",
+     "if true; then g\\it push; fi", BUILD, "DENY"),
+    ("a separator after an allowed command", "cd /tmp && g\\it push", BUILD,
+     "DENY"),
+    # GUARD, both arms. The letters `git`/`gh` appear as ordinary data in
+    # arguments, paths and patterns constantly; judging every command must not
+    # start refusing them. One control per accept.
+    ("plain text containing the letters", "echo digits", BUILD, "ALLOW"),
+    ("a path segment containing the letters", "cat src/legit/x.rs", BUILD,
+     "ALLOW"),
+    ("a search pattern naming git", "rg 'gitignore'", BUILD, "ALLOW"),
+    ("a search pattern naming git, confined arm", "rg 'gitignore'", PLAN,
+     "ALLOW"),
+    ("git as an ARGUMENT is not in command position", "grep -r git .", BUILD,
+     "ALLOW"),
+    ("an ordinary build command", "cargo build", BUILD, "ALLOW"),
+    ("a dotfile directory named for the forge", "ls .github", BUILD, "ALLOW"),
+    ("a wrapper in front of an ordinary command", "env -C app pnpm test",
+     BUILD, "ALLOW"),
+    ("the letters inside a longer word", "echo agitate", BUILD, "ALLOW"),
+    # A word that merely BEGINS `git` is a different program, and the escape
+    # that produced it does not reassemble into the command word.
+    ("an escaped space makes one word that is not git", "git\\ push", BUILD,
+     "ALLOW"),
+    # The cost, pinned so it stays visible: a command word that cannot be
+    # NAMED cannot be shown not to be git, so the unconfined arm now refuses
+    # the same unprovable shapes the confined arm always refused. These carry
+    # no git text at all — they are here because the verdict they get is the
+    # only honest one, and because a future fast path would silently restore
+    # the hole by making them allow again.
+    ("stdin-supplied argv is unprovable even with no git text",
+     "find . -name '*.tmp' | xargs rm", BUILD, "DENY-UNNAMEABLE"),
+    ("another identity is unprovable even with no git text",
+     "sudo pkill -f node", BUILD, "DENY-UNNAMEABLE"),
+    ("a substitution in command position is unprovable",
+     "$(rustc --print sysroot)/bin/cargo build", BUILD, "DENY-UNNAMEABLE"),
+    ("an unmodelled launcher option is unprovable",
+     "timeout --zzz 5 cargo build", BUILD, "DENY-UNNAMEABLE"),
+    # ...and the counterpart: a NAMED command word resolves, so the ordinary
+    # unconfined workload keeps running. A gate that denied these would be
+    # routed around rather than fixed.
+    ("a modelled launcher still resolves to an ordinary command",
+     "timeout 30 cargo nextest run -p hylla-model", BUILD, "ALLOW"),
+    ("an env assignment before an ordinary command",
+     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli",
+     BUILD, "ALLOW"),
+    ("a pipe between two named commands", "ls | head -5", BUILD, "ALLOW"),
+    ("a loop over named commands", "for f in a b; do echo $f; done", BUILD,
+     "ALLOW"),
     ("timeout on cargo for a write-confined persona",
      "timeout 30 cargo nextest run", PLAN, "ALLOW"),
     ("env assignment before cargo for a write-confined persona",
@@ -608,6 +697,42 @@ CASES = [
     ("command git status still allowed", "command git status", BUILD, "ALLOW"),
     ("env cargo build still allowed", "env cargo build", BUILD, "ALLOW"),
     ("timeout on a read is allowed", "timeout 5 git log", BUILD, "ALLOW"),
+    # --- the interpreter word itself carrying the exemption. A write-confined
+    # persona may legally write anywhere under docs/cascades/, so a BASENAME
+    # match on the interpreter let it name its own file as python while the
+    # pinned script rode along as an inert operand. Executed bypass, ALLOWED
+    # identically with and without the file on disk. RED-BEFORE / GREEN-AFTER.
+    ("planted interpreter running the validator — THE EXECUTED BYPASS",
+     "docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
+     "docs/cascades/x", PLAN, "DENY"),
+    ("planted interpreter spelled with ./",
+     "./docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
+     "docs/cascades/x", PLAN, "DENY"),
+    ("planted interpreter claiming the node-writer exemption — WRITE authority",
+     "docs/cascades/python3 -B .claude/skills/cascade/node.py set "
+     "docs/cascades/x --id A --field status --value complete", PLAN, "DENY"),
+    ("planted interpreter claiming a suite exemption",
+     "docs/cascades/python3 -B .claude/hooks/subagent_gate_test.py", QAF,
+     "DENY"),
+    ("planted interpreter behind a wrapper",
+     "command docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
+     "docs/cascades/x", PLAN, "DENY"),
+    ("planted interpreter reached through ..",
+     "docs/cascades/../docs/cascades/python3 -B "
+     ".claude/skills/cascade/check_nodes.py docs/cascades/x", PLAN, "DENY"),
+    ("planted interpreter named absolutely inside the writable root",
+     f"{ROOT}/docs/cascades/python3 -B .claude/skills/cascade/check_nodes.py "
+     "docs/cascades/x", PLAN, "DENY"),
+    # An interpreter OUTSIDE the writable root is still undecidable here — the
+    # gate cannot show what a path resolves to at spawn time, and the exemption
+    # shrinks rather than guesses.
+    ("a path-spelled system interpreter is undecidable, so refused",
+     "/usr/bin/python3 -B .claude/skills/cascade/check_nodes.py "
+     "docs/cascades/x", PLAN, "DENY"),
+    # GREEN/GREEN control: the exemption is what grants these, so the same
+    # planted word without a pinned script must stay denied for its own reason.
+    ("planted interpreter with a non-pinned script stays denied",
+     "docs/cascades/python3 -B evil.py", PLAN, "DENY"),
     # --- versioned and alternative interpreter spellings. A NAME set cannot
     # hold this line: `python3.13` is not the string `python3`, and this
     # machine carries python3.{10,11,12,13,14} on PATH. Executed bypass — a

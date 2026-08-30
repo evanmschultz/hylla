@@ -856,8 +856,17 @@ def _is_validator_run(cmd: str, args) -> bool:
 
     A lone extra script stays refused even though it is only an argument to the
     pinned one, because nothing here can know what that script does with it.
+
+    THE INTERPRETER IS ANCHORED THE SAME WAY, and it must be: a BASENAME match
+    reads `docs/cascades/python3` as python, and that path is one the persona may
+    legally write — so the pinned script rode along while the shell executed the
+    persona's own file. `cmd` is therefore the word AS WRITTEN, and only a bare
+    name qualifies, because a bare name is resolved by the shell through PATH,
+    which is not a region this persona writes. Any spelling carrying a directory
+    is undecidable here and fails closed; an assignment that could redirect PATH
+    is refused by the caller.
     """
-    if os.path.basename(cmd) not in ("python", "python3"):
+    if cmd not in ("python", "python3"):
         return False
     if len([a for a in args if a.strip("'\"").endswith(".py")]) != 1:
         return False
@@ -1064,7 +1073,9 @@ def write_segment_verdict(tokens, segment: str,
                                            for t in edited)):
             return MECHANISM_DENY
     elif cmd not in CONFINED_TOOLS:
-        if not _is_validator_run(cmd, args):
+        # The word AS WRITTEN, not `cmd`: the basename is what the exemption is
+        # anchored against, so handing it the basename hands it the bypass.
+        if not _is_validator_run(tokens[i], args):
             return (f"`{cmd}` is not on the planner/QA allowlist, so it is "
                     "refused. Only commands whose writes are visible in argv "
                     "or in a redirection may run; an interpreter cannot be "
@@ -1073,8 +1084,10 @@ def write_segment_verdict(tokens, segment: str,
                     f"write node records, `python3 -B {VALIDATOR} <dir>` to "
                     "validate them, and their suites plus this gate's: "
                     + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
-                    + ". Each must be the pinned path — a copy is not exempt, "
-                    "and the path is resolved from THIS command's directory, so "
+                    + ". Each must be the pinned path — a copy is not exempt — "
+                    "and the interpreter must be the bare word `python3`, since "
+                    "a path spelling can name a file the persona wrote. The "
+                    "script path is resolved from THIS command's directory, so "
                     f"from anywhere but {REPO_ROOT} name it absolutely: "
                     f"`python3 -B {REPO_ROOT}/{VALIDATOR} <dir>`. "
                     "Run `node.py --help` for the subcommands. Report BLOCKED "
@@ -1627,9 +1640,13 @@ def main() -> int:
             return 0
         global REPO_CWD
         REPO_CWD = cwd
-        mentions_git = re.search(r"\b(git|gh)\b", command)
-        if not mentions_git and not write_confined:
-            return 0
+        # EVERY command faces the verdict, whatever persona sent it. Which
+        # program a string RUNS is not readable from the string: `g\it`,
+        # `env -u X git` and `xargs git` all reach git and none of them spells
+        # it where a word test can see it. So a cheap pre-test of the raw text
+        # decides authority on text the shell never executes, and the personas
+        # unconfined on WRITES — the ones for whom the git rule is the only
+        # boundary left — are exactly the ones it decides wrong for.
         reason = command_verdict(command, write_confined)
         return deny(reason) if reason else 0
     except Exception:
