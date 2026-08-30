@@ -10,9 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PC-plan-qa-proof",
-    "PC-plan-qa-falsification",
-    "PC-FORK"
+    "PC-FORK",
+    "PC-plan-qa-proof-r2",
+    "PC-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],

@@ -1,0 +1,38 @@
+{
+  "id": "PC-plan-qa-proof-r2",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "PC plan-QA proof, round 2",
+  "objective": "RERUN replacing PC-plan-qa-proof, which is FAILED and therefore terminal, leaving PC-SEAL unstartable. Round 1 refuted the plan with TWELVE distinct defects across two lenses and NEAR-ZERO OVERLAP -- read BOTH round-1 outcomes in full before grading, then grade the AMENDED records. THE SHARPEST TWO, because they are the shapes most likely to survive an amendment: an oracle that tests DECLARATION READBACK rather than ARRIVAL, satisfiable by an implementation that resolves the caps and then hands a compiled default to bind_at while every guard stays green; and an oracle that is UNRUNNABLE BY ITS OWN VALIDATION PLAN because the pdfium-backed tests are ignore-gated, so oracle and falsifier both report green-by-skip. Verify each round-1 finding is REPAIRED IN THE EXECUTABLE HALF -- acceptance, validation_plan, blocked_by -- and not merely in objective prose, which is the defect this repo keeps re-learning.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/00-2026-08-09-pdfcaps"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every round-1 finding from BOTH lenses is graded individually REPAIRED or STILL LIVE, citing the record field and the real bytes that decide it.",
+    "Any clause repaired only in prose while acceptance, validation_plan or blocked_by stayed unchanged is reported STILL LIVE."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path, symbol and line. State a production-caller inventory rather than a bare absence claim (HYLLA.md section 12). A GREEN check_nodes is a FLOOR, never the verdict -- all twelve round-1 defects were invisible to it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

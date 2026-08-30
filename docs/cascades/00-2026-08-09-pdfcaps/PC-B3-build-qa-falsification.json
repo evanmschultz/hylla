@@ -15,11 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "resolve_doc_loader calls hylla_config::resolve_pdf_gate_caps on the SAME cascade it already builds for doc.pdfium_lib_path - one cascade, not two.",
-    "The u64 -> usize mapping uses usize::try_from with a typed anyhow context naming the offending KEY and VALUE; `rg -n ' as usize' crates/hylla-cli/src/cmd/ingest.rs` returns ZERO hits.",
-    "New test (the accept twin of PC-P0's control): with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 and doc.pdfium_lib_path wired to the vendored dylib, ingesting fixtures/papers FAILS, and the root cause downcasts to PdfGateError::PageCountExceeded - asserted via anyhow::Error::downcast_ref on the concrete typed error, never a string match (HYLLA.md section 8). SKIPs LOUDLY via eprintln + early return when the dylib is absent, mirroring the existing test at :574-589.",
-    "New test: with a declared [doc.pdf_gate] max_pages = 0 the ingest fails with ConfigError::InvalidCap BEFORE any pdfium bind - zero is never 'unlimited'.",
-    "The unchanged-declaration path still ingests both fixture PDFs (files_ingested == 2): the existing live-wiring test at :580 must still pass with no env override."
+    "Every clause of the target's CURRENT acceptance array is graded individually, quoted from the live record. OPTION A IS RULED (PC-FORK): crates/hylla-doc now depends on hylla-config, the conversion is a TryFrom in crates/hylla-doc/src/gate.rs, and the typed width error lands on DocLoadError (crates/hylla-doc/src/loader.rs:41) so IngestToolError::DocLoaderBind carries it with NO new mcp-side or cli-side enum. PC-B4 IS SUPERSEDED. Any clause of yours that still requires PC-B4's typed variant, or a local width mapping in hylla-cli or hylla-mcp, is GRADING A CONTRACT THAT NO LONGER EXISTS -- correct Option A code would FAIL it. Grade the LIVE record.",
+    "The target's oracle is shown to observe the declared caps ARRIVING AT THE GATE, not merely resolving. GRADE ARRIVAL, NEVER READBACK. A cross-family lens caught exactly this in this cascade: an oracle calling an EXTRACTED RESOLVER is satisfied by an implementation that resolves the caps, passes the test, DISCARDS them, and still hands a compiled default into bind_at -- while the ordering and no-cast guards stay green and a literal PdfGateCaps::default sweep MISSES that spelling. The fix ships and the surface stays silently capped. Require the caps to be observed ARRIVING AT THE GATE, and treat any spelling reaching the same call as the same defect.",
+    "Any run reported as evidence is shown to have EXECUTED the oracle rather than skipped it. SILENCE IS THE FAILURE MODE, so a clause asserting that ingest SUCCEEDS is vacuous -- ingest succeeds today while discarding the declaration. Beware green-by-skip: the pdfium-backed tests are ignore-gated and need --run-ignored plus HYLLA_PDFIUM_LIB_DIR, or the SKIP-guarded vehicle at crates/hylla-cli/src/cmd/ingest.rs:756-835. A run that SKIPS the oracle reports the same green as a run that passes it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -29,10 +27,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
-    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(pdf_gate) or test(pdfium_lib_path)' --no-capture",
-    "TARGET PLAN STEP 2: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli",
-    "TARGET PLAN STEP 3: rg -n ' as usize| as u64' crates/hylla-cli/src/cmd/ingest.rs"
+    "Re-derive every cited path, symbol and line. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run, never a pass. For pdfium-backed tests report whether they RAN or SKIPPED and say which. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
   ],
   "unknowns": [],
   "seams": [],

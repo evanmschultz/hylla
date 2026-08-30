@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: PC-B4",
   "objective": "Grade PC-B4 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. IngestToolError gains a variant naming both the offending config KEY and the observed VALUE (NO SILENT CAPS: the caller can always report exactly which declared cap was refused).\n  2. The variant carries an #[error(...)] message including key and value, and is NOT #[error(transparent)] - the wrapped source would be a bare TryFromIntError, which names nothing.\n  3. No existing variant's meaning changes; the enum still satisfies clippy::result_large_err (the new variant is a String + u64, far under the boxed Ingest arm's floor).\n  4. cargo check -p hylla-mcp green and clippy -D warnings green. The variant is unconstructed until PC-B5; a pub(crate) enum variant does not trip dead_code, so this droplet stands alone.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -57,5 +57,11 @@
       "body": "RETIRED -- DO NOT DISPATCH. PC-B4 is SUPERSEDED under the PC-FORK Option A ruling: the typed width error it owned now lands on DocLoadError inside hylla-doc, delivered by PC-B7, so there is no separate mcp-side variant left to grade. These twins have no live target contract.\n\nPC-B4 reads failed rather than superseded because node.py's status vocabulary is pending|in_progress|complete|failed|blocked with no superseded member, and pending->complete is an illegal transition. THE STATUS IS A TOOLING ARTIFACT; the outcome verdict token SUPERSEDED carries the meaning. Recorded so a future reader does not mistake a vocabulary limit for a build failure."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "superseded",
+    "evidence": [
+      "SUPERSEDED, not failed on merit. Its target PC-B4 was superseded by the PC-FORK Option A ruling: the typed width error it owned now lands on DocLoadError inside hylla-doc, delivered by PC-B7, so there is no separate mcp-side variant left for this twin to grade. There is no live contract here.\n\nCLOSED AS `failed` BECAUSE node.py's status vocabulary is pending|in_progress|complete|failed|blocked with NO `superseded` member; the verdict token carries the meaning. Barriering it behind PC-B4 was tried and REJECTED: the checker correctly flags a node blocked on a terminal record as one that can never start, which is a real scheduling defect rather than a way to retire a node. Recorded so a future reader does not read this as a build failure."
+    ],
+    "ts": "2026-08-30T11:15:40Z"
+  }
 }

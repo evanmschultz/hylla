@@ -15,11 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Cascade::standard(\"\", None) at :513 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None) - the defaults layer this surface currently ships empty.",
-    "resolve_doc_loader resolves the caps from that same cascade and passes them to bind_at; the env layer still overrides, so HYLLA_DOC__PDF_GATE__* declarations reach the gate on the MCP surface too.",
-    "The width mapping uses usize::try_from mapped to PC-B4's typed variant; `rg -n ' as usize' crates/hylla-mcp/src/tools/ingest.rs` returns ZERO hits.",
-    "New test: with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 set, the resolved caps handed to the loader carry max_pages == 1 - asserted on the resolved value, not on a success report. With the var unset the resolved value is the documented default 10000.",
-    "New test: a declared max_pages of 0 surfaces as IngestToolError::Config(ConfigError::InvalidCap{..}) before any bind attempt."
+    "Every clause of the target's CURRENT acceptance array is graded individually, quoted from the live record. OPTION A IS RULED (PC-FORK): crates/hylla-doc now depends on hylla-config, the conversion is a TryFrom in crates/hylla-doc/src/gate.rs, and the typed width error lands on DocLoadError (crates/hylla-doc/src/loader.rs:41) so IngestToolError::DocLoaderBind carries it with NO new mcp-side or cli-side enum. PC-B4 IS SUPERSEDED. Any clause of yours that still requires PC-B4's typed variant, or a local width mapping in hylla-cli or hylla-mcp, is GRADING A CONTRACT THAT NO LONGER EXISTS -- correct Option A code would FAIL it. Grade the LIVE record.",
+    "The target's oracle is shown to observe the declared caps ARRIVING AT THE GATE, not merely resolving. GRADE ARRIVAL, NEVER READBACK. A cross-family lens caught exactly this in this cascade: an oracle calling an EXTRACTED RESOLVER is satisfied by an implementation that resolves the caps, passes the test, DISCARDS them, and still hands a compiled default into bind_at -- while the ordering and no-cast guards stay green and a literal PdfGateCaps::default sweep MISSES that spelling. The fix ships and the surface stays silently capped. Require the caps to be observed ARRIVING AT THE GATE, and treat any spelling reaching the same call as the same defect.",
+    "Any run reported as evidence is shown to have EXECUTED the oracle rather than skipped it. SILENCE IS THE FAILURE MODE, so a clause asserting that ingest SUCCEEDS is vacuous -- ingest succeeds today while discarding the declaration. Beware green-by-skip: the pdfium-backed tests are ignore-gated and need --run-ignored plus HYLLA_PDFIUM_LIB_DIR, or the SKIP-guarded vehicle at crates/hylla-cli/src/cmd/ingest.rs:756-835. A run that SKIPS the oracle reports the same green as a run that passes it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -29,10 +27,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
-    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(doc_loader) or test(pdf_gate)' --no-capture",
-    "TARGET PLAN STEP 2: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-mcp",
-    "TARGET PLAN STEP 3: rg -n ' as usize| as u64' crates/hylla-mcp/src/tools/ingest.rs"
+    "Re-derive every cited path, symbol and line. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run, never a pass. For pdfium-backed tests report whether they RAN or SKIPPED and say which. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
   ],
   "unknowns": [],
   "seams": [],
