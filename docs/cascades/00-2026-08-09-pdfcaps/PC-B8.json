@@ -20,11 +20,11 @@
     "hylla-doc"
   ],
   "acceptance": [
-    "ORACLE (the ONE observable): one test constructs the new DocLoadError variant with a named cap field and an observed value and asserts its Display string contains BOTH the field name and the value, rendered through the thiserror #[error(...)] attribute. A message naming only one of the two, or a transparent passthrough, fails the assertion. An INERT tree fails this clause: there is no such variant to construct.",
+    "ORACLE (the ONE observable): one test constructs the new DocLoadError variant with a named cap field and an observed value and makes TWO SEPARATE substring assertions on its Display string, rendered through the thiserror #[error(...)] attribute - one that the field name appears, one that the observed value appears. Two assertions, not one combined match, so that a message dropping EITHER half goes red; that pair is exactly what the two validation_plan mutations exercise. An INERT tree fails this clause: there is no such variant to construct.",
     "GUARD (says only NO): the variant lives on the EXISTING pub enum hylla_doc::DocLoadError at crates/hylla-doc/src/loader.rs:41 - NOT a standalone error enum and NOT a new enum in hylla-mcp or hylla-cli. crates/hylla-mcp/src/tools/ingest.rs:74 already reads DocLoaderBind(#[from] DocLoadError) so the failure reaches the wire with no mcp-side variant; that is HOW PC-B4 is superseded rather than relocated. REFUTED BY: any new error enum anywhere in the diff.",
-    "GUARD (says only NO): the variant is NOT #[error(transparent)]. NO SILENT CAPS requires the operator learn WHICH declared cap was refused and at WHAT value; the message mirrors the shape hylla-config already uses for InvalidCap at crates/hylla-config/src/pdf_gate.rs:88-101. REFUTED BY: #[error(transparent)] on the new variant.",
+    "GUARD (says only NO): the variant carries TWO fields - the cap name and the observed value - and is NOT #[error(transparent)]. NO SILENT CAPS requires the operator learn WHICH declared cap was refused and at WHAT value; the message mirrors the shape hylla-config already uses for InvalidCap at crates/hylla-config/src/pdf_gate.rs:88-101. On a TWO-FIELD variant thiserror ENFORCES this guard at compile time: the pinned version is 2.0.18 (Cargo.toml:30) and its proc-macro crate's Variant validation rejects transparent unless the variant has exactly one field, with the compile error transparent requires exactly one field. RE-DERIVE that from the registry source under the CARGO_HOME registry checkout of thiserror-impl at the pinned version before relying on it; the rule is asserted here, not vendored into this repo. The guard is therefore discharged by the build, never by a mutation. REFUTED BY: #[error(transparent)] on the new variant; REFUTED BY: collapsing the variant to one field, which would make transparent legal and would let an inner type's Display satisfy the oracle without this crate rendering anything.",
     "GUARD - SCOPE. This droplet ships NO conversion. rg -n 'TryFrom<hylla_config::PdfGateCaps>' crates/ --type rust returns ZERO after it; PC-B7 owns the impl. REFUTED BY: any TryFrom impl in this diff.",
-    "GUARD: cargo check -p hylla-doc --all-targets and cargo clippy -p hylla-doc --all-targets -- -D warnings are green with this droplet ALONE on the tree. The variant is pub on a pub enum in a lib crate so no allow(dead_code) is needed and none may be added - needing one would prove the split artificial."
+    "GUARD: cargo check -p hylla-doc --all-targets, cargo check --workspace --all-targets --all-features and cargo clippy -p hylla-doc --all-targets -- -D warnings are green with this droplet ALONE on the tree. The workspace all-features form is REQUIRED and not a courtesy: HYLLA.md section 2.1 records that crates/hylla-fe-api/src/bin/devserver.rs builds only under --all-features and has twice absorbed a break behind a green per-crate run. The variant is pub on a pub enum in a lib crate so no allow(dead_code) is needed and none may be added - needing one would prove the split artificial."
   ],
   "context_blocks": [
     {
@@ -55,15 +55,23 @@
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -E test(loader)",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets -- -D warnings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features   # HYLLA.md section 2.1: this droplet adds a variant to a pub enum, and crates/hylla-fe-api/src/bin/devserver.rs is only built under --all-features. A per-crate green here is not evidence.",
     "rg -n 'TryFrom<hylla_config::PdfGateCaps>' crates/ --type rust   # MUST be ZERO after this droplet",
     "rg -n 'allow\\(dead_code\\)' crates/hylla-doc/src/loader.rs   # MUST be ZERO",
-    "FALSIFIER MUST BE RUN AND MUST GO RED: replace the new variant #[error(...)] attribute with #[error(transparent)] and re-run cargo nextest run -p hylla-doc -E test(loader). The Display test MUST fail. A green run means the assertion does not actually read the rendered message and the droplet is refuted. Revert before reporting."
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, AND IT IS DELIBERATELY NOT THE TRANSPARENT MUTATION: keep the variant's two fields and its #[error(...)] attribute, and shorten the format string so it interpolates the FIELD NAME only, dropping the observed-value placeholder. That compiles, clippy stays green, and the Display test MUST fail on the missing value. Then repeat with the mirror mutation - value only, field name dropped - which MUST also fail. Two mutations because the oracle makes TWO substring assertions and a test reading only one of them would survive one mutation. Revert each before the next.",
+    "WHY #[error(transparent)] IS NOT THE FALSIFIER - RE-DERIVE, DO NOT TRUST THIS LINE: thiserror is pinned 2.0.18 at Cargo.toml:30, and its proc-macro crate's Variant validation rejects a transparent variant whose field count is not exactly one, emitting the compile error transparent requires exactly one field. Read that check in the registry checkout of thiserror-impl at the pinned version before relying on it - it is NOT vendored into this repo, so no in-tree path can be cited. On the two-field variant this droplet ships that mutation is a BUILD ERROR, not a red suite, and a falsifier that cannot be run is not a falsifier. THE TRAP IN THE OTHER DIRECTION IS ALSO NAMED: a PERMITTED one-field wrapper whose inner type's Display already renders both the field name and the value would stay GREEN under transparent, so substituting a one-field shape to make the transparent mutation legal would destroy the falsifier rather than repair it. The two-field shape is load-bearing and the guard forbids transparent by contract, not by mutation."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T21:11:00Z",
+      "author": "planner",
+      "body": "FALSIFIER REPLACED WITH A COMPILE-STABLE PAIR. thiserror is pinned 2.0.18 (Cargo.toml:30) and thiserror-impl-2.0.18/src/valid.rs:66-75 rejects a transparent variant whose fields.len() != 1, so the transparent mutation on a two-field variant is a BUILD ERROR rather than a red suite. The mutations are now message shortenings that keep both fields: field-only, then value-only, each of which must redden one of the oracle's two substring assertions. Collapsing to a permitted one-field wrapper is explicitly REFUTED by the guard, because an inner Display naming both would leave transparent green. ORCHESTRATOR-OWED, twins: PC-B8-build-qa-proof.validation_plan[1] propagates the impossible transparent mutation and its falsification sibling should be checked for the same."
+    }
+  ],
   "outcome": null
 }

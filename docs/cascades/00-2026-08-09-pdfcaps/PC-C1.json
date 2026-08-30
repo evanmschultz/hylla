@@ -32,7 +32,9 @@
     "PC-B7",
     "PC-B7-build-qa-proof",
     "PC-B7-build-qa-falsification",
-    "PC-B8"
+    "PC-B8",
+    "PC-B8-build-qa-proof",
+    "PC-B8-build-qa-falsification"
   ],
   "paths": [],
   "crates": [
