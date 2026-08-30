@@ -79,12 +79,6 @@
       "label": "the same vehicle PC-P0 used at :769 - identical commands opposite expected outcome. SKIP guard :772-778"
     },
     {
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - the vehicle is at :756-835"
-    },
-    {
       "ref": "crates/hylla-doc/src/gate.rs:141-148",
       "anchor_state": "existing",
       "kind": "code",
@@ -117,7 +111,7 @@
   ],
   "unknowns": [
     "Leg A deliberately drives an EXISTING test to failure via an external env var. It is a probe observation, not a permanent red: the test sets no pdf-gate env itself, so ordinary runs are unaffected. The permanent lock for this behaviour is PC-B3's own new test.",
-    "Leg C's threshold N is UNMEASURED - neither fixture's page count was measured by this planner. Measure both PDFs' page counts before choosing N; do not invent a number.",
+    "Leg C threshold N: the recorded fixture page counts are 27 (fixtures/papers/1708.00887.pdf) and 110 (fixtures/papers/quant-ph-0702225.pdf), from the page-tree /Count entries PC-P0 read out of the raw PDFs. Those are HINTS to re-derive, not facts; re-read the /Count entries before choosing N, and choose N below the smaller of the two.",
     "OWED FOLLOW-ON UNIT, not an open gap in this cascade. Both production early returns precede cap resolution, so on the branch where no doc loader is constructed an out-of-domain cap declaration is accepted silently. THE PARENT ACCEPTANCE NOW CARRIES THAT QUALIFICATION EXPLICITLY, so this is scoped rather than unobserved -- a child may not narrow the parent, and here it does not have to. Closing it means moving resolution ABOVE the early returns, which the ordering guards forbid and which would make every NON-PDF ingest fail on a pdf-gate cap. Owed as its own unit."
   ],
   "require_children_complete": false,

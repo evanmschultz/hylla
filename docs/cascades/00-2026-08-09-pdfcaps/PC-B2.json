@@ -88,12 +88,6 @@
       "label": "the hylla_config import block that gains PDF_GATE_DEFAULTS_TOML - WEIGHTS_DEFAULTS_TOML is at :27"
     },
     {
-      "ref": "crates/hylla-cli/src/cmd/common.rs:960-975",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - the folded-weights tests now live at :991-1031. Do not read this range"
-    },
-    {
       "ref": "crates/hylla-cli/src/cmd/common.rs:989-1018",
       "anchor_state": "existing",
       "kind": "code",

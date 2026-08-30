@@ -156,7 +156,6 @@
     "SECOND OVERWRITE MUTATION, MUST BE RUN AND MUST GO RED - the LITERAL form no grep can see: repeat FALSIFIER 3 but assign the five fields the LITERAL values 268435456, 1000000, 32, 100 and 1073741824 instead of the MAX_* identifiers. Every grep in this validation_plan and every grep in PC-C1 stays green under it. pdf_gate_caps_declared_reach_the_loader MUST go RED on field inequality. This is the executable proof that the oracle, not the greps, is what closes the silent-discard class. Revert before reporting."
   ],
   "unknowns": [
-    "Shares crates/hylla-mcp/src/tools/ingest.rs with PC-B4 - blocked_by is set for exactly that reason (section 7).",
     "Tests here mutate process env. hylla-cli's existing pattern (ingest.rs:606-613) documents nextest's process-per-test isolation as the SAFETY justification; if hylla-mcp's test binary does not get the same isolation for these cases, prefer asserting on a hand-built Cascade over set_var and say so in the report.",
     "Seam-deferral check (5.5) EXECUTED on crates/hylla-mcp/src/tools/ingest.rs: ZERO TODO/FIXME/unimplemented!/todo!/DEFERRED/'blocked on'/empty-module hits."
   ],
