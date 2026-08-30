@@ -330,14 +330,28 @@ def cmd_sizing(a):
 
 
 def cmd_block(a):
+    """Add ONE ordering edge, and refuse when it is already there.
+
+    A duplicate blocker is BORN HERE. The validator collapses blockers to a set so an
+    existing one no longer reports a false cycle, but tolerating a malformed record on
+    read is not the same as declining to mint it.
+
+    A silent collapse is the wrong remedy: the caller that wrote one edge twice holds a
+    wrong model of the graph, and absorbing it teaches that caller nothing, so a bulk
+    re-add keeps aiming at edges it thinks are missing. Refusing says which pair is
+    already ordered.
+    """
     d = pathlib.Path(a.dir)
     f, n = load(d, a.id)
     if not (d / f"{a.on}.json").exists() and not _is_root(d, a.on):
         die(f"blocker {a.on!r} does not exist — dangling blocked_by is a validation error")
     if a.on == a.id:
         die("a node cannot block itself")
-    if a.on not in n["blocked_by"]:
-        n["blocked_by"].append(a.on)
+    blockers = n.setdefault("blocked_by", [])
+    if a.on in blockers:
+        die(f"{a.id} is already blocked_by {a.on!r} — an existing edge is refused, never "
+            f"silently collapsed. Current blocked_by: {blockers}")
+    blockers.append(a.on)
     save(f, n)
 
 

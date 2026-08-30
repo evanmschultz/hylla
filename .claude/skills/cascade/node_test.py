@@ -229,6 +229,21 @@ R = [
     case("legitimate block accepted", "OK",
          "block", "--id", "PC-B1", "--on", "PC-B2",
          after=lambda d: "PC-B2" in node(d, "PC-B1")["blocked_by"]),
+    # A duplicate is minted HERE, and the validator's set-collapse only stops it becoming a
+    # false cycle downstream. Silently absorbing it would leave the caller that wrote the
+    # same edge twice believing the edge was missing, so it keeps writing it.
+    case("re-blocking an EXISTING edge is REFUSED, never silently collapsed", "REFUSE",
+         "block", "--id", "PC-B1", "--on", "PC-P0",
+         out_has="PC-B1 is already blocked_by 'PC-P0'",
+         after=lambda d: (d / "PC-B1.json").read_text()
+         == (SRC / "PC-B1.json").read_text()),
+    # Removing an edge and re-adding it is an ordering REPAIR. Reading the re-add as a
+    # duplicate would make the graph append-only in practice, which is the state `unblock`
+    # exists to escape.
+    case("unblock then block re-adds the edge — repair stays possible", "OK",
+         "block", "--id", "PC-B1", "--on", "PC-P0",
+         pre=("unblock", "--id", "PC-B1", "--on", "PC-P0"),
+         after=lambda d: node(d, "PC-B1")["blocked_by"] == ["PC-SEAL", "PC-P0"]),
 
     # --- an ordering edge must be RETRACTABLE. Append-only ordering has no legal move out of
     # a cycle, and the plan-QA twins whose blockers close it are exactly the nodes that must
