@@ -45,6 +45,11 @@
       "ts": "2026-08-12",
       "author": "orchestrator",
       "body": "REPARENTED from EB to EB-B1. These were created while EB-B1 was still a droplet, so they defaulted to the root; EB-B1 is now kind=plan/structural_type=drop and is their real parent. node.py exposes no parent setter, so the orchestrator landed it. Ordering was never affected - blocked_by already carried it - but the containment tree read flat, which would have made require_children_complete meaningless for EB-B1."
+    },
+    {
+      "ts": "2026-08-30T04:48:44Z",
+      "author": "orchestrator",
+      "body": "STALE ORDERING CLAIM CORRECTED. This node asserted EB-B6 comes after it. It does not: this node blocks on EB-CONF-GREEN, which follows both B6 and B8, because its suite needs hylla-cli to compile and hylla-cli cannot until those two land. The claim predates the round-6 deadlock repair."
     }
   ],
   "outcome": null

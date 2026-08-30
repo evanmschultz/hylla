@@ -1,0 +1,44 @@
+{
+  "id": "TG-F15",
+  "cascade": "toolgate",
+  "parent": "TG-SEAL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the exec-option set is a denylist and it misses -i",
+  "objective": "THE OPTION WALK CLASSIFIES ONLY -c AND -m AS EXECUTING SOMETHING OTHER THAN THE SCRIPT, AND THAT SET IS INCOMPLETE. subagent_gate.py PY_EXEC_OPTS is the string \"cm\". Two more options defeat the exemption, both measured against the real hook and independently re-derived by the orchestrator -- 5 mismatches of 9, with TG-F2's and TG-F13's controls still denying. -i RUNS THE PINNED SCRIPT AND THEN EXECUTES CALLER-CONTROLLED PYTHON FROM STDIN. CPython's own help says -i inspects interactively after running the script, and it FORCES that even when stdin is not a terminal -- so `echo <payload> | python3 -i <pinned> ...` runs the pinned writer to completion through its normal return and then executes the pipe. ALLOW in all three spellings: -i, -Bi, -iB. --help NEVER RUNS THE SCRIPT AT ALL, so the pinned path is pure decoration in `python3 --help <pinned>`. Harmless by itself, and it is the same class: the walk returns an operand python will not execute, which means the realpath pin is proving the identity of something that never runs. THIS IS THE THIRD BYPASS OF THE SAME EXEMPTION IN ONE SESSION -- after -c/-m clustering (TG-F2) and the environment assignment (TG-F13). THAT PATTERN IS THE REAL FINDING, and the droplet should be judged on whether it addresses the pattern or only the two new spellings. An allowlist of options KNOWN to run the script is a different and safer shape than a denylist of options known to subvert it: the first fails closed on an option nobody anticipated, the second fails open. TG-F2's own design note said a misparse must only ever SHRINK the exemption; a bare denylist cannot honour that.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F2",
+    "TG-F13",
+    "TG-F14"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "AN OPTION THAT CAUSES PYTHON TO RUN ANYTHING OTHER THAN, OR IN ADDITION TO, THE PINNED SCRIPT DOES NOT REACH THE EXEMPTION. REFUTING OBSERVATION: any of `python3 -i <pinned>`, `python3 -Bi <pinned>`, `python3 -iB <pinned>`, `python3 --help <pinned>`, or `python3 -i <validator> <dir>` being permitted -- all five are measured ALLOW today and each is a live falsifier.",
+    "GUARD, may only say NO: the five pinned paths still execute in their ordinary invocations. REFUTING OBSERVATION: `python3 -B .claude/skills/cascade/node.py ...` or a bare `python3 .claude/skills/cascade/check_nodes.py <dir>` refused -- those are how QA and planner personas run their own validation, and refusing them makes those nodes unexecutable by the persona assigned to them.",
+    "GUARD, may only say NO: the two bypasses already closed stay closed. REFUTING OBSERVATION: `python3 -Bc '<x>' <pinned>` or `PYTHONPATH=docs/cascades python3 -B <pinned>` permitted -- TG-F2 and TG-F13 closed those and a rewrite of the same walk is exactly where they would regress."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential against the 315 baseline (re-derive it; six droplets moved it today). Each of the five ALLOW spellings above becomes a case, with its ordinary-invocation control beside it. FALSIFIER, MUST BE EXECUTED AND GO RED, then restored. If the classifier denies editing the shipped file to mutate it, COMPLY -- TG-F2 hit that and built a scratch shim that loads the REAL gate at its REAL path, satisfying the module's own path pin, then monkeypatched the function under test. That falsifies without weakening the shipped file. CONSULT CPYTHON'S ACTUAL OPTION LIST rather than recalling it: the question is which options change WHAT PYTHON EXECUTES, and -i and --help were both missed by a walk that was otherwise carefully built from that table. deny() EXITS 0 and signals through stdout JSON permissionDecision -- never read the exit code. MEASURE VERDICTS, DO NOT EXECUTE A PAYLOAD. DRIVE THE REAL HOOK AT ITS REAL PATH. A CRASH IS NOT A RED SUITE -- distinguish on traceback count AND case count."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

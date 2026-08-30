@@ -26,7 +26,8 @@
     "A zero or negative value from EITHER source is a typed loud ConfigError InvalidCap naming the exact key, mirroring crates/hylla-config/src/pdf_gate.rs:204-232. Failing case: zero resolves and a caller receives it as an unlimited batch.",
     "With NEITHER the definition layer pushed NOR a declaration present, the result is a typed loud ConfigError MissingKey naming the definition key, mirroring crates/hylla-config/src/pdf_gate.rs:252-262. Failing case: a compiled fallback appears so the resolver can never fail.",
     "The definition asset holds the ONLY number. No integer literal batch budget exists in the Rust of this module or in lib.rs. Failing case: a compiled constant a user cannot override by declaration, which DL-196 and DL-197 forbid even when its VALUE is the one we want.",
-    "THE SHIPPED DEFINITION CARRIES A CONCRETE max_batch_items ALONGSIDE max_batch_tokens. REFUTING OBSERVATION: the asset shipping only the token bound, which would leave EB-B11's absent-value clause unsatisfiable from its one-file scope; or the item bound being a COMPILED constant rather than a value in the user-editable definition, which is the HARDCODES NOTHING violation the whole cascade exists to avoid."
+    "THE SHIPPED DEFINITION CARRIES A CONCRETE max_batch_items ALONGSIDE max_batch_tokens. REFUTING OBSERVATION: the asset shipping only the token bound, which would leave EB-B11's absent-value clause unsatisfiable from its one-file scope; or the item bound being a COMPILED constant rather than a value in the user-editable definition, which is the HARDCODES NOTHING violation the whole cascade exists to avoid.",
+    "THE TWO DEFAULT VALUES ARE JUSTIFIED BY A NAMED, EXISTING ARTEFACT, and the droplet cites it by path. REFUTING OBSERVATION: any positive pair of numbers satisfying this node -- which is the state today, and it means a builder could invent both. The apparent evidence source EB-R1 names scratchpad/EB-R1-findings.md, WHICH DOES NOT EXIST, and its declared docs/DEPENDENCIES.md contains none of the findings. So either promote the measurement into docs/evidence/ and cite it, or state in the definition asset itself that the values are provisional and name what would revise them. A default nobody can trace is a compiled constant wearing a definition's clothes."
   ],
   "context_blocks": [],
   "sizing": {
@@ -53,6 +54,11 @@
       "ts": "2026-08-30T04:02:29Z",
       "author": "orchestrator",
       "body": "WIDENED TO BOTH DEFAULTS. Seal round 5 traced EB-B11's absent-value acceptance to a definition asset this node owns and found the node specified only the token budget, so B11 could not have delivered its clause from models.rs alone. The two nodes were consistent with each other and jointly incomplete, which is the failure a per-node read cannot see and a whole-tree sweep can."
+    },
+    {
+      "ts": "2026-08-30T04:48:44Z",
+      "author": "orchestrator",
+      "body": "DEFAULTS HAD NO EVIDENCE INSTRUMENT. Round 8: this node accepted ANY positive token and item defaults and never locked which values or what justifies them, so a builder could choose arbitrary numbers and pass. The apparent source EB-R1 cites an artefact that does not exist on disk. This matters beyond bookkeeping because DL-227's whole point is that the default lives in a USER-EDITABLE DEFINITION rather than compiled in -- and an untraceable number in a definition file is not meaningfully different from a compiled constant to the operator who has to decide whether to change it."
     }
   ],
   "outcome": null

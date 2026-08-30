@@ -65,7 +65,7 @@
     "A preserved capture shows the previously-400 corpus ingesting successfully with every eligible content node carrying an embedding row, rows read by node_id enumeration and NOT the star form of count (DL-192).",
     "Every sentence added to HYLLA.md or docs/HANDOFF.md that claims a leg is fixed has a command in this node validation_plan returning the bytes proving it. Scope is bounded to the diff this node writes.",
     "Prose carries no correction narrative. HYLLA section 8 bans was-X-now-Y and dated-correction wording in every markdown file, not only in code.",
-    "If EB-B9 was descoped by the orchestrator, the MCP vector-less surface defect is recorded as an OPEN row in docs/HANDOFF.md section 4b rather than silently dropped."
+    "EB-B9 WAS DESCOPED, AND THE UNDERLYING MCP DEFECT IS CLOSED -- docs/HANDOFF.md section 4b records it that way, with the evidence, rather than as an open row. REFUTING OBSERVATION: the handoff carrying it as OPEN, which would send a future reader hunting a defect that does not exist; or the descope going unrecorded, which was the original worry this clause was written against and is still a real one. THE BYTES SUPPORT CLOSED: crates/hylla-mcp/src/lib.rs:326 makes the content-embedding runtime a NON-Option constructor parameter with no setter anywhere in the crate, and crates/hylla-cli/src/cmd/serve.rs:93 serves only after construction succeeds -- so a server without a declaration is UNCONSTRUCTIBLE by type, not by convention. WHAT REMAINS OPEN IS NARROWER AND MUST BE RECORDED AS SUCH: the comment at crates/hylla-mcp/src/tools/ingest.rs:635-641 justifies the design with a reason the code does not support -- it claims a per-request resolution failure would surface after the structural write, but pipeline workers produce nodes and edges and never write. EB-B9 now owns exactly that, and nothing more."
   ],
   "context_blocks": [],
   "sizing": {
@@ -98,6 +98,16 @@
       "ts": "2026-08-30T03:47:44Z",
       "author": "orchestrator",
       "body": "Round 4 flagged a stale instruction here to record the MCP declaration defect as OPEN. It is CLOSED: resolution happens while BUILDING the server (crates/hylla-cli/src/cmd/serve.rs:93 serves only after successful construction) and content_embedding is a non-Option field with no setter, so a server without a declaration is unconstructible. What remains open is only the COMMENT's inaccurate rationale, which EB-B9 now owns."
+    },
+    {
+      "ts": "2026-08-30T04:48:44Z",
+      "author": "orchestrator",
+      "body": "THE MCP VECTOR-LESS DEFECT IS CLOSED AND THIS NODE MUST RECORD IT THAT WAY. Round 8 found the instruction to record it as OPEN surviving in the executable fields while my own earlier comment already said closed -- the same prose-versus-executable split as EB-B10. Real bytes support closed: the runtime is a non-Option constructor parameter (crates/hylla-mcp/src/lib.rs:326) and serving begins only after construction succeeds (crates/hylla-cli/src/cmd/serve.rs:93), so a server without a declaration is unconstructible."
+    },
+    {
+      "ts": "2026-08-30T04:49:29Z",
+      "author": "orchestrator",
+      "body": "THE CONDITIONAL RESOLVED AND THE CLAUSE NEVER FOLLOWED IT. This clause said: IF EB-B9 is descoped, record the MCP vector-less defect as an OPEN row. B9 WAS descoped -- to comment-only -- so the clause fired, and it now instructs recording as OPEN a defect the bytes show is CLOSED. My earlier comment here already said closed while the executable clause said open, which is the same prose-versus-executable split round 8 found on EB-B10. Rewritten to record the closure WITH its evidence, and to name the genuinely open remainder, which is the comment's false rationale."
     }
   ],
   "outcome": null

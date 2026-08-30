@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification for TG-F2",
   "objective": "Attack TG-F2 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A VERSIONED OR ALTERNATIVE INTERPRETER SPELLING IS REFUSED FOR A CONFINED PERSONA. REFUTING OBSERVATION: python3.13, python3.12, perl5.34 or ruby2.7 reaching execution from a planner or QA persona -- every one of those is ALLOW today.\n  2. GUARD, may only say NO: the sanctioned node-writer invocation still runs. REFUTING OBSERVATION: the exempt python3 -B node.py form ceasing to work, which would stop every planner writing records and is a worse outage than the hole.\n  3. GUARD, may only say NO: the docstring and the code AGREE when you are done. If the mechanism stays a name list, the docstring must stop claiming it is not one. REFUTING OBSERVATION: :142's claim surviving beside an unchanged enumeration.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "TG-F2"
@@ -52,5 +52,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED. Sol HIGH cross-family. Raw JSONL docs/evidence/TG_F2_SOL_FALSIFICATION.jsonl.\nORCHESTRATOR RE-DERIVED IT INDEPENDENTLY before acting: 9 probes, 5 MISMATCHES.\n\nTHE OPTION WALK MISSES -i, AND -i IS THE DANGEROUS ONE. CPython's help says it inspects interactively\nAFTER running the script, and it FORCES that even when stdin is not a terminal. So\n`echo <payload> | python3 -i <pinned> ...` runs the pinned writer to completion through its normal\nreturn at node.py:470 and THEN executes whatever the pipe supplied. ALLOW in all three spellings\nmeasured -- -i, -Bi, -iB -- and ALLOW against the validator too.\n\n--help ALSO SLIPS, and it is the same class rather than a separate one: python3 --help <pinned> never\nruns the script at all, so the realpath pin proves the identity of something that never executes.\nHarmless alone, diagnostic of the shape.\n\nTHE CONTROLS HELD, which is what makes the five attributable: TG-F2's own fix still denies\n`python3 -Bc 'x' <pinned>`, TG-F13's still denies `PYTHONPATH=docs/cascades python3 -B <pinned>`, and\nboth ordinary exempt invocations still ALLOW.\n\nTHE PATTERN IS THE FINDING, NOT THE TWO SPELLINGS. This is the THIRD bypass of the same exemption in\none session. PY_EXEC_OPTS is a DENYLIST of options known to subvert the pin, and a denylist fails\nOPEN on the option nobody anticipated -- which is precisely what happened twice. TG-F2's own design\nnote said a misparse must only ever SHRINK the exemption; a denylist cannot honour that. An allowlist\nof options known to RUN THE SCRIPT has the opposite failure direction. TG-F15 is minted to address the\nshape, and will be graded on that rather than on closing -i alone.\n\nSOL ALSO REPORTED A LENS LIMIT HONESTLY: the repository sandbox blocked the gate suite before its\nfirst case, because that suite creates a temporary symlink under docs/cascades. It did not reach for\nanother write vector; it continued with read-only real-hook verdict probes, which is what produced the\nfinding."
+    ],
+    "ts": "2026-08-30T04:46:44Z"
+  }
 }

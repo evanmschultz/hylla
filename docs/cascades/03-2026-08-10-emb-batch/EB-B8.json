@@ -13,7 +13,8 @@
     "EB-B4",
     "EB-B11",
     "EB-B1e",
-    "EB-B6"
+    "EB-B6",
+    "EB-B10"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/concepts.rs"
@@ -73,6 +74,11 @@
       "ts": "2026-08-30T04:33:16Z",
       "author": "orchestrator",
       "body": "ORDERING FORCED, NOT MERELY PERMITTED. Seal round 7: this node's validation compiles a crate that depends on still-red hylla-ingest, so dispatching it before the node repairing hylla-ingest means meeting an E0063 OUTSIDE its declared paths -- and CASCADE_METHODOLOGY 5.1 then requires it to report BLOCKED-by-sibling-WIP and STOP. A tree that PERMITS the bad order wastes a builder run to discover what an edge could have stated. The crate graph is the reason: hylla-mcp depends on hylla-ingest (crates/hylla-mcp/Cargo.toml:21) and hylla-cli depends on hylla-mcp (crates/hylla-cli/Cargo.toml:29), so the repair order is forced by compilation, not by preference."
+    },
+    {
+      "ts": "2026-08-30T04:48:44Z",
+      "author": "orchestrator",
+      "body": "ORDERED AFTER EB-B10 as well as EB-B6. Round 8: once B6 completes, B8 and B10 could become ready TOGETHER. B10 edits and tests hylla-ingest and the Embedder seam, while this node runs -p hylla-mcp, and hylla-mcp depends directly on hylla-ingest -- so this node could compile a transitive dependency while B10 is mid-change to it. The forced chain is B6 -> B10 -> B8 -> EB-CONF-GREEN."
     }
   ],
   "outcome": null
