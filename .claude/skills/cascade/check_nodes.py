@@ -430,6 +430,33 @@ for nid, n in nodes.items():
 # The redundant edge is how a droplet silently becomes a planner nobody QA'd as one.
 # QA twins are exempt: a twin hangs off the node it grades by design, and that is the ONE
 # parent edge onto a droplet that carries meaning rather than smuggled ordering.
+# An UNRESOLVED parent is not a missing edge, it is an INVISIBLE one: every tree walk below skips
+# what it cannot resolve, so a node naming a parent that does not exist drops out of the shape checks
+# entirely and the run still reports GREEN. Measured: ten records named the cascade DIRECTORY where
+# the root NODE id was wanted.
+for nid, n in nodes.items():
+    parent = n.get("parent")
+    if parent and parent not in nodes:
+        problems.append(
+            f"{nid}: parent {parent!r} resolves to NO node — an unresolved parent is silently "
+            f"skipped by every tree check below, so the node vanishes from the shape it should be "
+            f"graded against. Name the real parent id, or null when the target is a cascade root")
+
+# A qa twin hangs off its TARGET'S parent, making it the target's SIBLING (FORMAT.md:133-135) —
+# null when the target is a cascade root. Parenting the twin ONTO its target instead reads as
+# decomposition, and nothing else in this file can see the difference.
+for nid, n in nodes.items():
+    if not n.get("kind", "").startswith("qa"):
+        continue
+    tgt = n.get("target_id")
+    if not tgt or tgt not in nodes:
+        continue
+    want = nodes[tgt].get("parent")
+    if n.get("parent") != want:
+        problems.append(
+            f"{nid}: parent is {n.get('parent')!r} but its target {tgt!r} has parent {want!r} — a "
+            f"qa twin is its target's SIBLING, never its child (FORMAT.md:133-135)")
+
 for nid, n in nodes.items():
     parent = n.get("parent")
     if not parent or parent not in nodes:
@@ -519,8 +546,25 @@ KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
 # seams[] entries must carry all three refs (METHODOLOGY §5.5). Empty list is
 # legal; a half-specified seam is not — it is the undefined-term failure that
 # made the first planner substitute whole-tree rg scans.
+# EMPTY ARRAY LEGAL, KEY ABSENT IS AN ERROR (FORMAT.md:126, :129). The distinction is the whole
+# point: `[]` is a planner SAYING there are none, absence is a planner never having been asked. The
+# loops below iterate `or []`, so absence reads exactly like the empty case and the seam-deferral
+# hunt goes undefined while the run reports GREEN.
+for nid, n in nodes.items():
+    for k in ("seams", "unknowns"):
+        if k not in n:
+            problems.append(
+                f"{nid}: {k!r} KEY IS ABSENT — an empty array is legal and means 'none'; absence "
+                f"means the question was never asked, and every check reads the two the same way "
+                f"(FORMAT.md:126,:129)")
+
 for nid, n in nodes.items():
     for s in n.get("seams") or []:
+        if not isinstance(s, dict):
+            problems.append(
+                f"{nid}: seams entry is {type(s).__name__}, not an object — each entry needs "
+                f"producer_ref/consumer_ref/wire_ref (FORMAT.md:127-132)")
+            continue
         for k in ("producer_ref", "consumer_ref", "wire_ref"):
             if not s.get(k):
                 problems.append(f"{nid}: seam missing '{k}' — all three refs "
