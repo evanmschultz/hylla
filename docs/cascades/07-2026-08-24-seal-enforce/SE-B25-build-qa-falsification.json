@@ -1,0 +1,37 @@
+{
+  "id": "SE-B25-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE-B25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for SE-B25",
+  "objective": "Grade a fix to the VALIDATOR'S OWN SUITE. The failure to hunt is a case that now passes for a new accidental reason rather than for the rule -- swapping one uncontrolled path for another, or a case kept alive but made vacuous. Run the suite yourself, delete the codex tmp directory yourself and re-run, and break the rule yourself to confirm the cases still redden. Reading the diff is not sufficient here: the whole defect class is state the file does not mention.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The suite is unmoved when the codex tmp directory is gone",
+    "Both cases still redden when the rule is broken",
+    "The case count did not fall, and neither case was deleted"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite to completion and report the count. FALSIFIER for this twin's own work: remove the codex tmp directory before your run rather than trusting the builder's report of it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B25",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -69,7 +69,9 @@
     "SE-B23",
     "SE-B24-build-qa-proof",
     "SE-B24-build-qa-falsification",
-    "SE-B24"
+    "SE-B24",
+    "SE-B25-build-qa-proof",
+    "SE-B25-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
