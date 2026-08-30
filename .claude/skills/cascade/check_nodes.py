@@ -82,6 +82,9 @@ if seen != len(nodes):
     problems.append(f"CYCLE: only {seen} of {len(nodes)} nodes topologically ordered")
 
 _TWIN_LENS = re.compile(r"-qa-(proof|falsification)(?:-r\d+)?$")
+# Ids whose kind a caller below has already reported on. The sweep at the bottom of this
+# section is UNIVERSAL and would otherwise restate their verdict — one cause, two lines.
+_lens_kind_reported = set()
 
 
 def lens_kind_defect(twin, kind):
@@ -91,11 +94,15 @@ def lens_kind_defect(twin, kind):
     lets a proof record occupy the falsification twin's name, so a cascade graded twice by
     the same family satisfies the rule that exists to get two independent ones — the
     measured blind spot the twin requirement is built on.
+
+    Every caller reports a non-None result, so returning one marks <twin> judged.
     """
     if kind not in ("qa-proof", "qa-falsification"):
+        _lens_kind_reported.add(twin)
         return f"kind is {kind!r}, not a QA lens"
     m = _TWIN_LENS.search(twin)
     if m and kind != f"qa-{m.group(1)}":
+        _lens_kind_reported.add(twin)
         return (f"kind is {kind!r} while its id names the {m.group(1)} lens — a same-family "
                 f"stand-in occupies the twin's name, leaving the target graded twice by one "
                 f"lens and never by the other")
@@ -227,6 +234,19 @@ for nid, n in sorted(nodes.items()):
             why = twin_defect(want, bid)
             if why:
                 problems.append(f"{nid}: build-QA twin {want!r} is not conforming — {why}")
+
+# CORRESPONDENCE IS ASSERTED ON EVERY RECORD THAT NAMES A LENS, not only where some other node
+# happens to point at one. `require_twins` reaches a twin through a `kind: plan` target or a
+# `complete` one, and `twin_defect` through a closeout's blocker list — so a PENDING build
+# droplet's twins are reached by neither and a proof record wearing the falsification twin's name
+# certifies GREEN. Measured on a real directory. A shape an enforcement surface cannot decide is
+# a failure, never a pass, and the id is decidable on its own.
+for nid, n in sorted(nodes.items()):
+    if not _TWIN_LENS.search(nid) or nid in _lens_kind_reported:
+        continue
+    defect = lens_kind_defect(nid, n.get("kind"))
+    if defect:
+        problems.append(f"{nid}: {defect}")
 
 # A qa-* node's parent is its target's SIBLING, so a parent that is also a blocker collapses
 # the tree edge and the ordering edge into one — a cycle no twin can escape.

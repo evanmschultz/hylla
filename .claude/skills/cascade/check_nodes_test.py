@@ -376,6 +376,21 @@ RESULTS = [
          closeout(kind="qa-falsification"),
          needle="'PC-B1-build-qa-proof' is not conforming — kind is 'qa-falsification' "
                 "while its id names the proof lens"),
+    # NEITHER arm reaches a PENDING build's twins: require_twins runs on plan targets and
+    # `complete` ones, twin_defect only on a closeout's blockers. With no closeout in the
+    # cascade the substitution is read by nothing at all and certifies GREEN.
+    case("[NEW] pending build's falsification twin carrying the proof kind, no closeout",
+         "RED",
+         lambda d: edit(d, "PC-B1-build-qa-falsification.json",
+                        lambda n: n.__setitem__("kind", "qa-proof")),
+         needle="PC-B1-build-qa-falsification: kind is 'qa-proof' while its id names the "
+                "falsification lens"),
+    case("[NEW] pending build's proof twin carrying the falsification kind, no closeout",
+         "RED",
+         lambda d: edit(d, "PC-B1-build-qa-proof.json",
+                        lambda n: n.__setitem__("kind", "qa-falsification")),
+         needle="PC-B1-build-qa-proof: kind is 'qa-falsification' while its id names the "
+                "proof lens"),
 
     # --- §5.5 seams: all three refs required; empty list legal ---
     case("empty seams[] is legal", "GREEN", seams("PC-B1.json", [])),
