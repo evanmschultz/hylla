@@ -80,16 +80,20 @@ for nid, n in sorted(nodes.items()):
                         f"lens is bound to nothing, so it grades nothing while the seal and the "
                         f"coverage rules count it as a lens that ran")
 
-# cycles (Kahn)
-indeg = {k: 0 for k in nodes}
-for nid, n in nodes.items():
-    for b in n.get("blocked_by") or []:
-        if b in nodes: indeg[nid] += 1
+# cycles (Kahn). Blockers collapse to a SET: blocked_by is hand- and script-edited, so the same
+# id arriving twice is the likeliest slip, and an in-degree counting per OCCURRENCE against a
+# drain testing MEMBERSHIP can never reach zero — the node and everything downstream of it read
+# as a CYCLE that is not there. That diagnosis names the graph's SHAPE, sending the reader after
+# a loop that does not exist. Parallel edges change no reachability, so collapsing them cannot
+# hide a real cycle; a self-blocking id survives as an in-degree that still never drains.
+blockers = {nid: {b for b in (n.get("blocked_by") or []) if b in nodes}
+            for nid, n in nodes.items()}
+indeg = {nid: len(bs) for nid, bs in blockers.items()}
 q = [k for k, v in indeg.items() if v == 0]; seen = 0
 while q:
     cur = q.pop(); seen += 1
-    for nid, n in nodes.items():
-        if cur in (n.get("blocked_by") or []):
+    for nid, bs in blockers.items():
+        if cur in bs:
             indeg[nid] -= 1
             if indeg[nid] == 0: q.append(nid)
 if seen != len(nodes):

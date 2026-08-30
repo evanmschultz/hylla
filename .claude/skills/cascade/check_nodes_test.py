@@ -720,6 +720,24 @@ RESULTS = [
                     edit(d, "PC-B2.json",
                          lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-B1"]))),
          needle=("CYCLE: only", "problems=1  advisories=")),
+    # Bulk `node.py block` calls make the same id arriving twice a realistic input, and an
+    # in-degree counted per occurrence against a drain testing membership reports the acyclic
+    # tree as a CYCLE. GREEN is asserted alongside the absent needle: the seal edge survives the
+    # mutation, so nothing else may speak either.
+    case("[NEW] a duplicate blocker is not a cycle", "GREEN",
+         lambda d: edit(d, "PC-B1.json",
+                        lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-SEAL"])),
+         absent="CYCLE"),
+    # THE GUARD. Collapsing duplicates must not collapse the detection — a fix decrementing per
+    # occurrence trades a loud wrong answer for a silent one, and a real loop carrying a duplicate
+    # is exactly the input that hides it.
+    case("[NEW] a real cycle carrying a duplicate is still a cycle", "RED",
+         lambda d: (edit(d, "PC-B1.json",
+                         lambda n: n.__setitem__("blocked_by",
+                                                 ["PC-SEAL", "PC-B2", "PC-B2"])),
+                    edit(d, "PC-B2.json",
+                         lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-B1"]))),
+         needle=("CYCLE: only", "problems=1  advisories=")),
     case("invalid JSON rejected", "RED",
          lambda d: (d / "PC-B1.json").write_text("{not json")),
 
