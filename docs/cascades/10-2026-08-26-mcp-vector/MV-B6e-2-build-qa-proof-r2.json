@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof rerun r2: MV-B6e-2",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: SOL REFUTED MV-B6e-1 AT BLOCKING AND THE ORCHESTRATOR BYTE-CONFIRMED IT. The unsupported-version error prescribes abandon_ingest_candidate, which is a RUST TRAIT METHOD - there is no CLI subcommand and no MCP tool for it, and the MCP abandon hits belong to the unrelated GDD session subsystem. Sol executed both plausible CLI spellings against the built binary and both returned unrecognized subcommand. So DL-240's remedy clause is UNSATISFIED in shipped bytes: the refusal landed with a door that exists only for Rust callers. The orchestrator's acceptance clause caused this - it required the message to NAME a remedy and asserted the rendered string contained four elements, without ever asking whether the named remedy was runnable. Also fix Sol's MAJOR 2, which is a FALSE PUBLIC CONTRACT: the Storage trait docstring still promises callers must inspect the checkpoint first and that finalized rows are refused, while the shipped adapter returns Ok, deletes the receipt and advances the epoch.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B6e-2"
@@ -35,5 +35,11 @@
   "target_id": "MV-B6e-2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "SUPPORTED, with one MAJOR gap named.\nThe remedy-referent work is genuinely strong: cmd/mod.rs:386 feeds the RENDERED remedy string to the\nreal Cli::parse_from, so the referent is proven to be a parseable subcommand rather than plausible\nprose; :422 uses shlex::split as an independent oracle against hostile keys; :460 renders NO command for\na control byte. Sol's injection refutation is REMEDIATED at b0df9e23 -- error.rs POSIX-quotes via\nshlex::try_quote.\nMAJOR-1: NO DURABLE ORACLE FOR THE CLI LOOP. The subcommand is real and reachable (cmd/ingest.rs:70/:79/\n:103, dispatched cmd/mod.rs:151) but rg abandon over crates/hylla-cli/tests/ returns ZERO. The clause's\n\"executed proof\" was a one-off builder probe with no retained regression test. The storage-level loop IS\nlocked by superseded_finalized_receipt_refuses_then_abandon_reopens_ingest (executed, passing); the CLI\nleg is not.\npaths DECLARES 4 FILES; the commit touched 9. That matters beyond bookkeeping -- paths is what the\nconcurrent-write detector reads, so an understated scope silently disables collision detection for\nsiblings.\nTrait docstring corrections verified verbatim.\nBLOCKED-BY-SIBLING-WIP, declared: uncommitted crates/hylla-llm/src/guard.rs adds a required\nGuardConfig.batch field and hylla-ingest was not updated, so hylla-ingest, hylla-cli, hylla-mcp and\nhylla-fe-api all fail to build with E0063. Retried six times across the session. EB-B4's record says\nthis red window is intended and EB-B6/B7/B8 own the repair; the emb-batch SEAL is being run now to\ndecide whether that cut was legitimate.\nEXECUTED ANYWAY, around the window: hylla-storage-libsql 386/386, hylla-model + hylla-test-support\n220/220, hylla-test-support 20/20, and a four-name selection on the checkpoint tests all PASS."
+    ],
+    "ts": "2026-08-30T01:34:35Z"
+  }
 }

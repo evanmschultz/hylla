@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "EB-B1",
-    "EB-B4"
+    "EB-B4",
+    "EB-SEAL",
+    "EB-B11"
   ],
   "paths": [
     "crates/hylla-ingest/src/content_runtime.rs"

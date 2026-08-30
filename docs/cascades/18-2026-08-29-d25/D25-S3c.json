@@ -41,10 +41,11 @@
       "label": "to_harness_profile - the lowering D25-R3 completes and this droplet consumes"
     },
     {
-      "ref": "crates/hylla-settings/src/harness.rs:409",
+      "ref": "crates/hylla-settings/src/harness.rs:416",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "default_profiles - private fn returning the three compiled default profiles"
+      "label": "default_profiles - private fn returning the three compiled default profiles",
+      "anchor_text": "fn default_profiles"
     },
     {
       "ref": "crates/hylla-settings/src/harness.rs:253",
@@ -74,6 +75,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T01:33:11Z",
+      "author": "orchestrator",
+      "body": "THE PREMISE WAS FALSE AND ITS GUARD WAS THEREFORE VACUOUS -- flagged at round 4, still unrepaired at round 5, corrected now. Because the table is EMPTY on a raw migrated DB, the CORRECT missing-profile refusal and a BROKEN fall-back-to-claude resolver fail for the SAME reason, so the guard could not distinguish the defect it exists to catch. The fixture must therefore SEED explicitly -- calling seed_default_harness_profiles, or inserting rows -- before the guard means anything. D25-R3 carries the repaired test obligation; this node did not, and now says so. Anchor :409 was drift (it is updated_at inside row_to_profile); default_profiles is :416."
+    }
+  ],
   "outcome": null
 }

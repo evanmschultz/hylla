@@ -6,7 +6,7 @@
   "kind": "closeout",
   "lens": null,
   "title": "Promote captures, re-run the real corpus, reconcile governance",
-  "objective": "Re-run the EB-P1 real-corpus ingest against the built tree and preserve the capture. Promote both captures into docs/evidence. Then reconcile the docs that describe this area: HYLLA section 10 hylla-llm and hylla-ingest cells, and docs/HANDOFF.md section 4b, to the MEASURED post-fix state. Also update the example config documentation so an operator learns the new required declaration from the shipped docs rather than from a rejection.",
+  "objective": "Re-run the EB-P1 real-corpus ingest against the built tree and preserve the capture. Promote both captures into docs/evidence. Then reconcile the docs that describe this area: HYLLA section 10 hylla-llm and hylla-ingest cells, and docs/HANDOFF.md section 4b, to the MEASURED post-fix state. Also update the example config documentation so an operator learns the new declaration, which DL-227 rules NOT required from the shipped docs rather than from a rejection.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -48,7 +48,11 @@
     "EB-B3a-build-qa-proof",
     "EB-B3a-build-qa-falsification",
     "EB-B3-build-qa-proof-r3",
-    "EB-B3-build-qa-falsification-r3"
+    "EB-B3-build-qa-falsification-r3",
+    "EB-B10-build-qa-proof",
+    "EB-B10-build-qa-falsification",
+    "EB-B11-build-qa-proof",
+    "EB-B11-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",
@@ -78,6 +82,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T01:37:55Z",
+      "author": "orchestrator",
+      "body": "This closeout described the declaration as REQUIRED. DL-227 rules it NOT required, so the node that documents the cascade would have documented the opposite of the governing ruling -- and a closeout is exactly where a wrong word becomes the record everyone cites afterwards. Corrected."
+    }
+  ],
   "outcome": null
 }

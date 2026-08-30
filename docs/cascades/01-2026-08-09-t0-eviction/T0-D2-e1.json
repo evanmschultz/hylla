@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Kind-read arm of the vanished-file inventory",
   "objective": "SUPERSEDES T0-D2-b1. First of the two reads DL-228 requires. A new crates/hylla-ingest/src/evict_inventory.rs drains a HEAD NodeQuery filtered to the DECLARED file-root kinds and yields, per declared kind, the open rows NAME as a walked path. NodeCore.name IS the walked path verbatim for these kinds: crates/hylla-ingest/src/builder/code.rs:657 sets name to file_segment, which crates/hylla-ingest/src/builder/code.rs:125 binds to parsed.file_path, and crates/hylla-ingest/src/parser.rs:195 documents that field as the path AS WALKED - the same string crates/hylla-ingest/src/pipeline.rs:1046 pushes into evict_file_paths. This arm is what covers the paper corpus: doc.Doc at crates/hylla-ingest/src/builder/docload.rs:203 is minted locator None, so any file_path-derived read is structurally blind to it. No Storage trait change - crates/hylla-model/src/query.rs:79-95 already supports a scope-bound kind-filtered HEAD read. REVIEWABILITY ARGUMENT, owed under DL-242 Amendment B because prod_loc exceeds 60: the change is ONE new leaf module plus one lib.rs re-export. It has no callers yet by construction, imports only NodeQuery and Storage, and its whole body is a loop over declared kinds accumulating into one returned value. A reviewer holds it in one pass because there is exactly one control-flow shape and the oracle compares that single returned value WHOLE - there is no second place for a defect to hide.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
     "T0-D2-a"
@@ -83,5 +83,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "BLOCKED",
+    "evidence": [
+      "BLOCKED -- and this is the flag working as intended (DL-242), not a builder failure. Nothing\nwas built; zero Edit/Write calls.\n\nTHE ACCEPTANCE NAMES EVIDENCE ITS OWN VALIDATION PLAN CANNOT PRODUCE. The clause requires one real ingest\nof a fixture holding exactly one code file AND ONE PDF PAPER. Byte-verified chain:\n- doc.Doc has exactly ONE production producer (builder/docload.rs:198-213) reached only via\n  DocLoadBuilder::build_file, which needs a hylla_doc::DocLoader.\n- There are three DocLoader impls: PdfiumDocLoader, CodeOnlyDocLoader (errors BY CONSTRUCTION) and\n  UnusedDocLoader. No non-pdfium loader can produce a LoadedDoc.\n- pdfium is RUNTIME-BOUND, not bundled: no build.rs in hylla-doc, and bind_at takes a lib_dir off disk.\n- The dylib AND every paper fixture are GITIGNORED. git ls-files for pdf/epub returns ZERO rows. There is\n  no tracked doc-route fixture in the repository.\nSo against the named command, the two available shapes are both false: write the oracle #[ignore]d and\nthe command SELECTS IT AND RUNS NOTHING at exit 0 -- the precise false-green the dispatch forbids; or\nun-ignore it against untracked vendor bytes and it is green on one machine and red in hosted CI.\nThe precedent is already in-tree and says so: tests/builder_doc.rs:298-306 is #[ignore]d with a docstring\nnaming this exact reason, and tests/pipeline.rs's fixture_repo() docstring records the same constraint\nONE CRATE-DIRECTORY from the file the planner scoped.\n\nTHE BUILDER REFUSED TO CHOOSE SILENTLY, which is right -- picking between them is a planning decision\nabout what counts as evidence for the DL-208 paper corpus.\nRE-CUT RECOMMENDED, its option 1: keep T0-D2-e1 as the kind-read arm with a code.File + doc.File oracle\n(markdown IS reachable -- builder/doc.rs:310-316 mints doc.File with real bage, no pdfium, no untracked\nbytes), and cut a sibling T0-D2-e1b whose oracle drives production DocLoadBuilder::build_file with a\nfaithful DocLoader double over synthesized bytes, through REAL on-disk libsql. Storage semantics stay\nreal-adapter; only pdfium EXTRACTION is doubled, and extraction is not this oracle's subject. Acceptance\ncounts change: doc.File 1, doc.Doc moves to the sibling.\nSizing is NOT the objection and the builder said so explicitly."
+    ],
+    "ts": "2026-08-30T01:20:19Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Port-level contract lock forcing the InMemoryStorage double to mirror the adapter predicate",
   "objective": "DL-228 condition 3, port half: a new case in the shared storage contract suite at crates/hylla-test-support/src/contract.rs makes locator-less eviction a PORT contract rather than a libsql detail, which forces the InMemoryStorage double at crates/hylla-test-support/tests/self_test.rs:668-681 - today matching on locator.file_path alone at :675-678 - to mirror the id-arm logic. Adds the ingest-side id-shape cross-check hylla-model cannot host, since hylla-model is a leaf crate that cannot depend on hylla-ingest.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
     "T0-D1-b",
@@ -54,5 +54,11 @@
       "body": "SCOPE DEFECT, and it made the droplet unbuildable as written. It declares crate hylla-ingest while owning paths only in hylla-test-support, and hylla-test-support does NOT depend on hylla-ingest -- Cargo.toml:11-21 lists hylla-model and hylla-storage and nothing else, dev-dependencies included. Acceptance clauses 4 and 5 demand an ingest-side test over the builder mint sites, so the test the record requires is impossible in the crate the record names. Adding the ingest builder path is the narrow fix: it makes the declared crate reachable from a path the droplet owns, rather than failing a node whose intent is sound. The alternative considered and rejected was marking this failed and re-minting, which would orphan two existing twins and leave T0-C4 holding blockers on twins of a dead node."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "BLOCKED",
+    "evidence": [
+      "BLOCKED under DL-242 condition (a) -- no single observable serves the acceptance array. No\nfiles edited, no cargo run. The flag working as intended.\n\nTWO INDEPENDENT ORACLES IN TWO CRATES WITH NO DEPENDENCY PATH BETWEEN THEM, and the record's own\nvalidation_plan already names two commands for two crates. Byte-verified: hylla-test-support's deps are\nhylla-model and hylla-storage ONLY, while hylla-test-support is a DEV-DEPENDENCY OF hylla-ingest -- the\narrow runs ingest -> test-support and cannot be reversed. Oracle A is the contract-suite case in\nhylla-test-support; Oracle B is an ingest-side test over real minted ids. Neither can observe the other,\nand B can go red for reasons unrelated to whether the double mirrors the adapter -- exactly DL-241's\n\"a clause carrying its own falsifier is a second oracle\".\n\nA SECOND, INDEPENDENT REASON clause 4 cannot be built where the record puts it: its only hylla-ingest\npath is builder/code.rs, added for crate REACHABILITY rather than cohesion, yet the clause names four\nmint sites outside that file and TWO ARE UNREACHABLE FROM IT -- doc.Doc (docload.rs:198) and doc.Page\n(:223) mint inside DocLoadBuilder::build_file, which needs a DocLoader and a BlobStore. Real coverage\nneeds bound pdfium plus a PDF fixture, or a new DocLoader double authored inside code.rs, a file about\nthe CODE builder. That placement defect would outlive the droplet.\nIt also found clause 4 PARTIALLY ALREADY SHIPPED: code.rs:2954-3020 already locks code-family anchors\nagainst evict_id_bounds from real CodeBuilder::build_file output.\n\nRE-CUT RECOMMENDED, two droplets, both keeping T0-D1-c's existing twins usable on the first:\nT0-D1-c1 port-level contract lock in hylla-test-support (clauses 1,2,3,6,7; one command), and T0-D1-c2\ningest id-shape cross-check in a NEW crates/hylla-ingest/tests/evict_id_shape.rs (clauses 4,5; one\ncommand) which must own the doc.Doc/doc.Page reachability decision EXPLICITLY rather than inheriting it\nas a surprise.\nThe builder verified the c1 fixture shape against REAL PRODUCERS so the case models real output rather\nthan an assumed contract, including that the bare exact_content_anchor id is minted by no producer today\n-- seeding it would itself be an assumed-contract fixture -- and that a surviving outside node\nsrc/lib.rs.bak sorts BELOW primary_children.start because '.' < '/', which also kills a naive\nstarts_with mirror that the record's plain wording would have permitted.\nSizing supports the re-cut: the record says prod_files 1 while its own crates list names two."
+    ],
+    "ts": "2026-08-30T01:20:19Z"
+  }
 }

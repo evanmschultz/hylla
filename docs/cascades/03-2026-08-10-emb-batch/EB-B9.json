@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B6"
+    "EB-B6",
+    "EB-B8"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T01:36:26Z",
+      "author": "orchestrator",
+      "body": "ORDERED AFTER EB-B8 by the seal. Both run the hylla-mcp suite -- B8's validation names -p hylla-concept and -p hylla-mcp, B9's names -p hylla-mcp and cargo check -p hylla-mcp -- and neither blocked on the other, so both became ready together and could overlap. CASCADE_METHODOLOGY section 2.3 requires the plan to give one a blocked_by on the other. check_nodes.py cannot catch this: it detects shared PATHS, not shared TEST SCOPE, which is precisely why the seal sweep exists as a human-judgement pass rather than a rerun of the checker."
+    }
+  ],
   "outcome": null
 }

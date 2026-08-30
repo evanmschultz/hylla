@@ -62,7 +62,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "sub-plan - each child declares its own narrowest command. hylla-enrich children run -p hylla-enrich and hylla-runtime children run -p hylla-runtime, and any child touching both is SERIAL against both lanes."
+    "SUB-PLAN. The previous plan named -p hylla-enrich and -p hylla-runtime while ALL THREE live children write crates/hylla-cli/src/cmd/enrich.rs and run -p hylla-cli; an acknowledged-wrong plan is not a plan, so this replaces it rather than annotating it.",
+    "SELECTION FLOOR: run every child -E expression under `cargo nextest list`, record selected counts and names, and fail this node on any zero selection. CARGO_TARGET_DIR=/private/tmp/hylla-gate.",
+    "CONJUNCTION, ONE run through the production CLI enrich path: a spawned agent produces a summary, the summary lands in the corpus, and audit.db carries the tool-call stream for that same run. Assert the run identity is shared across all three observations.",
+    "PROMPT PROVENANCE: assert the effective prompt came from the SETTINGS-BACKED registry, not from a compiled body. This is the clause S1c's own acceptance forbids satisfying via prompts::lookup, so the observation must be of the persisted source, and the test must fail if a compiled fallback is substituted.",
+    "GATE: cargo check --workspace --all-targets --all-features green, and `cargo nextest run -p hylla-cli --all-features` with counts reported."
   ],
   "unknowns": [],
   "seams": [],

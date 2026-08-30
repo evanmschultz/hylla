@@ -1,0 +1,37 @@
+{
+  "id": "SE-B27-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE-B27",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for SE-B27",
+  "objective": "Grade a rule that makes an optional mechanism mandatory. Two failures to hunt. First, a rule that fires on shapes it should not -- whole-file refs and anchor_state 'new' have nothing to anchor to, and requiring anchor_text of them would be nonsense that gets the rule reverted. Second, a rule shipped WITHOUT the migration, which reddens every cascade and blocks every author. Run the checker over all 19 directories yourself rather than trusting a summary, and plant both a drifted and a correct anchor to confirm the rule discriminates rather than merely existing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The oracle holds under an EXECUTED mutation, not a code reading",
+    "The named falsifier was EXECUTED and went red",
+    "No previously-passing record newly fails for a reason unrelated to the rule"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the count differentially. FALSIFIER for this twin's own work: plant a drifted citation yourself and confirm the checker catches it; plant a correct one and confirm it does not."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B27",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "EB-B10-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB-B10",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for EB-B10",
+  "objective": "Grade detection of a SILENT EXTERNAL cap -- one where the provider returns 200 and our pipeline has no reason to complain. The failure to hunt is detection shipped on an UNMEASURED premise: confirm the live probe was actually EXECUTED and its raw result recorded, including if it contradicted the spec. A fixture built to match documented behaviour nobody observed is a fixture modelling an ASSUMED contract, which HYLLA section 3 forbids as sole evidence. Also check that no compiled provider policy crept in under cover of a safety fix.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The live probe was EXECUTED and its raw result is recorded",
+    "A truncated response is reported, never persisted as complete",
+    "No compiled provider policy or hardcoded context window was introduced"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the fixture-backed tests and report selected names. FALSIFIER for this twin's own work: feed a truncating response yourself and confirm the report appears, rather than reading the detection code."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

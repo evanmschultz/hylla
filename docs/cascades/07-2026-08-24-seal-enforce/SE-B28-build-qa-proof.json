@@ -1,0 +1,37 @@
+{
+  "id": "SE-B28-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE-B28",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for SE-B28",
+  "objective": "Grade a new check over free prose, where the hardest part is not catching drift but NOT crying wolf. Hunt three things: a rule that flags quoted synthetic fixture literals, which several acceptance clauses legitimately contain; a coverage claim broader than the mechanism; and a rule so noisy it will be reverted. Plant all three shapes yourself -- true drift, a correct citation, and a synthetic literal -- and confirm the verdicts differ. A large jump in reported problems is EXPECTED and is not by itself a refutation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The oracle holds under an EXECUTED mutation, not a code reading",
+    "The named falsifier was EXECUTED and went red",
+    "No previously-passing record newly fails for a reason unrelated to the rule"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the count differentially. FALSIFIER for this twin's own work: plant a drifted citation yourself and confirm the checker catches it; plant a correct one and confirm it does not."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B28",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

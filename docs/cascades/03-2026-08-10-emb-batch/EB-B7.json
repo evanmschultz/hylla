@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "EB-B6"
+    "EB-B6",
+    "EB-SEAL"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs",

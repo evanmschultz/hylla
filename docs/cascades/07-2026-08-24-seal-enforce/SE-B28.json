@@ -1,0 +1,40 @@
+{
+  "id": "SE-B28",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a prose citation is bounds-checked but never meaning-checked",
+  "objective": "THE PROSE FIELDS HAVE NO MEANING CHECK AT ALL, BY DESIGN, AND THAT IS WHERE ALMOST ALL THE DRIFT LIVES. check_nodes.py:577-598 bounds-checks objective and acceptance refs for EXISTENCE and EOF only. check_nodes.py is 928 lines, so :275, :452, :537 and :595 all pass the bounds test while pointing at unrelated code. The _anchor_miss comparison at :611 is not reachable from a prose field at all. MEASURED BY A FULL READ-ONLY SWEEP of every path:line citation in every node record across seal-enforce and toolgate, each one checked against real bytes: ROUGHLY 194 OF 227 CITATIONS NO LONGER POINT AT WHAT THEY CLAIM -- about 85 percent. Cascade 07: ~98 drifted / ~30 resolve. Cascade 09: ~96 drifted / 3 resolve, SIX of them naming symbols that no longer exist ANYWHERE (SEPARATORS, _redirect_target, INTERPRETERS, REDIRECT, the _confined dash heuristic, copytree in check_nodes_test.py), plus SE-B23's SRC and normalize -- eight dead names in total. A builder sent to one of those is sent to nothing. Zero ambiguous, zero no-such-file. TWO RECORDS ARE SEMANTICALLY INVERTED rather than merely misaligned: SE-B1/SE-B2/SE-B23 assert the checker's fixture IS the live pdfcaps directory when it is synthesized and the docstring explains why the live wiring was wrong; SE-B22's objective asserted the opposite of what FORMAT.md says. ROUGHLY 170 OF THOSE DRIFTS ARE IN PROSE FIELDS AND EVERY ONE IS INVISIBLE TO A GREEN RUN. WHY THIS MATTERS MORE THAN THE COUNT: these records are read and ACTED ON WITHOUT RE-DERIVATION. A false citation is more dangerous than a missing one, because it sends a builder to the wrong place WITH CONFIDENCE -- and six of the cascade-09 refs name symbols that were DELETED, so the builder arrives at nothing at all. HYLLA section 12 already rules that line numbers from ANY source are hints to re-derive, never facts; this droplet is what makes that rule enforceable instead of aspirational. THE DESIGN QUESTION THIS DROPLET MUST ANSWER, and it is genuinely open: prose is prose. A citation inside a sentence has no structured anchor_text field to compare against, so the checker cannot simply reuse the context_block machinery. Consider requiring a quoted anchor adjacent to the ref, or extracting the nearest quoted symbol, or a new optional-but-checked structured field. STATE THE CHOICE AND WHY. A mechanism that only catches SOME prose drift is still worth shipping -- say which shapes it catches and which it cannot, rather than claiming coverage it does not have. Do NOT flag quoted synthetic literals as drift: acceptance clauses legitimately quote fixture inputs like crates/hylla-nope/src/ghost.rs:12 that are MEANT not to resolve. The sweep excluded those by hand; your rule must exclude them by construction or it will be reverted for noise.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL",
+    "SE-B27"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A PROSE-FIELD CITATION THAT RESOLVES IN BOUNDS BUT POINTS AT UNRELATED CODE IS CAUGHT. REFUTING OBSERVATION: a ref like check_nodes.py:275 claiming a symbol that is 258 lines away validating GREEN -- roughly 170 such refs do today.",
+    "GUARD, may only say NO: a synthetic literal quoted as fixture INPUT is not flagged. REFUTING OBSERVATION: an acceptance clause quoting a deliberately-nonexistent path, as several legitimately do, being reported as drift. A rule that cries wolf on test fixtures gets reverted.",
+    "GUARD, may only say NO: the coverage claim is HONEST. REFUTING OBSERVATION: the record or the problem message implying prose drift is now impossible when the mechanism catches only some shapes. Name what it cannot catch."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, count reported DIFFERENTIALLY. Then run over all 19 directories and report per-directory counts. EXPECT A LARGE NUMBER OF NEW PROBLEMS -- that is the point, not a regression; the drift is already there and this makes it visible. Say how many and in which directories, so the repair can be planned rather than dumped on the next author. FALSIFIER, MUST BE RUN AND GO RED: plant a prose ref pointing at a real file at a real line whose content does NOT match the claim, and confirm it is caught; plant one that DOES match and confirm it passes; plant a quoted synthetic fixture literal and confirm it is NOT flagged. All three directions, in a SCRATCH COPY, never a real record."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

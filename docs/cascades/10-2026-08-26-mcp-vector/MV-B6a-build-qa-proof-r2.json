@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "None rerun r2: MV-B6a",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: FIRST HALF of the ruled fix for the FOURTH unreported path, split from MV-B6 after it returned BLOCKED-OVERSIZE at four production files. THIS HALF IS THE MODEL AND REPORT LAYERS ONLY; the MCP wire projection and the both-nodes acceptance test are MV-B6b, which is blocked on this. BYTE-VERIFIED SHAPE, builder-derived and orchestrator-confirmed: crates/hylla-ingest/src/parser.rs blanks WHOLE-FILE content to None when ANY byte is non-UTF-8; crates/hylla-ingest/src/builder/code.rs mints code.File locator-less, and its own docstring states content is None IF AND ONLY IF the file is not valid UTF-8 - THAT IFF IS WHY A TRUTHFUL REASON IS DERIVABLE PURELY STRUCTURALLY, with no new NodeCore field; crates/hylla-model/src/node.rs then classifies content-None plus locator-None as Ineligible(NoContent), a confident falsehood for a file that has bytes. Required edits, all re-derive: the model gains a reason variant, a code.File kind const and a classifier arm; hylla-ingest/src/report.rs gains the reason variant plus its wire variant plus THREE forced exhaustive arms plus a From arm; hylla-ingest/src/pipeline/checkpoint_digest.rs gains one discriminant arm forced by exhaustiveness.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B6a"
@@ -35,5 +35,11 @@
   "target_id": "MV-B6a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED. Acceptance clause 1 names the observable\nas \"the pipeline's own EmbeddingRunReport ineligible population\" -- and NOTHING OBSERVES IT. rg for\nNonUtf8Source in crates/hylla-ingest/src/report.rs returns 130, 494, 502, 898, 987, 1057, while mod\ntests opens at :1219: every hit is PRODUCTION. Zero tests anywhere in hylla-ingest reference the variant.\nThe only executed oracle is model-level (node.rs:1183, passing). The report-layer behaviour is ARGUED\nfrom an exhaustiveness-forced From impl at report.rs:502 and never asserted -- which is the recurring\nclass, an oracle the validation plan never executes.\nVERIFIED and not disturbed: the payload version bump to 2 (traits.rs:1210) with its gates; the partition\narithmetic at report.rs:725-764, where ineligible_count is reason-agnostic and bookkeeping_count filters\nonly Bookkeeping, so no bound shifts.\nSTILL OPEN, parked and re-confirmed: node.rs:199-203's NoContent rustdoc lacks the code.File carve-out\nthat :477-479 states correctly -- the doc still asserts the falsehood the code removed.\nBLOCKED-BY-SIBLING-WIP, declared: uncommitted crates/hylla-llm/src/guard.rs adds a required\nGuardConfig.batch field and hylla-ingest was not updated, so hylla-ingest, hylla-cli, hylla-mcp and\nhylla-fe-api all fail to build with E0063. Retried six times across the session. EB-B4's record says\nthis red window is intended and EB-B6/B7/B8 own the repair; the emb-batch SEAL is being run now to\ndecide whether that cut was legitimate.\nEXECUTED ANYWAY, around the window: hylla-storage-libsql 386/386, hylla-model + hylla-test-support\n220/220, hylla-test-support 20/20, and a four-name selection on the checkpoint tests all PASS."
+    ],
+    "ts": "2026-08-30T01:34:35Z"
+  }
 }

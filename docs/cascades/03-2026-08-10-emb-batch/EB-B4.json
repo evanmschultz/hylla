@@ -7,35 +7,55 @@
   "lens": null,
   "title": "guard_embed sends planned sub-batches instead of one unbounded request",
   "objective": "The fix. GuardConfig at crates/hylla-llm/src/guard.rs:36 gains the BatchLimits field EB-B3 defined, making the aggregate budget a per-model threshold beside the existing per-item cap, so no call-site signature changes and crates/hylla-ingest/src/pipeline.rs:1195 and crates/hylla-concept/src/analogy/prefilter.rs:212 keep compiling unchanged. guard_embed at crates/hylla-llm/src/guard.rs:94 already computes every per-item token count at crates/hylla-llm/src/guard.rs:109 and builds the sendable vector at crates/hylla-llm/src/guard.rs:128. That single sendable vector is replaced by plan_batches ranges, and embed_bisect at crates/hylla-llm/src/guard.rs:132 is invoked once PER RANGE rather than once for the whole corpus. The bisect stays exactly as it is, it is the provider-authoritative backstop, and this node makes it the exception path rather than the mechanism. DL-227 at docs/MVP_DECISIONS_LOG.md:7761-7764 additionally requires that the pre-flight partition be REPORTED, never silent. batch count and per-batch token totals, because a silent split is the same NO SILENT CAPS violation as a silent truncation. The reporting shape is already established in this file. the failure-independent structured tracing warn emitted AT DETECTION at crates/hylla-llm/src/guard.rs:114-121, whose contract is documented at crates/hylla-llm/src/guard.rs:85-93, so the partition report must be emitted BEFORE the first sub-batch request leaves the machine and must survive a later batch-fatal error on a sibling sub-batch. RISKY: this is the load-bearing seam for HYLLA section 1 EMBEDDINGS REQUIRED, it changes the request shape every embedding consumer sees, and adding a field to a struct-literal-constructed public type breaks four production construction sites in three other crates (EB-B6, EB-B7, EB-B8), so the workspace is RED between this node and them.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
-    "EB-B3"
+    "EB-B3",
+    "EB-B1g"
   ],
   "paths": [
-    "crates/hylla-llm/src/guard.rs"
+    "crates/hylla-llm/src/guard.rs",
+    "crates/hylla-ingest/src/content_runtime.rs",
+    "crates/hylla-ingest/src/testing.rs",
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_digest.rs",
+    "crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs",
+    "crates/hylla-ingest/tests/embedding_pipeline.rs",
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/tools/search.rs",
+    "crates/hylla-mcp/src/testing.rs",
+    "crates/hylla-concept/src/analogy/prefilter.rs",
+    "crates/hylla-concept/tests/analogy_llm.rs",
+    "crates/hylla-concept/tests/handlers_libsql.rs",
+    "crates/hylla-mcp/src/tools/concepts.rs"
   ],
   "crates": [
-    "hylla-llm"
+    "hylla-llm",
+    "hylla-ingest",
+    "hylla-mcp",
+    "hylla-concept"
   ],
   "acceptance": [
     "With a recording embedder double and declared limits, a batch whose aggregate count exceeds the budget produces MORE THAN ONE provider request, each request within budget, and returns exactly one index-preserving outcome per input in the original order. Failing case: one request, or reordered or dropped slots.",
     "The per-item cap behaviour at crates/hylla-llm/src/guard.rs:110 is UNCHANGED: an over-cap item is still a pre-flight TooLong with Some tokens, still logged at detection, and still never sent. Every existing test in crates/hylla-llm/src/guard.rs remains green with only the literal GuardConfig constructions updated.",
     "A batch-fatal error on ONE sub-batch still propagates as Err. Crucially the detection warnings for over-cap items in EARLIER sub-batches must already have been emitted, preserving the failure-independent reporting contract documented at crates/hylla-llm/src/guard.rs:85-93. Failing case: a transport failure on sub-batch three silently discards the reported over-cap detections from sub-batch one.",
     "No compiled batch bound. GuardConfig carries no Default impl and no fallback that would let an absent declaration become an unlimited batch. Failing case: a construction path that yields a batch budget the operator did not declare.",
-    "Sub-batches are issued under bounded concurrency or strictly serially, never unbounded fire-and-forget (HYLLA section 8). State which, and why.",
-    "The pre-flight partition is REPORTED, never silent: batch count and per-batch token totals are emitted BEFORE the first request leaves the machine, via the failure-independent structured warn contract at crates/hylla-llm/src/guard.rs:114-121. TWO failing cases: (a) the batch is split and nothing reports the split; (b) the report is emitted only after all sub-batches succeed, so a transport failure on sub-batch 3 erases the record of the split. (DL-227: a silent split is the same NO-SILENT-CAPS violation as a silent truncation.)"
+    "GUARD, may only say NO: sub-batch issue order is OBSERVABLE and matches the reported partition order. REFUTING OBSERVATION: a recorded request sequence whose order differs from the partition the report named, or a concurrency scheme with no bound at all. The previous wording asked the builder to STATE which scheme it used and why -- a duty and a narrative request, naming no observable, so no input could turn it red. On a risky node that is an unfalsifiable clause, which DL-241 forbids.",
+    "The pre-flight partition is REPORTED, never silent: batch count and per-batch token totals are emitted BEFORE the first request leaves the machine, via the failure-independent structured warn contract at crates/hylla-llm/src/guard.rs:114-121. TWO failing cases: (a) the batch is split and nothing reports the split; (b) the report is emitted only after all sub-batches succeed, so a transport failure on sub-batch 3 erases the record of the split. (DL-227: a silent split is the same NO-SILENT-CAPS violation as a silent truncation.)",
+    "GUARD, may only say NO, AND IT IS WHAT CLOSES THE RED WINDOW: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features is GREEN at the end of this droplet. REFUTING OBSERVATION: any E0063 missing-field error anywhere in the workspace. The field addition and its mechanical consumer repairs are ONE seam: the repairs are not second oracles, they are the same type change, and each can only say NO. A droplet that cannot build alone is not a droplet (DL-242)."
   ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 45,
-    "test_loc": 160,
-    "prod_files": 1
+    "prod_loc": 60,
+    "test_loc": 180,
+    "prod_files": 15
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm",
-    "cargo check -p hylla-llm"
+    "cargo check -p hylla-llm",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features must be GREEN before this droplet reports. --all-features is load-bearing twice over: hylla-ingest's test-doubles feature is a SELF dev-dependency and is enabled by hylla-fe-api and hylla-enrich too, so src/testing.rs reddens crates this cascade never names; and hylla-fe-api's devserver bin is feature-gated and invisible to a per-crate check."
   ],
   "unknowns": [],
   "seams": [],
@@ -52,6 +72,16 @@
       "ts": "2026-08-12",
       "author": "orchestrator",
       "body": "REPORTING CLAUSE APPENDED. The re-cut planner recorded this as orchestrator-owed and the orchestrator DID NOT DO IT while landing the sibling edits on EB-B1/B6/B2 - it stayed an unperformed comment through a full seal round. BOTH seal lenses caught it independently. DL-227 makes reporting mandatory, so without this clause the ruling's third requirement had no acceptance anywhere in the cascade."
+    },
+    {
+      "ts": "2026-08-30T01:36:26Z",
+      "author": "orchestrator",
+      "body": "THE SEAL REFUTED THIS NODE'S CUT AND I ACCEPT IT. This droplet added GuardConfig.batch and deliberately left every consumer broken, on the theory that EB-B6/B7/B8 owned them. The seal re-derived the sites and found ELEVEN FILES, SIXTEEN SITES, WITH NO OWNER AT ALL -- no node in the cascade lists them in paths. So the hard part was not deferred to later nodes, it was deferred to nodes THAT DO NOT EXIST, which is the seam-deferral failure mode exactly. AND IT MADE B6 AND B8 UNDISPATCHABLE: CASCADE_METHODOLOGY section 5.1 rule 1 is mandatory -- an error in a file outside your declared paths means report BLOCKED-by-sibling-WIP and STOP, never edit it. Both nodes' validation commands hit E0063 in files outside their paths, so each builder's only lawful action was BLOCKED. THE CUT WAS WRONG AND THE FIX IS TO WIDEN THIS NODE. GuardConfig.batch is ONE seam; the sixteen repairs are mechanical consequences of the same type change, each a guard that can only say NO under cargo check. Splitting them bought no reviewability and cost the property that makes parallelism safe. B6, B7 and B8 keep their SEMANTIC work -- resolving the declared budget, retiring the CLI duplicate, sourcing the concept algo key -- which are real separate oracles. THE COST WAS MEASURED, not theoretical: a red workspace is a GLOBAL serializer. It blocked three QA lenses today across other cascades, each returning with zero tests run, and would have blocked every sibling cascade for the whole B4-to-B8 chain. TWO SITES THE ENUMERATION GOT WRONG, re-derived by the seal: hylla-mcp/src/lib.rs:832 and tools/search.rs:985 are cfg(test), not production. The real production set is three: content_runtime.rs:174, concepts.rs:909, and prefilter.rs's non-test sites."
+    },
+    {
+      "ts": "2026-08-30T01:37:55Z",
+      "author": "orchestrator",
+      "body": "THE FALSIFICATION LENS COUNTED THREE ORACLES ON THIS NODE, not one plus guards: the partition itself; the survival of earlier sub-batch detections past a later batch-fatal error, which carries its own named falsifier; and the report being emitted BEFORE the first request leaves the machine, which carries two. DL-241 requires that split. It is recorded rather than acted on because the node is already BUILT and all three were executed with red falsifiers -- splitting now would discard executed evidence to satisfy bookkeeping. THE LESSON IS FOR THE NEXT CUT, and it compounds the seal's main finding: this node was over-scoped on oracles AND under-scoped on paths at the same time. Clause 5 was separately UNFALSIFIABLE and is rewritten above to name an observable."
     }
   ],
   "outcome": null

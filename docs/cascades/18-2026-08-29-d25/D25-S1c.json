@@ -48,7 +48,8 @@
       "ref": "crates/hylla-llm/src/prompts/mod.rs:197",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "lookup, the registry entry point this binding calls"
+      "label": "lookup, the registry entry point this binding calls",
+      "note": "lookup -- THE COMPILED-REGISTRY ENTRY POINT THIS NODE'S ACCEPTANCE FORBIDS ON THE PRODUCTION PATH. Cited so the builder can recognise and AVOID it, never as the function to call: reading a prompt from here is the named falsifier and must go RED."
     },
     {
       "ref": "crates/hylla-settings/src/prompt.rs:64",
@@ -91,6 +92,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T01:33:11Z",
+      "author": "orchestrator",
+      "body": "The context label read 'the registry entry point this binding calls' while the node's own acceptance makes reading from prompts::lookup a falsifier that MUST go red -- the record instructed the builder to call the exact function it forbids. Label corrected to name it as the thing to avoid. Flagged at round 4, unrepaired at round 5."
+    }
+  ],
   "outcome": null
 }

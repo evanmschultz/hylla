@@ -1,0 +1,50 @@
+{
+  "id": "EB-B10",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a provider that silently truncates must not read as a full embedding",
+  "objective": "OLLAMA'S OWN SPEC DEFAULTS TO SILENTLY TRUNCATING OVER-LONG EMBEDDING INPUT, AND THE OPT-OUT IS ABSENT FROM ITS OPENAI-COMPATIBLE PATH. EB-R1 read both primary sources on 2026-08-29: the Ollama repo's own docs/openapi.yaml (external, lines 425-445 at the 2026-08-29 read) declares truncate with default true -- 'If true, truncate inputs that exceed the context window' -- while the Ollama repo's docs/api/openai-compatibility.mdx (external, lines 268-280) does NOT list truncate among the fields supported on /v1/embeddings. Plain reading: on the compat path an over-long input is truncated with no way to refuse. THIS IS A SILENT CAP ARRIVING FROM OUTSIDE OUR PROCESS, and it is the worst kind, because the embedding SUCCEEDS. Nothing in our pipeline errors; a node exits with a vector computed from a PREFIX of its content and the graph records it as fully embedded. EMBEDDINGS REQUIRED (DL-161) is satisfied on its face while being violated in substance. NO EXISTING GUARD CAN SEE IT: our per-model max_input_tokens pre-flight guard is OURS, computed from OUR declared model, and says nothing about what a differently-configured Ollama did on the far side. UNVERIFIED LIVE, and that is the first thing this droplet owes: no instance was reachable at localhost:11434. The spec reading is plain, but plain is not measured. IF THE LIVE PROBE CONTRADICTS THE SPEC, the contradiction IS the finding and the droplet reports it. Hylla declares nothing on the user's behalf here (first rule): the deliverable is DETECTION and a LOUD REPORT, never a compiled policy about which providers are acceptable.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-SEAL",
+    "EB-B6",
+    "EB-B5"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs",
+    "crates/hylla-ingest/src/content_runtime.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A TRUNCATING PROVIDER IS DETECTED AND REPORTED, NEVER PERSISTED AS A COMPLETE EMBEDDING. REFUTING OBSERVATION: an input longer than the far-side context window returning 200 and being written with no rejection row and no report -- today that is indistinguishable from a correct embedding.",
+    "GUARD, may only say NO: Hylla still chooses no provider and no policy. REFUTING OBSERVATION: a compiled allowlist or denylist of providers, or a hardcoded context window. The user declares; Hylla enforces the declaration and fails loud when it cannot.",
+    "GUARD, may only say NO: the live probe result is reported EVEN IF IT CONTRADICTS THE SPEC READING. REFUTING OBSERVATION: detection shipped with the probe skipped, or a probe result quietly reconciled with the documentation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "FIRST an EXECUTED live probe against a real Ollama instance on the /v1/embeddings compat path: send an input longer than the model's context window; record whether it truncates, refuses or errors, and whether truncate is honoured if passed. Keep the raw response. IF NO INSTANCE CAN BE REACHED, REPORT BLOCKED AND STOP -- do not ship detection built on an unmeasured premise. That is precisely why this is its own node rather than folded into EB-B4. THEN CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-ingest --all-features, reporting the SELECTED test names -- nextest test() is a substring match on the full test name including module path and selects nothing silently, so a zero-selection run is a failed run, not a pass. FALSIFIER, MUST BE RUN AND GO RED: simulate the truncating response through a deterministic HTTP fixture and confirm the pipeline REPORTS rather than persisting a silent partial."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T01:36:26Z",
+      "author": "orchestrator",
+      "body": "paths was EMPTY on a build droplet. Same reason as EB-B3a: an empty paths disables the concurrent-write detector for siblings. Declared to the guard and the ingest content runtime, which is where truncation detection must live; a builder finding it belongs elsewhere should say so rather than editing outside scope."
+    }
+  ],
+  "outcome": null
+}

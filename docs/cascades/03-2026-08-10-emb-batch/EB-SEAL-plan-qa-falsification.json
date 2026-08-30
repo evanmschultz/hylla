@@ -1,0 +1,41 @@
+{
+  "id": "EB-SEAL-plan-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB-SEAL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "seal falsification for emb-batch",
+  "objective": "Whole-tree seal sweep for the emb-batch cascade.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The tree may be sealed"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Whole-tree sweep per CASCADE_METHODOLOGY 5.5."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED. Declared OPUS FALLBACK, not Sol -- the same-family blind spot applies and is recorded.\n\nBOTH LENSES REACHED THE SAME PRIMARY FINDING INDEPENDENTLY, and both re-derived the site list rather\nthan trusting EB-B4's: ELEVEN FILES, SIXTEEN SITES, ZERO OWNERS. No node in the cascade lists them in\npaths. So EB-B4 did not defer its hard part to EB-B6/B7/B8 -- it deferred it to nodes that do not exist,\nwhich is the seam-deferral failure mode the seal exists to catch.\nAND IT MADE B6 AND B8 UNDISPATCHABLE. CASCADE_METHODOLOGY section 5.1 rule 1 is mandatory: an error in a\nfile outside your declared paths means report BLOCKED-by-sibling-WIP and STOP, never edit it. B6's\nvalidation runs -p hylla-ingest and hits nine E0063 sites outside its one-file paths; B8's runs\n-p hylla-mcp and -p hylla-concept and hits five outside its two. Each builder's only lawful action was\nBLOCKED. Nor was it recoverable by acceptance: no clause in B6, B7 or B8 mentions any of the sixteen, so\neach would pass WITHOUT touching them.\nTHE BLAST RADIUS EXCEEDS THE CASCADE'S DECLARED CRATES. hylla-ingest's test-doubles is a SELF\ndev-dependency and is enabled by hylla-fe-api and hylla-enrich, so src/testing.rs reddens two crates\nnamed in no node's paths or crates at all -- one of them the workspace-blind Tauri surface.\nTHREE SITES WERE MISLABELLED and both lenses caught it: hylla-mcp/src/lib.rs:832 and tools/search.rs:985\nare cfg(test), not production, and EB-B8 called prefilter.rs:312 production when it is permissive_guard()\ninside a cfg(test) module. The real production set is two or three, not four.\nTHE CUT WAS WRONG AND BOTH LENSES SAID SO WITHOUT HEDGING. GuardConfig.batch is ONE seam: adding a field\nto a Copy struct with no Default is a type-level ATOMIC edit, and the sixteen repairs are mechanical\nconsequences of the same fact, each a guard that can only say NO under cargo check. They are not second\noracles. Splitting them bought no reviewability and cost the property that makes parallelism safe --\nDL-242's \"a droplet that cannot build and lint clean alone\" is exactly the stop the planner should have\nhit, and EB-B4 was dispatched anyway.\nTHE COST WAS MEASURED, NOT ARGUED: a red workspace is a GLOBAL serializer. It converted three\nindependent-lens passes into zero evidence today, and DL-213 requires a lens on every droplet.\n\nTHREE FURTHER BLOCKING FINDINGS THIS LENS FOUND ALONE:\n\nF2 -- EB-R1'S PROVEN 2048-ITEM CAP HAS NO WIRING NODE, and the root's first acceptance clause is\ntherefore NOT REACHABLE through this tree's leaves. batch.rs already carries max_batch_items and\nplan_batches already enforces it -- the TYPE is ready -- but EB-B1a, EB-B1e, EB-B6 and EB-B8 all carry\nonly max_batch_tokens, and EB-B2 is the sole mention and is a conditional sibling rather than a blocker.\nSo B6 and B8 would populate the field with None, meaning the token budget alone decides. The\ncounterexample is arithmetic from R1's own measured facts: 3,000 chunks at 100 tokens against a\n300,000-token budget yields ONE range of 3,000 items, the provider refuses on array length, and because\nguard.rs's markers all name PER-INPUT length the body classifies as neither -- so it is treated as\nBATCH-FATAL and the ingest dies. R1 put the frequency plainly: under about 146 tokens mean chunk size,\nwhich is our common case. WORSE NOW THAN AT CUT TIME, because the field ships and reads as wired.\n-> EB-B11 minted to own declaration-to-planner end to end; B6 and B8 now block on it.\n\nF2b -- EB-B2'S ACCEPTANCE CANNOT FAIL: it is satisfied by BUILDING or by BEING RETIRED. And the\norchestrator's own comment said its DL-227-contradicting clause had to be rewritten BEFORE dispatch if\nR1 returned YES. R1 RETURNED YES and nobody pulled the trigger. -> ruled BUILD, wiring moved to EB-B11,\nDL-227 rewrite recorded as owed before a builder sees it.\n\nF4 -- EB-B4 CARRIES THREE ORACLES, not one plus guards, and its clause 5 was UNFALSIFIABLE: \"state which,\nand why\" is a duty and a narrative request naming no observable, on a risky node. -> clause 5 rewritten\nto name an observable. The three-oracle split is RECORDED BUT NOT ACTED ON, deliberately: the node is\nalready built and all three were executed with red falsifiers, so splitting now would discard executed\nevidence for bookkeeping. The lesson is for the next cut, and it compounds the main finding -- this node\nwas over-scoped on ORACLES and under-scoped on PATHS simultaneously.\n\nF5 -- EB-R1's outcome routed its two findings to EB-B6 and EB-B7, BOTH IDS ALREADY OCCUPIED by unrelated\nnodes, so a later reader lands on the wrong work. -> corrected to EB-B5 and EB-B10. EB-C1 also described\nthe declaration as REQUIRED where DL-227 rules it NOT required -- corrected, because a closeout is where\na wrong word becomes the record everyone cites afterwards.\n\nCLEAN, AND THE LENS SAID WHAT IT TRIED: acyclic confirmed by walking every edge, including that the\napparent SEAL->B1-plan-qa->B1->B1a->SEAL loop does not close; every blocker resolves; no duplicates, no\norphans; declared-path shared-file ordering correct on models.rs, concepts.rs and guard.rs. It also\nnamed EB-B3 as genuinely well-cut and the model the rest of the tree should have followed."
+    ],
+    "ts": "2026-08-30T01:38:51Z"
+  }
+}

@@ -13,7 +13,8 @@
     "D25-R3"
   ],
   "paths": [
-    "crates/hylla-runtime/src/routes.rs"
+    "crates/hylla-runtime/src/routes.rs",
+    "crates/hylla-harness/src/workflow.rs"
   ],
   "crates": [
     "hylla-runtime",
@@ -21,7 +22,9 @@
   ],
   "acceptance": [
     "TWO WORKFLOW NODES SHARING ONE agent_type RECEIVE THEIR OWN task_text. Declare two steps with distinct step_keys and the same agent_type, give each a different task_text, spawn both, and the composed prompts differ exactly there. REFUTING OBSERVATION: both spawns receiving the same task_text -- which is what the map-keyed-by-type design produces and why it was refuted.",
-    "GUARD, may only say NO: a route declared WITHOUT a step_key still resolves for every node of that agent_type. REFUTING OBSERVATION: an existing type-keyed declaration ceasing to resolve."
+    "GUARD, may only say NO: a route declared WITHOUT a step_key does not START resolving by step_key. REFUTING OBSERVATION: a lookup keyed on step_key matching a declaration that never named one -- that is a silent re-binding, not a fallback. The POSITIVE half -- that type-keyed declarations still resolve -- was a second oracle and is split out as its own clause below.",
+    "TYPE-KEYED DECLARATIONS STILL RESOLVE, and this is its own oracle rather than a guard, because it is a positive behaviour with its own falsifier: remove the agent_type fallback and this must go red while the step_key oracle stays green. REFUTING OBSERVATION: the step_key primary passing while an existing type-keyed declaration silently stops resolving.",
+    "GUARD, may only say NO: a step_key and an agent_type that collide do not silently resolve to one another. REFUTING OBSERVATION: a node whose step_key is 'summarizer' resolving a declaration whose agent_type is 'summarizer'. crates/hylla-workflow/src/validate.rs rejects empty and duplicate node ids but NOTHING requires node ids and agent types to be disjoint, so one untagged HashMap<String, AgentRoute> holds two namespaces. Separate maps or a typed key."
   ],
   "context_blocks": [
     {
@@ -69,6 +72,11 @@
       "ts": "2026-08-30T08:00:00Z",
       "author": "orchestrator",
       "body": "REFUTED BY THE FALSIFICATION LENS AND REPAIRED. The refuted claim was mine: I ruled the routes map was a channel that needed no hylla-harness change. It is not -- workflow.rs:268 looks up by agent_type alone, so the map structurally cannot hold two values for one type, and the oracle I wrote resolved two routes without ever inserting them into a map or spawning them, so it could not see the collision. Re-derived at the bytes before accepting. The channel is step_key, already present on the request and read at :448, and the node now OWNS a small hylla-harness change rather than denying it needs one."
+    },
+    {
+      "ts": "2026-08-30T01:33:11Z",
+      "author": "orchestrator",
+      "body": "THREE ROUND-4 FINDINGS WERE STILL UNREPAIRED AT ROUND 5 AND ARE FIXED HERE. (1) The objective said 'This DOES change hylla-harness' while paths named only crates/hylla-runtime/src/routes.rs -- a builder could not touch crates/hylla-harness/src/workflow.rs:268, the lookup that must change. Path added. (2) The guard was a SECOND POSITIVE ORACLE -- 'a route declared without a step_key still resolves' is fallback BEHAVIOUR, and DL-241 says a guard may only say NO. Split: the guard is now the refusal half, the positive half is its own clause with its own falsifier. (3) The namespace collision now has an explicit clause."
     }
   ],
   "outcome": null

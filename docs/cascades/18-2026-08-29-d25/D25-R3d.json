@@ -69,6 +69,11 @@
       "ts": "2026-08-30T08:00:00Z",
       "author": "orchestrator",
       "body": "REFUTED AND RE-AIMED. Both the proof lens and I read gate.rs:620-645 and concluded an empty pin list pins nothing and errors nowhere. The falsification lens read eleven lines further: :669 calls validate(&merged, upstream) and lagom rejects the policy's five named tools against an empty inventory. Re-derived at the bytes -- gate.rs:669 and lagom-core/src/validate.rs:50 both resolve. The refusal EXISTS; only its diagnosis is wrong, so the node now owns a distinguishable typed error instead of a duplicate refusal an inert change would satisfy. The R3e ToolDef-producer ruling is unaffected and stands."
+    },
+    {
+      "ts": "2026-08-30T01:33:11Z",
+      "author": "orchestrator",
+      "body": "The 'errors nowhere' premise was corrected on D25-R and D25-R3e and SURVIVED here, where it contradicted this node's own acceptance clause -- the record simultaneously asserted the empty case errors nowhere and that it currently errors as SchemaDrift. Corrected. ONE THING REMAINS GENUINELY OPEN and the builder must settle it rather than assume: whether an empty upstream ALWAYS yields SchemaDrift depends on whether base carries tool pins. With upstream empty the gate.rs:620 loop is a no-op, overlay.tools stays empty, and validate(&merged, []) errors only if merged -- i.e. base -- names tools. Unexecuted; prove it before relying on it."
     }
   ],
   "outcome": null

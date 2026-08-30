@@ -1,0 +1,40 @@
+{
+  "id": "SE-B27",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an existing-anchor citation without anchor_text must be refused",
+  "objective": "ANCHOR_TEXT IS THE ONLY THING THAT WORKS, AND IT IS OPTIONAL. MEASURED BY A FULL READ-ONLY SWEEP of every path:line citation in every node record across seal-enforce and toolgate, each one checked against real bytes: ROUGHLY 194 OF 227 CITATIONS NO LONGER POINT AT WHAT THEY CLAIM -- about 85 percent. Cascade 07: ~98 drifted / ~30 resolve. Cascade 09: ~96 drifted / 3 resolve, SIX of them naming symbols that no longer exist ANYWHERE (SEPARATORS, _redirect_target, INTERPRETERS, REDIRECT, the _confined dash heuristic, copytree in check_nodes_test.py), plus SE-B23's SRC and normalize -- eight dead names in total. A builder sent to one of those is sent to nothing. Zero ambiguous, zero no-such-file. TWO RECORDS ARE SEMANTICALLY INVERTED rather than merely misaligned: SE-B1/SE-B2/SE-B23 assert the checker's fixture IS the live pdfcaps directory when it is synthesized and the docstring explains why the live wiring was wrong; SE-B22's objective asserted the opposite of what FORMAT.md says. THE SPLIT IS NOT LUCK AND IT IS THE WHOLE FINDING: of 26 context_block refs into live code, EVERY ONE CARRYING anchor_text RESOLVES AND EVERY ONE WITHOUT IT HAS DRIFTED -- 5 out of 5 versus 0 out of 21. check_nodes.py:694-700 compares anchor_text against the cited bytes and REDs on a miss; nothing checks the other twenty-one. FORMAT.md:275 calls anchor_text optional -- 'Omit it and nothing changes'. The measured data says optional equals unenforced equals drifted. AND THE LABEL DOES NOT SAVE IT. Nine labels in cascade 07 carry the literal word RE-DERIVE. ALL NINE HAVE DRIFTED. FORMAT.md:261-262 already predicted exactly this in its own prose; the prediction is now confirmed 9 for 9. A convention that depends on an author remembering is not a mechanism. SCOPE: make anchor_text REQUIRED on any context_block whose anchor_state is 'existing' and whose ref carries a line number, and migrate the 21 unanchored refs the sweep enumerated. The machinery already exists -- this makes it mandatory rather than opt-in. Prose fields are SE-B28's and not yours. Re-derive every line number in this objective; it is written from a sweep, and the sweep's own subject is that such numbers rot.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL",
+    "SE-B26"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A CONTEXT_BLOCK WITH anchor_state 'existing' AND A LINE NUMBER IN ITS ref IS REFUSED WHEN IT CARRIES NO anchor_text. REFUTING OBSERVATION: such a block validating GREEN -- twenty-one of them do today, and every one of those twenty-one has drifted.",
+    "GUARD, may only say NO: a ref WITHOUT a line number, or one whose anchor_state is 'new', still validates without anchor_text. REFUTING OBSERVATION: a whole-file or whole-directory ref newly failing, or a not-yet-written symbol being asked to match bytes that do not exist yet. Those two shapes have nothing to anchor to and requiring it of them would be nonsense.",
+    "GUARD, may only say NO: every cascade directory still validates. REFUTING OBSERVATION: a directory going red on the new rule without its unanchored refs having been migrated first. The rule and the migration ship together or the rule blocks everyone."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, reporting the count DIFFERENTIALLY against the 109 baseline. Then run check_nodes.py over ALL 19 cascade directories and report per-directory before and after problem counts -- the migration is only done when no directory reddens on this rule. FALSIFIER, MUST BE RUN AND GO RED, both directions: in a SCRATCH COPY, strip anchor_text from an anchored existing-ref and confirm the checker now REFUSES it; then confirm a whole-file ref and an anchor_state 'new' ref both still pass without one. Never mutate a real cascade record. A CRASH IS NOT A RED SUITE -- distinguish them; that confusion previously hid 99 cases."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

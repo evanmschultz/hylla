@@ -42,7 +42,9 @@
     "TG-F9-build-qa-falsification",
     "TG-F10-build-qa-proof",
     "TG-F10-build-qa-falsification",
-    "TG-F3-build-qa-falsification-r2"
+    "TG-F3-build-qa-falsification-r2",
+    "TG-F11-build-qa-proof",
+    "TG-F11-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

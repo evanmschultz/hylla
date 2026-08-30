@@ -13,7 +13,9 @@
     "EB-B3",
     "EB-SEAL"
   ],
-  "paths": [],
+  "paths": [
+    "crates/hylla-llm/src/batch.rs"
+  ],
   "crates": [],
   "acceptance": [
     "AN INPUT WHOSE RUNNING TOTAL OVERFLOWS IS SPLIT, NOT CLAMPED. counts [usize::MAX, 1] at budget usize::MAX returns [0..1, 1..2], and the existing exact-partition assertion covers the rest. REFUTING OBSERVATION: that input yielding a single range. This is THE oracle.",
@@ -34,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T01:36:26Z",
+      "author": "orchestrator",
+      "body": "paths was EMPTY on a build droplet whose oracle mutates the batch.rs table. An empty paths is INVISIBLE to the concurrent-write detector (check_nodes.py), and detecting two siblings writing one file is the field's whole stated purpose -- so an empty one silently disables collision detection for every sibling rather than merely being untidy."
+    }
+  ],
   "outcome": null
 }

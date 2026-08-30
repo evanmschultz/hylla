@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T01:23:22Z",
+      "author": "orchestrator",
+      "body": "EB-R1 MEASURED TWO THINGS THAT CONSTRAIN THIS NODE'S SHAPE (2026-08-29, both routes live). (1) OUR CANONICAL EVIDENCE ROUTE HAS A DIFFERENT ERROR SHAPE ENTIRELY. OpenRouter-hosted openai/text-embedding-3-small nests the whole upstream body as a JSON STRING inside error.message prefixed 'HTTP 400: ', with code an INTEGER and NO type field. OpenAI-direct returns the structured object. So a classifier keyed on error.type works on OpenAI-direct and falls through on the route we actually measure with -- and a fallthrough on an over-cap rejection is a SILENT CAP, which SPEC 6.3.2 forbids. Extend against BOTH captured shapes or the node is only half built. (2) THE MESSAGE-MARKER APPROACH IS MORE FRAGILE THAN IT LOOKS. guard.rs:238's five markers are provider PROSE, and OpenRouter's string is not even its own -- it is a relay of OpenAI's, so it can change with no OpenRouter changelog entry. Prefer carrying the RAW BODY on the typed variant and degrading to a LOUD typed 'unclassified provider rejection' over adding more prose markers. The exact strings EB-R1 captured: array cap 'Invalid \\'input\\': array length must be 2048 or less.'; aggregate cap 'Invalid \\'input\\': maximum request size is 300000 tokens per request.' Keep the aggregate case DISTINGUISHABLE from per-item, as this node already requires -- lowering an aggregate rejection into a per-item TooLong slot would mark an innocent node rejected."
+    }
+  ],
   "outcome": null
 }

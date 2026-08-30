@@ -1,0 +1,40 @@
+{
+  "id": "EB-B11",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the declared item cap must reach the planner, not default to none",
+  "objective": "EB-R1 PROVED A SECOND, INDEPENDENT PROVIDER CAP AND NO NODE IN THIS TREE WIRES IT. Measured live on both routes with accept-vs-control: array length 2048 maximum (2049 refused), separately from the 300,000-token aggregate. crates/hylla-llm/src/batch.rs already carries max_batch_items as an Option<NonZeroUsize> on BatchLimits and plan_batches already enforces it -- THE TYPE IS READY. What is missing is the DECLARATION reaching it: EB-B1a declares max_batch_tokens only, EB-B1e's defaults TOML and resolver carry tokens only, and EB-B6 and EB-B8 both say 'the batch budget' and name only max_batch_tokens. EB-B2 is the only node that mentions max_batch_items and it is a CONDITIONAL sibling, not a blocker of either. SO B6 AND B8 WILL POPULATE GuardConfig.batch WITH max_batch_items: None, WHICH MEANS 'THE TOKEN BUDGET ALONE DECIDES'. THE COUNTEREXAMPLE IS ARITHMETIC FROM R1'S OWN MEASURED FACTS, not a worry: declared budget 300,000 tokens, 3,000 chunks averaging 100 tokens. plan_batches returns ONE range of 3,000 items. The provider refuses with the captured string 'Invalid input: array length must be 2048 or less.' guard.rs's LENGTH_CODES holds one code and its message markers all name PER-INPUT length, so the array-cap body classifies as NEITHER -- and an unclassified rejection is treated as BATCH-FATAL, so the ingest dies. R1 put the frequency plainly: a token-only planner emits an illegal 2049-item request whenever mean chunk size is under about 146 tokens, WHICH IS OUR COMMON CASE. CONSEQUENCE FOR THE CASCADE: the root's first acceptance clause -- a real-provider ingest completing with every eligible content node carrying an embedding row -- is NOT REACHABLE through this tree's leaves. And a None fails the root's second clause too, because the item bound then traces to neither a declaration nor a shipped definition; a compiled literal fails it for the same reason (DL-196/197). THIS IS WORSE NOW THAN WHEN THE TREE WAS CUT, because the field already ships and reads as wired.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-SEAL",
+    "EB-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A DECLARED max_batch_items REACHES plan_batches AND BINDS. With an items bound declared and a token budget that alone would not split, the planner emits more than one range. REFUTING OBSERVATION: a declared items bound producing a single oversized range -- which is what a None does today.",
+    "GUARD, may only say NO: the bound is USER-DECLARED end to end and Hylla chooses no value. REFUTING OBSERVATION: a compiled 2048 anywhere on the path, or a default substituted when the key is absent. R1's numbers are PROVIDER FACTS a declaration may reference, never constants to bake in -- and OpenRouter, our canonical evidence route, documents none of them and merely relays OpenAI's, so they are not even contractual.",
+    "GUARD, may only say NO: an ABSENT items declaration stays absent rather than becoming a silent None-means-unbounded. REFUTING OBSERVATION: the absent case reaching the provider unbounded with no report. If unbounded is the declared intent it must be DECLARED, because the failure mode is a batch-fatal provider refusal mid-ingest, not a graceful degradation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config --all-features, reporting the SELECTED test names -- nextest test() is a substring match on the full test name including module path and selects nothing SILENTLY, so a zero-selection run is a failed run, not a pass. FALSIFIER, MUST BE RUN AND GO RED: construct R1's measured counterexample -- 3,000 items averaging 100 tokens against a 300,000-token budget with an items bound of 2048 -- and confirm the planner returns MORE THAN ONE range. Then drop the items declaration and confirm the single oversized range returns, which is the defect reproduced. Deterministic fixtures are legitimate for the planner itself; do NOT claim provider behaviour from them (HYLLA section 8)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

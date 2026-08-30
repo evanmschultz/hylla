@@ -12,8 +12,16 @@
   "blocked_by": [
     "D25-SEAL"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-mcp/src/view.rs",
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-cli"
+  ],
   "acceptance": [
     "PRODUCTION CODE OUTSIDE hylla-mcp CAN OBTAIN THE LIVE SCHEMA-BEARING INVENTORY THROUGH A PUBLIC API, and the schemas it yields are the ones the router actually serves. REFUTING OBSERVATION: a caller in hylla-cli unable to reach an input schema without adding an rmcp dependency or naming a tool literally.",
     "GUARD, may only say NO: the inventory is DERIVED from the router, never a second hand-maintained list. REFUTING OBSERVATION: a tool present in one and absent from the other. A parallel list is the hardcode the first rule forbids, and it would drift silently.",
@@ -21,19 +29,33 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 0,
-    "prod_loc": 0,
-    "test_loc": 0,
-    "prod_files": 0
+    "prod_symbols": 2,
+    "prod_loc": 70,
+    "test_loc": 90,
+    "prod_files": 3
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-mcp -E 'test(view) + test(registry)' AND a call site compiled from hylla-cli, because the whole claim is cross-crate reachability and a test inside hylla-mcp cannot observe it. REPORT THE SELECTED COUNT: nextest test() is a SUBSTRING match on the full test name including module path and SELECTS NOTHING SILENTLY when it matches nothing -- a run selecting zero is a failed run, not a pass. FALSIFIER, MUST BE RUN AND GO RED: add a tool to the router and NOT to whatever the public producer reads; confirm the parity guard reddens. Then, for the scope guard, request the inventory under a ScopeBinding that denies a tool and confirm it is absent. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate (DL-167); never mktemp -d."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --all-features -E 'test(view) + test(registry)', reporting the SELECTED test names -- a zero-selection run is a failed run, not a pass.",
+    "AND a call site COMPILED FROM hylla-cli that obtains an input schema. This is not optional colour: acceptance clause 1 is about cross-crate reachability, and no test inside hylla-mcp can observe it. Add it under crates/hylla-cli and report the compile.",
+    "FALSIFIER, MUST BE RUN AND GO RED: add a tool to the router and NOT to whatever the public producer reads, then confirm the parity guard reddens. Then request the inventory under a ScopeBinding that denies a tool and confirm it is absent -- a producer that widens authority is worse than no producer.",
+    "GATE: cargo check --workspace --all-targets --all-features, because hylla-cli's dependency edges change if rmcp becomes reachable; record `cargo tree -p hylla-cli -e normal` so that edge is visible rather than incidental."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T01:33:11Z",
+      "author": "orchestrator",
+      "body": "REPAIRED AFTER ROUND 5 REFUTED IT, AND THE REFUTATION WAS RIGHT ABOUT MY OWN WORK. I minted this node to cure R3e's 'claims a producer while recording paths [], crates [], zero production LOC' -- and minted it with paths [], crates [] and zero sizing. It reproduced the defect verbatim, and it and R3e were the only two of 33 build droplets in this cascade carrying prod_loc 0. Scope, crates and sizing are now stated, and the validation plan names the hylla-cli call site that clause 1 always required."
+    },
+    {
+      "ts": "2026-08-30T01:33:28Z",
+      "author": "orchestrator",
+      "body": "The checker caught the repair half-done: I declared crate hylla-cli while owning paths only in hylla-mcp, and hylla-mcp does not depend on hylla-cli, so acceptance clause 1 -- the cross-crate reachability claim -- had nowhere it could be written. A hylla-cli path is now declared. This is the second time on this node that a scope field lagged the claim; the claim is cross-crate, so the scope has to name both sides."
+    }
+  ],
   "outcome": null
 }

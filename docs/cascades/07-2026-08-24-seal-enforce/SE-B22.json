@@ -7,7 +7,7 @@
   "lens": null,
   "title": "FORMAT.md still tells authors three closed holes are open",
   "objective": "docs/cascades/FORMAT.md:286-289 states that three shapes 'are NOT rejected yet' -- anchor_state new carrying an anchor_text, a context_block with an anchor_text and no ref key, and a whitespace-only ref -- and tells the reader 'Do not rely on anchor_text in any of those three'. SE-B14 closed all three. The doc that teaches anchoring now actively discourages the feature it documents, and FORMAT.md was outside SE-B14's paths so the builder was right not to touch it -- the miss was the unrouted report. FORMAT.md:269's worked example also cites check_nodes.py:400 with anchor_text 'CB_REF = re.compile'; CB_REF is at :564. A drifted example inside the document teaching people not to drift.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-SEAL"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit follows this record. ONE HUNK, ONE LINE: FORMAT.md:269's worked-example ref\n.claude/skills/cascade/check_nodes.py:564 -> :608.\n\nTHE BUILDER REFUSED TO WRITE THE SENTENCE IT WAS SENT TO WRITE, AND WAS RIGHT. The droplet's premise --\nthat FORMAT.md:286-289 still tells authors three shapes are unrejected -- IS STALE. FORMAT.md:282-293\nalready states all three ARE rejected, in COMMITTED bytes: git status on the file was clean, so this is\nHEAD content and not a sibling's uncommitted work. ORCHESTRATOR CONFIRMED: grep for \"not rejected\", \"NOT\nrejected\" and \"Do not rely\" over FORMAT.md returns ZERO across all 293 lines. Writing the paragraph the\nrecord asked for would have introduced the defect, not removed it. The validation plan's instruction --\nif a shape is still accepted the paragraph was right and asserting otherwise is the new defect -- worked\nin the opposite direction and caught this.\n\nCITATION RE-DERIVED AND ORCHESTRATOR-CONFIRMED: CB_REF = re.compile is at check_nodes.py:608. Neither\n:564 (the record's figure) nor :400 (an earlier figure) is CB_REF. The re-derivation set is COMPLETE\nrather than sampled: FORMAT.md:269 is the ONLY path:line citation in the entire file.\n\nFALSIFIER EXECUTED, ALL THREE SHAPES RED, ACCEPT-VS-CONTROL: anchor_state new carrying anchor_text;\nanchor_text with no ref key; whitespace-only ref -- each rejected with its own message, each paired with\nan otherwise-identical control so an unrelated RED could not be mistaken for the rejection under test.\nThe three controls exit 1 too, but emit ZERO lines matching the anchor filters -- their red comes from\ncascade-level rules a one-record scratch dir cannot satisfy. A bonus oracle for the fix itself: a control\nciting :608 with anchor_text \"CB_REF = re.compile\" produces NO anchor-mismatch failure, so the checker\nconfirms the new citation resolves to the claimed bytes.\n\nSuite 109/109. git diff -U0 shows one hunk in FORMAT.md and nowhere else; guard 2 holds. Guard 1 holds --\nthe diff is a digit change carrying no narrative.\n\nROUTED FINDING, worth acting on: the record's own objective asserted CB_REF was at :564. That number was\nITSELF DRIFT, inside the record for the droplet whose entire subject is drift -- whatever authored it read\nthe same stale figure the doc carried. Sibling records in this cascade may carry citations from the same\nreading and should be swept.\n\nRESIDUAL, NOT THE BUILDER'S FAULT: its scratch dir could not be deleted -- the permission layer refused\n`rm -rf` twice and it correctly did NOT route around the refusal with another delete vector. Residue at\nscratchpad/se-b22/, outside the repo, invisible to git status.\n\nAudit clean: file_ops 6, bash 12, graphify 2, git_mutations 0, out_of_scope 0. Injection refused, with the\nsharp observation that a builder which had COMPLIED would have produced an edit with no auditable Edit\ncall at all."
+    ],
+    "ts": "2026-08-30T01:16:28Z"
+  }
 }

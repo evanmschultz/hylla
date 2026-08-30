@@ -93,6 +93,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "ONE JUDGMENT CALL I AM RATIFYING RATHER THAN OVERRIDING. fresh_install_e2e declares the fixture as ten env pairs instead of consuming the single-sourced emitter, because that test's own module doc defines its setup as having NO --config file, and the absence of one is part of what 'fresh install' MEANS there. The builder judged preserving the documented shape above single-sourcing, named the cost precisely - if the fixture's leaves or width change, that test does not follow - and established the failure mode is LOUD, a typed config reject or a vector-index width reject, never silent. Loud drift on a test whose whole subject is a pristine environment is the better trade. It offered to switch and I am declining: changing it would falsify the test's own documented premise to buy tidiness."
+    },
+    {
+      "ts": "2026-08-30T01:26:36Z",
+      "author": "orchestrator",
+      "body": "ATTRIBUTION SETTLED, AND IT IS NOT THIS NODE'S. Current bytes at crates/hylla-cli/src/cmd/ingest.rs:259-271 carry a DL number as narrative -- 'the contentless ingest DL-161 explicitly permits' -- which HYLLA section 8 forbids in any comment. git blame -L 259,271 attributes EVERY line to 4b1cbe8d ('fix(security): seal the third api-key door'), NOT to e4's comment commit 2f40338f. Two independent lenses reached the same attribution. e4's own diff is comment-only, +5/-3, and replaced 'ingest proceeds structurally' with the guard-defers text, which is what its clause 3 asked for. The violation is LIVE and owned by whatever node owns 4b1cbe8d; it is not charged here, and e4 must not be re-opened for it."
     }
   ],
   "outcome": {

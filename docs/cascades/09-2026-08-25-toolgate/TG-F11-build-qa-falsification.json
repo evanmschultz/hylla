@@ -1,0 +1,37 @@
+{
+  "id": "TG-F11-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG-F11",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TG-F11",
+  "objective": "Grade a fix to the git arm of the capability boundary. Two failures to hunt, and they pull in opposite directions: a fix that closes the parenthesis spelling and leaves another grouping form open -- brace groups, nesting, a group inside a substitution -- and a fix that buys the deny by refusing grouped READ-ONLY git, which subagents are unconditionally permitted. Drive the hook with real payloads; read the stdout permissionDecision, never the exit code. Try spellings the builder was not handed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Grouped git mutation denies across subshell, brace group and nesting",
+    "Grouped read-only git still allows, and ordinary commands are untouched",
+    "The named falsifier was EXECUTED and went red in all four directions"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the delta against 221. FALSIFIER for this twin's own work: construct grouping spellings nobody handed the builder and confirm the class is closed rather than the instances."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F11",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
