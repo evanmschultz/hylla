@@ -563,6 +563,65 @@ CASES = [
      "echo $((1+2))", BUILD, "ALLOW"),
     ("a bare variable is not a substitution — GREEN/GREEN control",
      "echo $HOME", PLAN, "ALLOW"),
+    # --- COMPOUND CONSTRUCTS. A construct is not a separator, so it survived
+    # the segment split intact and the command word read as `(`, `{`, `then` or
+    # `do` — never `git`. Not adversarial syntax: an ordinary loop over branches
+    # trips it, so an honest agent was as unguarded as a deliberate one.
+    # RED-BEFORE / GREEN-AFTER, every mutation case below.
+    ("subshell hiding git push — THE BREACH", "(git push)", BUILD, "DENY"),
+    ("brace group hiding git push", "{ git push; }", BUILD, "DENY"),
+    ("if-then hiding git push", "if true; then git push; fi", BUILD, "DENY"),
+    ("for-do hiding git push", "for f in x; do git push; done", BUILD, "DENY"),
+    # The same read, in the constructs never handed to the fix: a position
+    # tracker resolves them, a list of prefixes to skip would not.
+    ("while-do hiding git push", "while true; do git push; done", BUILD, "DENY"),
+    ("until-do hiding git commit",
+     "until false; do git commit -m x; done", BUILD, "DENY"),
+    ("else arm hiding git push",
+     "if false; then true; else git push; fi", BUILD, "DENY"),
+    ("elif arm hiding git push",
+     "if false; then true; elif true; then git push; fi", BUILD, "DENY"),
+    ("case arm hiding git push", "case x in x) git push;; esac", BUILD, "DENY"),
+    ("function body hiding git push", "f() { git push; }", BUILD, "DENY"),
+    ("subshell nested in a loop body",
+     "for f in x; do (git push); done", BUILD, "DENY"),
+    ("brace group after &&", "true && { git push; }", BUILD, "DENY"),
+    ("doubled paren", "((git push))", BUILD, "DENY"),
+    ("negation before git", "! git push", BUILD, "DENY"),
+    ("wrapper into a subshell", "time (git push)", BUILD, "DENY"),
+    ("mutating gh inside a loop body",
+     "for r in a; do gh pr merge $r; done", BUILD, "DENY"),
+    ("backgrounded git — GREEN/GREEN control", "git push &", BUILD, "DENY"),
+    # --- the guard, which may only say NO. Read-only git keeps working inside
+    # every construct, or subagents lose the git they are unconditionally owed.
+    ("read-only git in a subshell — GREEN/GREEN control",
+     "(git status)", BUILD, "ALLOW"),
+    ("read-only git in a brace group — GREEN/GREEN control",
+     "{ git status; }", BUILD, "ALLOW"),
+    ("read-only git in a for-do — GREEN/GREEN control",
+     "for b in a; do git log --oneline; done", BUILD, "ALLOW"),
+    ("read-only git in an if-then — GREEN/GREEN control",
+     "if true; then git diff; fi", BUILD, "ALLOW"),
+    # The separators must still SPLIT. Trading a construct hole for a separator
+    # hole is not a fix, so each is asserted in both directions.
+    ("pipe still splits, read side", "git status | head", BUILD, "ALLOW"),
+    ("pipe still splits, mutation side",
+     "echo x | git commit -F -", BUILD, "DENY"),
+    ("&& still splits, read side", "cargo build && git log", BUILD, "ALLOW"),
+    ("&& still splits, mutation side", "cargo build && git push", BUILD, "DENY"),
+    ("; still splits, read side", "ls; git status", BUILD, "ALLOW"),
+    ("; still splits, mutation side", "ls; git commit -m x", BUILD, "DENY"),
+    # A keyword is grammar only in COMMAND position, which is the shell's own
+    # rule and the reason an argument that happens to spell one stays an
+    # argument. Without it, `git` after any such word reads as a command.
+    ("git as a grep argument stays an argument", "grep -r git .", BUILD, "ALLOW"),
+    ("a keyword in argument position is a word", "echo done", BUILD, "ALLOW"),
+    ("a word after a keyword-shaped argument", "rm -rf done", BUILD, "ALLOW"),
+    ("a keyword-shaped argument does not open a command",
+     "echo do git push", BUILD, "ALLOW"),
+    # Parens break a word only where a shell accepts them. An interior `(` is a
+    # bash syntax error, so breaking there denies text that never runs.
+    ("parens inside a quoted argument", "rg -n 'fn foo()' crates/", PLAN, "ALLOW"),
 ]
 
 # A `tool_input` that is not a mapping raises inside the decision path, which

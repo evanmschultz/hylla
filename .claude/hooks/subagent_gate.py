@@ -606,6 +606,81 @@ WRAPPERS = frozenset({
 })
 
 
+# Words the shell parser consumes itself instead of executing. Closed by the
+# LANGUAGE, not by policy: `then` has one spelling and no shell mints a new
+# reserved word, which is what separates this from the name denylists HYLLA.md
+# §1 rules out — those fail because their complement (`python3.13`, `perl5.34`)
+# is open. It is honoured only in COMMAND position, exactly as the shell
+# honours it, so `grep -r git .` keeps `git` an argument.
+SHELL_KEYWORDS = frozenset({
+    "!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else",
+    "esac", "fi", "for", "function", "if", "in", "select", "then", "until",
+    "while",
+})
+# Metacharacters, so they break a word wherever they stand and open a command
+# position even mid-token: `f()` is three tokens to the shell and one to shlex.
+CMD_POS_PUNCT = frozenset({"(", ")"})
+
+
+def _word_break(tokens):
+    """Re-split shlex tokens on the paren metacharacters shlex glues on.
+
+    shlex splits on whitespace only, so `(git push)` arrived as the command word
+    `(git` — a word no shell ever forms.
+
+    Only the positions a shell ACCEPTS are broken: parens opening a token, parens
+    closing one, and the `name()` definition suffix. An interior `(` is a bash
+    syntax error (`echo \\$(x)`), so breaking there would invent a construct that
+    never runs and deny inert text — which teaches agents to route around the
+    gate rather than report BLOCKED.
+    """
+    out = []
+    for t in tokens:
+        head = len(t) - len(t.lstrip("("))
+        body = t[head:]
+        tail = len(body) - len(body.rstrip(")"))
+        body = body[:len(body) - tail]
+        fn = bool(tail) and body.endswith("(")
+        out += ["("] * head
+        if fn:
+            body = body[:-1]
+        if body:
+            out.append(body)
+        if fn:
+            out.append("(")
+        out += [")"] * tail
+    return out
+
+
+def command_word_indices(tokens):
+    """Every index the shell will read as a command word, in order.
+
+    A segment holds ONE command word only when it holds no compound construct.
+    `then`, `do`, `{` and `(` are grammar the parser eats, and the command
+    follows them — so reading index zero and stopping missed an ordinary loop
+    over branches as readily as a deliberate evasion.
+
+    Tracking the POSITION rather than skipping named prefixes is what makes an
+    unenumerated nesting resolve: a subshell inside a loop body, a brace group
+    after `&&`, a function body, all reduce to the same question of whether the
+    parser is currently expecting a command.
+    """
+    i, n, at_cmd = 0, len(tokens), True
+    while i < n:
+        if not at_cmd:
+            at_cmd = tokens[i] in CMD_POS_PUNCT
+            i += 1
+            continue
+        k = i + _effective_cmd_index(tokens[i:])
+        if k >= n:
+            return
+        if tokens[k] in CMD_POS_PUNCT or tokens[k] in SHELL_KEYWORDS:
+            i = k + 1
+            continue
+        yield k
+        i, at_cmd = k + 1, False
+
+
 def _effective_cmd_index(tokens) -> int:
     """First index that is a real command: past VAR=val, wrappers and their flags."""
     i = 0
@@ -626,10 +701,22 @@ def _effective_cmd_index(tokens) -> int:
 
 
 def git_segment_verdict(tokens) -> str | None:
-    """Return a deny reason for one command segment, or None if allowed."""
-    i = _effective_cmd_index(tokens)
-    if i >= len(tokens):
-        return None
+    """Return a deny reason for one command segment, or None if allowed.
+
+    A segment may run SEVERAL commands — a compound construct is not a
+    separator, so it survives `split_segments` intact and every command word in
+    it must be judged, not just the first.
+    """
+    tokens = _word_break(tokens)
+    for i in command_word_indices(tokens):
+        reason = _git_command_verdict(tokens, i)
+        if reason:
+            return reason
+    return None
+
+
+def _git_command_verdict(tokens, i: int) -> str | None:
+    """Deny reason for the single command word at `i`, or None."""
     cmd = os.path.basename(tokens[i])
     if cmd == "gh":
         rest = " ".join(tokens[i + 1:])
