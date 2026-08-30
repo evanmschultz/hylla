@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B7",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: TWO resolvers exist. The shared DL-161-conformant one is crates/hylla-ingest/src/content_runtime.rs:239, whose own module docstring at crates/hylla-ingest/src/content_runtime.rs:3-6 states it exists BECAUSE the CLI-local copy was the DL-161 defect. The CLI-local copy is still live at crates/hylla-cli/src/cmd/common.rs:277, it is anyhow-string-based rather than typed, and at crates/hylla-cli/src/cmd/common.rs:281-283 it returns Ok of None whenever no embedding dim resolved. crates/hylla-cli/src/cmd/ingest.rs:190 calls the CLI copy and crates/hylla-cli/src/cmd/ingest.rs:192 then proceeds with a pipeline carrying no embedding runtime, which is the vector-less publish HYLLA section 1 EMBEDDINGS REQUIRED forbids for an ingest containing eligible content. Delete the duplicate, route crates/hylla-cli/src/cmd/ingest.rs:189 through the shared resolver, and let its typed rejection reach the CLI edge. RISKY: this changes ingest from succeeding to hard-failing on configurations that previously worked.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B7"
@@ -34,5 +34,11 @@
   "target_id": "EB-B7",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED -- reopen. Sol MEDIUM cross-family. Raw JSONL docs/evidence/EB_B7B9_SOL_FALSIFICATION.jsonl.\nAgrees with the Opus proof lens that the node must reopen, and reaches one finding that lens did not.\n\nCLAUSE 1 SATISFIED, with the citation the proof lens only approximated: the shared re-export is\nhylla-ingest/src/lib.rs:42, the CLI calls it at cmd/ingest.rs:272, and the remaining common.rs:214\n`resolve_embed_content_dim` is explicitly WIDTH-ONLY, not a second resolver.\n\nCLAUSE 2 NOT SATISFIED, and Sol went a layer deeper than the proof lens did. Both agree the CLI test\nasserts only the returned error and that ':memory:' at :685 makes corpus inspection impossible. SOL\nADDED THE PRODUCTION HALF: reconcile_working_band at pipeline.rs:862 is ITSELF A WRITE -- it DELETES\nstranded GDD residue -- and the MissingEmbeddingDeclaration reject does not fire until :1128. So an\nundeclared ingest DOES mutate before it refuses, and the clause as written is unsatisfiable against\nthe real architecture.\n\nORCHESTRATOR RE-DERIVED THIS AND IT CHANGES THE VERDICT'S MEANING RATHER THAN ITS DIRECTION. The\nordering is ALREADY KNOWN, REASONED ABOUT, AND TEST-LOCKED. pipeline.rs:736-740 states the constraint\nin its own words -- \"reconcile_working_band below is itself a WRITE (it DELETES stranded GDD\nresidue), so rejecting HERE (above it) makes a rejected ingest a pure no-op\" -- and orders the\nNonCommittedSnapshot guard above it for exactly that reason. The declaration check CANNOT join it\nthere: eligibility is not knowable until the ChangeSet exists, which pipeline.rs:2721 says outright,\nand pipeline.rs:2801-2807 locks the consequence as MEASURED -- \"reconcile_working_band already swept\nthe residue before eligibility was knowable\".\nSO THE DEFECT IS THE CLAUSE, NOT THE CODE. \"Rejects before ANY corpus mutation\" is the wrong bar; the\nright one is \"before any CANDIDATE PUBLICATION\", with the reconcile sweep named as the documented\nresidual it already is. Same class as EB-B9's clause 3: a clause written against an architecture the\nsystem deliberately does not have.\n\nCLAUSE 3 NOT SATISFIED -- both lenses agree the CLI test asserts a SUCCESS REPORT where the clause\ndemands rows enumerated by node_id, which HYLLA section 1 forbids verbatim.\n\nThe node was already reopened test-only on the proof lens's verdict; clause 1 is now corrected to the\npublication bar so a builder is not sent at an unsatisfiable target."
+    ],
+    "ts": "2026-08-30T03:34:55Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for TG-F10",
   "objective": "Grade a fix to a path-classification helper whose failure mode is a CORRECT VERDICT FOR THE WRONG REASON. That is the specific thing to hunt: a deny that happens to be right because the target disappeared. Drive the hook with real payloads and read the stdout permissionDecision, never the exit code. Check BOTH directions -- an in-scope write must now succeed, which is the half a security-minded reviewer skips.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-F10"
@@ -35,5 +35,11 @@
   "target_id": "TG-F10",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "SUPPORTED. THIRTY-FIVE SPELLINGS DRIVEN AGAINST THE REAL HOOK, and the lens built a better\noracle than the orchestrator's: it is ITSELF gated by this hook (cas_rs_qa_proof is in\nWRITE_CONFINED_AGENTS at :257), and piping a payload to python3 was refused because python3 is not on\nCONFINED_TOOLS -- so it issued each spelling as its OWN Bash call and read the real decision. Deny =\nthe hook's reason comes back and the command never runs; allow = the shell's own output appears. No\nexit code was read, which is the trap that makes every deny look like an allow. No refusal was an\ninternal-failure reason; every one was CLASSIFIED.\n\nMECHANISM, re-derived on current bytes after b11098f9 moved the file: :96 prev_gt = False; :108\nabsorbs the bar into cur; :117 prev_gt = c == '>' and not cur.endswith(('>','<','&')), evaluated\nBEFORE append so only a > that OPENS an operator arms it. Escape, quote-open, ||/&& and separators all\nclear it. :432 steps over the bar; :436 fd_form = segment[i-1] == '&', so a bar never sets fd_form.\n\nTHE PREV_GT BOUNDARY IS PINNED IN BOTH DIRECTIONS, which is what makes this more than a spot check.\nBar ABSORBED: >| spaced, glued, numbered-fd 3>|, and 2>| /dev/null reaching the DEVICE arm. Bar NOT\nabsorbed and correctly still a separator: >>|, <>|, &>|, >&| all disarm to DANGLING; an ESCAPED \\>|\nand a QUOTED \">\"| both SPLIT and the second segment was examined; a quoted '>|' is DATA and\nclassifies no redirection at all; and a bar inside a quoted TARGET survives into the path.\n\nA GENUINE PIPE REMAINS A PIPE -- the regression that would have made the fix worse than the hole.\n`printf x >| /dev/null | cmd` and the `>` control behave identically, both splitting and judging the\nsecond segment.\n\nTHE ACCEPTANCE-1 ALLOW WAS PROVEN WITH ZERO REPO MUTATION, which is the neatest part: an in-scope\nclobber to a DIRECTORY passed the hook and was then refused by the shell with 'is a directory',\nbyte-identical to the `>` control. The gate allowed; nothing was written.\n\nCAUSES STAY DISTINCT: four target-less forms all deny as DANGLING and none reports the confinement\nmessage, and the two kinds are now structurally pinned by separate expectation kinds at :576-585 so\nneither case can satisfy the other's assertion. Ten other redirection spellings are unmoved on their\nprior confinement deny.\n\nSUITE 229/229. Differential +33 against the node's recorded 196, all attributable to the intervening\nb11098f9 MECHANISM block rather than to this commit.\n\nSIZING DRIFT, reported as telemetry and NOT a finding per DL-241: the record was left at template\nzeros; actual is prod_files 1, +20/-9 prod, +45/-5 test, two functions modified.\n\nRESIDUAL, INFO ONLY: `>|>|path` denies as DANGLING because the first operator has no target WORD and\nwrite_segment_verdict returns on the first yield. Pre-fix it also denied -- fail-closed,\nusability-neutral.\nHONEST UNKNOWN, routed upward rather than guessed: whether >>|, <>|, &>| and >&| are valid Bash was\nNOT verified, because bash is not on CONFINED_TOOLS and the lens could not run bash -n from its lane.\nIt does not affect any clause, since all four deny either way."
+    ],
+    "ts": "2026-08-30T03:30:36Z"
+  }
 }

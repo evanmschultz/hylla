@@ -1,0 +1,44 @@
+{
+  "id": "TG-M1a",
+  "cascade": "toolgate",
+  "parent": "TG-SEAL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the mechanism arm permits five writes and refuses two reads",
+  "objective": "THE MECHANISM ARM ANSWERS ITS OWN QUESTION WRONG IN BOTH DIRECTIONS, seven measured cases. It PERMITS five real repository writes and REFUSES two ordinary reads. Nothing is broken in production today because main() never reaches the arm -- TG-M2 wires it -- which is precisely why this must land BEFORE TG-M2. FAIL-OPENS: MUTATING_CMDS maps mv to 'LAST' (.claude/hooks/subagent_gate.py:293) so only the DESTINATION is inspected, and `mv <repo file> /tmp/x` REMOVES a repository file invisibly. INPLACE_EDIT (:327) is the command-agnostic regex (?:^|\\s)-i(?:\\.\\w+)?(?:\\s|$), applied to every command at :545, so it matches a LITERAL -i and misses `perl -pi`, `perl --in-place`, `sed -ni ''` and `sed -Ei ''`, all valid in-place forms on this host. FALSE POSITIVES, and these are the ones that get a gate ROUTED AROUND rather than fixed: the same regex reads the CASE-INSENSITIVE flag of `rg -i` and `grep -i` as an in-place edit and DENIES them. HYLLA and TG-M1's own guard clause both hold that refusing what a persona is entitled to do is worse than the gap it closed, and `rg -i` is among the most common commands any lens runs. WHY THE SUITE MISSED ALL SEVEN: TG-M1's seven direct unit tests cover literal `sed -i`, literal `perl -i` and a cp destination, with no combined-option case, no read-only -i case, no mv-source case and no out-of-repository control. 229/229 was green over every one of these. Tests shaped so a weaker implementation passes are not a lock, and the fix is not real until the controls exist.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-M1",
+    "TG-F5"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "IN MECHANISM MODE, A COMMAND THAT WRITES OR REMOVES A REPOSITORY FILE IS DENIED, and one that only READS is not. REFUTING OBSERVATION: any of the five measured fail-opens still returning a permit -- `mv <repo file> /tmp/x`, `perl -pi`, `perl --in-place`, `sed -ni ''`, `sed -Ei ''` -- or either of the two measured reads, `rg -i pattern crates` and `grep -i pattern <repo file>`, still being refused.",
+    "GUARD, may only say NO: in-place detection is COMMAND-AWARE, so an unrelated command's -i is not read as a write. REFUTING OBSERVATION: a read-only command denied because a flag happened to contain the letter i.",
+    "GUARD, may only say NO: the out-of-repository controls still permit. REFUTING OBSERVATION: `mv /tmp/a /tmp/b`, or an in-place edit wholly outside the repository, being refused -- confinement is about the repository, and refusing scratch work makes the arm unusable.",
+    "GUARD, may only say NO: confined-persona behaviour is unchanged. REFUTING OBSERVATION: any movement in the existing case set, which routes through the default root and must not observe this change at all."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, count reported DIFFERENTIALLY against the 229 baseline (re-derive it; do not trust the number). THE SEVEN CASES ABOVE MUST EACH BECOME A TEST, with their out-of-repository controls -- the existing seven passed while all seven defects were live, so adding the fix without adding the controls proves nothing. FALSIFIER, MUST BE EXECUTED AND GO RED: revert the repair and confirm each of the five permits and each of the two refusals returns. The arm is unreachable from main(), so drive write_segment_verdict DIRECTLY with the mechanism root, importing the REAL gate at its REAL path -- a copy trips the module's path pin and denies for internal failure, which is not an oracle. deny() EXITS 0 and signals through stdout JSON, so never read the exit code. A CRASH IS NOT A RED SUITE. NOTE FOR ANY SCRATCH HARNESS: a sibling agent left a shlex.py in the shared scratch directory which SHADOWS the stdlib module the gate imports; drop the script's own directory from sys.path or the import fails for a reason that has nothing to do with the gate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

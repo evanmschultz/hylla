@@ -6,49 +6,51 @@
   "kind": "build",
   "lens": null,
   "title": "Retire the CLI duplicate resolver and close the Ok-of-None vector-less downgrade",
-  "objective": "TWO resolvers exist. The shared DL-161-conformant one is crates/hylla-ingest/src/content_runtime.rs:239, whose own module docstring at crates/hylla-ingest/src/content_runtime.rs:3-6 states it exists BECAUSE the CLI-local copy was the DL-161 defect. The CLI-local copy is still live at crates/hylla-cli/src/cmd/common.rs:277, it is anyhow-string-based rather than typed, and at crates/hylla-cli/src/cmd/common.rs:281-283 it returns Ok of None whenever no embedding dim resolved. crates/hylla-cli/src/cmd/ingest.rs:190 calls the CLI copy and crates/hylla-cli/src/cmd/ingest.rs:192 then proceeds with a pipeline carrying no embedding runtime, which is the vector-less publish HYLLA section 1 EMBEDDINGS REQUIRED forbids for an ingest containing eligible content. Delete the duplicate, route crates/hylla-cli/src/cmd/ingest.rs:189 through the shared resolver, and let its typed rejection reach the CLI edge. RISKY: this changes ingest from succeeding to hard-failing on configurations that previously worked.",
-  "status": "complete",
+  "objective": "TEST-ONLY DROPLET. THE PRODUCTION SEAM IS ALREADY DONE and this node no longer touches production code: crates/hylla-cli/src/cmd/ingest.rs:274-276 already resolves through the ONE shared resolver, and rg over crates/hylla-cli for ContentEmbeddingRuntime, BoundedEmbedder and OpenAiCompat returns ZERO hits, so no CLI-local resolver survives. That half landed in 4b1cbe8d. WHAT IS MISSING IS THE EVIDENCE THE ACCEPTANCE NAMES, and the gap is the exact one HYLLA section 1 calls out. The CLI test at :715-754 asserts ERROR TEXT AND TYPE where the clause demands an unchanged corpus, and it CANNOT do better as written because repo_and_config at :687 pins db_path ':memory:' and opens the store inside run(). The declared-control test at :748-753 asserts report.ingest.embedding.embedded() > 0 -- A SUCCESS REPORT, which is verbatim what 'VERIFY BY READING ROWS, never a success report' forbids. Nothing in crates/hylla-cli touches node_embeddings at all. THE PROVENANCE MATTERS FOR SCOPE: this node was correctly cut on 2026-08-10 against a real CLI-local duplicate created by d00c563a, and was overtaken on 2026-08-29 by 4b1cbe8d inside an unrelated security commit. It is not an inert node; it is a node whose production half was delivered elsewhere and whose test half never was.",
+  "status": "pending",
   "risky": true,
   "blocked_by": [
     "EB-B6",
     "EB-SEAL"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/common.rs",
     "crates/hylla-cli/src/cmd/ingest.rs"
   ],
   "crates": [
-    "hylla-cli",
-    "hylla-ingest"
+    "hylla-cli"
   ],
   "acceptance": [
-    "A grep for the CLI-local resolver name inside crates/hylla-cli returns only the shared re-export, not a second definition. Failing case: two resolvers still exist.",
-    "An ingest over a repo containing eligible content nodes with NO models.embed_content declaration REJECTS before any corpus mutation, with an error naming the missing declaration. Verified by asserting that the corpus HEAD snapshot is unchanged after the failed run, not by reading the error text alone.",
-    "An ingest with a COMPLETE declaration still succeeds and still writes embedding rows, enumerated by node_id and not by the star form of count (DL-192).",
-    "The CLI-edge error preserves the shared resolver TYPED source rather than flattening it to a string. Failing case: an operator sees generic context with no named key."
+    "AN UNDECLARED CLI INGEST CARRYING ELIGIBLE CONTENT PUBLISHES NO CANDIDATE, asserted on CORPUS STATE against a real on-disk libsql corpus -- never on the error's text or type. REFUTING OBSERVATION: any artifact, node, edge or embedding row present after the refused run. The test must NOT use ':memory:', because a store opened inside run() cannot be inspected afterwards, and that is exactly why the existing test at cmd/ingest.rs:715-754 asserts the wrong thing. THE BAR IS PUBLICATION, NOT 'ANY MUTATION', AND THE DIFFERENCE IS LOAD-BEARING: reconcile_working_band (pipeline.rs:862) is itself a WRITE that deletes stranded GDD residue, and it runs BEFORE the MissingEmbeddingDeclaration reject at :1128. That ordering is deliberate and already test-locked as MEASURED at pipeline.rs:2801-2807, because eligibility is not knowable until the ChangeSet exists (:2721). A clause demanding zero mutation would therefore be unsatisfiable against the architecture the system deliberately has, and no builder could pass it.",
+    "A DECLARED CLI INGEST'S EMBEDDING ROWS ARE ENUMERATED BY node_id AND COMPARED AS A SET against production's own eligibility oracle. REFUTING OBSERVATION: an assertion on a success report, on a count, or on count(*) -- the external sqlite3 binary misplans count(*) on node_embeddings (DL-192), and a success report is not evidence a row exists. When probing with top_k, k MUST EXCEED the expected row count; a k=1 probe cannot distinguish one row from N.",
+    "GUARD, may only say NO: the CLI-edge error still preserves the TYPED ContentRuntimeError through the anyhow chain. REFUTING OBSERVATION: a downcast_ref at the ingest edge failing where cmd/serve.rs:478-480 shows it succeeding for the serve edge."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 40,
-    "test_loc": 110,
-    "prod_files": 2
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 120,
+    "prod_files": 0
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-cli",
-    "cargo check -p hylla-cli"
+    "cargo nextest run -p hylla-cli --all-features, count reported differentially. THE WORKSPACE IS CURRENTLY RED on an unrelated uncommitted changeset (a required GuardConfig field whose last two production sites are unrepaired); if it is still red when you run, report BLOCKED-by-sibling-WIP and STOP rather than editing a file outside your paths.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED: delete the embedding declaration from the fixture cascade and confirm the corpus-state assertion fails -- not the error assertion. Then restore, and confirm the enumerated row set is non-empty and matches the eligibility oracle exactly."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": {
-    "verdict": "ALREADY-IMPLEMENTED",
-    "evidence": [
-      "RETIRED AS ALREADY IMPLEMENTED -- not built, not skipped, and NOT dispatched, because\ndispatching it would have been INERT and DL-242 names an acceptance an inert change satisfies as a\nbuilder STOP condition.\n\nRound 3 of the seal found the production work already present in UNMODIFIED git bytes, and the\norchestrator byte-verified it rather than taking the finding on trust: `git status --porcelain` reports\nboth crates/hylla-cli/src/cmd/ingest.rs and crates/hylla-mcp/src/tools/ingest.rs CLEAN, and the cited\ncode is there -- the CLI resolves the shared content-embedding runtime (cmd/ingest.rs:272-276) and\ncarries the declared/undeclared control test (:708-712), while MCP ingest attaches the runtime the\nSERVER was built with rather than one resolved per call (tools/ingest.rs:633-639). Git attributes\nthese to 4b1cbe8d and 8067ce01, both predating every seal round.\n\nWHY THIS IS A PLANNING DEFECT WORTH RECORDING RATHER THAN A TIDY-UP: the node was cut against an\nassumed gap that had already been closed, and NOTHING in three seal rounds of mechanical checking\ncaught it -- check_nodes.py validates structure, not whether a droplet's work still needs doing. Two\nconsecutive lenses also missed it. The existing commits stand as the evidence; no builder is sent to\nre-do them."
-    ],
-    "ts": "2026-08-30T03:23:12Z"
-  }
+  "comments": [
+    {
+      "ts": "2026-08-30T03:29:12Z",
+      "author": "orchestrator",
+      "body": "REOPENED. I retired this node ALREADY-IMPLEMENTED and the proof lens refuted it: the production seam is done but two acceptance clauses name EVIDENCE INSTRUMENTS -- an unchanged corpus, and rows enumerated by node_id -- that exist nowhere in crates/hylla-cli. I applied a finding about EB-B9 to this node as well, and the lens showed the two are not alike: B9 was inert at cut, this one was correctly scoped and overtaken nineteen days later by an unrelated commit. Re-scoped to test-only, since re-doing the production half would be the inert change DL-242 tells a builder to refuse."
+    },
+    {
+      "ts": "2026-08-30T03:34:55Z",
+      "author": "orchestrator",
+      "body": "CLAUSE 1 CORRECTED FROM 'any corpus mutation' TO 'no candidate publication'. The cross-family lens found that reconcile_working_band writes before the declaration reject fires, and re-derivation showed the ordering is already reasoned about at pipeline.rs:736-740 and locked as measured at :2801-2807 -- eligibility is not knowable until the ChangeSet exists. The clause I wrote was unsatisfiable against the real architecture, which is the same defect the same lens found in EB-B9's clause 3."
+    }
+  ],
+  "outcome": null
 }

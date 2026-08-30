@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the default root silently changes an existing call site",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Give the write verdict a second question it can answer - is this a shell write into the repo - without yet changing WHO asks it, so the new arm is provable on its own before reachability moves.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "TG-M1"
@@ -44,5 +44,11 @@
   "target_id": "TG-M1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED. Sol HIGH cross-family. Raw JSONL docs/evidence/TG_M1_SOL_FALSIFICATION.jsonl.\nORCHESTRATOR RE-DERIVED ALL SEVEN by importing the real gate at its real path and calling\nwrite_segment_verdict directly with the mechanism root -- which is exactly what TG-M2 will do. 11\ncases, 7 MISMATCHES, and they run in BOTH directions.\n\nFIVE FAIL-OPENS -- the arm returns None for real repository writes:\n  mv crates/hylla-model/src/lib.rs /tmp/lib.rs   -> allow\n  perl -pi -e s/a/b/ <repo file>                 -> allow\n  perl --in-place -e s/a/b/ <repo file>          -> allow\n  sed -ni '' -e s/a/b/ <repo file>               -> allow\n  sed -Ei '' -e s/a/b/ <repo file>               -> allow\nMUTATING_CMDS maps mv to \"LAST\", so only the DESTINATION is inspected and moving a repository file\nOUT is invisible -- the source is removed and that is a mutation. INPLACE_EDIT is the command-agnostic\nregex (?:^|\\s)-i(?:\\.\\w+)?(?:\\s|$), which matches a LITERAL -i and misses every combined or long\nform. The suite covers literal `sed -i` and literal `perl -i` and nothing else, which is why 229/229\nwas green over all five.\n\nTWO FALSE POSITIVES, AND THESE ARE THE ONES THAT WOULD HAVE GOT THE ARM REVERTED:\n  rg -i policy crates            -> DENY\n  grep -i policy <repo file>     -> DENY\nThe same regex reads a case-insensitive flag as an in-place edit. So the arm simultaneously PERMITS\nreal writes and REFUSES ordinary reads. HYLLA and TG-M1's own guard clause both say a gate that\nrefuses what a persona is entitled to do is worse than the gap it closed, and `rg -i` is among the\nmost common commands any lens runs.\n\nCONTROLS HELD, which is what makes the seven attributable: mv entirely outside the repo allows,\nliteral `sed -i` on a repo file denies, a plain redirection into the repo denies, and a redirection to\n/tmp allows.\n\nWHAT SOL CONFIRMED SOUND, and it was the part I most expected to break: the empty-string root\nconstruction itself. subagent_gate.py:484 resolves absolute paths, `..`, symlinks and root equality\nthrough realpath; repository .json paths correctly deny because the protected-record exception is\nlimited to WRITE_ROOT at :487; and the default caller stays on that root at :703. The zero-regression\nclaim for confined personas also holds.\n\nSEVERITY, STATED HONESTLY IN BOTH DIRECTIONS: NOTHING IS BROKEN IN PRODUCTION TODAY. main() is\nuntouched and the mechanism arm is unreachable, which is what TG-M1 deliberately deferred to TG-M2.\nThe defect is that TG-M2 would have shipped all seven at once, and the seven direct unit tests were\nshaped so a weaker implementation passes them -- the review hazard the dispatch named as angle 4 and\nwhich the proof lens did not catch.\n\n-> TG-M1a minted to remediate, and TG-M2 now blocks on it so the arm cannot be wired while it is\nwrong."
+    ],
+    "ts": "2026-08-30T03:32:58Z"
+  }
 }
