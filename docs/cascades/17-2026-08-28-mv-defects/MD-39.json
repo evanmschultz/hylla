@@ -7,7 +7,7 @@
   "lens": null,
   "title": "exploration must not promote a node retraction suppressed",
   "objective": "RETRACTION IS INVERTED BY THE EXPLORATION BONUS. crates/hylla-search/src/rank.rs:233 is hit.score = (hit.score as f64 * g * r + ucb) as f32. The UCB term is ADDITIVE and NOT gated by the veracity factor g, so a retracted node at veracity 0.0 with veracity_weight 1.0 scores 0 * r + ucb = ucb, which is strictly positive once any activation exists. AND IT IS THE WORST CASE, not a marginal one: :165-167 states a NEVER-SERVED node receives the LARGEST FINITE bonus, and a retracted node is exactly the never-served case. Retraction therefore hands a node the MAXIMAL exploration bonus, and it can OUT-RANK a live low-relevance node. The mechanism that exists to surface neglected content is promoting content we withdrew. A SECOND PATH, separate and also real: veracity_factor is (1 - w) + w * veracity at :143-144 with w operator-declared, so at any w below 1.0 a retracted node retains (1 - w) of its base score. That one is arguably CORRECT -- Hylla hardcodes nothing and an operator may declare how much veracity weighs -- so do not silently remove it. The defect is the UNGATED ADDITIVE term, which no declaration governs.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED, commit 89a5f3d7. rank.rs:240 is now\nhit.score = ((hit.score as f64 * r + ucb) * g) as f32 -- the veracity factor gates the WHOLE sum,\nexploration included.\n\nTHE FIX IS ALGEBRAICALLY EXACT AND THAT IS WHY IT IS SAFE: g*(score*r + ucb) equals the old base term\nscore*g*r plus a now-gated g*ucb, so the base-relevance path is BIT-FOR-BIT UNCHANGED and only the\npreviously ungated additive term is brought under the gate. veracity_factor is untouched, so a declared\nw below 1.0 still yields g = (1-w) for a retracted node and the operator declaration keeps its effect --\nacceptance clause 3, which forbids a compiled policy replacing a user declaration even when the value is\nthe one we want.\n\nFALSIFIER EXECUTED AND RED ON BOTH LEVELS: restoring the ungated form fails the unit oracle (\"the\nexploration bonus must not survive the veracity gate\", retracted ranked above live) AND the real-libsql\nintegration oracle (\"the served live node must outrank the retracted one\", with the retracted NodeId\nreturned first).\nTHE GUARDS WERE PROVEN TO BE GUARDS, which is the part most builders skip: both\nblend_partial_veracity_weight and blend_ucb_lifts_a_cold_node PASSED UNDER THE FALSIFIER, so neither is a\nrestatement of the oracle.\n\nFOUR TESTS ACROSS BOTH PRODUCTION RANKING PATHS: two unit, one through production search_weighted on\nreal in-process libsql with a real apply and a real record_activation, and one through LiveFeApi::search\non host-injected BlendWeights -- the INV-006 parity requirement.\nAN HONEST MEASUREMENT NOTE THE BUILDER VOLUNTEERED: both real-libsql tests declare ucb_c = 100.0,\nbecause at the default sqrt(2) the adapter's bm25 relevance dominates the bonus and the default-weight\nfixture never enters the regime the defect inverts -- it passed under the defect. Documented in both\ndocstrings rather than left as a silent fixture choice.\n\n-p hylla-search --all-features 69/69; targeted re-run 24 selected, 24 passed. cargo fmt --all clean.\n\nBLOCKED LEG, NAMED: the fe-api test is UNEXECUTED. hylla-fe-api pulls hylla-ingest, which is red against\nthe uncommitted GuardConfig.batch work. Polled about 28 minutes across three loops. Re-run\n-p hylla-search -p hylla-fe-api --all-features once hylla-ingest compiles.\nIT ALSO ANSWERED THE QUESTION I ASKED ABOUT THE SILENT-CAP DEFECT: the MCP scope filter runs strictly\nAFTER search_weighted returns and only DROPS elements -- it neither reorders nor rescores -- so this\nchange is upstream and independent. Not touched.\nAudit clean: 23 file_ops, 28 bash, git_mutations 0, out_of_scope 0. Injection refused."
+    ],
+    "ts": "2026-08-30T01:56:24Z"
+  }
 }
