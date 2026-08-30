@@ -325,6 +325,24 @@ RESULTS = [
     case("plan-QA twin mistargeted", "RED",
          lambda d: edit(d, "PC-plan-qa-proof.json",
                         lambda n: n.__setitem__("target_id", "PC-B1"))),
+    # AN ORPHAN LENS IS COVERAGE THAT GRADES NOTHING. This record is conforming on every other
+    # axis — lens kind matches its id, phase is plan, the seal blocks on it — so it widens the
+    # barrier and counts as a lens while its target does not exist. Measured GREEN, problems=0.
+    case("[NEW] an additional QA record whose target_id names no node", "RED",
+         lambda d: ((d / "NO-SUCH-plan-qa-proof.json").write_text(json.dumps(
+             {**json.loads((d / "PC-plan-qa-proof.json").read_text()),
+              "id": "NO-SUCH-plan-qa-proof", "target_id": "NO-SUCH"}, indent=2)),
+             edit(d, "PC-SEAL.json",
+                  lambda n: n.__setitem__(
+                      "blocked_by", n["blocked_by"] + ["NO-SUCH-plan-qa-proof"]))),
+         needle="NO-SUCH-plan-qa-proof: target_id 'NO-SUCH' RESOLVES TO NO RECORD"),
+    # THE GUARD, WHICH MAY ONLY SAY NO: a target that DOES exist must stay green. The rule
+    # resolves against the node set, so a mid-decomposition tree with all its records on disk
+    # cannot be reddened by it.
+    case("[NEW] a QA record whose target_id resolves is untouched", "GREEN",
+         lambda d: edit(d, "PC-B1-build-qa-proof.json",
+                        lambda n: n.__setitem__("target_id", "PC-B1")),
+         absent="RESOLVES TO NO RECORD"),
 
     # --- the seal: exactly ONE confluence of kind `seal`, blocked by every plan-QA twin ---
     case("[GG] a cascade that already holds a seal gains no second one", "GREEN",

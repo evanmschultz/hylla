@@ -66,6 +66,20 @@ for nid, n in nodes.items():
         if b not in nodes:
             problems.append(f"{nid}: DANGLING blocked_by -> {b}")
 
+# A QA RECORD'S target_id IS ITS ONLY BINDING TO THE THING IT GRADES. Presence was all this
+# file asked for, so a fully conforming lens aimed at a node that does not exist counted as
+# coverage: the seal blocks on it, every structural rule passes, and the tree reads GREEN while
+# the record grades nothing. Measured: an additional plan-QA record targeting NO-SUCH-NODE,
+# problems=0. A missing target_id is reported above — reported once, by whichever rule owns it.
+for nid, n in sorted(nodes.items()):
+    tgt = n.get("target_id")
+    if not str(n.get("kind", "")).startswith("qa") or not tgt:
+        continue
+    if tgt not in nodes:
+        problems.append(f"{nid}: target_id {tgt!r} RESOLVES TO NO RECORD in this cascade — the "
+                        f"lens is bound to nothing, so it grades nothing while the seal and the "
+                        f"coverage rules count it as a lens that ran")
+
 # cycles (Kahn)
 indeg = {k: 0 for k in nodes}
 for nid, n in nodes.items():
