@@ -3,17 +3,82 @@
 A rule with no test that makes it go RED is not a rule: a checker that computes
 a number and only PRINTS it certifies whatever it was pointed at, and a suite
 that exercises only the shape the code already handles measures nothing. Each
-case mutates a real cascade and asserts the verdict FLIPS.
+case mutates a synthesized cascade and asserts the verdict FLIPS.
+
+The fixture is SYNTHESIZED, never a live cascade directory: a planner minting a
+required record into one is correct work, and a suite wired to that directory
+turns correct work into a red — or a crash — in the only mechanical check that a
+plan's cited bytes exist.
 
     python3 -B .claude/skills/cascade/check_nodes_test.py
 """
-import json, pathlib, shutil, subprocess, sys, tempfile
+import json, pathlib, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 CHECK = HERE / "check_nodes.py"
-# pdfcaps is the reference cascade: small, all-pending, GREEN.
-SRC = REPO / "docs" / "cascades" / "00-2026-08-09-pdfcaps"
+
+# The one anchor the fixture cites: this suite's own subject, so it moves only when the
+# thing under test moves.
+FX_BLOCK = {"kind": "code", "ref": ".claude/skills/cascade/check_nodes.py:1",
+            "importance": "primary", "label": "the checker under test",
+            "anchor_state": "existing"}
+
+
+def _rec(**kw):
+    """A schema-complete record; <kw> overrides. Defaults carry NO file:line prose.
+
+    Every field the checker requires is present so a case's mutation is the only
+    difference between the fixture and the verdict it asserts.
+    """
+    r = {"cascade": "fx", "parent": None, "lens": None, "status": "pending",
+         "risky": False, "blocked_by": [], "paths": [], "crates": [],
+         "context_blocks": [], "comments": [], "outcome": None, "target_id": None,
+         "require_children_complete": False, "unknowns": [],
+         "sizing": {"prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0},
+         "validation_plan": ["cargo nextest run -p hylla-model"],
+         "acceptance": ["The checker reports the verdict this case names."],
+         "title": "fixture node",
+         "objective": "A synthesized node for the checker's own suite."}
+    r.update(kw)
+    return r
+
+
+def build_fixture(dst):
+    """Write the reference cascade: GREEN, all-pending, six builders behind a seal.
+
+    Shapes the cases read off it: PC-P0 is deliberately OUTSIDE the seal's downstream
+    set, PC-C1 is inside it, and PC-B1 alone carries a context_block — the multi-hop
+    reachability the seal rule must accept and the direct edge it must demand.
+    """
+    dst.mkdir(parents=True)
+    recs = {
+        "cascade": _rec(id="PC", structural_type="cascade", kind="plan",
+                        title="Fixture cascade root"),
+        "PC-SEAL": _rec(id="PC-SEAL", structural_type="confluence", kind="seal",
+                        title="Seal: planning closed",
+                        blocked_by=["PC-plan-qa-proof", "PC-plan-qa-falsification"]),
+        "PC-P0": _rec(id="PC-P0", parent="PC", structural_type="droplet", kind="probe",
+                      title="Control probe, ordered before planning closes"),
+        "PC-C1": _rec(id="PC-C1", parent="PC", structural_type="confluence",
+                      kind="audit", title="Integration confluence",
+                      blocked_by=["PC-SEAL", "PC-B1"]),
+    }
+    for lens in ("proof", "falsification"):
+        recs[f"PC-plan-qa-{lens}"] = _rec(
+            id=f"PC-plan-qa-{lens}", structural_type="droplet", kind=f"qa-{lens}",
+            target_id="PC", qa_phase="plan", title=f"Plan-QA {lens} of the fixture")
+        recs[f"PC-B1-build-qa-{lens}"] = _rec(
+            id=f"PC-B1-build-qa-{lens}", structural_type="droplet", kind=f"qa-{lens}",
+            target_id="PC-B1", qa_phase="build", blocked_by=["PC-B1"],
+            title=f"Build-QA {lens} of PC-B1")
+    for i in range(1, 7):
+        recs[f"PC-B{i}"] = _rec(id=f"PC-B{i}", parent="PC", structural_type="droplet",
+                                kind="build", blocked_by=["PC-SEAL"],
+                                title=f"Fixture builder {i}")
+    recs["PC-B1"]["context_blocks"] = [dict(FX_BLOCK)]
+    for name, n in recs.items():
+        (dst / f"{name}.json").write_text(json.dumps(n, indent=2))
 
 
 def run(dst) -> tuple[str, str]:
@@ -22,31 +87,19 @@ def run(dst) -> tuple[str, str]:
     return ("RED" if r.returncode else "GREEN"), r.stdout
 
 
-def normalize(dst):
-    """Unblock the working copy's plan-QA twins.
-
-    SRC is a live directory that drifts under its own migration. Conforming the
-    copy keeps each case measuring the rule it names rather than fixture drift.
-    """
-    for f in dst.glob("*.json"):
-        n = json.loads(f.read_text())
-        if str(n.get("kind", "")).startswith("qa") and n.get("qa_phase") == "plan":
-            n["blocked_by"] = []
-            f.write_text(json.dumps(n, indent=2))
-
-
 def ensure_seal(dst):
-    """Give the working copy the planning->building barrier the seal rule requires.
+    """Add the planning->building barrier when the cascade holds none.
 
-    Synthesized only when ABSENT: SRC gains a real seal under its own migration, and a
-    second one would trip the exactly-one rule these cases exist to measure.
+    Synthesizes only when ABSENT: a second seal trips the exactly-one rule, so the
+    guard is itself under test — applied to a cascade that already holds one, this
+    must be a no-op.
     """
     parsed = {f: json.loads(f.read_text()) for f in sorted(dst.glob("*.json"))}
     if any(n.get("kind") == "seal" for n in parsed.values()):
         return
     twins = [n["id"] for n in parsed.values() if n.get("qa_phase") == "plan"]
     (dst / "SEAL.json").write_text(json.dumps({
-        "id": "SEAL", "cascade": "pdfcaps", "structural_type": "confluence",
+        "id": "SEAL", "cascade": "fx", "structural_type": "confluence",
         "kind": "seal", "title": "Seal: planning closed", "status": "pending",
         "objective": "No builder dispatches before every plan-QA lens closes.",
         "blocked_by": twins, "acceptance": ["Both plan-QA lenses passed."],
@@ -54,27 +107,8 @@ def ensure_seal(dst):
     }, indent=2))
 
 
-def seal_builders(dst):
-    """Order the working copy's builders behind the seal, entry builders directly.
-
-    A builder already waiting on another builder inherits the barrier through it, so the
-    copy keeps the multi-hop shape reachability exists to accept rather than flattening
-    every builder onto one direct edge.
-    """
-    parsed = {f: json.loads(f.read_text()) for f in sorted(dst.glob("*.json"))}
-    seal = next((n["id"] for n in parsed.values() if n.get("kind") == "seal"), None)
-    if seal is None:
-        return
-    builds = {n["id"] for n in parsed.values()
-              if n.get("kind") == "build" and n.get("structural_type") == "droplet"}
-    for f, n in parsed.items():
-        if n["id"] in builds and not (set(n.get("blocked_by") or []) & builds):
-            n["blocked_by"] = list(n.get("blocked_by") or []) + [seal]
-            f.write_text(json.dumps(n, indent=2))
-
-
 def case(label, expect, mutate, needle=None, absent=None):
-    """Copy the reference cascade, mutate it, assert the verdict.
+    """Build the reference cascade, mutate it, assert the verdict.
 
     `needle` pins WHICH rule fired: a RED that any rule can produce proves
     nothing about the rule the case is named for. `absent` pins which rule did
@@ -84,11 +118,15 @@ def case(label, expect, mutate, needle=None, absent=None):
     """
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
-        shutil.copytree(SRC, dst)
-        normalize(dst)
-        ensure_seal(dst)
-        seal_builders(dst)
-        mutate(dst)
+        build_fixture(dst)
+        # A raising mutation is this case FAILING, never the module dying: RESULTS is a
+        # list literal, so an escaping exception aborts collection and every case below
+        # silently stops existing — a crash reads as no suite at all, not a red one.
+        try:
+            mutate(dst)
+        except Exception as e:
+            print(f"FAIL  [{expect:5}] {label}\n        mutation raised: {e!r}")
+            return False
         got, out = run(dst)
         ok = (got == expect and (needle is None or needle in out)
               and (absent is None or absent not in out))
@@ -168,7 +206,7 @@ def closeout(cover=None, skip=(), **overrides):
         named = [t for t in minted if not any(t.startswith(f"{s}-") for s in skip)] \
             if cover is None else list(cover)
         (d / "PC-C9.json").write_text(json.dumps({
-            "id": "PC-C9", "cascade": "pdfcaps", "structural_type": "confluence",
+            "id": "PC-C9", "cascade": "fx", "structural_type": "confluence",
             "kind": "closeout", "title": "Closeout: the cascade's QA has all returned",
             "status": "pending",
             "objective": "Close the cascade once every build-QA lens has reported.",
@@ -266,17 +304,17 @@ RESULTS = [
     case("[GG] a cascade that already holds a seal gains no second one", "GREEN",
          ensure_seal),
     case("[RB/GA] cascade with no seal node", "RED",
-         lambda d: (d / "SEAL.json").unlink(),
+         lambda d: (d / "PC-SEAL.json").unlink(),
          needle="has 0 seal"),
     case("[RB/GA] two seal nodes", "RED",
          lambda d: (d / "SEAL2.json").write_text(json.dumps(
-             {**json.loads((d / "SEAL.json").read_text()), "id": "SEAL2"}, indent=2)),
+             {**json.loads((d / "PC-SEAL.json").read_text()), "id": "SEAL2"}, indent=2)),
          needle="has 2 seal"),
     case("[RB/GA] a closeout carrying the seal's blockers is not a seal", "RED",
-         lambda d: edit(d, "SEAL.json", lambda n: n.__setitem__("kind", "closeout")),
+         lambda d: edit(d, "PC-SEAL.json", lambda n: n.__setitem__("kind", "closeout")),
          needle="has 0 seal"),
     case("[RB/GA] seal missing one plan-QA twin", "RED",
-         lambda d: edit(d, "SEAL.json",
+         lambda d: edit(d, "PC-SEAL.json",
                         lambda n: n.__setitem__("blocked_by", ["PC-plan-qa-proof"])),
          needle="missing ['PC-plan-qa-falsification']"),
     # A seal is the barrier whether or not its edges are complete, so an incomplete blocker set
@@ -284,7 +322,7 @@ RESULTS = [
     # `continue` past it made one cause emit a second problem asserting the cascade holds no seal
     # while the seal sits in the directory — false, and it sent a reader hunting a missing record.
     case("[RB/GA] seal missing a twin is not ALSO reported as no seal", "RED",
-         lambda d: edit(d, "SEAL.json",
+         lambda d: edit(d, "PC-SEAL.json",
                         lambda n: n.__setitem__("blocked_by", ["PC-plan-qa-proof"])),
          needle="missing ['PC-plan-qa-falsification']",
          absent="seal nodes, exactly one required"),
@@ -313,16 +351,16 @@ RESULTS = [
     case("[RB/GA] seal coverage survives its plan-QA twins being deleted", "RED",
          lambda d: ([(d / f"PC-plan-qa-{l}.json").unlink()
                      for l in ("proof", "falsification")],
-                    edit(d, "SEAL.json", lambda n: n.__setitem__("blocked_by", []))),
+                    edit(d, "PC-SEAL.json", lambda n: n.__setitem__("blocked_by", []))),
          needle="missing ['PC-plan-qa-falsification', 'PC-plan-qa-proof']"),
     case("[RB/GA] seal coverage survives its plan-QA twins being re-kinded", "RED",
          lambda d: ([edit(d, f"PC-plan-qa-{l}.json",
                           lambda n: n.__setitem__("kind", "research"))
                      for l in ("proof", "falsification")],
-                    edit(d, "SEAL.json", lambda n: n.__setitem__("blocked_by", []))),
+                    edit(d, "PC-SEAL.json", lambda n: n.__setitem__("blocked_by", []))),
          needle="missing ['PC-plan-qa-falsification', 'PC-plan-qa-proof']"),
     case("[RB/GA] no build droplets and no seal is still RED", "RED",
-         lambda d: ((d / "SEAL.json").unlink(),
+         lambda d: ((d / "PC-SEAL.json").unlink(),
                     [edit(d, f"PC-B{i}.json",
                           lambda n: n.__setitem__("kind", "research"))
                      for i in range(1, 7)]),
@@ -520,7 +558,7 @@ RESULTS = [
          "RED", anchor("PC-B1.json", "apply_patch"),
          needle="'apply_patch' — ESCAPES THE REPOSITORY"),
     case("[GG] whole-DIRECTORY anchor still resolves", "GREEN",
-         anchor("PC-B1.json", "docs/cascades")),
+         anchor("PC-B1.json", ".claude/skills/cascade")),
     case("[GG] whole-file anchor with interior '..' staying inside still resolves",
          "GREEN", anchor("PC-B1.json", "docs/../SPEC.md")),
     case("[GG] whole-file anchor naming nothing is still NO SUCH PATH", "RED",
@@ -553,7 +591,7 @@ RESULTS = [
          anchor("PC-B1.json", "SPEC.md", "Storage trait"),
          needle="anchor_text"),
     case("[RB/GA] whole-DIRECTORY ref carrying anchor_text", "RED",
-         anchor("PC-B1.json", "docs/cascades", "FORMAT.md"),
+         anchor("PC-B1.json", ".claude/skills/cascade", "check_nodes.py"),
          needle="anchor_text"),
     case("[GG] whole-file ref with NO anchor_text key stays GREEN", "GREEN",
          anchor("PC-B1.json", "SPEC.md")),
