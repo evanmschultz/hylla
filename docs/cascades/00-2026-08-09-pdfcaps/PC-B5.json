@@ -46,14 +46,20 @@
   "structural_type": "droplet",
   "kind": "build",
   "title": "MCP ingest resolves declared caps into the loader",
-  "objective": "Make the MCP ingest surface enforce the operator declared doc.pdf_gate.* caps: seed resolve_doc_loader env-only cascade with hylla_config::PDF_GATE_DEFAULTS_TOML, resolve the six caps from it, and hand them to PdfiumDocLoader::bind_at through PC-B7 TryFrom. Closes the second and last silent-discard path. The acceptance array on this record is the contract and is not restated here.",
+  "objective": "Make the MCP ingest surface enforce the operator declared doc.pdf_gate.* caps: seed resolve_doc_loader env-only cascade with hylla_config::PDF_GATE_DEFAULTS_TOML, resolve the six caps from it, and hand them to PdfiumDocLoader::bind_at through the PC-B7a TryFrom impl. Closes the second and last silent-discard path. The acceptance array on this record is the contract and is not restated here.",
   "risky": true,
   "blocked_by": [
     "PC-B1",
     "PC-B7a",
     "PC-B7b",
     "PC-FORK",
-    "PC-SEAL"
+    "PC-SEAL",
+    "PC-B7b-build-qa-proof",
+    "PC-B7b-build-qa-falsification",
+    "PC-B1-build-qa-proof",
+    "PC-B1-build-qa-falsification",
+    "PC-B7a-build-qa-proof",
+    "PC-B7a-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"
@@ -67,7 +73,7 @@
     "ORACLE - ARRIVAL OF ALL SIX FIELDS, NOT READBACK, NOT ONE FIELD. The oracle asserts on the caps the CONSTRUCTED loader carries: call resolve_doc_loader() and read the returned PdfiumDocLoader through PC-B1 caps() accessor. ASSERTING ON AN EXTRACTED RESOLVER RETURN VALUE IS EXPLICITLY REFUTED AS THE ORACLE: an implementation may resolve the caps, satisfy that test, DISCARD them and still hand a compiled default into bind_at while every ordering and cast guard below passes. ASSERTING ON max_pages ALONE IS ALSO REFUTED: an implementation may resolve all six, convert, then OVERWRITE the other five with the crates/hylla-doc/src/gate.rs MAX_* constants or with their bare literal values and stay green - five declared caps silently discarded inside this cascade own oracle. TWO nextest fns (process-per-test; crates/hylla-doc/src/loader.rs:134-137 - bind_at may run at most once per process), NAMED EXACTLY pdf_gate_caps_declared_reach_the_loader AND pdf_gate_caps_default_reach_the_loader - THE NAMES ARE PINNED HERE BECAUSE validation_plan AND PC-P1 Leg D3 BOTH SELECT THEM BY SUBSTRING, and at HEAD the former filter matched NO test at all; an executable field may not depend on a symbol name no acceptance clause requires. Both SKIP-guarded on the vendored dylib exactly like crates/hylla-cli/src/cmd/ingest.rs:772-778, with HYLLA_DOC__PDFIUM_LIB_PATH pointed at it. DECLARED FN: all SIX of HYLLA_DOC__PDF_GATE__MAX_FILE_BYTES, __MAX_OBJECT_COUNT, __MAX_NESTING_DEPTH, __MAX_DECOMPRESSION_RATIO, __MAX_TOTAL_DECOMPRESSED, __MAX_PAGES set to six DISTINCT positive sentinels, no two equal and none equal to any constant at crates/hylla-doc/src/gate.rs:38-61, and EACH KEY WRITTEN AS ONE WHOLE DOUBLE-QUOTED STRING LITERAL - never assembled by concatenation or format!, because the acceptance[4] carve-out admits the quoted key and nothing else; loader.caps() equals the expected hylla_doc::gate::PdfGateCaps FIELD FOR FIELD - the struct derives PartialEq and Eq at crates/hylla-doc/src/gate.rs:66 so ONE equality assertion covers all six, and a dropped, defaulted or crossed field surfaces as an inequality. DEFAULT FN: none of the six set, and the fn MUST NOT call set_var OR remove_var on any of the six keys - it relies on them being ABSENT from the process environment, which is also what lets PC-P1 Leg D3 inject an out-of-domain value into it; loader.caps() equals the six PDF_GATE_DEFAULTS_TOML literals 268435456 / 1000000 / 32 / 100 / 1073741824 / 10000 (crates/hylla-config/src/pdf_gate.rs:38-46) written as literals, not as PdfGateCaps::default() - which also proves the defaults layer is seeded at all. AN INERT TREE FAILS BOTH FNS because bind_at receives no caps at all and loader.caps() does not exist to call. THE EMPTY-DEFAULTS MUTATION IS NOT SYMMETRIC AND THE PLAN DOES NOT PRETEND IT IS: crates/hylla-config/src/cascade.rs:39 pushes the env layer unconditionally, so with an empty defaults string the DECLARED fn still resolves all six from the environment and stays GREEN while only the DEFAULT fn reaches ConfigError::MissingKey - see FALSIFIER 1.",
     "GUARD: a SKIPped fn is reported UNRUN, never green. REFUTED BY: the vehicle SKIP line present in the captured stdout of either fn; REFUTED BY: an #[ignore] attribute on either fn.",
     "GUARD: crates/hylla-mcp/src/tools/ingest.rs:697 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None). The second argument stays None - the docstring at crates/hylla-mcp/src/tools/ingest.rs:689-695 states this surface has no config-file layer of its own and the change must not silently add one. REFUTED BY: any Some(path) in that call.",
-    "GUARD: the u64 to usize narrowing is PC-B7 TryFrom in hylla-doc - not a helper mirrored from hylla-cli and not an as cast. rg -n \" as usize| as u64\" crates/hylla-mcp/src/tools/ingest.rs returns ZERO hits (it returns ZERO at HEAD, so this guard forbids a regression rather than describing one).",
+    "GUARD: the u64 to usize narrowing is the PC-B7a TryFrom impl in hylla-doc - not a helper mirrored from hylla-cli and not an as cast. rg -n \" as usize| as u64\" crates/hylla-mcp/src/tools/ingest.rs returns ZERO hits (it returns ZERO at HEAD, so this guard forbids a regression rather than describing one). THE CONVERSION IS REFERENCED BY OWNER, NEVER BY THE SPELLING OF ITS SOURCE TYPE: both structs are named PdfGateCaps, so a conforming impl may bind an aliased import, and this droplet calls caps.try_into() with the question-mark operator either way.",
     "GUARD - NO COMPILED CAP CONSTANT MAY REACH THIS FILE UNDER ANY SPELLING, AND THE CARVE-OUT IS ANCHORED TO THE QUOTED ENV-KEY LITERAL RATHER THAN TO A LEADING WORD BOUNDARY. A guard correct code cannot satisfy is a DEFECT IN THE GUARD; so is a guard a compiled cap can walk past. THREE greps, all against crates/hylla-mcp/src/tools/ingest.rs. (1) the quote-anchored sweep spelled exactly in validation_plan entry 4, WHOSE SINGLE-QUOTED SPELLING IS PART OF THE CONTRACT because the double-quoted form is refused by the QA-persona shell gate as an unparseable segment - a PCRE2 alternation whose FIRST branch matches a whole double-quoted HYLLA_DOC__PDF_GATE__MAX_ key and discards it through the SKIP and FAIL backtracking verbs, and whose remaining branches are the six bare cap names WITH NO LEADING WORD BOUNDARY. It MUST be ZERO. WHY THE LEADING BOUNDARY IS GONE, RE-DERIVED AT HEAD RATHER THAN ASSERTED: the character preceding the cap name inside HYLLA_DOC__PDF_GATE__MAX_OBJECT_COUNT is an underscore, which is a WORD character, so a plain leading boundary ALREADY excluded every env-key literal and the former (?<!PDF_GATE__) lookbehind removed nothing at all. Measured on crates/hylla-config/src/pdf_gate.rs: the plain-boundary pattern reports SIX lines and skips :189 and :199; the same alternation with no leading boundary reports EIGHT, including those two; and repo-wide over crates/ --type rust the plain-boundary sweep and the new quote-anchored sweep report the IDENTICAL 27 LINES, so the repair costs no true positives. THE LINE COUNT IS THE PORTABLE FIGURE AND NO BYTE BASELINE IS RECORDED: printed bytes vary with colour output and do not reproduce across lanes. THE JUSTIFICATION THAT NO RUST CONSTANT CAN CARRY A PDF_GATE__ PREFIX IS FALSE: const PDF_GATE__MAX_PAGES: usize = 100; is a valid item, trivially reachable under a cfg attribute, and ANY pattern resting on a leading word boundary structurally cannot report it. A key assembled by concatenation or format! leaves a bare cap name outside the admitted quoted shape and is a FINDING; acceptance[0] pins the whole-literal spelling for exactly that reason. (2) rg -n \"PdfGateCaps::default|PdfGateCaps as Default\" MUST be ZERO; it is ZERO at HEAD. (3) rg -n \"Default::default\" MUST return ONLY struct-update tails of the form ..Default::default() on DTO literals OUTSIDE the resolve_doc_loader body. SIX SUCH HITS ALREADY EXIST AT HEAD and their line numbers are TELEMETRY, never a threshold: :823 :937 :999 :1297 :1362 :1404. REFUTED BY: any Default::default occurrence inside the resolve_doc_loader body, or on any line also naming bind_at, caps or PdfGateCaps. ALL THREE ARE GUARDS ONLY and are explicitly NOT the overwrite refutation: a LITERAL five-field overwrite passes every one of them. The refutation is the ORACLE field equality, executed as the second overwrite mutation in validation_plan.",
     "GUARD: caps resolution precedes the PdfiumDocLoader::bind_at call at crates/hylla-mcp/src/tools/ingest.rs:703 so a typed ConfigError short-circuits with the process-global pdfium OnceCell untouched. hylla-config already locks InvalidCap on a zero or negative cap at crates/hylla-config/src/pdf_gate.rs:88-95 with tests at :204-232, and PC-B8 owns the width error; neither is re-proved here, and the loud-failure observation for cascade acceptance clause 4 is PC-P1 Leg D. SCOPE, and it is load-bearing for PC-P1 Leg D: crates/hylla-mcp/src/tools/ingest.rs:700-702 returns Ok(None) when doc.pdfium_lib_path is UNSET, which is BEFORE any caps resolution, so no cap is validated on that branch and the cascade acceptance clause is QUALIFIED to the loader-constructed branch for exactly that reason. That ordering is deliberate and this droplet does not change it. REFUTED BY: a diff in which bind_at precedes the resolve; REFUTED BY: a diff that moves caps resolution above the unset-lib-path early return.",
     "GUARD: no new variant is added to IngestToolError. Its Config(#[from] ConfigError) arm already covers every hylla-config failure and the PC-B8 width error reaches the wire through the existing DocLoaderBind(#[from] DocLoadError) arm at crates/hylla-mcp/src/tools/ingest.rs:74 - the mcp-side variant PC-B4 planned is SUPERSEDED."
@@ -101,24 +107,6 @@
       "label": "resolve_doc_loader - :697 Cascade::standard(empty defaults) and :703 the bind_at call. Both change here"
     },
     {
-      "ref": "crates/hylla-mcp/src/tools/ingest.rs:505-521",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - resolve_doc_loader now lives at :689-705. Do not read this range"
-    },
-    {
-      "ref": "crates/hylla-mcp/src/tools/ingest.rs:523-535",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - pdfium_lib_dir now lives at :715-724 and Option A retires the mirrored-helper plan it was cited for"
-    },
-    {
-      "ref": "crates/hylla-mcp/src/tools/ingest.rs:74",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "DocLoaderBind(#[from] DocLoadError) - the existing arm that carries PC-B7's width error to the wire. This is WHY no new IngestToolError variant is needed and PC-B4 is superseded"
-    },
-    {
       "ref": "crates/hylla-config/src/cascade.rs:33-52",
       "anchor_state": "existing",
       "kind": "code",
@@ -131,16 +119,22 @@
       "label": "PDF_GATE_DEFAULTS_TOML - the six keys and the 10000 max_pages the DEFAULT ARM asserts"
     },
     {
-      "ref": "crates/hylla-doc/src/gate.rs:63-93",
-      "anchor_state": "new",
-      "kind": "code",
-      "label": "PC-B7's TryFrom target; this droplet calls caps.try_into()? and mirrors nothing"
-    },
-    {
       "ref": "crates/hylla-mcp/src/tools/ingest.rs:689-695",
       "anchor_state": "existing",
       "kind": "code",
       "label": "the resolve_doc_loader docstring stating this surface has no config-file layer of its own. Supersedes the :505-511 pointer on this node which now reads IngestReportDto fields"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the PC-B7a TryFrom target; this droplet calls caps.try_into() and mirrors nothing"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:74",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "DocLoaderBind(#[from] DocLoadError) - the existing arm that carries the PC-B8 width error to the wire. This is WHY no new IngestToolError variant is needed and PC-B4 is superseded"
     }
   ],
   "sizing": {

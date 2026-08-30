@@ -20,7 +20,9 @@
   "risky": false,
   "blocked_by": [
     "PC-C1",
-    "PC-SEAL"
+    "PC-SEAL",
+    "PC-C1-build-qa-proof",
+    "PC-C1-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-config/src/pdf_gate.rs"
@@ -53,18 +55,6 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "config_defaults_mirror_hylla_doc_gate_constants at :148 with the stale comment at :151 and six value assertions from :153 that must survive untouched"
-    },
-    {
-      "ref": "crates/hylla-config/src/pdf_gate.rs:35-37",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - superseded by the :33-37 block which carries the wrap detail"
-    },
-    {
-      "ref": "crates/hylla-config/src/pdf_gate.rs:148-152",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - superseded by the :148-160 block"
     },
     {
       "ref": "crates/hylla-doc/Cargo.toml:15",

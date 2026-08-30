@@ -35,7 +35,11 @@
   "risky": false,
   "blocked_by": [
     "PC-C1",
-    "PC-B6"
+    "PC-B6",
+    "PC-B6-build-qa-proof",
+    "PC-B6-build-qa-falsification",
+    "PC-C1-build-qa-proof",
+    "PC-C1-build-qa-falsification"
   ],
   "paths": [],
   "crates": [

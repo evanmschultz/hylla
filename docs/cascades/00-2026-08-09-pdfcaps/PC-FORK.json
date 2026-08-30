@@ -54,13 +54,6 @@
     },
     {
       "kind": "code",
-      "ref": "crates/hylla-doc/Cargo.toml:11-23",
-      "importance": "primary",
-      "label": "hylla-doc deps today: hylla-model, hylla-storage, hylla-blob-fs - NO hylla-config. Option A adds that edge.",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
       "ref": "crates/hylla-config/Cargo.toml:11-19",
       "importance": "primary",
       "label": "hylla-config has ZERO hylla dependencies, so a hylla-doc -> hylla-config edge introduces NO cycle",
@@ -79,6 +72,12 @@
       "importance": "primary",
       "label": "section 1: hylla-config is the SOLE config reader (env-guard enforced). Neither option moves cap RESOLUTION out of hylla-config; only the width mapping moves.",
       "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-doc/Cargo.toml:11-23",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "hylla-doc deps: hylla-model :12, hylla-storage :13, hylla-blob-fs :14, hylla-config :15 - the Option A edge is LANDED, so the conversion may live in production gate.rs"
     }
   ],
   "sizing": {

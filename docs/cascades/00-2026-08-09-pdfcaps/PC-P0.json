@@ -93,12 +93,6 @@
       "label": "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs at :769 - the probe vehicle. Binds vendor/pdfium/lib/libpdfium.dylib at :771 ingests fixtures/papers at :779 asserts files_ingested == 2 at :823. Loud SKIP guard :772-778"
     },
     {
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - the vehicle is at :756-835. :567 is resolve_doc_loader's bind_at call"
-    },
-    {
       "ref": "crates/hylla-cli/src/cmd/common.rs:69-88",
       "anchor_state": "existing",
       "kind": "code",

@@ -18,6 +18,11 @@
       "ts": "2026-08-30T17:44:23Z",
       "author": "orchestrator",
       "body": "CORRECTION: an earlier comment on this node claims its two build-QA twins carry a FULL SUPERSEDED ACCEPTANCE SNAPSHOT, which is why they were said to need regeneration. The round-7 proof lens READ BOTH TWINS AND THAT CLAIM IS FALSE -- they do not carry such a snapshot. The comment describes work that was already discharged, so a reader acting on it would regenerate twins that are fine. The underlying HAZARD the comment was written about is real and stays on the watch list: a twin that restates its target's contract in its own objective or acceptance can go stale against the target and then FAIL CORRECT CODE, which is how this cascade lost an earlier round. Two sibling twins still restate their target's six-cap contract in both fields; they are currently CONSISTENT with their live targets so the failure does not reproduce, but the shape is the same and the fix is to rephrase the restatement as a TRAP the lens must test rather than as an assertion it inherits."
+    },
+    {
+      "ts": "2026-08-31T09:06:00Z",
+      "author": "planner",
+      "body": "THE SPINE, AND IT IS THE ONLY ONE ON THIS RECORD. THE EARLIER SCHEDULING COMMENT HERE ASSERTS THAT PC-B3 AND PC-B5 ARE A GENUINELY PARALLEL PAIR AND NAMES THE RETIRED PC-B7; IT IS SUPERSEDED AND IS OWED DELETION BY THE ORCHESTRATOR, WHICH OWNS COMMENT REMOVAL.\n\nA BUILD-QA TWIN IS A WRITER, NOT A READER: it inherits its target paths and RE-RUNS its target required REDs, and a required RED MUTATES PRODUCTION. Ordering a node behind a predecessor without ALSO ordering it behind that predecessor TWINS leaves a writer concurrent with a writer.\n\nTHE SPINE IS FULLY SERIAL AND NO PARALLEL PAIR REMAINS: PC-B2 - PC-B2 twins - PC-B1 - PC-B1 twins - PC-B8 - PC-B8 twins - PC-B7a - PC-B7a twins - PC-B7b - PC-B7b twins - PC-B5 - PC-B5 twins - PC-B3 - PC-B3 twins - PC-C1 - PC-C1 twins - PC-B6 - PC-B6 twins - PC-P1. PC-P0, PC-FORK and PC-SEAL gate the head.\n\nWHY THIS NODE FOLLOWS PC-B2 AND ITS TWINS: PC-B2 and its twins validate with cargo commands over -p hylla-cli, and this droplet bind_at signature change makes hylla-cli non-compiling at crates/hylla-cli/src/cmd/ingest.rs until PC-B3 lands, so a concurrent run reads RED for a reason that has nothing to do with PC-B2. The files are disjoint; the collision is in the COMMAND, which is why file-overlap alone never caught it."
     }
   ],
   "outcome": null,
@@ -31,7 +36,9 @@
   "blocked_by": [
     "PC-P0",
     "PC-SEAL",
-    "PC-B2"
+    "PC-B2",
+    "PC-B2-build-qa-proof",
+    "PC-B2-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",

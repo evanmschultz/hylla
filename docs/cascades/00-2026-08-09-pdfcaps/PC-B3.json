@@ -38,6 +38,11 @@
       "ts": "2026-08-31T00:45:00Z",
       "author": "planner",
       "body": "SWEEP RE-SPELLED TO THE EXECUTABLE FORM, validation_plan entry 4. The pattern is now ONE single-quoted argv word; the previous double-quoted spelling of the same command is refused by the QA-persona shell gate as an unparseable segment, so the lane assigned this step could not execute it and the zero it reports was never obtainable. The identical re-spelling is applied to PC-C1 entries 5 and 6 and to PC-B5 entry 4 so the three cannot diverge. Verified by execution against real bytes: the single-quoted sweep reports 27 lines across crates/ --type rust, and its HYLLA_XXX control on crates/hylla-config/src/pdf_gate.rs exposes :189 and :199 beside :153 :154 :155 :158 :162 :164. TWO PROBE COMMENTS on this node timestamped 00:41 and 00:42 exist solely because the writer had to determine which spelling the gate accepts; they carry no contract and are owed deletion by the orchestrator, which owns comment removal."
+    },
+    {
+      "ts": "2026-08-31T09:05:00Z",
+      "author": "planner",
+      "body": "THE SPINE, AND IT IS THE ONLY ONE ON THIS RECORD. EVERY EARLIER SCHEDULING COMMENT ON THIS NODE IS SUPERSEDED AND IS OWED DELETION BY THE ORCHESTRATOR, WHICH OWNS COMMENT REMOVAL - in particular any statement that PC-B3 and PC-B5 are a parallel pair, and any spine naming the retired PC-B7.\n\nA BUILD-QA TWIN IS A WRITER, NOT A READER. It inherits its target paths and RE-RUNS its target required REDs, and a required RED MUTATES PRODUCTION. Ordering a node behind a predecessor without ALSO ordering it behind that predecessor TWINS leaves a writer concurrent with a writer, and neither a file-overlap check nor a crate-compile argument over build nodes alone can see it.\n\nTHE SPINE IS FULLY SERIAL AND NO PARALLEL PAIR REMAINS: PC-B2 - PC-B2 twins - PC-B1 - PC-B1 twins - PC-B8 - PC-B8 twins - PC-B7a - PC-B7a twins - PC-B7b - PC-B7b twins - PC-B5 - PC-B5 twins - PC-B3 - PC-B3 twins - PC-C1 - PC-C1 twins - PC-B6 - PC-B6 twins - PC-P1. PC-P0, PC-FORK and PC-SEAL gate the head.\n\nWHY PC-B3 SITS WHERE IT DOES, re-derived from bytes: crates/hylla-cli/Cargo.toml declares hylla-doc at :20, hylla-mcp at :29 and hylla-config at :30 as direct path dependencies, so cargo nextest run -p hylla-cli COMPILES all three. Every writer of crates/hylla-doc/src/gate.rs, crates/hylla-doc/src/loader.rs, crates/hylla-mcp/src/tools/ingest.rs and crates/hylla-cli/src/cmd/common.rs - the build nodes AND their twins - therefore collides with this node command and precedes it. -p hylla-mcp does not compile hylla-cli, which is why PC-B5 goes first rather than the reverse."
     }
   ],
   "outcome": null,
@@ -46,7 +51,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "title": "CLI ingest resolves declared caps into the loader",
-  "objective": "Make the CLI ingest surface enforce the operator declared doc.pdf_gate.* caps: resolve_doc_loader resolves the six caps from the cascade it already builds and hands them to PdfiumDocLoader::bind_at through PC-B7 TryFrom. The failure mode is SILENT DISCARD, so ingest merely succeeding proves nothing - the acceptance array on this record is the contract and is not restated here.",
+  "objective": "Make the CLI ingest surface enforce the operator declared doc.pdf_gate.* caps: resolve_doc_loader resolves the six caps from the cascade it already builds and hands them to PdfiumDocLoader::bind_at through the PC-B7a TryFrom impl. The failure mode is SILENT DISCARD, so ingest merely succeeding proves nothing - the acceptance array on this record is the contract and is not restated here.",
   "risky": true,
   "blocked_by": [
     "PC-P0",
@@ -55,7 +60,15 @@
     "PC-B2",
     "PC-SEAL",
     "PC-B5",
-    "PC-B7a"
+    "PC-B7a",
+    "PC-B5-build-qa-proof",
+    "PC-B5-build-qa-falsification",
+    "PC-B1-build-qa-proof",
+    "PC-B1-build-qa-falsification",
+    "PC-B2-build-qa-proof",
+    "PC-B2-build-qa-falsification",
+    "PC-B7a-build-qa-proof",
+    "PC-B7a-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
@@ -71,7 +84,7 @@
     "GUARD: neither fn may SKIP. Each early-returns with an eprintln SKIP when vendor/pdfium/lib/libpdfium.dylib is absent, mirroring crates/hylla-cli/src/cmd/ingest.rs:772-778, so the assertion is worthless unless that line is proven ABSENT from captured stdout. A SKIPped fn is reported UNRUN, never green. REFUTED BY: an #[ignore] attribute on either fn.",
     "GUARD - THE PRE-EXISTING LIVE-WIRING TEST IS A CONTROL AND STAYS BYTE-IDENTICAL. ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs opens at crates/hylla-cli/src/cmd/ingest.rs:769, asserts files_ingested == 2 at :823-826 and files_skipped == 0 at :827-830, and closes at :835. It must still pass UNEDITED after this droplet - a real two-PDF ingest under the declared defaults still succeeds, so wiring the caps did not break ingestion. REFUTED BY: any diff hunk overlapping lines 756-835 of that file.",
     "GUARD: resolve_doc_loader calls hylla_config::resolve_pdf_gate_caps on the cascade common::build_cascade already returned at crates/hylla-cli/src/cmd/ingest.rs:560 - ONE cascade, not a second private one, so the operator --config file layer and env layer reach the gate at the same precedence they reach every other key. REFUTED BY: a second Cascade constructed inside this function.",
-    "GUARD: the u64 to usize narrowing is PC-B7 TryFrom, not a local helper and not an as cast. rg -n \" as usize| as u64\" crates/hylla-cli/src/cmd/ingest.rs returns ZERO hits, and no to_gate_caps-shaped private fn is added to this file.",
+    "GUARD: the u64 to usize narrowing is the PC-B7a TryFrom impl in hylla-doc, not a local helper and not an as cast. rg -n \" as usize| as u64\" crates/hylla-cli/src/cmd/ingest.rs returns ZERO hits, and no to_gate_caps-shaped private fn is added to this file. THE CONVERSION IS REFERENCED BY OWNER, NEVER BY THE SPELLING OF ITS SOURCE TYPE: both structs are named PdfGateCaps, so a conforming impl may bind an aliased import, and this droplet calls caps.try_into() with the question-mark operator either way.",
     "GUARD - NO COMPILED CAP CONSTANT MAY REACH THIS FILE UNDER ANY SPELLING, AND THE CARVE-OUT IS ANCHORED TO THE QUOTED ENV-KEY LITERAL RATHER THAN TO A LEADING WORD BOUNDARY. A guard correct code cannot satisfy is a DEFECT IN THE GUARD; so is a guard a compiled cap can walk past. TWO greps, both against crates/hylla-cli/src/cmd/ingest.rs. (1) the quote-anchored sweep spelled exactly in validation_plan entry 4, WHOSE SINGLE-QUOTED SPELLING IS PART OF THE CONTRACT because the double-quoted form is refused by the QA-persona shell gate as an unparseable segment - a PCRE2 alternation whose FIRST branch matches a whole double-quoted HYLLA_DOC__PDF_GATE__MAX_ key and discards it through the SKIP and FAIL backtracking verbs, and whose remaining branches are the six bare cap names WITH NO LEADING WORD BOUNDARY. It MUST be ZERO. WHY THE LEADING BOUNDARY IS GONE, RE-DERIVED AT HEAD RATHER THAN ASSERTED: the character preceding the cap name inside HYLLA_DOC__PDF_GATE__MAX_OBJECT_COUNT is an underscore, which is a WORD character, so a plain leading boundary ALREADY excluded every env-key literal and the former (?<!PDF_GATE__) lookbehind removed nothing at all. Measured on crates/hylla-config/src/pdf_gate.rs: the plain-boundary pattern reports SIX lines and skips :189 and :199; the same alternation with no leading boundary reports EIGHT, including those two; and repo-wide over crates/ --type rust the plain-boundary sweep and the new quote-anchored sweep report the IDENTICAL 27 LINES, so the repair costs no true positives. THE LINE COUNT IS THE PORTABLE FIGURE AND NO BYTE BASELINE IS RECORDED: printed bytes vary with colour output and do not reproduce across lanes. THE JUSTIFICATION THAT NO RUST CONSTANT CAN CARRY A PDF_GATE__ PREFIX IS FALSE: const PDF_GATE__MAX_PAGES: usize = 100; is a valid item, trivially reachable under a cfg attribute, and ANY pattern resting on a leading word boundary structurally cannot report it. Dropping the boundary is what makes such an alias visible; the SKIP and FAIL verbs are what keep the six env-key literals the ORACLE DECLARED FN IS REQUIRED TO SET admitted. A key assembled by concatenation or format! leaves a bare cap name outside the admitted quoted shape and is a FINDING - that reading is intended, and acceptance[0] pins the whole-literal spelling for exactly this reason. (2) rg -n \"PdfGateCaps::default|PdfGateCaps as Default|Default::default\" MUST be ZERO, production and test alike; it is ZERO at HEAD and a correct implementation adds none. BOTH ARE GUARDS ONLY and are explicitly NOT the overwrite refutation - a LITERAL five-field overwrite passes both; the refutation is the ORACLE field equality, executed as FALSIFIER 3 in validation_plan. REFUTED BY: any hit.",
     "GUARD: caps resolution is sequenced BEFORE the PdfiumDocLoader::bind_at call at crates/hylla-cli/src/cmd/ingest.rs:567, so a typed ConfigError short-circuits with the process-global pdfium OnceCell untouched. hylla-config already locks InvalidCap on a zero or negative cap at crates/hylla-config/src/pdf_gate.rs:88-95 with tests at :204-232 - not re-proved here; the loud-failure observation for cascade acceptance clause 4 is PC-P1 Leg D. SCOPE, and it is load-bearing for PC-P1 Leg D: crates/hylla-cli/src/cmd/ingest.rs:564-566 returns Ok(None) when doc.pdfium_lib_path is UNSET, which is BEFORE any caps resolution, so no cap is validated on that branch and the cascade acceptance clause is QUALIFIED to the loader-constructed branch for exactly that reason. That ordering is deliberate and this droplet does not change it. REFUTED BY: a diff in which bind_at precedes the resolve; REFUTED BY: a diff that moves caps resolution above the unset-lib-path early return."
   ],
@@ -103,24 +116,6 @@
       "label": "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs - the oracle vehicle. Loud-SKIP guard :772-778; unsafe set_var/remove_var with SAFETY notes :796-803 and :817-820; the files_ingested assert :823-826"
     },
     {
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:466-488",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - resolve_doc_loader now lives at :552-574. Do not read this range"
-    },
-    {
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:490-505",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - pdfium_lib_dir now lives at :582-591 and is no longer a template for anything: Option A deletes the mirrored-helper plan"
-    },
-    {
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "RETIRED POINTER - the live-wiring test now lives at :756-835. :567 is the bind_at call"
-    },
-    {
       "ref": "crates/hylla-config/src/pdf_gate.rs:103-117",
       "anchor_state": "existing",
       "kind": "code",
@@ -131,12 +126,6 @@
       "anchor_state": "new",
       "kind": "code",
       "label": "bind_at post-PC-B1 signature - the caps parameter this droplet supplies"
-    },
-    {
-      "ref": "crates/hylla-doc/src/gate.rs:63-93",
-      "anchor_state": "new",
-      "kind": "code",
-      "label": "PC-B7 TryFrom lands beside this struct; this droplet calls caps.try_into()? and adds no conversion of its own"
     },
     {
       "ref": "crates/hylla-config/src/pdf_gate.rs:205-260",
@@ -161,6 +150,12 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "PdfGateCaps derives PartialEq and Eq - why ONE equality assertion covers all six fields and why a five-field overwrite cannot hide behind it"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the PC-B7a TryFrom impl lands beside this struct; this droplet calls caps.try_into() and adds no conversion of its own"
     }
   ],
   "sizing": {
@@ -189,7 +184,7 @@
     {
       "ts": "2026-08-30T14:20:00Z",
       "by": "planner",
-      "basis": "PC-FORK OPTION A deletes the local to_gate_caps helper: 2 symbols/40 LOC becomes 1 changed symbol (resolve_doc_loader) calling PC-B7's caps.try_into()?. Test LOC drops only slightly - the zero-cap test is dropped as already locked in hylla-config; the two-arm oracle test remains.",
+      "basis": "PC-FORK OPTION A deletes the local to_gate_caps helper: 2 symbols/40 LOC becomes 1 changed symbol (resolve_doc_loader) calling PC-B7a's caps.try_into()?. Test LOC drops only slightly - the zero-cap test is dropped as already locked in hylla-config; the two-arm oracle test remains.",
       "derived": {
         "prod_symbols": 1,
         "prod_loc": 12,

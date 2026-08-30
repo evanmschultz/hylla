@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PC-B7a"
+    "PC-B7a",
+    "PC-B7a-build-qa-proof",
+    "PC-B7a-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-doc/src/gate.rs"
@@ -75,6 +77,11 @@
       "ts": "2026-08-31T02:13:00Z",
       "author": "planner",
       "body": "WHY kind IS audit AND NOT build, stated so plan-QA can attack it. Every production byte of this seam lands in PC-B7a; there is no honest production change left for this node, and inventing one - a refactor whose only purpose is to give the static read something to be the oracle of - would be an artificial split under DL-241. What remains is a genuine observation with a genuine falsifier, so it is a real node with one oracle rather than a clause smuggled into a builder. A STATIC ORACLE IS LEGITIMATE HERE: DL-242 forbids two oracles in ONE droplet and names SPLIT as the remedy; this is the split. Its control makes it non-vacuous - the runtime suite is shown GREEN under the mutation and the read is shown to catch it. SCHEDULING: the control runs -p hylla-doc, the same command as PC-B1, PC-B8 and PC-B7a, so this node is ordered behind PC-B7a and never beside it. ORCHESTRATOR-OWED, twins: check_nodes enforces twin coverage only for kind build, so no checker will demand them - DL-213 still does. Mint them if the audit is to be graded by both lenses."
+    },
+    {
+      "ts": "2026-08-31T09:08:00Z",
+      "author": "planner",
+      "body": "SCHEDULING, COMPLETED. THE EARLIER COMMENT ON THIS RECORD STOPS AT the control runs -p hylla-doc, the same command as PC-B1, PC-B8 and PC-B7a and is INCOMPLETE ON TWO COUNTS; it is superseded and owed deletion by the orchestrator.\n\nONE, THE TWINS ARE WRITERS. A build-QA twin inherits its target paths and RE-RUNS its target required REDs, which mutate production, so this node blocks on PC-B7a AND on PC-B7a-build-qa-proof and PC-B7a-build-qa-falsification. Ordering behind the build node alone left a writer concurrent with a writer on crates/hylla-doc/src/gate.rs.\n\nTWO, THE COLLISION SET IS WIDER THAN -p hylla-doc. crates/hylla-mcp/Cargo.toml:22 declares hylla-doc a direct path dependency and crates/hylla-cli/Cargo.toml declares hylla-doc at :20 and hylla-mcp at :29, so cargo nextest run -p hylla-mcp and -p hylla-cli BOTH compile hylla-doc. PC-B5 and PC-B3 therefore follow this node AND its twins, and neither may be launched beside the control mutation this node executes on crates/hylla-doc/src/gate.rs."
     }
   ],
   "outcome": null
