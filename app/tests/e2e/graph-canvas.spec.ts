@@ -101,15 +101,14 @@ async function awaitHoverPick(page: Page): Promise<void> {
 }
 
 /**
- * Scans the canvas until Cosmos's REAL mouse picker reports a hovered node, then
- * returns that id plus the user cursor coordinates. `needChildren` filters via
- * the semantic graph predicate exposed by the narrow seam.
+ * Sweeps a caller-restricted sub-box until Cosmos's REAL mouse picker reports
+ * any hovered node. Only for tests whose subject IS the box (the md+ overlay's
+ * left region); a predicate-filtered sweep cannot afford the throttled hover
+ * round trip per empty pixel, so `pickSeamNode` owns those.
  */
 async function scanForNode(
   page: Page,
   box: { x: number; y: number; width: number; height: number },
-  needChildren = false,
-  needVisibleNeighbor = false,
 ): Promise<{ id: string; sx: number; sy: number } | null> {
   for (let gy = 0.25; gy <= 0.75; gy += 0.05) {
     for (let gx = 0.15; gx <= 0.85; gx += 0.025) {
@@ -123,26 +122,6 @@ async function scanForNode(
           null,
       );
       if (!hn) continue;
-      if (needChildren) {
-        const has = await page.evaluate(
-          (id) =>
-            (window as unknown as CosmosWindow).__hyllaCosmos?.hasChildren(
-              id,
-            ) ?? false,
-          hn,
-        );
-        if (!has) continue;
-      }
-      if (needVisibleNeighbor) {
-        const has = await page.evaluate(
-          (id) =>
-            (window as unknown as CosmosWindow).__hyllaCosmos?.hasVisibleNeighbor(
-              id,
-            ) ?? false,
-          hn,
-        );
-        if (!has) continue;
-      }
       return { id: hn, sx, sy };
     }
   }
@@ -474,12 +453,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     });
     await awaitCosmosReady(page);
 
-    const root = page.getByTestId("graph-canvas-root");
-    const rootBox = await root.boundingBox();
-    expect(rootBox).not.toBeNull();
-    if (!rootBox) return;
-    // Scan for a hoverable node WITH a contains-subtree (hasChildren) to fold.
-    const foldable = await scanForNode(page, rootBox, true);
+    await expect(page.getByTestId("graph-canvas-root")).toBeVisible();
+    const foldable = await pickSeamNode(page, "foldable");
     expect(
       foldable,
       "corpus must contain a foldable (hasChildren) node",
