@@ -1,0 +1,31 @@
+{
+  "id": "ES-PAGE-plan-qa-proof-r2",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "ES-PAGE plan-QA proof rerun",
+  "objective": "Is the claim supported? TARGET ES-PAGE, RERUN after a refuting verdict.\n\nREAD THE PRIOR VERDICT IN FULL FIRST: docs/cascades/19-2026-08-30-embed-split/ES-PAGE-plan-qa-proof.json, field outcome.evidence. Read the falsification sibling too -- the two lenses find largely DISJOINT defects, so work BOTH lists.\n\nAN AMENDMENT IS EXPECTED TO RUN BEFORE YOU. Grade the CURRENT record. For EACH prior finding decide REPAIRED or STILL LIVE and NAME THE EXECUTABLE FIELD that decides it -- acceptance, validation_plan, blocked_by, or paths. A REPAIR LANDING ONLY IN objective PROSE IS NOT A REPAIR; that failure has recurred repeatedly across these cascades, including in the orchestrator own records, so check it explicitly.\n\nSTRUCTURAL REPAIRS THE ORCHESTRATOR ALREADY APPLIED, which are its own work and NOT self-certifying -- verify each against the live record: a direct edge ES-XFORM blocked_by ES-PAGE, closing the two-owner gap on SPEC.md:290; a direct edge ES-DECL blocked_by ES-PROV, closing a lane collision where ES-DECL second lane compiles hylla-model while ES-PROV may mutate it; and the root paths, crates and unknowns, which had never been amended at all.\n\nGOVERNING CONTRACT = SPEC.md:283-298 DES-120, never a record prose and never this text; where they disagree DES-120 WINS. THE BAR IS RETRIEVAL, NOT ARITHMETIC. DL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, one an inert change SATISFIES is a GUARD; counts are telemetry, never a veto. RE-DERIVE every cited path, symbol and line. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d. A zero-selection nextest run is a FAILED run.\n\nOpen with `ES-PAGE: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-PAGE",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

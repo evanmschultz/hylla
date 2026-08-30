@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ES-P1"
+    "ES-P1",
+    "ES-PROV"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs",

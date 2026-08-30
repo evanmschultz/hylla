@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "ES-PROV",
-    "ES-CODE"
+    "ES-CODE",
+    "ES-PAGE"
   ],
   "paths": [
     "crates/hylla-ingest/src/builder/ids.rs"

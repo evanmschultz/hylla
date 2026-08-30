@@ -15,14 +15,22 @@
     "crates/hylla-ingest/src/pipeline.rs",
     "crates/hylla-doc/src/split.rs",
     "crates/hylla-config/src/models.rs",
-    "crates/hylla-model/src/node.rs"
+    "crates/hylla-model/src/node.rs",
+    "crates/hylla-ingest/src/builder/chunk.rs",
+    "crates/hylla-llm/src/token_counter.rs",
+    "crates/hylla-ingest/src/content_runtime.rs"
   ],
   "crates": [
     "hylla-ingest",
     "hylla-doc",
     "hylla-config",
     "hylla-model",
-    "hylla-llm"
+    "hylla-llm",
+    "hylla-storage-libsql",
+    "hylla-fe-api",
+    "hylla-mcp",
+    "hylla-cli",
+    "hylla-test-support"
   ],
   "acceptance": [
     "PARTITION CONTRACT, graded on the TREE and not on any one node: every normative clause of SPEC.md:283-298 has EXACTLY ONE owning segment and that owner's acceptance array names it. The map is :287 FE-reachable declared per-model TOKEN cap -> ES-FE; :288 token-based boundaries and an undeclarable tokenizer failing loud -> ES-DECL; :289 over-cap CODE splits -> ES-CODE; :290 deterministic non-positional ids -> ES-XFORM for split fragments and ES-PAGE for doc page chunks; :291 the code syntactic boundary rule -> ES-CODE; :292 declared token OVERLAP snapped to a token boundary -> ES-BOUND for the prose split path, ES-CODE for the code path, ES-PAGE for page chunking; :292 paragraph alignment wherever the source permits -> ES-PAGE; :293 the prose sentence-then-clause cascade -> ES-BOUND; :294 effective_limit = min(per-kind token budget, embedding effective cap) -> ES-DECL owns the resolver and ES-BOUND, ES-CODE, ES-PAGE consume it as a parameter; :295 the one-shape transformation -> ES-XFORM for the pure value function and ES-WIRE for the single pre-digest fold. REFUTING OBSERVATION: a clause appearing in two owners' acceptance arrays with no DIRECT blocked_by between them, or a clause appearing in none.",
@@ -72,7 +80,10 @@
     "COMPOSED LANE MAP - the scheduling constraint this root owns, and the reason two segments touching disjoint files can still collide. -p hylla-config (ES-DECL) and -p hylla-model then -p hylla-storage-libsql (ES-PROV) are DISJOINT and run CONCURRENTLY. -p hylla-doc (ES-BOUND) compiles hylla-config and hylla-model (crates/hylla-doc/Cargo.toml), so it is ordered behind both. -p hylla-ingest is ONE shared lane, held in turn by ES-P1, ES-PAGE, ES-CODE, ES-XFORM, ES-WIRE and ES-ACC, ordered by blocked_by - that chain is SERIAL work, not parallel work. -p hylla-fe-api --all-features (ES-FE) ALSO compiles hylla-ingest (crates/hylla-fe-api/Cargo.toml:21), so ES-FE is NOT disjoint from that lane and is ordered INSIDE it rather than beside it.",
     "ONE full quiet-tree gate at the end of the wave, orchestrator-run per HYLLA.md 2.1, never from inside a droplet. GATE_BLIND_SURFACES is REQUIRED for this cascade: ES-FE touches app/src-tauri, which is workspace-EXCLUDED (Cargo.toml:5), and settings-models.spec.ts, which no Cargo target sees."
   ],
-  "unknowns": [],
+  "unknowns": [
+    "FIVE UNKNOWNS ARE ROUTED FROM SEGMENTS AND NONE IS ANSWERED. They are recorded on their own nodes; this entry exists so the root does not read as if the tree were free of open questions. ES-DECL carries three: whether a MISSING declaration resolves from the shipped definition or fails loud, where DES-120's declared-value reading and HYLLA.md's first rule genuinely conflict; whether the per-KIND budget must be FE-reachable; and who owns the relational check between the declared overlap and effective_limit. ES-BOUND carries the mirror of that last one. ES-PROV carries the shape fork that decides its whole segment -- split state ON NodeCore, which breaks roughly 150 exhaustive literals and makes it a cascade-wide barrier, versus a side table keyed by NodeId. ES-WIRE carries the resolve-count-split-rebuild-replan loop as a structural constraint on every child. ES-CODE carries the home of the code-split rule.",
+    "THE DECLARATION-VERSUS-DEFINITION QUESTION IS THE ONE THAT MOST NEEDS A HUMAN RULING, because the two governing documents can both be read as authoritative and the answer changes what every leaf asserts. It is recorded, not guessed."
+  ],
   "seams": [],
   "require_children_complete": true,
   "target_id": null,
