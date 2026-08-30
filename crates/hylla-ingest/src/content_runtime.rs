@@ -8,14 +8,14 @@
 //! library crate may not use (§8: `thiserror` typed, never the binary-edge crate)
 //! — hence the typed error below.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
 use hylla_config::{
-    Cascade, ConfigError, ModelEntry, Provenance, Resolved, resolve_provider_model,
-    resolve_secret_from_env,
+    Cascade, ConfigError, ModelEntry, Provenance, Resolved, resolve_max_batch_tokens,
+    resolve_provider_model, resolve_secret_from_env,
 };
-use hylla_llm::{GuardConfig, LlmError, OpenAiCompat, TokenCounter};
+use hylla_llm::{BatchLimits, GuardConfig, LlmError, OpenAiCompat, TokenCounter};
 use thiserror::Error;
 
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingRuntimeError};
@@ -111,6 +111,17 @@ pub enum ContentRuntimeError {
         /// Declared value that would not convert.
         value: u64,
     },
+    /// A per-request batch bound is absent from BOTH the model leaf and the
+    /// shipped `embeddings.batch` definition, or resolved non-positive. Kept
+    /// distinct from [`Self::ProviderRouteUnresolved`] for the same reason every
+    /// other config variant is: the route resolved fine, and an unlimited batch
+    /// is never the answer (DL-227). The typed source names the exact keypath.
+    #[error("resolve the embeddings per-request batch bounds for models.embed_content")]
+    BatchBoundsUnresolved {
+        /// Underlying keyed config reason.
+        #[source]
+        source: ConfigError,
+    },
     /// Declared fallback token has no counterpart in the embedding fallback
     /// domain — bridged by the SHARED canonical token, never a hand-written map.
     #[error("models.embed_content.fallback_policy `{token}` maps to no embedding fallback policy")]
@@ -124,12 +135,46 @@ pub enum ContentRuntimeError {
     RuntimeInvalid(#[from] EmbeddingRuntimeError),
 }
 
-/// Lowers a `models.embed_content` entry into the three §6.3.2 pre-flight guard
-/// dependencies: cap+margin, token counter, over-cap policy.
+/// Every keypath that may supply the aggregate token budget. Both are named
+/// because the value falls back from the model leaf to the shipped definition,
+/// and an operator sent to only one of them may edit a file that is not in force.
+const BATCH_TOKENS_KEYS: &str =
+    "models.embed_content.max_batch_tokens or embeddings.batch.max_batch_tokens";
+
+/// Every keypath that may supply the aggregate item bound.
+const BATCH_ITEMS_KEYS: &str =
+    "models.embed_content.max_batch_items or embeddings.batch.max_batch_items";
+
+/// Narrows a resolved batch bound to the planner's [`NonZeroUsize`].
+///
+/// Zero is unrepresentable downstream, and coercing it to `1` or to an unbounded
+/// request is exactly the silent cap DL-227 forbids — so it fails loud with the
+/// keypath even though `hylla-config` already gates both bounds `> 0`.
+fn batch_bound(value: u64, key: &str) -> Result<NonZeroUsize, ContentRuntimeError> {
+    let widened = usize::try_from(value).map_err(|_| ContentRuntimeError::TokenCountOverflow {
+        key: key.to_owned(),
+        value,
+    })?;
+    NonZeroUsize::new(widened).ok_or_else(|| ContentRuntimeError::BatchBoundsUnresolved {
+        source: ConfigError::InvalidCap {
+            key: key.to_owned(),
+            value: 0,
+        },
+    })
+}
+
+/// Lowers a `models.embed_content` entry into the §6.3.2 pre-flight guard
+/// dependencies: cap+margin, aggregate batch bounds, token counter, over-cap
+/// policy.
 ///
 /// WHY SPLIT OUT: this is the config→guard half of the shared resolver, and it
-/// needs neither a `Cascade` nor a network client, so it is unit-testable from a
-/// TOML fixture alone; `EMB2-A-fn-b` composes it with route/auth/client build.
+/// needs no network client, so it is unit-testable from a TOML fixture alone;
+/// `EMB2-A-fn-b` composes it with route/auth/client build.
+///
+/// WHY THE `Cascade` AND NOT THE ENTRY ALONE: an absent per-model batch budget
+/// resolves through the shipped `embeddings.batch` definition, which lives in
+/// the cascade rather than on the entry (DL-227). Hylla compiles no batch
+/// number, so there is nothing to read when the cascade is out of reach.
 ///
 /// WHY `pub`, NOT `pub(crate)`: this lands one commit AHEAD of its caller, and
 /// an unused `pub(crate)` fn is `dead_code` ⇒ a `clippy -D warnings` failure in
@@ -149,8 +194,11 @@ pub enum ContentRuntimeError {
 /// not wired in this build; [`ContentRuntimeError::TokenCountOverflow`] when a
 /// declared count exceeds this platform's `usize`;
 /// [`ContentRuntimeError::FallbackPolicyUnmapped`] when the declared token has
-/// no embedding-domain counterpart (e.g. content-illegal `resummarize`).
+/// no embedding-domain counterpart (e.g. content-illegal `resummarize`);
+/// [`ContentRuntimeError::BatchBoundsUnresolved`] when neither the model leaf
+/// nor the shipped definition supplies a positive aggregate batch bound.
 pub fn resolve_embedding_guard_deps(
+    cascade: &Cascade,
     entry: &ModelEntry,
 ) -> Result<(GuardConfig, TokenCounter, hylla_llm::FallbackPolicy), ContentRuntimeError> {
     let tokenizer = entry
@@ -171,6 +219,20 @@ pub fn resolve_embedding_guard_deps(
         .require_max_input_tokens(EMBED_CONTENT_ALGO)
         .map_err(|_| ContentRuntimeError::MissingMaxInputTokens)?;
     let margin = entry.margin_tokens();
+    // `map_err` for the same `#[from] ConfigError` collapse the cap uses: the
+    // route resolved, so relabelling an absent or non-positive batch bound as a
+    // route failure would send the operator to the wrong declaration.
+    let tokens = resolve_max_batch_tokens(cascade, entry)
+        .map_err(|source| ContentRuntimeError::BatchBoundsUnresolved { source })?;
+    // `None` item bound is the token budget deciding alone, NOT an unbounded
+    // array: the config authority already folds the shipped definition into the
+    // entry, and a cascade carrying neither layer fails loud on the token axis
+    // above before this line is reached.
+    let items = entry
+        .max_batch_items
+        .as_ref()
+        .map(|items| batch_bound(items.value, BATCH_ITEMS_KEYS))
+        .transpose()?;
     let guard = GuardConfig {
         max_input_tokens: usize::try_from(cap.value).map_err(|_| {
             ContentRuntimeError::TokenCountOverflow {
@@ -182,6 +244,10 @@ pub fn resolve_embedding_guard_deps(
             key: "models.embed_content.margin".to_owned(),
             value: margin,
         })?,
+        batch: BatchLimits {
+            max_batch_tokens: batch_bound(tokens.value, BATCH_TOKENS_KEYS)?,
+            max_batch_items: items,
+        },
     };
     let declared = entry
         .fallback_policy
@@ -275,7 +341,7 @@ pub fn resolve_content_embedding_runtime(
         Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
     )
     .map_err(|source| ContentRuntimeError::EmbedderBuildFailed { source })?;
-    let (guard, counter, fallback) = resolve_embedding_guard_deps(entry)?;
+    let (guard, counter, fallback) = resolve_embedding_guard_deps(cascade, entry)?;
     Ok(ContentEmbeddingRuntime::new(
         embedder,
         guard,
@@ -291,7 +357,7 @@ mod tests {
     use std::error::Error as _;
 
     use camino::Utf8PathBuf;
-    use hylla_config::{Cascade, Layer, resolve_provider_model};
+    use hylla_config::{Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, resolve_provider_model};
 
     use super::*;
 
@@ -328,9 +394,13 @@ mod tests {
 
     /// A REAL cascade over a DECLARED fixture TOML — the resolver's own input
     /// type, so "absent" means genuine cascade absence, not a stubbed `None`.
+    ///
+    /// The shipped batch definition rides underneath, as it does on a real
+    /// surface: it is the layer an absent per-model batch bound falls through to.
     fn cascade(body: &str) -> Cascade {
         assert_hermetic_env_unset();
         let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
         cascade.push(Layer::defaults(body).expect("valid fixture toml"));
         cascade
     }
@@ -473,7 +543,11 @@ mod tests {
     /// doubles: `entry_extras` are the DECLARED optional `models.embed_content`
     /// keys under test, so "absent" is genuine cascade absence, not a stubbed
     /// `None`. Every numeric here is a fixture DECLARATION, never a Hylla default.
-    fn entry(entry_extras: &str) -> ModelEntry {
+    ///
+    /// Returns the cascade too: the batch bounds resolve through it, so a test
+    /// handing the resolver an entry alone could not observe the layer that
+    /// actually supplied them.
+    fn entry(entry_extras: &str) -> (Cascade, ModelEntry) {
         let toml = format!(
             r#"
 [models.embed_content]
@@ -488,18 +562,18 @@ timeout_ms = 30000
 connect_timeout_ms = 5000
 "#
         );
-        let mut cascade = Cascade::new();
-        cascade.push(Layer::defaults(&toml).expect("valid fixture toml"));
-        resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
+        let cascade = cascade(&toml);
+        let entry = resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
             .expect("fixture route resolves")
-            .model
+            .model;
+        (cascade, entry)
     }
 
     #[test]
     fn complete_entry_yields_declared_cap_zero_margin_and_a_live_counter() {
-        let entry = entry(&format!("{CAP}\n{TOK}\n{FB}"));
+        let (cascade, entry) = entry(&format!("{CAP}\n{TOK}\n{FB}"));
         let (guard, counter, fallback) =
-            resolve_embedding_guard_deps(&entry).expect("complete declaration resolves");
+            resolve_embedding_guard_deps(&cascade, &entry).expect("complete declaration resolves");
         assert_eq!(guard.max_input_tokens, 8192);
         // `margin` undeclared ⇒ 0: honest no-buffer, hard cap still enforced.
         assert_eq!(guard.margin, 0);
@@ -508,10 +582,82 @@ connect_timeout_ms = 5000
         assert_eq!(fallback, hylla_llm::FallbackPolicy::Split);
     }
 
+    /// The declaration arm of the two-case discriminating set: both bounds are
+    /// declared at the model leaf, at values matching NEITHER the shipped
+    /// definition nor each other, so a literal in either field fails here.
+    #[test]
+    fn both_batch_bounds_come_from_the_model_declaration() {
+        let (cascade, entry) = entry(&format!(
+            "{CAP}\n{TOK}\n{FB}\nmax_batch_tokens = 4096\nmax_batch_items = 7"
+        ));
+        let (guard, _, _) = resolve_embedding_guard_deps(&cascade, &entry)
+            .expect("a declared batch bound resolves");
+        assert_eq!(guard.batch.max_batch_tokens.get(), 4096);
+        assert_eq!(guard.batch.max_batch_items.map(NonZeroUsize::get), Some(7));
+    }
+
+    /// The definition arm: no per-model bound, and the shipped asset EDITED away
+    /// from its own numbers — so a field hardcoded to either the declaration
+    /// values above or the asset's shipped values fails one of the two cases.
+    #[test]
+    fn absent_batch_declaration_resolves_through_the_edited_definition() {
+        assert_hermetic_env_unset();
+        let edited = EMBED_BATCH_DEFAULTS_TOML
+            .replace("max_batch_tokens = 300000", "max_batch_tokens = 111")
+            .replace("max_batch_items = 2048", "max_batch_items = 9");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(&edited).expect("valid definition toml"));
+        cascade.push(
+            Layer::defaults(&format!(
+                "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\n{CAP}\n{TOK}\n{FB}\n\n{OLLAMA}"
+            ))
+            .expect("valid fixture toml"),
+        );
+        let entry = resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
+            .expect("fixture route resolves")
+            .model;
+        assert!(entry.max_batch_tokens.is_none(), "no declared token budget");
+
+        let (guard, _, _) = resolve_embedding_guard_deps(&cascade, &entry)
+            .expect("the shipped definition answers an absent declaration");
+        assert_eq!(guard.batch.max_batch_tokens.get(), 111);
+        assert_eq!(guard.batch.max_batch_items.map(NonZeroUsize::get), Some(9));
+    }
+
+    /// Neither layer present is LOUD: an unbounded request is never the answer,
+    /// and no compiled number stands in for the definition (DL-227).
+    #[test]
+    fn neither_declaration_nor_definition_rejects_rather_than_batching_unbounded() {
+        assert_hermetic_env_unset();
+        let mut cascade = Cascade::new();
+        cascade.push(
+            Layer::defaults(&format!(
+                "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\n{CAP}\n{TOK}\n{FB}\n\n{OLLAMA}"
+            ))
+            .expect("valid fixture toml"),
+        );
+        let entry = resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
+            .expect("fixture route resolves")
+            .model;
+        let err = resolve_embedding_guard_deps(&cascade, &entry)
+            .expect_err("an unresolvable batch bound is a reject");
+        assert!(
+            matches!(&err, ContentRuntimeError::BatchBoundsUnresolved { source }
+                if matches!(source, ConfigError::MissingKey(key)
+                    if key == "embeddings.batch.max_batch_tokens")),
+            "{err:?}"
+        );
+        assert!(
+            !matches!(err, ContentRuntimeError::ProviderRouteUnresolved(_)),
+            "an absent batch bound collapsed into the route variant: {err:?}"
+        );
+    }
+
     #[test]
     fn absent_tokenizer_rejects() {
-        let entry = entry(&format!("{CAP}\n{FB}"));
-        let err = resolve_embedding_guard_deps(&entry).expect_err("no tokenizer declared");
+        let (cascade, entry) = entry(&format!("{CAP}\n{FB}"));
+        let err =
+            resolve_embedding_guard_deps(&cascade, &entry).expect_err("no tokenizer declared");
         assert!(
             matches!(err, ContentRuntimeError::MissingTokenizer),
             "{err:?}"
@@ -520,8 +666,8 @@ connect_timeout_ms = 5000
 
     #[test]
     fn absent_fallback_policy_rejects() {
-        let entry = entry(&format!("{CAP}\n{TOK}"));
-        let err = resolve_embedding_guard_deps(&entry).expect_err("no fallback declared");
+        let (cascade, entry) = entry(&format!("{CAP}\n{TOK}"));
+        let err = resolve_embedding_guard_deps(&cascade, &entry).expect_err("no fallback declared");
         assert!(
             matches!(err, ContentRuntimeError::MissingFallbackPolicy),
             "{err:?}"
@@ -533,8 +679,8 @@ connect_timeout_ms = 5000
     /// mislabel a missing cap as a route failure. Both arms asserted.
     #[test]
     fn absent_cap_rejects_as_missing_cap_never_as_a_route_failure() {
-        let entry = entry(&format!("{TOK}\n{FB}"));
-        let err = resolve_embedding_guard_deps(&entry).expect_err("no cap declared");
+        let (cascade, entry) = entry(&format!("{TOK}\n{FB}"));
+        let err = resolve_embedding_guard_deps(&cascade, &entry).expect_err("no cap declared");
         assert!(
             matches!(err, ContentRuntimeError::MissingMaxInputTokens),
             "{err:?}"
@@ -547,8 +693,8 @@ connect_timeout_ms = 5000
 
     #[test]
     fn unwired_tokenizer_rejects_naming_the_declared_id() {
-        let entry = entry(&format!("{CAP}\ntokenizer = \"not-a-tokenizer\"\n{FB}"));
-        let err = resolve_embedding_guard_deps(&entry).expect_err("tokenizer not wired");
+        let (cascade, entry) = entry(&format!("{CAP}\ntokenizer = \"not-a-tokenizer\"\n{FB}"));
+        let err = resolve_embedding_guard_deps(&cascade, &entry).expect_err("tokenizer not wired");
         assert!(
             matches!(&err, ContentRuntimeError::TokenizerUnresolved { tokenizer, .. } if tokenizer == "not-a-tokenizer"),
             "{err:?}"
