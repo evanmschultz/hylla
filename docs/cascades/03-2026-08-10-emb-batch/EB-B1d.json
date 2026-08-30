@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1c"
+    "EB-B1b"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs"

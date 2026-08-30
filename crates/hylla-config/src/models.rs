@@ -11,6 +11,7 @@
 //! model = "openai/gpt-5-mini"      # provider-prefixed identifier (required)
 //! reasoning_effort = "low"          # low|medium|high|xhigh (optional)
 //! max_input_tokens = 8192           # embedding algos only (optional)
+//! max_batch_tokens = 300000         # embedding algos only (optional)
 //! embedding_dim = 1536              # embedding algos only (optional; vector index width)
 //! tokenizer = "cl100k_base"         # embedding algos only (optional)
 //! fallback_policy = "resummarize"   # resummarize|split|reject (optional)
@@ -28,6 +29,11 @@
 //!   typed [`ConfigError::UnsupportedEffort`] / [`ConfigError::UnsupportedFallbackPolicy`].
 //! - `.max_input_tokens` ≤ 0 = [`ConfigError::InvalidModelCap`] (caps are always
 //!   on, no `0 = unlimited`).
+//! - `.max_batch_tokens` ≤ 0 = [`ConfigError::InvalidCap`] naming the exact
+//!   keypath, so the AGGREGATE per-request budget is never conflated with the
+//!   PER-ITEM `.max_input_tokens` cap in the operator's error. Absence stays a
+//!   genuine `None` at this layer; the shipped definition, not this file,
+//!   supplies the concrete budget.
 //! - `.embedding_dim` ≤ 0 = [`ConfigError::InvalidEmbeddingDim`] (the vector
 //!   index width is a fixed parameter, no `0 = unset`). Optional at the cascade
 //!   layer (non-embedding algos carry none); an algo KNOWN to embed reads it via
@@ -197,6 +203,12 @@ pub struct ModelEntry {
     pub reasoning_effort: Option<Resolved<ReasoningEffort>>,
     /// Embedding input-token cap (`> 0`), embedding algos only, if configured.
     pub max_input_tokens: Option<Resolved<u64>>,
+    /// Embedding AGGREGATE per-request token budget (`> 0`), embedding algos
+    /// only, if configured. Distinct axis from [`Self::max_input_tokens`]: that
+    /// bounds ONE item, this bounds how many items may ride one request, so a
+    /// consumer that reads either for the other's purpose is wrong by
+    /// construction.
+    pub max_batch_tokens: Option<Resolved<u64>>,
     /// Vector-index dimensionality (`1..=u32::MAX`), embedding algos only, if
     /// configured. Stored as [`NonZeroU32`] — the EXACT type the storage adapter
     /// `configure_embedding_dim` consumes (`F32_BLOB(n)`, dim = parameter never a
@@ -524,6 +536,27 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         })
         .transpose()?;
 
+    // Aggregate per-request budget. Keyed error, not the algo-keyed
+    // `InvalidModelCap`, so the operator sees WHICH of the two token axes it is.
+    let batch_key = format!("models.{algo_id}.max_batch_tokens");
+    let max_batch_tokens = cascade
+        .resolve_optional::<i64>(&batch_key)?
+        .map(|r| {
+            if r.value <= 0 {
+                Err(ConfigError::InvalidCap {
+                    key: batch_key.clone(),
+                    value: r.value,
+                })
+            } else {
+                Ok(Resolved {
+                    // Positive i64 → u64 is total and lossless.
+                    value: r.value as u64,
+                    provenance: r.provenance,
+                })
+            }
+        })
+        .transpose()?;
+
     let embedding_dim = cascade
         .resolve_optional::<i64>(&format!("models.{algo_id}.embedding_dim"))?
         .map(|r| {
@@ -589,6 +622,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         model,
         reasoning_effort,
         max_input_tokens,
+        max_batch_tokens,
         embedding_dim,
         tokenizer,
         fallback_policy,
@@ -694,6 +728,7 @@ mod tests {
             model = "openai/text-embedding-3-small"
             reasoning_effort = "high"
             max_input_tokens = 8192
+            max_batch_tokens = 300000
             embedding_dim = 1536
             tokenizer = "cl100k_base"
             fallback_policy = "split"
@@ -709,6 +744,7 @@ mod tests {
             ReasoningEffort::High
         );
         assert_eq!(entry.max_input_tokens.as_ref().unwrap().value, 8192);
+        assert_eq!(entry.max_batch_tokens.as_ref().unwrap().value, 300_000);
         assert_eq!(entry.tokenizer.as_ref().unwrap().value, "cl100k_base");
         assert_eq!(
             entry.fallback_policy.as_ref().unwrap().value,
@@ -725,6 +761,7 @@ mod tests {
         assert_eq!(entry.model.value, "openai/gpt-5-mini");
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.max_input_tokens.is_none());
+        assert!(entry.max_batch_tokens.is_none());
         assert!(entry.embedding_dim.is_none());
         assert!(entry.tokenizer.is_none());
         assert!(entry.fallback_policy.is_none());
@@ -841,6 +878,39 @@ mod tests {
             ConfigError::InvalidModelCap { algo_id, value }
                 if algo_id == "embed" && value == 0
         ));
+    }
+
+    #[test]
+    fn max_batch_tokens_carries_the_declaring_layer_not_a_default() {
+        let mut c = cascade_of("[models.embed_content]\nmodel = \"a/b\"\n");
+        c.push(Layer::from_pairs(
+            vec![(
+                "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS".to_owned(),
+                "300000".to_owned(),
+            )]
+            .into_iter(),
+        ));
+        let entry = resolve_algo_model(&c, "embed_content").unwrap();
+        let batch = entry.max_batch_tokens.as_ref().expect("declared budget");
+        assert_eq!(batch.value, 300_000);
+        assert_eq!(
+            batch.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS".to_owned())
+        );
+    }
+
+    #[test]
+    fn non_positive_max_batch_tokens_is_a_loud_keyed_invalid_cap() {
+        let c = cascade_of("[models.embed]\nmodel = \"a/b\"\nmax_batch_tokens = 0\n");
+        let err = resolve_algo_model(&c, "embed").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::InvalidCap { ref key, value }
+                    if key == "models.embed.max_batch_tokens" && value == 0
+            ),
+            "zero budget must fail loud naming the batch keypath, got {err:?}"
+        );
     }
 
     #[test]

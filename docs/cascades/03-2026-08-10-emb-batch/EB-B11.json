@@ -12,24 +12,17 @@
   "blocked_by": [
     "EB-SEAL",
     "EB-B1e",
-    "EB-B1c"
+    "EB-B1b"
   ],
   "paths": [
-    "crates/hylla-config/src/models.rs",
-    "crates/hylla-mcp/src/tools/settings.rs",
-    "crates/hylla-fe-api/src/bin/devserver.rs",
-    "app/src-tauri/src/settings_cmds.rs"
+    "crates/hylla-config/src/models.rs"
   ],
   "crates": [
-    "hylla-config",
-    "hylla-mcp",
-    "hylla-fe-api",
-    "app/src-tauri"
+    "hylla-config"
   ],
   "acceptance": [
     "A DECLARED models.<algo>.max_batch_items RESOLVES THROUGH THE REAL CASCADE ONTO ModelEntry, and an ABSENT one RESOLVES THROUGH THE SHIPPED DEFINITION TO A CONCRETE VALUE per DL-227 (docs/MVP_DECISIONS_LOG.md:7743). REFUTING OBSERVATION: a declared value not arriving on ModelEntry; or absence producing a typed error, or a COMPILED-IN constant, instead of the definition's value. A shipped definition is a user-editable asset, which is why it satisfies HARDCODES NOTHING and a literal does not.",
-    "GUARD, may only say NO: the value reaches every declared ROUTE without a providers.rs edit. REFUTING OBSERVATION: a route whose resolved ModelEntry lacks the field -- that would mean providers.rs:282/:389 does not retain the entry as measured, and EB-B2 was retired on exactly that measurement being true.",
-    "EVERY EXHAUSTIVE USE OF AlgoModelSetting IS IN SCOPE, AND TWO OF THE THREE LIVE ON SURFACES THE WORKSPACE GATE CANNOT SEE. A new field breaks: crates/hylla-mcp/src/tools/settings.rs:135 (construction, E0063) and :149 (DESTRUCTURE, which is E0027, a DIFFERENT error the E0063 hunt would miss); crates/hylla-fe-api/src/bin/devserver.rs:1339, gated required-features = [\"devserver\"], so `cargo check -p hylla-fe-api --all-targets` compiles CLEAN without it and only --all-features builds it; and app/src-tauri/src/settings_cmds.rs:802, in a crate EXCLUDED from the workspace (Cargo.toml:5) that --workspace --all-features never touches at all. REFUTING OBSERVATION: reporting green from a per-crate or bare --workspace run. HYLLA.md section 2.1 records that both blind surfaces have shipped breaks behind a green run. This node MUST run `cargo check --workspace --all-targets --all-features` AND the tauri arm `CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets` before claiming the field landed."
+    "GUARD, may only say NO: the value reaches every declared ROUTE without a providers.rs edit. REFUTING OBSERVATION: a route whose resolved ModelEntry lacks the field -- that would mean providers.rs:282/:389 does not retain the entry as measured, and EB-B2 was retired on exactly that measurement being true."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,8 +33,7 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-config --all-features, count reported differentially.",
-    "FALSIFIER, MUST BE EXECUTED AND GO RED, AND IT MUST BE DECLARATION-LEVEL: remove the max_batch_items leaf from a real declaration and confirm the value arriving on ModelEntry changes to the definition's concrete default. A PLANNER-LEVEL falsifier is NOT acceptable -- crates/hylla-llm/src/batch.rs already splits on an items bound, so that assertion is green before any change and proves nothing about this node.",
-    "Run BOTH blind-surface checks, not just the workspace one: `cargo check --workspace --all-targets --all-features` and `CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets`. A green per-crate run is not evidence here."
+    "FALSIFIER, MUST BE EXECUTED AND GO RED, AND IT MUST BE DECLARATION-LEVEL: remove the max_batch_items leaf from a real declaration and confirm the value arriving on ModelEntry changes to the definition's concrete default. A PLANNER-LEVEL falsifier is NOT acceptable -- crates/hylla-llm/src/batch.rs already splits on an items bound, so that assertion is green before any change and proves nothing about this node."
   ],
   "unknowns": [],
   "seams": [],
@@ -78,6 +70,11 @@
       "ts": "2026-08-30T05:27:40Z",
       "author": "orchestrator",
       "body": "SEAM DEFERRAL, THE SAME CLASS THAT ALREADY BROKE THIS WORKSPACE ONCE. This node adds a field to a PUBLIC struct while owning only crates/hylla-config/src/models.rs, and three exhaustive uses live outside it, owned by NO node -- so a builder bounded by paths could not have made the tree compile, exactly as the GuardConfig field addition could not. Two of the three are on surfaces the workspace gate is blind to, so the break would land behind a green run. Paths, crates, acceptance and validation_plan all widened together."
+    },
+    {
+      "ts": "2026-08-30T07:23:40Z",
+      "author": "orchestrator",
+      "body": "DEADLOCK BROKEN BY SPLITTING READ PATH FROM WRITE PATH. The chain read B1c -> B11 -> B6, and B1c edits crates/hylla-mcp/src/tools/settings.rs, crates/hylla-fe-api/src/bin/devserver.rs and app/src-tauri/src/settings_cmds.rs -- every one of them in a crate DOWNSTREAM of hylla-ingest, which does not compile until B6 lands. So B1c could not verify its own edits until after the node that waits on it. A literal deadlock, the same class as EB-B4's acceptance-versus-validation one. THE SPLIT IS ALONG A REAL SEAM, not a convenience: B6 needs the values to be READABLE off ModelEntry, which is crates/hylla-config/src/models.rs and nothing else. The DTO work is the WRITE side -- letting an operator set these through MCP, the devserver and Tauri -- and nothing on the compile path needs it. Read path lands before EB-CONF-GREEN; write path lands after it, where its crates actually compile. THIS NODE KEEPS THE READ PATH ONLY: models.<algo>.max_batch_items resolving onto ModelEntry through the real cascade, with an absent declaration resolving through the shipped definition per DL-227. Its DTO surfaces move to EB-B1c, and the blind-surface clause moves with them, since it is about those files."
     }
   ],
   "outcome": null

@@ -10,16 +10,14 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1b"
+    "EB-CONF-GREEN"
   ],
   "paths": [
-    "crates/hylla-config/src/models.rs",
     "crates/hylla-mcp/src/tools/settings.rs",
     "crates/hylla-fe-api/src/bin/devserver.rs",
     "app/src-tauri/src/settings_cmds.rs"
   ],
   "crates": [
-    "hylla-config",
     "hylla-mcp",
     "hylla-fe-api",
     "app/src-tauri"
@@ -56,6 +54,11 @@
       "ts": "2026-08-30T05:27:40Z",
       "author": "orchestrator",
       "body": "SEAM DEFERRAL, THE SAME CLASS THAT ALREADY BROKE THIS WORKSPACE ONCE. This node adds a field to a PUBLIC struct while owning only crates/hylla-config/src/models.rs, and three exhaustive uses live outside it, owned by NO node -- so a builder bounded by paths could not have made the tree compile, exactly as the GuardConfig field addition could not. Two of the three are on surfaces the workspace gate is blind to, so the break would land behind a green run. Paths, crates, acceptance and validation_plan all widened together."
+    },
+    {
+      "ts": "2026-08-30T07:23:40Z",
+      "author": "orchestrator",
+      "body": "DEADLOCK BROKEN BY SPLITTING READ PATH FROM WRITE PATH. The chain read B1c -> B11 -> B6, and B1c edits crates/hylla-mcp/src/tools/settings.rs, crates/hylla-fe-api/src/bin/devserver.rs and app/src-tauri/src/settings_cmds.rs -- every one of them in a crate DOWNSTREAM of hylla-ingest, which does not compile until B6 lands. So B1c could not verify its own edits until after the node that waits on it. A literal deadlock, the same class as EB-B4's acceptance-versus-validation one. THE SPLIT IS ALONG A REAL SEAM, not a convenience: B6 needs the values to be READABLE off ModelEntry, which is crates/hylla-config/src/models.rs and nothing else. The DTO work is the WRITE side -- letting an operator set these through MCP, the devserver and Tauri -- and nothing on the compile path needs it. Read path lands before EB-CONF-GREEN; write path lands after it, where its crates actually compile. THIS NODE IS THE WRITE PATH and now runs AFTER EB-CONF-GREEN, where hylla-mcp, hylla-fe-api and app/src-tauri actually compile and its own blind-surface clause can be discharged rather than asserted. models.rs is dropped from its paths: the read-path leaf is EB-B1a's and EB-B11's."
     }
   ],
   "outcome": null
