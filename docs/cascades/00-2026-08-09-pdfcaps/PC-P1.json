@@ -3,7 +3,13 @@
   "lens": null,
   "status": "pending",
   "target_id": "PC",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T15:11:00Z",
+      "author": "planner",
+      "body": "NEW ORDERING EDGE blocked_by PC-B6 - an unnamed serializer. PC-B6 mandated falsifier mutates crates/hylla-config/src/pdf_gate.rs:45 (PDF_GATE_DEFAULTS_TOML max_pages 10000 to 9999) and this node Legs B and C read that same const through the CLI defaults layer. Concurrent execution poisons the control. B6 is doc-only and reverts its own mutation, so running it FIRST also means this probe measures the final tree. LEG C WAS REWRITTEN, not merely re-cited: it requested runtime provenance the types discard - Resolved is dropped at crates/hylla-config/src/pdf_gate.rs:55-68 into crates/hylla-doc/src/gate.rs:67-80, and PageCountExceeded carries only pages and cap (gate.rs:141-148). The leg now observes the FILE LAYER reaching the gate, which is real and which Leg A cannot show."
+    }
+  ],
   "outcome": null,
   "id": "PC-P1",
   "parent": "PC",
@@ -13,7 +19,8 @@
   "objective": "Run PC-P0's exact commands against the wired tree. The same declaration that was silently ignored must now produce a typed PageCountExceeded rejection. Meaningless without PC-P0's recorded RED control.",
   "risky": false,
   "blocked_by": [
-    "PC-C1"
+    "PC-C1",
+    "PC-B6"
   ],
   "paths": [],
   "crates": [
@@ -22,11 +29,12 @@
     "hylla-config"
   ],
   "acceptance": [
-    "Leg A (accept): HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported, the live-wiring test now FAILS, and the captured failure names PdfGateError::PageCountExceeded with cap == 1. The SKIP line must be ABSENT from stdout - a skipped run proves nothing.",
+    "Leg A (accept): HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported, the live-wiring test now FAILS, and the captured failure names PdfGateError::PageCountExceeded with cap == 1. The SKIP line (crates/hylla-cli/src/cmd/ingest.rs:772-778) must be ABSENT from stdout - a skipped run proves nothing.",
     "Leg B (no-regression, REQUIRED GREEN): with no env override the same test passes unchanged - files_ingested == 2, files_skipped == 0, nodes_written > 100. The declared-default path still ingests real PDFs.",
-    "Leg C (provenance): a --config TOML declaring [doc.pdf_gate] max_pages = N, where N is below the measured page count of the smaller fixture, REJECTS that fixture with Provenance::File on max_pages while max_file_bytes still reports Provenance::Default - file layer and default layer both live on the same resolved struct.",
-    "The PC-P0 control output and this node's output are placed side by side in the outcome evidence. Accept-without-control is not acceptance.",
-    "Raw stdout/stderr of every leg preserved as a durable artifact."
+    "Leg C (the FILE layer reaches the gate): a --config TOML declaring [doc.pdf_gate] max_pages = N, N below the measured page count of the smaller fixture, REJECTS that fixture with PdfGateError::PageCountExceeded { cap: N }. RUNTIME PROVENANCE IS NOT OBSERVABLE HERE AND THIS LEG NO LONGER ASKS FOR IT - the earlier wording requested state the types discard. The conversion drops Resolved provenance on the way into the plain gate struct (crates/hylla-config/src/pdf_gate.rs:55-68 into crates/hylla-doc/src/gate.rs:67-80) and PageCountExceeded carries only pages and cap (crates/hylla-doc/src/gate.rs:141-148). What this leg DOES observe is that the FILE layer - not merely the env layer Leg A uses - reaches the gate at all, which Leg A cannot show. Per-key Provenance stays locked where it is observable, by hylla-config own tests (the file-override case at crates/hylla-config/src/pdf_gate.rs:171).",
+    "The PC-P0 control output and this node output are placed side by side in the outcome evidence. Accept-without-control is not acceptance.",
+    "Raw stdout/stderr of every leg preserved as a durable artifact.",
+    "ORDERING NOTE, load-bearing: this node now blocks on PC-B6. PC-B6 mandated falsifier MUTATES crates/hylla-config/src/pdf_gate.rs:45 (PDF_GATE_DEFAULTS_TOML max_pages 10000 to 9999) and Legs B and C read that same const through the CLI defaults layer. Run concurrently, PC-B6 mutation poisons this control. Both legs must be captured on a tree where that mutation is reverted."
   ],
   "context_blocks": [
     {

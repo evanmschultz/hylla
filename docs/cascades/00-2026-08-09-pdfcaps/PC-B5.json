@@ -8,6 +8,11 @@
       "ts": "2026-08-30T09:08:21Z",
       "author": "orchestrator",
       "body": "CITATION DRIFT -- RE-DERIVE BEFORE ANY BUILDER DISPATCH (HYLLA.md \u00a712: line numbers from any source are hints). Semantics all still hold at HEAD 0f12f2c3; only offsets moved. hylla-config/src/lib.rs re-export :37 -> :41 (cited by PC-P0 leg C and PC-C1). hylla-cli/src/cmd/ingest.rs resolve_doc_loader :466-488 -> :559-575, bind_at now :567 (PC-B3). hylla-mcp/src/tools/ingest.rs resolve_doc_loader :505-521 -> :696-705, Cascade::standard(\"\", None) :513 -> :697, bind_at :519 -> :703 (PC-B5). VERIFIED EXACT and unmoved: crates/hylla-ingest/tests/builder_doc.rs:311 (PC-B1), pdf_gate.rs:108 and the cfg(test) boundary at :119 (PC-P0)."
+    },
+    {
+      "ts": "2026-08-30T15:14:00Z",
+      "author": "planner",
+      "body": "ORCHESTRATOR-OWED, context_blocks (unreachable from node.py on an existing node). BLOCK ref crates/hylla-mcp/src/tools/ingest.rs:505-511 label \"the docstring stating this surface has no config-file layer of its own\" is DRIFTED: :505-511 now reads IngestReportDto fields (nodes_written :506, edges_written :508, blobs_stored :510). The real docstring is :689-695, which the ACCEPTANCE already cites correctly. Two neighbouring blocks in this node were retired and this third was missed. Required: retire the :505-511 block or re-anchor it to :689-695.\\n\\nORACLE REWRITTEN THIS ROUND: the oracle now asserts on the CONSTRUCTED loader caps() rather than on an extracted resolver return value, because an extracted-resolver assertion is satisfied by an implementation that resolves, passes, DISCARDS, and hands a compiled default into bind_at. That requires PC-B1 to ship pub fn caps(&self) -> PdfGateCaps, which PC-B1 acceptance now mandates as a guard. FALSIFIER 1 was UNSATISFIABLE and is rewritten; FALSIFIER 2 is new and its GREEN/RED asymmetry is what proves arrival over readback."
     }
   ],
   "outcome": null,
@@ -33,11 +38,12 @@
     "hylla-doc"
   ],
   "acceptance": [
-    "ORACLE: the caps VALUE this surface would hand the loader is directly observable and asserted on - never on an ingest succeeding. Extract the resolution as a private fn returning hylla_doc::gate::PdfGateCaps and test it in two arms. DECLARED ARM: with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 set the returned caps carry max_pages == 1. DEFAULT ARM: with the var unset they carry max_pages == 10000 - which also proves the defaults layer is seeded at all. An INERT tree fails BOTH arms: today the fn does not exist and Cascade::standard is passed an empty defaults string so every cap is MissingKey.",
-    "GUARD: crates/hylla-mcp/src/tools/ingest.rs:697 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None). The second argument stays None - the module doc at :689-695 states this surface has no config-file layer of its own and the change must not silently add one. REFUTED BY: any Some(path) in that call.",
-    "GUARD: the u64->usize narrowing is PC-B7's TryFrom in hylla-doc - not a helper mirrored from hylla-cli and not an 'as' cast. rg -n ' as usize| as u64' crates/hylla-mcp/src/tools/ingest.rs returns ZERO hits.",
+    "ORACLE - ARRIVAL, NOT READBACK. The oracle asserts on the caps the CONSTRUCTED loader carries: call resolve_doc_loader() and assert on the returned PdfiumDocLoader through PC-B1 caps() accessor. ASSERTING ON AN EXTRACTED RESOLVER RETURN VALUE IS EXPLICITLY REFUTED AS THE ORACLE: an implementation may resolve the caps, satisfy that test, DISCARD them and still hand a compiled default into bind_at, and every ordering and cast guard below would still pass while MCP stayed silently capped. TWO nextest fns (process-per-test; crates/hylla-doc/src/loader.rs:134-137 - bind_at may run at most once per process), both SKIP-guarded on the vendored dylib exactly like crates/hylla-cli/src/cmd/ingest.rs:772-778, with HYLLA_DOC__PDFIUM_LIB_PATH pointed at it. DECLARED FN: HYLLA_DOC__PDF_GATE__MAX_PAGES=1 set, loader.caps().max_pages == 1. DEFAULT FN: the var unset, loader.caps().max_pages == 10000 - which also proves the defaults layer is seeded at all. An INERT tree fails BOTH: bind_at receives no caps and Cascade::standard is passed an empty defaults string so every cap is MissingKey.",
+    "GUARD: a SKIPped fn is reported UNRUN, never green. REFUTED BY: the vehicle SKIP line present in the captured stdout of either fn; REFUTED BY: an #[ignore] attribute on either fn.",
+    "GUARD: crates/hylla-mcp/src/tools/ingest.rs:697 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None). The second argument stays None - the docstring at :689-695 states this surface has no config-file layer of its own and the change must not silently add one. REFUTED BY: any Some(path) in that call.",
+    "GUARD: the u64 to usize narrowing is PC-B7 TryFrom in hylla-doc - not a helper mirrored from hylla-cli and not an as cast. rg -n \" as usize| as u64\" crates/hylla-mcp/src/tools/ingest.rs returns ZERO hits (it returns ZERO at HEAD, so this guard forbids a regression rather than describing one).",
     "GUARD: caps resolution precedes the PdfiumDocLoader::bind_at call at :703 so a typed ConfigError short-circuits with the process-global pdfium OnceCell untouched. hylla-config already locks InvalidCap on a zero cap (crates/hylla-config/src/pdf_gate.rs:205-260) and PC-B7 owns the width error; neither is re-proved here. REFUTED BY: a diff in which bind_at precedes the resolve.",
-    "GUARD: no new variant is added to IngestToolError. Its Config(#[from] ConfigError) arm already covers every hylla-config failure and PC-B7's width error reaches the wire through the existing DocLoaderBind/From path - the mcp-side variant PC-B4 planned is SUPERSEDED."
+    "GUARD: no new variant is added to IngestToolError. Its Config(#[from] ConfigError) arm already covers every hylla-config failure and PC-B7 width error reaches the wire through the existing DocLoaderBind/From path at crates/hylla-mcp/src/tools/ingest.rs:74 - the mcp-side variant PC-B4 planned is SUPERSEDED."
   ],
   "context_blocks": [
     {
@@ -118,10 +124,11 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(doc_loader) or test(pdf_gate)' --no-capture",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E \"test(doc_loader) or test(pdf_gate)\" --no-capture   # BOTH fns must RUN; search the captured stdout for the vehicle SKIP line and report UNRUN if present",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-mcp --all-targets",
-    "rg -n ' as usize| as u64' crates/hylla-mcp/src/tools/ingest.rs",
-    "FALSIFIER MUST BE RUN AND MUST GO RED: revert :697 to the empty-string defaults layer it ships today while leaving the resolver and the bind_at wiring in place. The DEFAULT ARM must fail - not with a wrong number but with ConfigError::MissingKey on doc.pdf_gate.max_file_bytes - and the DECLARED ARM must STAY GREEN because the env layer still supplies max_pages. If the default arm stays green the defaults layer was never load-bearing and the seeding guard proves nothing; if the declared arm also goes red the two arms are not independent. Revert the mutation before reporting."
+    "rg -n \" as usize| as u64\" crates/hylla-mcp/src/tools/ingest.rs   # MUST be ZERO; it is ZERO at HEAD",
+    "FALSIFIER 1, MUST BE RUN AND MUST GO RED ON BOTH FNS: revert :697 to the empty-string defaults layer it ships today while leaving the resolve and the bind_at wiring in place. BOTH fns must fail with ConfigError::MissingKey on doc.pdf_gate.max_file_bytes - INCLUDING the DECLARED fn, because resolve_pdf_gate_caps requires ALL SIX keys and resolves max_file_bytes FIRST (crates/hylla-config/src/pdf_gate.rs:110), so an env override of max_pages alone cannot carry it. THE EARLIER DEMAND THAT THE DECLARED ARM STAY GREEN UNDER THIS MUTATION WAS UNSATISFIABLE and is withdrawn; arm independence is proven by FALSIFIER 2 instead. Revert before running the next one.",
+    "FALSIFIER 2, MUST BE RUN, AND ITS ASYMMETRY IS THE POINT: hand bind_at hylla_doc::gate::PdfGateCaps::default() while STILL resolving the caps into a used binding. Everything compiles, clippy stays green, and a test that asserted on an extracted resolver return value would STAY GREEN under this mutation - that is exactly the resolve-then-discard defect this cascade closes. The DECLARED fn MUST go RED (caps().max_pages reads 10000, not 1) and the DEFAULT fn MUST STAY GREEN. If the declared fn stays green the oracle observes readback rather than arrival and the droplet is refuted; if the default fn also goes red the two fns are not independent. Revert before reporting."
   ],
   "unknowns": [
     "Shares crates/hylla-mcp/src/tools/ingest.rs with PC-B4 - blocked_by is set for exactly that reason (section 7).",
@@ -144,6 +151,27 @@
         "prod_loc": {
           "recorded": 40,
           "measured": 14
+        }
+      }
+    },
+    {
+      "ts": "2026-08-30T15:13:00Z",
+      "by": "planner",
+      "basis": "PRODUCTION SIZE UNCHANGED from the 14-LOC re-derivation (changed resolve_doc_loader plus one extracted caps resolver). TEST LOC rises 30 to 60: the oracle moves from asserting on the extracted resolver return value to asserting on the CONSTRUCTED loader caps(), which needs TWO SKIP-guarded nextest fns bound to the vendored dylib (crates/hylla-doc/src/loader.rs:134-137 - bind_at at most once per process) rather than one env-only unit test. That cost buys the difference between a fix and a fix that fixes nothing.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 14,
+        "test_loc": 60,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 60
         }
       }
     }

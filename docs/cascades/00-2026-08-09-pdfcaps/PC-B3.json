@@ -8,6 +8,11 @@
       "ts": "2026-08-30T09:08:21Z",
       "author": "orchestrator",
       "body": "CITATION DRIFT -- RE-DERIVE BEFORE ANY BUILDER DISPATCH (HYLLA.md \u00a712: line numbers from any source are hints). Semantics all still hold at HEAD 0f12f2c3; only offsets moved. hylla-config/src/lib.rs re-export :37 -> :41 (cited by PC-P0 leg C and PC-C1). hylla-cli/src/cmd/ingest.rs resolve_doc_loader :466-488 -> :559-575, bind_at now :567 (PC-B3). hylla-mcp/src/tools/ingest.rs resolve_doc_loader :505-521 -> :696-705, Cascade::standard(\"\", None) :513 -> :697, bind_at :519 -> :703 (PC-B5). VERIFIED EXACT and unmoved: crates/hylla-ingest/tests/builder_doc.rs:311 (PC-B1), pdf_gate.rs:108 and the cfg(test) boundary at :119 (PC-P0)."
+    },
+    {
+      "ts": "2026-08-30T15:10:00Z",
+      "author": "planner",
+      "body": "NEW ORDERING EDGE blocked_by PC-B5, and it REFUTES this cascade prior claim that PC-B3 and PC-B5 were the one genuinely parallel pair. That claim checked FILES and COMMANDS and skipped the DEPENDENCY EDGE BETWEEN THE CRATES those commands compile. RE-VERIFIED FROM BYTES: crates/hylla-cli/Cargo.toml:29 declares hylla-mcp as a DIRECT path dependency (hylla-doc at :20, hylla-config at :30), so cargo nextest run -p hylla-cli COMPILES hylla-mcp and a concurrent PC-B5 edit to crates/hylla-mcp/src/tools/ingest.rs makes this droplet read an unrelated RED. Direction chosen deliberately: -p hylla-mcp does NOT compile hylla-cli, so PC-B5 first is the cheap serialization. THE SPINE IS NOW FULLY SERIAL: PC-P0 -> PC-B2 -> PC-B1 -> PC-B7 -> PC-B5 -> PC-B3 -> PC-C1 -> PC-B6 -> PC-P1. No parallel pair remains in this cascade; do not re-introduce one on file-disjointness alone."
     }
   ],
   "outcome": null,
@@ -24,7 +29,8 @@
     "PC-B1",
     "PC-B2",
     "PC-SEAL",
-    "PC-B7"
+    "PC-B7",
+    "PC-B5"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
@@ -131,9 +137,7 @@
     "FALSIFIER, MUST BE RUN AND MUST GO RED: in resolve_doc_loader replace the resolved caps expression with hylla_doc::PdfGateCaps::default() - the exact silent-discard defect this cascade closes, and a change that still compiles and still lets every pre-existing hylla-cli test pass. Re-run the -p hylla-cli filter above: the new test's ACCEPT ARM must fail with the ingest reporting files_ingested == 2 instead of PageCountExceeded. A green suite under that mutation means the oracle observes ingest success rather than the declared value arriving, and the droplet is refuted. Revert the mutation before reporting."
   ],
   "unknowns": [
-    "Name collision: hylla_config::PdfGateCaps and hylla_doc::PdfGateCaps are both nameable here. Alias at the import rather than path-qualifying inline six times.",
-    "If PC-FORK rules Option A, to_gate_caps disappears and this droplet becomes a one-symbol caps.try_into()? edit (~12 prod LOC). Sizing above assumes Option C; plan-QA re-measures on amendment (section 3).",
-    "Seam-deferral check (5.5) EXECUTED across crates/hylla-cli/src/cmd/ingest.rs and common.rs: ZERO TODO/FIXME/unimplemented!/todo!/DEFERRED/'blocked on'/empty-module hits. No active deferral at this wire point."
+    "PC-FORK IS RULED Option A; the conditional 'if PC-FORK rules Option A' is stale and the branch it hedged is settled."
   ],
   "require_children_complete": false,
   "sizing_rederived": [
