@@ -752,10 +752,57 @@ CASES = [
      "echo $(cat > crates/a.rs)", PLAN, "DENY-CONFINED"),
     ("substitution hiding a write to a node record",
      'echo "$(cat > docs/cascades/x/A.json)"', PLAN, "DENY"),
-    # The substitution is blanked out of the outer segment, so a computed
+    # The substitution is masked out of the outer segment, so a computed
     # redirection target is refused for having no visible target.
     ("substitution as a redirection target denies as DANGLING",
      "echo x > $(echo p)", PLAN, "DENY-DANGLING"),
+    # --- A MASKED SUBSTITUTION MUST NOT LEAVE A SHORTER *VALID* COMMAND.
+    # Measured: the mask was a single space, so the outer segment degraded to
+    # bare `git` — which the git rule calls harmless — and the gate ALLOWED
+    # having proved nothing about it. The expanded spelling denied throughout,
+    # so the direction of failure was the defect.
+    ("substitution IN THE GIT SUBCOMMAND SLOT — THE DEGRADE-TO-BARE-GIT BYPASS",
+     "git $(echo notes list)", BUILD, "DENY-SUBST"),
+    ("the same bypass in backticks",
+     "git `echo notes list`", BUILD, "DENY-SUBST"),
+    ("and under a confined persona, where the write arm masked it",
+     "git $(echo notes list)", PLAN, "DENY-SUBST"),
+    ("expanded control — the form the bypass had to match",
+     "git notes list", BUILD, "DENY"),
+    # A substitution in COMMAND position is the command, so no word names it.
+    ("substitution as the command word itself",
+     "$(echo git) push", BUILD, "DENY-UNNAMEABLE"),
+    ("substitution supplying a shell's whole -c payload",
+     'bash -c $(echo "git push")', BUILD, "DENY-UNNAMEABLE"),
+    # `gh`'s predicate reads the whole tail — `api` turns mutating on an `-X
+    # POST` anywhere in it — so any substitution there hides the deciding word.
+    ("substitution in gh's subcommand slot", "gh $(echo pr create)", BUILD,
+     "DENY-SUBST"),
+    # A CONDITIONAL subcommand is read-only only because of its ARGUMENTS, so a
+    # substitution among them is the deciding word too.
+    ("substitution supplying a conditional subcommand's arguments",
+     "git branch $(echo -D x)", BUILD, "DENY-SUBST"),
+    ("expanded control for the conditional arm",
+     "git branch -D x", BUILD, "DENY"),
+    # The write arm, same root cause: the mask deleted the word, so `tee`
+    # reached the target loop with ZERO targets and nothing to refuse.
+    ("substitution as a mutating command's target — THE WRITE-ARM BYPASS",
+     "tee $(echo /tmp/evil.txt)", PLAN, "DENY"),
+    ("expanded control for the write arm", "tee /tmp/evil.txt", PLAN, "DENY"),
+    # --- THE GUARD, which may only say NO. A substitution that decides NOTHING
+    # still allows, and the body keeps being judged on its own merits. Denying
+    # inert use is what teaches route-around rather than BLOCKED.
+    ("substitution as an ordinary argument — GREEN/GREEN control",
+     "echo $(date)", PLAN, "ALLOW"),
+    ("substitution supplying a read's pattern — GREEN/GREEN control",
+     "grep $(cat pat) file", PLAN, "ALLOW"),
+    # A read-only subcommand stays read-only whatever its arguments expand to.
+    ("substitution among a READ-ONLY subcommand's arguments still allows",
+     "git log --grep $(echo x)", BUILD, "ALLOW"),
+    ("substitution as a read-only subcommand's operand still allows",
+     "git diff $(echo HEAD)", BUILD, "ALLOW"),
+    ("substitution in a git global flag's VALUE decides no authority",
+     "git -c $(echo core.pager=cat) status", BUILD, "ALLOW"),
     # --- the guard, which may only say NO. Single quotes suppress both forms,
     # so that text never executes; denying it trains agents around the gate.
     ("single-quoted dollar-paren is inert text — GREEN/GREEN control",
@@ -972,9 +1019,14 @@ _spec.loader.exec_module(gate)
 
 
 def _mech(command):
-    """Mechanism-mode verdict for one segment, as `command_verdict` would ask."""
+    """Mechanism-mode verdict for one segment, as `command_verdict` would ask.
+
+    Masked first, because that is what the arm is handed in production — an
+    unmasked `$(...)` would reach it as literal text no shell ever passes.
+    """
+    masked, _ = gate._mask_substitutions(command)
     return gate.write_segment_verdict(
-        shlex.split(command), command, gate.MECHANISM_ROOT)
+        shlex.split(masked), masked, gate.MECHANISM_ROOT)
 
 
 UNITS = [
@@ -1039,6 +1091,20 @@ UNITS = [
     # An operand-less in-place edit cannot be shown to miss the repo.
     ("an in-place edit with no visible operand fails closed",
      "sed -i '' -e s/a/b/", True),
+
+    # A target or operand supplied by a substitution is no more provable than
+    # an absent one. The mask used to delete the word, so `tee` reached the
+    # target loop with nothing to judge and the arm answered None.
+    ("a mutating target supplied by a substitution fails closed",
+     "tee $(echo /tmp/x)", True),
+    ("an in-place operand supplied by a substitution fails closed",
+     "sed -i '' -e s/a/b/ $(echo /tmp/x)", True),
+    ("a redirection target supplied by a substitution fails closed",
+     "printf x > $(echo /tmp/x)", True),
+    # The guard on this arm: a substitution deciding no write still answers
+    # None, so scratch work the arm has no claim on stays runnable.
+    ("a substitution in a read's arguments is not a write",
+     "grep $(cat pat) /tmp/x", False),
 ]
 
 fails = 0
@@ -1059,6 +1125,11 @@ try:
             # being out of scope. Sharing one message with DANGLING would hide
             # which rule fired.
             ok = got == "DENY" and "write outside" in reason
+        elif expected == "DENY-SUBST":
+            # The substitution arm names its own cause: an agent told only
+            # "orchestrator-only" would go hunting a git rule it did not break,
+            # and a crash inside the mask would satisfy a bare DENY.
+            ok = got == "DENY" and "command substitution stands" in reason
         elif expected == "DENY-UNNAMEABLE":
             # An unprovable command word must deny for THAT reason. Sharing the
             # verdict with the internal-failure handler would let a crash in the

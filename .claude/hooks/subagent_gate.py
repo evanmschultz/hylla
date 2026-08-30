@@ -183,18 +183,38 @@ def _backtick_body(command: str, i: int):
     return command[start:], n
 
 
+# Stands where a substitution stood, so the outer segment keeps a WORD there.
+# Blanking to whitespace deleted the word, and a deleted word reads as an
+# absent one: `git $(echo notes list)` degraded to bare `git`, which the git
+# rule calls harmless, and the gate ALLOWED having proved nothing.
+#
+# Opaque by construction, so no verdict can resolve it to a permitted value.
+# Spoofing it in literal text can only ADD denials, never remove one.
+#
+# `\x01` and NOT a separator control like `\x1f`: Python calls `\x1c`-`\x1f`
+# whitespace, so `segment.strip()` ate the closing sentinel and the marker
+# stopped being recognisable exactly where a redirection target is read.
+SUBST = "\x01SUBST\x01"
+
+
+def _opaque(word: str) -> bool:
+    """True if a substitution's output reaches this word — so its value is
+    undecidable, whatever else the word carries."""
+    return SUBST in word
+
+
 def _mask_substitutions(command: str):
-    """Blank every command substitution out of `command`; return it with the
-    bodies that must be judged separately.
+    """Replace every command substitution with `SUBST`; return the command with
+    the bodies that must be judged separately.
 
     A substitution RUNS a command, so what it hides faces the same verdicts.
     Nothing else sees it: `split_segments` treats a double quote as a quote
     region and never enters `$( )`, so `echo "$(git push)"` reached
     `git_segment_verdict` as the command word `echo`.
 
-    Blanked rather than left in place so the outer segment stays honest —
-    `> $(f)` names no provable target and denies as dangling, instead of
-    inventing a target word out of the substitution's own text.
+    Masked rather than left in place so the outer segment stays honest — the
+    substitution's own text is not the word it will expand to, and inventing a
+    target or a subcommand out of it decides authority on a fiction.
 
     SINGLE quotes suppress both forms, so that text never executes and is left
     alone: denying inert text teaches agents to route around the gate. Double
@@ -225,15 +245,15 @@ def _mask_substitutions(command: str):
         elif command[i:i + 2] == "$(":
             body, i = _substitution_body(command, i + 2)
             bodies.append(body)
-            out.append(" ")
+            out.append(SUBST)
         elif c == "`":
             body, i = _backtick_body(command, i + 1)
             bodies.append(body)
-            out.append(" ")
+            out.append(SUBST)
         elif command[i:i + 2] in (">(", "<(") and not dq:
             body, i = _substitution_body(command, i + 2)
             bodies.append(body)
-            out.append(" ")
+            out.append(SUBST)
         else:
             out.append(c)
             i += 1
@@ -583,7 +603,9 @@ def _redirections(segment: str):
             else:
                 target += segment[i]
             i += 1
-        if not target:
+        # A substitution names the file no more provably than a missing word
+        # does — both leave confinement undecidable, so they share one verdict.
+        if not target or _opaque(target):
             yield ("DANGLING", "")
         elif fd_form and target == "-":
             yield ("FD-CLOSE", "")
@@ -697,7 +719,8 @@ def write_segment_verdict(tokens, segment: str,
         in_place, edited = _inplace_scan(cmd, args)
         # No operand means the edited path is not visible in argv — a glob or a
         # variable — so containment is unprovable and the arm FAILS CLOSED.
-        if in_place and (not edited or any(_confined(t, root) for t in edited)):
+        if in_place and (not edited or any(_opaque(t) or _confined(t, root)
+                                           for t in edited)):
             return MECHANISM_DENY
     elif cmd not in CONFINED_TOOLS:
         if not _is_validator_run(cmd, args):
@@ -745,6 +768,14 @@ def write_segment_verdict(tokens, segment: str,
         if spec == "LAST" and not (mechanism and cmd in REMOVES_SOURCE):
             targets = targets[-1:]
         for t in targets:
+            # An expanded target is no more provable than an absent one, and
+            # `tee $(echo /x)` left this loop with zero targets to judge.
+            if _opaque(t):
+                return MECHANISM_DENY if mechanism else (
+                    f"`{cmd}` writes a target supplied by a command "
+                    "substitution, so confinement to "
+                    f"{WRITE_ROOT}/ cannot be proven — denied (DL-211). "
+                    "Spell the path out literally.")
             if mechanism:
                 if _confined(t, root):
                     return MECHANISM_DENY
@@ -838,6 +869,17 @@ UNNAMEABLE_CMD_DENY = (
     "identity. An unprovable command word is refused rather than guessed. Run "
     "the command directly. Report BLOCKED to the orchestrator if it cannot be "
     "spelled without the launcher."
+)
+
+# Same class as UNNAMEABLE_CMD_DENY — a word that cannot be determined — but it
+# names the substitution, because the fix is to spell the word out rather than
+# to drop a launcher.
+SUBST_DENY = (
+    "a command substitution stands where this segment's authority is decided, "
+    "so what would run cannot be determined and it is denied. The substitution "
+    "itself is judged on its own merits; it is the OUTER command that is "
+    "unprovable. Spell the expanded word out literally. Report BLOCKED to the "
+    "orchestrator if it cannot be."
 )
 
 
@@ -986,6 +1028,12 @@ def _effective_cmd_index(tokens):
                 return None
             continue
         break
+    # A substitution in command position IS the command: `$(echo git) push`
+    # runs git. Nothing can name that word, so it joins the launchers above
+    # rather than resolving to the opaque marker and reading as an unknown but
+    # harmless binary.
+    if i < len(tokens) and _opaque(tokens[i]):
+        return None
     return i
 
 
@@ -1011,6 +1059,12 @@ def _git_command_verdict(tokens, i: int) -> str | None:
     cmd = os.path.basename(tokens[i])
     if cmd == "gh":
         rest = " ".join(tokens[i + 1:])
+        # GH_MUTATING reads the WHOLE tail — `api` turns mutating on an `-X
+        # POST` that may stand anywhere in it — so any substitution in the tail
+        # hides the deciding word. Coarser than the git arm below, because the
+        # predicate it guards is coarser.
+        if _opaque(rest):
+            return SUBST_DENY
         if GH_MUTATING.match(rest):
             first = rest.split()[0] if rest.split() else ""
             return (f"subagents may not mutate GitHub state (gh {first}). "
@@ -1036,8 +1090,18 @@ def _git_command_verdict(tokens, i: int) -> str | None:
         return None  # bare `git` — harmless
     sub = tokens[j]
     rest = " ".join(tokens[j + 1:])
+    # The subcommand IS the authority decision, so a substitution standing in
+    # its place leaves nothing to decide on.
+    if _opaque(sub):
+        return SUBST_DENY
     if sub in GIT_READONLY:
         return None
+    # A read-only subcommand stays read-only whatever its arguments expand to,
+    # which is why this is asked only past that gate: `git log --grep $(x)` is
+    # a read and denying it would teach route-around. A CONDITIONAL subcommand
+    # is the opposite — its arguments are what make it read-only.
+    if _opaque(rest):
+        return SUBST_DENY
     cond = GIT_CONDITIONAL.get(sub)
     if cond and cond.match(rest):
         return None
