@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T10:10:15Z",
+      "author": "orchestrator",
+      "body": "SCOPING A FALSE COMPLETENESS CLAIM IN THIS NODE'S outcome.evidence. outcome is write-once by design and is left intact.\n\nEB-B13.json:45 opens \"Both remaining production cascades now push the shipped definition.\" THAT IS FALSE AND WAS FALSE WHEN WRITTEN. crates/hylla-mcp/src/tools/concepts.rs:921-922 builds Cascade::new() and pushes ONLY the caller's models_toml; EMBED_BATCH_DEFAULTS_TOML never reaches it. Re-verified by the orchestrator at HEAD and independently by two lenses from different families.\n\nTHE CODE FIX IS EB-R2's. This comment exists because nothing owned the PROSE: a completed record asserting completeness is acted on WITHOUT re-derivation, which is the resume-doc hazard HYLLA.md \u00a75 names, and it is the second instance found in a `complete` record today.\n\nSCOPE THE CLAIM AS: the TAURI and DEVSERVER cascades push the shipped definition. The MCP concepts cascade does NOT, and carries two distinct failure modes -- a hard MissingKey when nothing is declared, and a SILENTLY UNBOUNDED item axis when max_batch_tokens is declared."
+    }
+  ],
   "outcome": {
     "verdict": "SHIPPED",
     "evidence": [

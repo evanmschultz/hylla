@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THE COMMENT AT crates/hylla-mcp/src/tools/ingest.rs:635-641 NO LONGER CLAIMS A PER-REQUEST RESOLUTION FAILURE WOULD SURFACE AFTER THE STRUCTURAL WRITE, and still states the differing-declarations reason. REFUTING OBSERVATION: the ordering claim surviving in any wording, or the differing-declarations reason being lost with it.",
-    "GUARD, may only say NO: no behaviour changes. REFUTING OBSERVATION: any non-comment byte modified in this droplet -- the mechanism is correct and re-doing it is the inert change DL-242 refuses.",
-    "GUARD, may only say NO: the replacement carries no date, no round, no DL number as narrative, and does not describe the prior wording. REFUTING OBSERVATION: any 'was X now Y' or 'corrected' phrasing, which HYLLA section 8 bans precisely because the graph would learn our changelog."
+    "BOTH copies of the false rationale are graded, not one. The target's clause 4 names crates/hylla-mcp/src/lib.rs:326-330 as a SECOND site alongside crates/hylla-mcp/src/tools/ingest.rs:635-641, and EB-B9's paths were widened to own it. A twin grading only the ingest.rs clause reproduces the pre-repair contract and is itself the defect. GRADE THE TARGET'S CURRENT ACCEPTANCE ARRAY, READ FRESH FROM ITS RECORD. The recurring defect in this cascade is a twin reproducing a SUPERSEDED contract: the target gets repaired, the twin does not, and the twin then refutes something that no longer exists. Quote each clause from the live record before grading it.",
+    "The three guard clauses are graded as guards: no non-comment byte modified, and the replacement carries no date, round, DL number as narrative, and no 'was X now Y' phrasing (HYLLA.md \u00a78 bans it because the graph would learn our changelog). Each may only say NO."
   ],
   "context_blocks": [],
   "sizing": {
@@ -27,9 +26,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
-    "TARGET PLAN STEP 1: cargo check -p hylla-mcp. THE WORKSPACE IS CURRENTLY RED on an unrelated uncommitted changeset; if it is still red, report BLOCKED-by-sibling-WIP and STOP rather than editing outside your paths.",
-    "TARGET PLAN STEP 2: NO FALSIFIER IS OWED AND THAT IS DELIBERATE: this droplet changes no behaviour, so there is no observable to invert. The oracle is the comment's text, read directly. A droplet whose only product is prose says so rather than staging a falsifier that proves nothing."
+    "Re-derive every cited path, symbol and line. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero is a FAILED run, never a pass. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate."
   ],
   "unknowns": [],
   "seams": [],

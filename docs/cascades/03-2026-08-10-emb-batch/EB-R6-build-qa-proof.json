@@ -1,0 +1,41 @@
+{
+  "id": "EB-R6-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EB-R6 build-QA proof",
+  "objective": "Is the claim supported? EB-R6 closes a SILENTLY UNBOUNDED item axis: a declared max_batch_tokens with no embeddings.batch layer currently yields max_batch_items = None, and batch.rs's is_none_or then imposes no array-length limit. The production comment at content_runtime.rs:227-230 asserts this is unreachable and is FALSE.\n\nATTACK FIRST: whether the repair merely rewrote the comment while leaving the resolution unchanged. That is the defect this cascade has shipped repeatedly -- prose repaired, executable half untouched. Read the diff, not the comment.\n\nTHEN: whether the new test actually covers declared-tokens-only rather than re-covering one of the three combinations already present (:598 declared-both, :613 definition-both, :626 neither). RE-DERIVE those line numbers.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-R6"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/content_runtime.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "Every clause of the target's acceptance array is graded individually against real bytes, with the declared-tokens-only test shown to FAIL against unfixed code."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-R6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

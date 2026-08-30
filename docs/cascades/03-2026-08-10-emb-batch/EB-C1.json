@@ -81,7 +81,9 @@
     "EB-B13-build-qa-falsification-r2",
     "EB-B12-build-qa-proof",
     "EB-B12-build-qa-falsification",
-    "EB-B13-build-qa-proof"
+    "EB-B13-build-qa-proof",
+    "EB-R6-build-qa-proof",
+    "EB-R6-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "EB-B8 build-QA falsification, round 2",
   "objective": "RERUN replacing EB-B8-build-qa-falsification, which is FAILED and therefore TERMINAL -- it can never start, and EB-C1 blocking on it wedged closeout for the whole cascade.\n\nRound 1 refuted on TWO grounds. F1: build_embed_guard (crates/hylla-mcp/src/tools/concepts.rs) resolves a batch bound off a cascade that never pushes the shipped definition -- NOW OWNED BY EB-R2, so do not re-own it; grade only whether EB-B8's OWN live contract is sound. F2: both twins reproduced a REMOVED stale three-clause acceptance. EB-B8's live acceptance is now TWO clauses (EB-B8.json:25-27) after the clause-1 removal recorded at :87-89. GRADE THE LIVE CONTRACT, NOT THE REMOVED ONE -- reproducing a superseded acceptance is exactly what round 1 was refuted for.\n\nGRADE THE RECORD AS IT STANDS NOW. A recurring defect in this cascade is a twin that reproduces a superseded contract: the target is repaired, the twin is not, and the twin then refutes something that no longer exists. Read the target's CURRENT acceptance array before grading anything.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B8"
@@ -36,5 +36,11 @@
   "target_id": "EB-B8",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, round 2. LENS DECLARED UNPROMPTED: opus, DL-140 FALLBACK, same family as the\nbuilder; EB-B8 is risky:false so policy-legal, but the independent Sol lens was NOT obtained.\n\nEXECUTED: -p hylla-mcp 478/478 passed; a targeted -E selecting exactly 3 batch tests, all PASS;\n-p hylla-concept 121/121 passed with 3 skipped, and the SKIPS ARE NAMED as the #[ignore] env-gated\nlive-model tier (analogy_llm.rs:78, :134 live ollama; :174 OPENAI_API_KEY). A reported SKIP, never a\nfalse pass, and none of EB-B8's own oracles is #[ignore]d.\n\nIT GRADED THE LIVE TWO-CLAUSE CONTRACT, WHICH IS EXACTLY WHAT ROUND 1 FAILED TO DO. Round 1 was\nrefuted for reproducing a REMOVED three-clause acceptance; this round quoted from EB-B8.json:25-27.\n\nCLAUSE 1 HOLDS. Both bounds at the one production construction site come from resolution, not\nliterals: tokens via resolve_max_batch_tokens, items via entry.max_batch_items, each narrowed through\nbatch_bound() which fails loud with UnusableBatchBound naming the keypath -- no coerce-to-1, no\nunbounded. The algo is CALLER-declared and threaded from link_corpus, and entry comes from\nresolve_algo_model on that same id, so cap, tokenizer and batch all resolve from ONE leaf.\nLITERAL HUNT EXECUTED across crates/ and xtask/: the only 300000/2048 hits are the definition asset\nat batch_budget.rs:34-35, its tests, models.rs rustdoc, and #[cfg(test)] code. `NonZeroUsize::new(`\nwith a literal in concepts.rs: ZERO.\nTHE ORACLE IS THE GOOD KIND: it declares DIFFERENT budgets for models.embed_content (111/3) and\nmodels.embed_concepts (4242/7), calls build_embed_guard for embed_concepts, and asserts 4242/Some(7)\n-- ONE assertion refuting a compiled literal AND a wrong-algo read together. Not inert-satisfiable:\nbuild_embed_guard is production, reached from link_corpus.\n\nCLAUSE 2 HOLDS, verified by DIFF rather than by reading the current file: `git show 37d56ab8 --\nprefilter.rs` is 18 insertions / 1 deletion, ALL inside #[cfg(test)] -- a helper plus the now-required\n`batch:` field on five fixtures. Zero production lines changed, and the guard is observable because\ntwo named prefilter tests redden it.\n\nMINOR, and one of them is mine: the acceptance anchors concepts.rs:909, which is now a rustdoc line\ninside build_embed_guard's doc block -- the construction is :962-971, shifted by the build's own\ndocstring. And the outcome claims 474 -> 477 tests where 478 is measured, because sibling droplets\nlanded since; telemetry under DL-241, never a veto.\n\nROUND-1 F1 CORRECTLY CROSS-REFERENCED AND NOT RE-OWNED: concepts.rs:921-922 still pushes only the\ncaller's models_toml, and concepts.rs:2450-2463 locks that as MissingKey. EB-R2 owns it and is\npending. That is not a defect of EB-B8's live contract."
+    ],
+    "ts": "2026-08-30T10:11:29Z"
+  }
 }
