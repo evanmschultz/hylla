@@ -13,8 +13,7 @@
     "PC-B7"
   ],
   "paths": [
-    "crates/hylla-doc/src/gate.rs",
-    "crates/hylla-doc/src/loader.rs"
+    "crates/hylla-doc/src/gate.rs"
   ],
   "crates": [
     "hylla-doc"

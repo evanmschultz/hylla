@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-proof-r4",
+  "cascade": "pdfcaps",
+  "parent": "pdfcaps",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PC-SEAL plan-QA proof round 4",
+  "objective": "Is the claim supported? TARGET PC-SEAL, ROUND 4.\n\nTHREE ROUNDS AND TWENTY-SIX FINDINGS PRECEDE YOU. READ ALL SIX PRIOR VERDICTS IN FULL FIRST, field\noutcome.evidence: PC-plan-qa-{proof,falsification}-r3.json, then -r2, then the unsuffixed round-1\npair. Grade the CURRENT records.\n\nFIVE REPAIRS ARE OWED FROM ROUND 3, and each must land in an EXECUTABLE field -- acceptance,\nvalidation_plan, blocked_by or paths. A repair landing only in objective prose is NOT a repair; that\nexact failure has now recurred THREE times in this cascade, twice in the orchestrator's own records.\n\n1. PC-B5's FALSIFIER 1 REGRESSED AND CANNOT GO RED. acceptance[0] sets all six env keys while\nvalidation_plan[4] claims empty defaults makes both fns MissingKey. Cascade::standard RETAINS the env\nlayer, so the declared fn resolves all six and stays GREEN. Verify the repair against\ncrates/hylla-config/src/cascade.rs and the live acceptance.\n2. PC-B7 IS STILL MULTI-ORACLE. acceptance[2] independently requires Error = DocLoadError, and\nTryFromIntError still passes the six-sentinel mapping oracle AND all of PC-B8 while failing that\nclause. The split RELOCATED the coupling without TESTING it, and B7's sole falsifier only cross-wires\nfields. Verify it now either tests the coupling or splits again.\n3. PC-B8's FALSIFIER IS NOT COMPILE-STABLE. It replaces a two-field variant's attribute with\n#[error(transparent)] and demands a Display failure, but the pinned thiserror requires transparent\nvariants to carry exactly ONE field -- verified by the cross-family lens against the PINNED thiserror-impl 2.0.18 source in the cargo registry, not a repo path, so RE-DERIVE it from the vendored crate rather than trusting this line -- so the\nmutation is a BUILD ERROR, not a red suite. A permitted one-field wrapper whose inner Display names\nboth can instead stay GREEN.\n4. PC-P1 LEG D HAS NO TYPED ORACLE, and it is the SOLE leaf oracle for cascade acceptance clause 4.\nD1 and D2 run an unchanged success test whose only error handling is report.expect(...), so ANY Err\ngives the same red with no downcast. D3 injects MAX_PAGES=0 into PC-B5 tests that set that same\nvariable themselves. D4 cites the impossible MissingKey output from finding 1.\n5. STALE SEMANTIC ANCHORS: PC-B5 calls crates/hylla-mcp/src/tools/ingest.rs:505-511 a docstring when\nthose lines are DTO fields; PC-B3 and PC-P1 retain crates/hylla-ingest/src/pipeline.rs:919-929 where run_file().await? is\n:938-947.\n\nRE-DERIVED BASELINES you may rely on only after checking them yourself: ' as u64' = 4 hits in crates/hylla-doc/src/gate.rs at :223 :225 :397 :411, ' as usize' = ZERO; PdfGateCaps::default = 7; the MAX_* sweep = 29 line\nhits, 18 production and 11 cfg-test. Spine acyclic and fully serial: PC-P0 -> PC-B2 -> PC-B1 ->\nPC-B8 -> PC-B7 -> PC-B5 -> PC-B3 -> PC-C1 -> PC-B6 -> PC-P1.\n\nTHE ORCHESTRATOR'S OWN RECORDS ARE IN SCOPE AND ARE NOT SELF-CERTIFYING. It has now three times\nrepaired one field and left another stale. Check EVERY twin for a surviving acceptance snapshot in\nacceptance, validation_plan OR objective, and check every twin's paths still match its target's.\n\nDL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, one an inert\nchange SATISFIES is a GUARD; a clause carrying its own falsifier is a second oracle; COUNTS ARE\nTELEMETRY AND NEVER A VETO. SILENCE is this cascade's failure mode, so a clause asserting merely that\ningest SUCCEEDS is vacuous. GREEN-BY-SKIP: the pdfium tests are ignore-gated, so an evidence step\nthat can skip its own oracle reports the same green as one that passes it.\n\nRE-DERIVE every cited path, symbol and line including those above. Pin\nCARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167).\n\nOpen with `PC-SEAL: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
