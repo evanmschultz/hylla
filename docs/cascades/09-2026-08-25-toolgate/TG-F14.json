@@ -1,0 +1,42 @@
+{
+  "id": "TG-F14",
+  "cascade": "toolgate",
+  "parent": "TG-SEAL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "process substitution hides a command that runs",
+  "objective": "PROCESS SUBSTITUTION HIDES A COMMAND THAT RUNS. Measured live and bash-verified by TG-F11's builder: `cat >(git push)` and `diff <(git push) /tmp/a` BOTH ALLOW today, and both bodies genuinely execute under real bash. The body is a full command with its own command word, and nothing currently reaches it. THIS IS THE LAST DECLARED-OPEN FAMILY from the segment-parsing work. TG-F5 closed compound constructs by tracking where the parser expects a command word; TG-F11 confirmed all twelve of those still deny and then closed `&` as a separator, which was a live ALLOW for `cat /tmp/a & git push`. Both builders named process substitution as remaining and refused to fold it in, because it is a DIFFERENT MECHANISM and would have made their droplet two oracles. IT BELONGS WITH SUBSTITUTION MASKING, NOT WITH SEGMENT SPLITTING, and that is the design steer rather than a hint: _mask_substitutions already extracts `$(...)` and backtick bodies and re-enters them through command_verdict, which is exactly the shape this needs. `>(...)` and `<(...)` are the same idea with a different sigil. Adding a separator rule instead would be fighting the wrong layer -- the body is not a sibling command in a sequence, it is a nested command inside one word. WHY IT MATTERS: `>(git push)` reaches the git rule with the command word `cat`, so the orchestrator-only git boundary is bypassed by an ordinary shell idiom rather than an adversarial one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F11"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A COMMAND INSIDE A PROCESS SUBSTITUTION IS JUDGED AS A COMMAND. REFUTING OBSERVATION: `cat >(git push)` or `diff <(git push) /tmp/a` being permitted for a persona that may not run `git push` directly -- both are measured ALLOW today, so either one is a live falsifier.",
+    "GUARD, may only say NO: a read-only body still resolves on its own merits. REFUTING OBSERVATION: `diff <(git status) /tmp/a` refused -- the body is a read, the persona may run it, and refusing it makes an ordinary idiom unusable, which is how a gate gets routed around.",
+    "GUARD, may only say NO: the existing separator and redirection behaviour does not move. REFUTING OBSERVATION: any movement in the 315 existing cases -- in particular `git log 2>&1 | head`, `cargo build &> /tmp/out`, `cargo build >& /tmp/out` and `sleep 0 & git status`, which the `&` work just locked and which share the sigils this droplet touches."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential against the 315 baseline (re-derive it; five droplets moved it today). VERIFY REACHABILITY AGAINST REAL BASH before treating any spelling as a hole -- TG-F5 over-reached once by breaking on every paren, which denied `echo $(git push)`, a string bash itself rejects as a SYNTAX ERROR, so the construct was invented rather than closed. FALSIFIER, MUST BE EXECUTED AND GO RED, then restored. deny() EXITS 0 and signals through stdout JSON permissionDecision -- never read the exit code. The payload needs hook_event_name PreToolUse plus agent_id and agent_type. DRIVE THE REAL HOOK AT ITS REAL PATH; a copy trips the module's path pin and denies for internal failure. MEASURE VERDICTS, DO NOT EXECUTE A PAYLOAD. A CRASH IS NOT A RED SUITE -- distinguish on traceback count AND case count."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
