@@ -85,8 +85,15 @@ def split_segments(command: str):
     Narrowing, not widening: a separator that cannot reach the shell as an
     operator was never an execution boundary. What a quoted separator CAN hide is
     a nested shell payload, which `_shell_c_payload` re-enters.
+
+    The `|` of the clobber operator `>|` is likewise not a separator — it is the
+    second half of one token. Cutting there deletes the redirection target, so
+    the write reaches the confinement check with nothing to judge and is refused
+    for a cause that is not the real one. `prev_gt` is set only by a `>` that
+    OPENS an operator: after `>>`, `<>` or `&>` the pipe is a pipe again.
     """
     segs, cur, quote, i, n = [], "", "", 0, len(command)
+    prev_gt = False
     while i < n:
         c = command[i]
         if quote:
@@ -95,16 +102,19 @@ def split_segments(command: str):
             i += 1
         elif c == "\\":
             cur += command[i:i + 2]
-            i += 2
+            i, prev_gt = i + 2, False
         elif c in "'\"":
-            quote, cur, i = c, cur + c, i + 1
+            quote, cur, i, prev_gt = c, cur + c, i + 1, False
+        elif c == "|" and prev_gt:
+            cur, i, prev_gt = cur + c, i + 1, False
         elif command[i:i + 2] in ("||", "&&"):
             segs.append(cur)
-            cur, i = "", i + 2
+            cur, i, prev_gt = "", i + 2, False
         elif c in ";|\n":
             segs.append(cur)
-            cur, i = "", i + 1
+            cur, i, prev_gt = "", i + 1, False
         else:
+            prev_gt = c == ">" and not cur.endswith((">", "<", "&"))
             cur += c
             i += 1
     segs.append(cur)
@@ -278,7 +288,8 @@ def _redirections(segment: str):
     `x>path` reads as one opaque token while bash writes the file.
 
     Of bash's redirection families only `>`-forms and `<>` can write — `<`,
-    `<<`, `<<<` and `<&` are reads.
+    `<<`, `<<<` and `<&` are reads. `>|` is one of them: the bar belongs to the
+    operator, so the word after it is a path like any other.
     """
     i, n, quote = 0, len(segment), ""
     while i < n:
@@ -306,7 +317,7 @@ def _redirections(segment: str):
             i += 2
         elif c == ">":
             nxt = segment[i + 1:i + 2]
-            i += 2 if nxt in (">", "&") else 1
+            i += 2 if nxt in (">", "&", "|") else 1
         else:
             i += 1
             continue
@@ -392,9 +403,9 @@ def write_segment_verdict(tokens, segment: str) -> str | None:
         if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
             continue  # no repo file is written
         if kind == "DANGLING":
-            # The target is not visible in this segment (e.g. `>|path`, where
-            # SEPARATORS already split on the `|`). Confinement is unprovable,
-            # so FAIL CLOSED.
+            # No target word follows the operator (`printf x 3>`, `printf x > ;`).
+            # Confinement is unprovable, so FAIL CLOSED — and say THAT, never the
+            # confinement reason, or the two causes collapse into one.
             return (f"redirection with no visible target — denied for "
                     f"planner/QA personas, whose writes must be provably "
                     f"confined to {WRITE_ROOT}/ (DL-211). Simplify the "

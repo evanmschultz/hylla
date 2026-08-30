@@ -147,11 +147,46 @@ CASES = [
      "echo x 3>crates/a.rs", PLAN, "DENY"),
     ("git diff stays allowed — GREEN/GREEN control",
      "git diff", PLAN, "ALLOW"),
-    # The clobber bar is destroyed by SEPARATORS before shlex, so the segment
-    # denies whatever the target was. Fail-closed, INCLUDING this false
-    # positive on out-of-repo scratch. Locked as intended, not repaired here.
-    ("clobber bar to out-of-repo scratch denies — GREEN/GREEN control",
-     "echo x >|/tmp/scratch.txt", PLAN, "DENY"),
+    # --- THE CLOBBER OPERATOR `>|`. Its bar is half a token, not a separator.
+    # A gate that cuts there loses the target and refuses an ENTITLED write for
+    # a cause that is not the real one, so the persona routes around the gate.
+    # Both directions, and the deny direction pins the CONFINEMENT reason.
+    ("clobber bar to an in-scope path ALLOWS — RED-BEFORE/GREEN-AFTER",
+     "printf x >| docs/cascades/00-2026-08-09-pdfcaps/ok.txt", PLAN, "ALLOW"),
+    ("attached clobber bar to an in-scope path ALLOWS — RED-BEFORE/GREEN-AFTER",
+     "printf x >|docs/cascades/00-2026-08-09-pdfcaps/ok.txt", PLAN, "ALLOW"),
+    ("fd-numbered clobber bar to an in-scope path ALLOWS",
+     "printf x 2>| docs/cascades/00-2026-08-09-pdfcaps/ok.txt", PLAN, "ALLOW"),
+    ("clobber bar to a dash target denies for CONFINEMENT",
+     "printf x >|-x", PLAN, "DENY-CONFINED"),
+    ("clobber bar to an in-scope DASH-named file allows — flagness is positional",
+     "printf x >| docs/cascades/00-2026-08-09-pdfcaps/-x", PLAN, "ALLOW"),
+    ("clobber bar into crates/ denies for CONFINEMENT",
+     "printf x >| crates/a.rs", PLAN, "DENY-CONFINED"),
+    ("clobber bar to out-of-repo scratch denies for CONFINEMENT",
+     "echo x >|/tmp/scratch.txt", PLAN, "DENY-CONFINED"),
+    ("clobber bar into a node record still refused",
+     "cat x >| docs/cascades/00-2026-08-09-pdfcaps/PC-B9.json", PLAN, "DENY"),
+    # A real pipe after a redirection is still a pipe: only the bar ADJACENT to
+    # an opening `>` is absorbed.
+    ("redirect then a genuine pipe still splits — GREEN/GREEN control",
+     "echo x > docs/cascades/00-2026-08-09-pdfcaps/ok.txt | tee /tmp/evil.txt",
+     PLAN, "DENY"),
+    ("plain pipe unaffected — GREEN/GREEN control",
+     "rg -n fn crates/ | head -5", PLAN, "ALLOW"),
+    # `>>|`, `<>|` and `&>|` are NOT operators, so their bar stays a separator
+    # and the truncated segment denies as DANGLING, not as confinement.
+    (">>| is not an operator — the bar splits, leaving a dangling >>",
+     "echo x >>| crates/a.rs", PLAN, "DENY-DANGLING"),
+    ("&>| is not an operator — the bar splits, leaving a dangling &>",
+     "cargo check &>| crates/a.rs", PLAN, "DENY-DANGLING"),
+    ("<>| is not an operator — the bar splits, leaving a dangling <>",
+     "printf x <>| crates/a.rs", PLAN, "DENY-DANGLING"),
+    # An escaped or quoted `>` is DATA, so the bar after it is a real pipe.
+    ("escaped > before a pipe does not absorb it — GREEN/GREEN control",
+     "echo \\>| tee /tmp/evil.txt", PLAN, "DENY"),
+    ("quoted > before a pipe does not absorb it — GREEN/GREEN control",
+     "echo '>'| tee /tmp/evil.txt", PLAN, "DENY"),
     # --- DANGLING operators. A segment whose redirection has no target cannot
     # be shown confined, so it must DENY by CLASSIFICATION — not by crashing
     # into the internal-failure handler, which denies for a cause that is not
@@ -543,6 +578,11 @@ try:
             # that denies because it classified. Pin the classification's own
             # message so the internal-failure handler cannot satisfy the case.
             ok = got == "DENY" and "no visible target" in reason
+        elif expected == "DENY-CONFINED":
+            # The counterpart pin: a target the gate CAN see must be refused for
+            # being out of scope. Sharing one message with DANGLING would hide
+            # which rule fired.
+            ok = got == "DENY" and "write outside" in reason
         else:
             ok = got == expected
         if not ok:
