@@ -91,8 +91,7 @@
     "none - decision node; no command"
   ],
   "unknowns": [
-    "Option C duplicates ~18 LOC of conversion in two crates and duplicates the usize::try_from failure mode; Option A single-sources it but widens hylla-doc's dependency surface. Neither is obviously right; that is why this is a fork and not a planner choice.",
-    "usize::try_from(u64) is infallible on 64-bit targets, so the overflow arm is UNTESTABLE on this machine. Whichever option lands, the arm must still be typed and fail loud, never an `as` cast - a silent truncation here would be exactly the defect this cascade closes."
+    "RULED Option A, and the record's own dependency claim is now FALSE: crates/hylla-doc DOES depend on hylla-config, declared at crates/hylla-doc/Cargo.toml:15. Any sentence in this record asserting the absence of that edge describes the pre-ruling tree."
   ],
   "require_children_complete": false
 }

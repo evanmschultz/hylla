@@ -15,11 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "`rg -n 'consumes this cascade",
-    "Until hylla-doc' crates/hylla-config/src/pdf_gate.rs` returns ZERO hits.",
-    "The module doc at :17-23 states accurately that hylla-config carries no hylla dependencies and that the mapping to hylla_doc::gate::PdfGateCaps now happens at the site PC-FORK ruled, naming that site by path.",
-    "The lockstep guard test config_defaults_mirror_hylla_doc_gate_constants (:148) is KEPT and its docstring's 'a QA finding until hylla-doc consumes this cascade' is rewritten to state what divergence means now.",
-    "ZERO executable lines change: the diff shows only comment and doc lines, and cargo nextest run -p hylla-config is green with no assertion edits."
+    "Every clause of the target's CURRENT acceptance array is graded individually and quoted FROM docs/cascades/00-2026-08-09-pdfcaps/PC-B6.json AS IT READS NOW, with a file:line verdict against real bytes. NEVER GRADE FROM A SNAPSHOT OR FROM A DISPATCH BRIEF. This twin previously embedded a copy of the target's acceptance; the amendment then superseded that copy, so correct code would have FAILED its own grader. If a clause in the live record contradicts anything you were told, THE LIVE RECORD WINS and the contradiction is itself a finding.",
+    "The target's oracle is shown to observe the declared caps ARRIVING AT THE GATE, never merely resolving. A cross-family lens caught exactly this shape here: an oracle calling an EXTRACTED RESOLVER is satisfied by an implementation that resolves the caps, passes the test, DISCARDS them, and still hands a compiled default into bind_at -- ordering and no-cast guards all green, and a literal PdfGateCaps::default sweep MISSES that spelling. The fix ships and the surface stays silently capped. Treat ANY spelling reaching the same call -- Default::default(), ..Default::default, a shadowed binding, a helper -- as the same defect. PdfiumDocLoader::caps() exists to make arrival observable; an accessor returning anything other than the field handed to gate() defeats it.",
+    "Every run reported as evidence is shown to have EXECUTED the oracle rather than skipped it, stated per test as RAN or SKIPPED. GREEN-BY-SKIP IS THIS CASCADE'S SIGNATURE FAILURE: the pdfium-backed tests need the vendored dylib, so a run that skips reports the same green as one that passes. SILENCE is also the product-level failure mode -- ingest succeeds TODAY while discarding the declaration -- so any clause asserting merely that ingest SUCCEEDS is vacuous.",
+    "THIS TARGET'S ORACLE REPAIRS A RECORD DEFECT THIS TWIN ALSO CARRIED: the previous acceptance held ONE rg command SPLIT ACROSS TWO ARRAY ELEMENTS at an embedded quote, so neither element was runnable. Grade the live single-element command. The pattern is deliberately the SHORT 'consumes this', not the full sentence: the :35 occurrence WRAPS mid-phrase across :35-36 and the :151 occurrence LOWERCASES 'until', so a full-sentence pattern matches NEITHER and would report a false green. Verify the short pattern's live hit count yourself before grading.",
+    "DOC-ONLY MEANS ZERO EXECUTABLE LINES CHANGE, and the falsifier is the LOCKSTEP TEST the droplet must not silently weaken -- config_defaults_mirror_hylla_doc_gate_constants. Also grade HYLLA.md section 8: the new prose states what is TRUE NOW and carries no correction narrative -- no date, no DL number as narrative, no 'previously', no 'was X now Y'. That rule exists because Hylla INGESTS this repo and a history-laden comment poisons the summary it feeds."
   ],
   "context_blocks": [],
   "sizing": {
@@ -29,9 +29,9 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
-    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config",
-    "TARGET PLAN STEP 2: rg -n 'consumes this cascade|Until hylla-doc|crate cycle' crates/hylla-config/src/pdf_gate.rs"
+    "Run the target's OWN validation_plan, read verbatim from docs/cascades/00-2026-08-09-pdfcaps/PC-B6.json as it reads now -- not a plan reproduced in this record and not one you prefer. A twin running an instrument the target FORBIDS grades a property the target does not claim, and it PASSES, which is the direction that hides defects. Re-derive every line number the target cites; they are hints, never facts.",
+    "Execute the target's declared FALSIFIER and report the REAL red output, naming the mutation and the assertion that failed. A green suite is also what an INERT change produces, so a green run alone grades nothing. A SKIPPED falsifier is not a red falsifier -- it is no falsifier at all.",
+    "Report SELECTED test names: nextest test() is a SUBSTRING match that silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run, never a pass. Distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
   ],
   "unknowns": [],
   "seams": [],

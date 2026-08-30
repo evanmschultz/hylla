@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-proof-r3",
+  "cascade": "pdfcaps",
+  "parent": "pdfcaps",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PC-SEAL plan-QA proof round 3",
+  "objective": "Is the claim supported? TARGET PC-SEAL, ROUND 3.\n\nRounds 1 and 2 produced EIGHTEEN findings across both lenses. READ BOTH r2 verdicts in full before anything else -- PC-plan-qa-proof-r2.json and PC-plan-qa-falsification-r2.json, outcome.evidence -- then grade the CURRENT records.\n\nFOUR REPAIRS ARE OWED AND MUST BE VERIFIED AGAINST EXECUTABLE FIELDS, never objective prose. (1) PC-B1's red oracle was IMPOSSIBLE: the gate rejects only when pages > cap (crates/hylla-doc/src/gate.rs:242-248), so a single-page fixture at cap 1 returns Ok. RE-DERIVE the gate comparison and the fixture's real page count, and check the repair makes the oracle genuinely reachable rather than merely restating it. (2) PC-B3 repeated the process-global-bind defect -- one test, two arms, each binding through resolve_doc_loader, second arm panics per loader.rs:134-137. Verify it now mandates TWO test fns. (3) PC-B5 observed ONE cap field of six, so an implementation could resolve all six and overwrite five with the compiled MAX_* constants with every guard green. Verify all six are observed AND that PC-C1's sweep catches an MAX_* overwrite, not just a literal PdfGateCaps::default. (4) PC-B7 was ruled STILL MULTI-ORACLE: TryFrom entails SOME Error, not a DocLoadError variant whose message names field and value, so TryFromIntError satisfies the mapping oracle while failing clauses 3-4. Verify it SPLIT rather than relabelled again.\n\nTHE TWINS ARE THE ORCHESTRATOR'S OWN WORK AND ARE NOT SELF-CERTIFYING. Ten were snapshot-poisoned -- they embedded copies of their targets' acceptance which the amendment then superseded, so correct code would have FAILED its own grader. Check EVERY twin for a surviving snapshot in acceptance, validation_plan OR objective, and confirm each points at the live record instead.\n\nGOVERNING CONTRACT stays SPEC.md and HYLLA.md, never a cascade record's prose and never this text. DL-241/DL-242: one seam one oracle; a clause carrying its own falsifier is a second oracle; counts are reported telemetry and NEVER a veto. RE-DERIVE every cited path, symbol and line including the ones here.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "build_cascade pushes a third defaults layer built from hylla_config::PDF_GATE_DEFAULTS_TOML, BEFORE the --config file layer and the env layer, so a declared value still wins.",
-    "New test: build_cascade(None) resolves all six doc.pdf_gate.* keys with Provenance::Default and the documented values (268435456 / 1000000 / 32 / 100 / 1073741824 / 10000).",
-    "New test: a --config TOML declaring [doc.pdf_gate] max_pages = 500 resolves max_pages == 500 with Provenance::File while max_file_bytes stays Default - precedence proven, not assumed.",
-    "The docstring on build_cascade names the pdf-gate keys alongside the weights keys; a folded layer nobody documented is the next reader's trap."
+    "Every clause of the target's CURRENT acceptance array is graded individually and quoted FROM docs/cascades/00-2026-08-09-pdfcaps/PC-B2.json AS IT READS NOW, with a file:line verdict against real bytes. NEVER GRADE FROM A SNAPSHOT OR FROM A DISPATCH BRIEF. This twin previously embedded a copy of the target's acceptance; the amendment then superseded that copy, so correct code would have FAILED its own grader. If a clause in the live record contradicts anything you were told, THE LIVE RECORD WINS and the contradiction is itself a finding.",
+    "The target's oracle is shown to observe the declared caps ARRIVING AT THE GATE, never merely resolving. A cross-family lens caught exactly this shape here: an oracle calling an EXTRACTED RESOLVER is satisfied by an implementation that resolves the caps, passes the test, DISCARDS them, and still hands a compiled default into bind_at -- ordering and no-cast guards all green, and a literal PdfGateCaps::default sweep MISSES that spelling. The fix ships and the surface stays silently capped. Treat ANY spelling reaching the same call -- Default::default(), ..Default::default, a shadowed binding, a helper -- as the same defect. PdfiumDocLoader::caps() exists to make arrival observable; an accessor returning anything other than the field handed to gate() defeats it.",
+    "Every run reported as evidence is shown to have EXECUTED the oracle rather than skipped it, stated per test as RAN or SKIPPED. GREEN-BY-SKIP IS THIS CASCADE'S SIGNATURE FAILURE: the pdfium-backed tests need the vendored dylib, so a run that skips reports the same green as one that passes. SILENCE is also the product-level failure mode -- ingest succeeds TODAY while discarding the declaration -- so any clause asserting merely that ingest SUCCEEDS is vacuous.",
+    "THE LAYER IS THE FOURTH, NOT THE THIRD, and its ordering guard must place it AFTER the third. build_cascade (crates/hylla-cli/src/cmd/common.rs:69) already makes THREE defaults pushes: DEFAULT_CONFIG_TOML at :72, WEIGHTS_DEFAULTS_TOML at :74, EMBED_BATCH_DEFAULTS_TOML at :76. resolve_raw walks layers in REVERSE push order, so a later defaults push OUTRANKS an earlier one and the disjoint key sets are what make the order safe. A grader requiring a THIRD layer, or naming only the weights keys, is grading a three-layer world that no longer exists. RE-DERIVE all four push sites.",
+    "THE DOTTED-KEY CLAUSE IS CARVED at the #[cfg(test)] boundary crates/hylla-cli/src/cmd/common.rs:371. The FILE ARM fixture writes a [doc.pdf_gate] TOML inside this file's own mod tests, which is the carved exception; it must STAY inside cfg(test). Grade a doc.pdf_gate key string ABOVE :371 as the violation, never one below it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -28,9 +29,9 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
-    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(cascade)'",
-    "TARGET PLAN STEP 2: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli"
+    "Run the target's OWN validation_plan, read verbatim from docs/cascades/00-2026-08-09-pdfcaps/PC-B2.json as it reads now -- not a plan reproduced in this record and not one you prefer. A twin running an instrument the target FORBIDS grades a property the target does not claim, and it PASSES, which is the direction that hides defects. Re-derive every line number the target cites; they are hints, never facts.",
+    "Execute the target's declared FALSIFIER and report the REAL red output, naming the mutation and the assertion that failed. A green suite is also what an INERT change produces, so a green run alone grades nothing. A SKIPPED falsifier is not a red falsifier -- it is no falsifier at all.",
+    "Report SELECTED test names: nextest test() is a SUBSTRING match that silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run, never a pass. Distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate; NEVER mktemp -d (DL-167)."
   ],
   "unknowns": [],
   "seams": [],

@@ -85,7 +85,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=1 cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
+    "LEG C INSTRUMENT, previously MISSING -- both other legs are env-driven and the SKIP-guarded vehicle at crates/hylla-cli/src/cmd/ingest.rs:756-835 writes its own config with NO [doc.pdf_gate] table, so nothing here exercised the FILE layer at all. Drive the CLI with an explicit --config TOML carrying [doc.pdf_gate] max_pages = N, N below the measured page count of the smaller fixture, and capture the PdfGateError::PageCountExceeded { cap: N } rejection. RE-DERIVE the flag name and the fixture page count before running; do not assume either. If no CLI path accepts a --config TOML on the ingest surface, that is a FINDING and Leg C is UNOBSERVABLE rather than passing."
   ],
   "unknowns": [
     "Leg A deliberately drives an EXISTING test to failure via an external env var. It is a probe observation, not a permanent red: the test sets no pdf-gate env itself, so ordinary runs are unaffected. The permanent lock for this behaviour is PC-B3's own new test.",

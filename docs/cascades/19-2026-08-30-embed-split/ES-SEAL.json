@@ -10,22 +10,22 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "ES-BOUND-plan-qa-falsification",
-    "ES-BOUND-plan-qa-proof",
-    "ES-CODE-plan-qa-falsification",
-    "ES-CODE-plan-qa-proof",
-    "ES-DECL-plan-qa-falsification",
-    "ES-DECL-plan-qa-proof",
-    "ES-FE-plan-qa-falsification",
-    "ES-FE-plan-qa-proof",
-    "ES-PROV-plan-qa-falsification",
-    "ES-PROV-plan-qa-proof",
-    "ES-WIRE-plan-qa-falsification",
-    "ES-WIRE-plan-qa-proof",
-    "ES-XFORM-plan-qa-falsification",
-    "ES-XFORM-plan-qa-proof",
-    "ES-plan-qa-falsification",
-    "ES-plan-qa-proof"
+    "ES-BOUND-plan-qa-falsification-r2",
+    "ES-BOUND-plan-qa-proof-r2",
+    "ES-CODE-plan-qa-falsification-r2",
+    "ES-CODE-plan-qa-proof-r2",
+    "ES-DECL-plan-qa-falsification-r2",
+    "ES-DECL-plan-qa-proof-r2",
+    "ES-FE-plan-qa-falsification-r2",
+    "ES-FE-plan-qa-proof-r2",
+    "ES-PROV-plan-qa-falsification-r2",
+    "ES-PROV-plan-qa-proof-r2",
+    "ES-WIRE-plan-qa-falsification-r2",
+    "ES-WIRE-plan-qa-proof-r2",
+    "ES-XFORM-plan-qa-falsification-r2",
+    "ES-XFORM-plan-qa-proof-r2",
+    "ES-plan-qa-falsification-r2",
+    "ES-plan-qa-proof-r2"
   ],
   "paths": [
     "docs/cascades/19-2026-08-30-embed-split"
@@ -50,6 +50,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T11:32:30Z",
+      "author": "orchestrator",
+      "body": "ES-SEAL's blocked_by currently lists the sixteen plan-QA twins ONLY. That is a STAGING state, not the final barrier. All seven segments (ES-BOUND, ES-CODE, ES-DECL, ES-FE, ES-PROV, ES-WIRE, ES-XFORM) are `segment`/`plan` nodes whose own objectives say DECOMPOSE FURTHER, and none has children yet. Per the cascade skill 3 step 2 the seal is the WHOLE-TREE sweep run when planning reaches the leaves TREE-WIDE, so this seal MUST be re-pointed to include every child planner's plan-QA pair once the segments decompose. Firing it against the present blocker set would seal a tree that has no leaves and would let builders dispatch against undecomposed sub-plans -- the exact failure DL-212 exists to prevent."
+    }
+  ],
   "outcome": null
 }

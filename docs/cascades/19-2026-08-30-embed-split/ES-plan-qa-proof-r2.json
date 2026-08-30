@@ -1,0 +1,31 @@
+{
+  "id": "ES-plan-qa-proof-r2",
+  "cascade": "embed-split",
+  "parent": "embed-split",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "ES plan-QA proof round 2",
+  "objective": "Is the claim supported? TARGET ES, ROUND 2.\n\nROUND 1 REFUTED THIS NODE THROUGH BOTH LENSES, AND AN AMENDMENT PASS HAS SINCE RUN. Grade the\nCURRENT record.\n\nREAD BOTH ROUND-1 VERDICTS IN FULL BEFORE ANYTHING ELSE: docs/cascades/19-2026-08-30-embed-split/ES-plan-qa-proof.json and\ndocs/cascades/19-2026-08-30-embed-split/ES-plan-qa-falsification.json, field outcome.evidence. The falsification verdict is a\ncross-family lens recorded VERBATIM; the proof verdict is an Opus lens. THEIR FINDINGS ARE LARGELY\nDISJOINT, so work BOTH lists. Do not grade from a summary of them and do not grade from any brief\nyou were handed -- READ THE RECORDS.\n\nFor EACH round-1 finding decide REPAIRED or STILL LIVE and NAME THE EXECUTABLE FIELD that decides\nit: acceptance, validation_plan, or blocked_by. A REPAIR LANDING ONLY IN objective PROSE IS NOT A\nREPAIR -- a sibling cascade failed its round 2 for exactly that, and the same defect then recurred\ninside the repair pass itself. Where a verdict asked for paths, crates or unknowns, check whether\nthe orchestrator applied it; node.py has no writer for those fields, so the planner could not.\n\nNEVER GRADE FROM A SNAPSHOT. Read this node's target acceptance from docs/cascades/19-2026-08-30-embed-split/ES.json AS IT READS NOW.\nIf anything you were told contradicts the live record, THE LIVE RECORD WINS and the contradiction is\nitself a finding.\n\nGOVERNING CONTRACT = SPEC.md:283-298 DES-120, never a cascade record's prose and never this text;\nwhere they disagree DES-120 WINS and the record is the defect. THE BAR IS RETRIEVAL, NOT ARITHMETIC:\nunder the token cap is NECESSARY AND NOT SUFFICIENT, and a split producing fragments too small or\nincoherent to match a query satisfies the cap while destroying the retrieval embeddings exist to\nserve. DL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, and a\nclause an inert change SATISFIES is a GUARD that can only say NO; a clause carrying its own falsifier\nis a second oracle and forces a split; COUNTS ARE REPORTED TELEMETRY AND NEVER A VETO.\n\nRE-DERIVE every cited path, symbol and line, including those in the round-1 verdicts -- several were\nalready found drifted. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate on any cargo run; NEVER mktemp -d\n(DL-167). A zero-selection nextest run is a FAILED run, never a pass.\n\nOpen your verdict with `ES: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

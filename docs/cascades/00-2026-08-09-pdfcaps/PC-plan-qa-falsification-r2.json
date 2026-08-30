@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "PC plan-QA falsification, round 2",
   "objective": "RERUN replacing PC-plan-qa-falsification, which is FAILED and therefore terminal, leaving PC-SEAL unstartable. Round 1 refuted the plan with TWELVE distinct defects across two lenses and NEAR-ZERO OVERLAP -- read BOTH round-1 outcomes in full before grading, then grade the AMENDED records. THE SHARPEST TWO, because they are the shapes most likely to survive an amendment: an oracle that tests DECLARATION READBACK rather than ARRIVAL, satisfiable by an implementation that resolves the caps and then hands a compiled default to bind_at while every guard stays green; and an oracle that is UNRUNNABLE BY ITS OWN VALIDATION PLAN because the pdfium-backed tests are ignore-gated, so oracle and falsifier both report green-by-skip. Verify each round-1 finding is REPAIRED IN THE EXECUTABLE HALF -- acceptance, validation_plan, blocked_by -- and not merely in objective prose, which is the defect this repo keeps re-learning.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -34,5 +34,11 @@
   "target_id": "PC",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "PC-SEAL: REFUTED. Raw capture docs/evidence/PC_SEAL_R2_SOL_FALSIFICATION.jsonl (123 lines).\n\nROUND-1 DISPOSITION: falsification F2 and F4 REPAIRED; F1, F3, F5, F6 STILL LIVE. All six proof-lens round-1 findings REPAIRED, and the spine verified fully serial and acyclic: P0 -> B2 -> B1 -> B7 -> B5 -> B3 -> C1 -> B6 -> P1.\n\nNEW BLOCKING 1 -- PC-B1's RED ORACLE IS IMPOSSIBLE. It demands a pages:1 cap:1 rejection from the single-page fixture (PC-B1.json:40, loader.rs:220-259), but the gate rejects only when pages > cap (gate.rs:242-248). At cap 1 a one-page document returns Ok, so the oracle can never go red and the droplet would ship green against an unbuilt cap.\n\nNEW BLOCKING 2 -- PC-B3 REPEATS THE PROCESS-GLOBAL-BIND DEFECT PC-B1 WAS AMENDED TO FIX. Its single test carries accept and control arms (PC-B3.json:44); each enters resolve_doc_loader, which binds before ingest (crates/hylla-cli/src/cmd/ingest.rs:559-567), so the second arm PANICS under the one-bind-per-process invariant at loader.rs:134-137. It needs two test fns for the same reason PC-B1 does.\n\nNEW BLOCKING 3 -- TEN QA TWINS SNAPSHOT-POISONED. Confirms the proof lens independently. The orchestrator has since REPLACED acceptance and validation_plan on all ten and rewritten the B3/B5/B6 objectives; only the PC-B7 pair was clean beforehand.\n\nSTILL LIVE F3 -- PC-B5 OBSERVES ONE FIELD, NOT SIX. It asserts only loader.caps().max_pages (PC-B5.json:41). An implementation may resolve all six, convert, then OVERWRITE the other five with the compiled MAX_* constants: both tests and both falsifiers stay green, and PC-C1's literal searches miss an MAX_* overwrite (PC-C1.json:46, PC-B5.json:131). Five of the six declared caps would be silently discarded -- the exact defect this cascade exists to close, surviving inside its own oracle.\n\nSTILL LIVE F5 -- PC-B7 IS STILL MULTI-ORACLE; THE DEMOTION ARGUMENT IS REFUTED. The proof lens accepted 'a TryFrom cannot compile without its associated Error, so the error type is entailed'. Sol refutes it concretely: TryFrom entails SOME Error, not a DocLoadError variant whose message names field and value. TryFromIntError satisfies the mapping oracle while failing clauses 3-4 (PC-B7.json:25,27-28). Under DL-242 the demotion is RELABELING, not repair. CROSS-FAMILY DISAGREEMENT RESOLVED FOR SOL: its counter-example is concrete and checkable; the proof lens's entailment claim is not.\n\nSTILL LIVE F6 -- PC-P1 Leg C. acceptance[2] was rewritten but validation_plan ran only Legs A and B, so no FILE-layer probe executed. The orchestrator has since appended the --config leg.\n\nMINOR: PC-B5 cites tools/ingest.rs:505-511, actual :689-695. PC-B3 cites pipeline.rs:919-929 for run_file().await?, actual :938-947. PC-B7 telemetry says one production file while its mandated TryFrom and DocLoadError variant span gate.rs and loader.rs -- reported as telemetry only; DL-241/DL-242 make counts never a veto."
+    ],
+    "ts": "2026-08-30T11:38:31Z"
+  }
 }

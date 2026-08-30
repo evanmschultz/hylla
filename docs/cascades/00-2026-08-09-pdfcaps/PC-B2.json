@@ -120,8 +120,7 @@
     "rg -n 'pdf_gate' crates/hylla-cli/src/cmd/common.rs"
   ],
   "unknowns": [
-    "DEFAULT_CONFIG_TOML (common.rs:55) is documented as 'deliberately MINIMAL - only gdd.wal_dir'. This droplet does NOT touch it; the pdf-gate defaults ride as their own hylla-config-owned layer, exactly like the weights layer, so the minimality claim about that const stays true.",
-    "hylla-cli is green after this droplet in isolation only while PC-B1 has not landed; once PC-B1 lands, hylla-cli is red until PC-B3. blocked_by keeps this one first and independent."
+    "DEFAULT_CONFIG_TOML is crates/hylla-cli/src/cmd/common.rs:52. build_cascade is :69 and its three existing defaults pushes are :72, :74, :76, so the pdf-gate layer is the FOURTH."
   ],
   "require_children_complete": false
 }
