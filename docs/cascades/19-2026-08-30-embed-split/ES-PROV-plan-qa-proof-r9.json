@@ -1,0 +1,31 @@
+{
+  "id": "ES-PROV-plan-qa-proof-r9",
+  "cascade": "ES",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ES-PROV plan-QA proof r9",
+  "objective": "Is the claim supported? TARGET ES-PROV, ROUND 9.\n\nROUND 9. IN ROUND 8 SOL REFUTED ALL TEN ARMS AND THE OPUS PROOF LENS RETURNED SUPPORTED ON SEVEN OF THEM. Under DL-212 the refutation is the verdict, so every arm was remediated. THAT DIVERGENCE IS WHY BOTH FAMILIES RUN: a same-family pass would have sealed seven arms an independent lens refutes. Do not assume the other lens agrees with you.\n\nWHAT CHANGED TREE-WIDE, AND YOU MUST CHECK IT RATHER THAN ACCEPT IT:\n(1) THE DECOMPOSITION LANDED. ES-BOUND, ES-CODE and ES-PAGE now have real child droplet records with real ordering edges and per-child sizing, where round 8 had prose only. Verify each child is ONE SEAM WITH ONE ORACLE plus guards, that its oracle FAILS an inert change, and that its required REDs mutate PRODUCTION with the assertion FIXED.\n(2) A BUILD-QA TWIN IS A WRITER. It inherits its target's paths and re-runs its production-mutating REDs. Successors are now ordered behind their predecessor's twins, and SAME-TARGET twin pairs are SERIALIZED because two twins of one target are two writers of one file. check_nodes.py models both mechanically now -- treat it as a FLOOR, never your oracle.\n(3) paths ENTRIES WERE REPAIRED. Directory entries claiming write scope and comma-joined entries both defeated the exact-string overlap compare; ES-ACC, ES-AUDIT, ES-FE and ES-PROV were rewritten to real file lists. ES-PROV's hylla-test-support scope is DELIBERATELY UNDECLARED and recorded as owed rather than guessed -- check that the gap is stated, not hidden.\n(4) SEVERAL BYTE-FALSE ABSENCE CLAIMS WERE STRUCK across the root, ES-XFORM, ES-PROV and ES-DECL. HUNT FOR MORE: a record asserting that ANOTHER record LACKS something acquires maintenance debt the moment that gap closes, and nothing re-checks it.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. An ORACLE is a clause an INERT change FAILS. A GUARD is inert-satisfied and can only say NO. A clause carrying its OWN production falsifier AND its own assertion set is a SECOND oracle and must SPLIT. A required RED must MUTATE PRODUCTION with the assertion FIXED, and must be COMPILE-STABLE -- a mutation that type-errors can never go red. An entry that edits a fixture, zeroes a declaration, moves fixture placement, or rewrites an assertion is a CONTROL and belongs outside the required-RED set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Counts are TELEMETRY, NEVER a veto -- two lenses disagreed on a count last round and BOTH were partly wrong, so re-derive your own and adopt nobody's figure. Say UNVERIFIED and why for anything you could not check.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-PROV",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

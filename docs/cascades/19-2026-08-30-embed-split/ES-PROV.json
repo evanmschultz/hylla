@@ -15,14 +15,14 @@
     "ES-P1-build-qa-falsification"
   ],
   "paths": [
+    "crates/hylla-model/src/changeset.rs",
     "crates/hylla-model/src/node.rs",
-    "crates/hylla-storage-libsql/src",
     "crates/hylla-model/src/query.rs",
+    "crates/hylla-storage-libsql/src/advance.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs",
     "crates/hylla-storage-libsql/src/reads.rs",
     "crates/hylla-storage-libsql/src/schema.rs",
-    "crates/hylla-model/src/changeset.rs",
-    "crates/hylla-test-support/src",
-    "crates/hylla-storage-libsql/src/apply.rs",
     "crates/hylla-storage-libsql/src/vector.rs"
   ],
   "crates": [
@@ -258,6 +258,11 @@
       "ts": "2026-08-30T23:58:00Z",
       "author": "planner",
       "body": "ROUND-8 REMEDIATION. THREE REPAIRS, ALL IN EXECUTABLE FIELDS, EVERY LINE RE-DERIVED. (1) acceptance index 12, the deferral premise, WAS BYTE-FALSE and is now a CONSUMPTION fact named by FILE AND SYMBOL. Three siblings DO declare such paths: ES-DECL declares crates/hylla-mcp/src/tools/settings.rs, ES-WIRE declares crates/hylla-mcp/src/tools/ingest.rs, ES-FE declares crates/hylla-fe-api/src/api.rs plus app/src/settings/sections/AlgoModelsPanel.tsx. THE DEFERRAL STANDS because none CONSUMES either predicate, and the clause now says so by symbol: ES-WIRE owed edit is the IngestOutput From impl at crates/hylla-mcp/src/tools/ingest.rs:550-583 beside content_rejected_over_cap (field :529, fed :577), a count off the run report; ES-FE api.rs symbol is LiveFeApi::with_content_embedding at crates/hylla-fe-api/src/api.rs:362-376, a declaration surface. (2) acceptance index 5 NARROWED TO paths: the crates field names all thirteen and matches the re-run output, so the widening-REPORTED-UPWARD clause is struck for crates and the refuting observation is re-keyed to a re-run reporting a crate the crates field does not name. (3) THE SWEEP CHILD ORACLE NOW CARRIES REDS, validation_plan index 5: RED S1 seeds the new field a NON-zero value in impl Default for NodeCore (crates/hylla-model/src/node.rs:408-424, beside :422) so assertion 2 reddens with 1 and 3 green; RED S2 removes serde(default) from the new field (the attribute veracity carries at :361, embedding_rejected at :370) so assertion 3 reddens with 1 and 2 green. ASSERTION 1 IS RED-EXEMPT IN WRITING: a data field cannot be no-op-ed - removal is E0063 and E0027 across the workspace, the suite never builds, and a compile failure is not a red. ALSO APPLIED, Sol BLOCKING 2: validation_plan index 0 now requires each successor to carry a blocked_by on its PREDECESSOR BUILD-QA TWINS, not merely on the predecessor build - a twin re-runs the production-mutation reds and is therefore a WRITER of crates/hylla-storage-libsql/src/apply.rs and vector.rs on the same lane. ORACLE G is blocked_by the ORACLE F child AND both F twins; sweep twins precede every storage child. FIELDS WITH NO WRITER, REPORTED NOT ATTEMPTED: paths still names three of the thirteen sweep crates and the record says so; unknowns and seams unchanged and accurate. CROSS-RECORD, ROUTED UPWARD: ES-XFORM.paths is EMPTY while the mirrored seam names it a co-owner of crates/hylla-storage-libsql/src/apply.rs and vector.rs and its own acceptance cites crates/hylla-ingest/src/pipeline.rs:1114-1119."
+    },
+    {
+      "ts": "2026-08-30T20:56:27Z",
+      "author": "orchestrator",
+      "body": "TWO DIRECTORY PATH ENTRIES REMOVED, AND ONE OF THE TWO LEAVES A GAP THAT IS RECORDED RATHER THAN GUESSED.\n\nWHY A DIRECTORY IS WORSE THAN REDUNDANT HERE: paths declares WRITE scope and the overlap check compares entries as EXACT STRINGS, so a directory matches no sibling's file entry and every file beneath it is invisible to the collision rule. A sibling legitimately writing one file in that tree collides with nothing. This is the same class as the comma-joined entries measured elsewhere in the corpus, and both were silently defeating the check.\n\nTHE STORAGE ENTRY WAS REPLACED BY THE FILES THIS RECORD'S OWN CLAUSES NAME. Re-derived from the acceptance and validation_plan text: apply.rs, vector.rs, schema.rs and reads.rs were already declared; advance.rs and ingest_checkpoint.rs are named in clauses but were reachable only through the directory, so they are now declared explicitly.\n\nTHE TEST-SUPPORT ENTRY IS DROPPED AND ITS SCOPE IS OWED, NOT INVENTED. This record names hylla-test-support as a CRATE and never names a FILE in it, so there is nothing to expand the directory into without guessing which file the sweep child writes. Declaring a plausible filename would create write scope this record never authorized and would put a fabricated path in front of a builder. THE ARM OWES: either name the test-support file its sweep child writes, or drop the crate from `crates`. Until then that write surface is UNDECLARED and the overlap check cannot see it -- which is a real, stated gap rather than a silently vacuous directory."
     }
   ],
   "outcome": null

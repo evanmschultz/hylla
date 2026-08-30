@@ -12,7 +12,8 @@
   "blocked_by": [
     "ES-BOUND",
     "ES-DECL",
-    "ES-PAGE"
+    "ES-PAGE",
+    "ES-SEAL"
   ],
   "paths": [
     "crates/hylla-ingest/src/builder/chunk.rs"
@@ -21,7 +22,7 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "ES-PAGE ORACLE 1 verbatim as the binding clause: every candidate is sized in TOKENS of the declared per-model tokenizer and packed against the RESOLVED DECLARED values. THE SINGLE OBSERVABLE: on a fixture whose character and token counts diverge by construction, the emitted partition is the one a TOKEN packer produces at the declared token budget and NOT the one a character packer produces. An INERT change fails this because crates/hylla-ingest/src/builder/chunk.rs:208 measures chars().count() against the compiled character fields at :47 and :52.",
+    "ES-PAGE ORACLE 1 verbatim as the binding clause: every candidate is sized in TOKENS of the declared per-model tokenizer and packed against the RESOLVED DECLARED values. THE SINGLE OBSERVABLE: on a fixture whose character and token counts diverge by construction, the emitted partition is the one a TOKEN packer produces at the declared token budget and NOT the one a character packer produces. An INERT change fails this because crates/hylla-ingest/src/builder/chunk.rs:208 measures chars().count() against the compiled character fields at :47 and :52. THE FALSIFIER FOR THIS CLAUSE IS THE REQUIRED RED IN validation_plan: it mutates PRODUCTION with the assertion FIXED and MUST be RUN and go RED.",
     "GUARD, can only say NO, no mandated red: the LOSSLESSNESS coverage assertion (remainders MINUS prefixes partition the input exactly, in source order) and the NON-COMPOUNDING assertion (the prefix comes from the preceding PASS-1 BASE chunk, :233-245) are WIRED in this droplet test module and appear in its SELECTED test names. A droplet that leaves either nominal has not satisfied the parent segment guards, which every later sibling re-runs."
   ],
   "context_blocks": [

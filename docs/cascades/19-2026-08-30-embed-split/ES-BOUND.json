@@ -88,7 +88,7 @@
       "producer_ref": "crates/hylla-llm/src/token_counter.rs:85",
       "consumer_ref": "crates/hylla-doc/src/split.rs:89",
       "wire_ref": "crates/hylla-doc/src/split.rs:86",
-      "note": "THE DECLARED-TOKENIZER TOKEN OFFSET SURFACE: crates/hylla-llm/src/token_counter.rs TokenCounter grows a token OFFSET surface under ES-BOUND ORACLE 1 CHILD OFFSET; at HEAD it exposes only count (:85) and tokenizer_name (:91). ES-PAGE CONSUMES that surface as an injected parameter and adds nothing to it. Without offsets the ORACLE 3 token-boundary snap and the RULING R7c ACTUAL prefix length the ORACLE 5 subtraction takes are both undecidable, and a snap assertion written over a bare count cannot go red. OWNER ES-BOUND; consumed here over the existing blocked_by ES-BOUND edge."
+      "note": "THE DECLARED-TOKENIZER TOKEN OFFSET SURFACE: crates/hylla-llm/src/token_counter.rs TokenCounter grows a token OFFSET surface HERE, under ES-BOUND ORACLE 1 and its child ES-BOUND-OFFSET; at HEAD it exposes only count (:85) and tokenizer_name (:91). ES-BOUND is the OWNER and PRODUCES the surface, and it also CONSUMES it at crates/hylla-doc/src/split.rs:89 through the one authorized split_prose signature change ES-BOUND-OVERLAP makes, so no cross-record edge carries this seam on this arm. Without offsets the ORACLE 3 token-boundary snap and the RULING R7c ACTUAL prefix length the ORACLE 4 reservation subtracts are both undecidable, and a snap assertion written over a bare count cannot go red. ES-PAGE and ES-CODE consume the same surface, each over its own existing blocked_by ES-BOUND edge."
     }
   ],
   "require_children_complete": true,
