@@ -12,7 +12,7 @@ plan's cited bytes exist.
 
     python3 -B .claude/skills/cascade/check_nodes_test.py
 """
-import json, pathlib, subprocess, sys, tempfile
+import json, pathlib, re, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -115,7 +115,14 @@ def case(label, expect, mutate, needle=None, absent=None):
     NOT fire — a RED is not evidence of a single diagnosis, so one cause
     emitting a second, false problem alongside the true one still reads as a
     pass without it.
+
+    Both accept a sequence as well as one string. Pinning the message alone
+    still passes while a NEIGHBOUR rule supplies the RED, so a case that must
+    survive its own rule being switched off pairs its message with the problem
+    COUNT and asserts nothing else spoke.
     """
+    needles = [needle] if isinstance(needle, str) else list(needle or ())
+    absents = [absent] if isinstance(absent, str) else list(absent or ())
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
         build_fixture(dst)
@@ -128,8 +135,8 @@ def case(label, expect, mutate, needle=None, absent=None):
             print(f"FAIL  [{expect:5}] {label}\n        mutation raised: {e!r}")
             return False
         got, out = run(dst)
-        ok = (got == expect and (needle is None or needle in out)
-              and (absent is None or absent not in out))
+        ok = (got == expect and all(x in out for x in needles)
+              and all(x not in out for x in absents))
         print(f"{'ok  ' if ok else 'FAIL'}  [{expect:5}] {label}")
         if not ok:
             print("        " + out.strip().replace("\n", "\n        "))
@@ -219,6 +226,25 @@ def closeout(cover=None, skip=(), **overrides):
 def prose(name, text):
     """Append a sentence to acceptance — the field that binds execution."""
     return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
+
+
+def repo_via_symlink(name, line):
+    """Cite SPEC.md through a symlink to REPO placed OUTSIDE it.
+
+    Reaches the real in-repo file down a path sharing no string prefix with REPO, which is
+    exactly what a prefix containment test gets wrong — without borrowing the filesystem's
+    case folding, a property of the checkout rather than of the repository.
+
+    The scratch root is asserted spellable by PROSE_REF: a path the pattern cannot capture is
+    never scanned, and the case would then pass on a ref nothing read.
+    """
+    def mutate(d):
+        link = d.parent / "outside-link"
+        link.symlink_to(REPO)
+        if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(link)):
+            raise AssertionError(f"scratch root {link} is unreachable by PROSE_REF")
+        prose(name, f"see {link}/SPEC.md:{line}")(d)
+    return mutate
 
 
 _OMIT = object()
@@ -506,16 +532,20 @@ RESULTS = [
     case("[RB/GA] absolute path outside the repo is named as an escape", "RED",
          prose("PC-B1.json", "see /etc/hosts.md:5"),
          needle="'/etc/hosts.md:5' — ESCAPES THE REPOSITORY"),
-    # Both lowercase-root cases are CONTROLS against the string-prefix repair ONLY, which
-    # calls a real in-repo file an escape on a case-insensitive filesystem. NEITHER can
-    # witness containment existing: `REPO / <absolute path>` discards the left operand, so
-    # with no containment check at all the path is a plain in-range file and both verdicts
-    # are unchanged. The case below them is the one that fails when containment is deleted.
-    case("[CTRL-prefix] lowercased absolute in-repo root is an anchor, not an escape",
-         "RED", prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:999999"),
-         needle="stale prose anchor"),
-    case("[CTRL-prefix] lowercased absolute in-repo root in range is GREEN", "GREEN",
-         prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:5")),
+    # Both symlink-root cases are CONTROLS against the string-prefix repair ONLY, which calls a
+    # real in-repo file an escape whenever the spelling of its root differs from REPO's. NEITHER
+    # can witness containment existing: `REPO / <absolute path>` discards the left operand, so
+    # with no containment check at all the path is a plain in-range file and both verdicts are
+    # unchanged. The case below them is the one that fails when containment is deleted.
+    #
+    # The differing spelling is a SYMLINK, never a lowercased root: case folding is a property of
+    # the checkout's filesystem, so on a case-sensitive one the lowercased path stops resolving
+    # and both controls assert the wrong thing. A symlink resolves identically everywhere.
+    case("[CTRL-prefix] in-repo file reached through an outside symlink is an anchor, "
+         "not an escape",
+         "RED", repo_via_symlink("PC-B1.json", 999999), needle="stale prose anchor"),
+    case("[CTRL-prefix] in-repo file reached through an outside symlink, in range, is GREEN",
+         "GREEN", repo_via_symlink("PC-B1.json", 5)),
     # Identity is the only oracle that can name this: the path opens normally through
     # `REPO / <absolute path>`, in range, on the same case-insensitive route the two
     # controls ride. Delete containment and it certifies an OUTSIDE file GREEN.
@@ -643,16 +673,35 @@ RESULTS = [
          lambda d: edit(d, "PC-B1.json",
                         lambda n: n["context_blocks"][0].__setitem__(
                             "anchor_state", "new — not in tree"))),
+    # THE NEXT THREE ISOLATE THEIR RULE, AND THE PROBLEM COUNT IS WHAT SAYS SO. Each deformed an
+    # EXISTING record, which unbinds every edge naming it, so a neighbour rule supplied the RED and
+    # all three stayed red with their own rule switched off — a case that cannot distinguish its
+    # rule from its neighbours measures nothing. Executed against a disabled-rule checker copy.
+    #
+    # Re-kinding a node changes its id, so every blocker naming it dangles and the mismatch is
+    # never the only claim. A brand-new record nothing points at carries the mismatch alone.
     case("filename/id mismatch rejected", "RED",
-         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("id", "PC-B99"))),
+         lambda d: (d / "PC-MISNAMED.json").write_text(json.dumps(
+             _rec(id="PC-X1", parent="PC", structural_type="droplet", kind="research",
+                  title="Unreferenced record whose filename does not match its id"),
+             indent=2)),
+         needle=("PC-MISNAMED.json: filename/id mismatch (id=PC-X1)",
+                 "problems=1  advisories=")),
+    # REPLACING the blocker list also drops the seal edge, so the builder reddens on seal
+    # reachability. Appending keeps the barrier and leaves the unresolved id as the only claim.
     case("dangling blocked_by rejected", "RED",
          lambda d: edit(d, "PC-B1.json",
-                        lambda n: n.__setitem__("blocked_by", ["PC-NOPE"]))),
+                        lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-NOPE"])),
+         needle=("PC-B1: DANGLING blocked_by -> PC-NOPE", "problems=1  advisories=")),
+    # Pointing the two builders only at each other strands both off the barrier as well, so the
+    # fixture reddens on seal reachability. Keeping PC-SEAL on both leaves the topological pass
+    # as the only rule that can speak.
     case("cycle rejected", "RED",
          lambda d: (edit(d, "PC-B1.json",
-                         lambda n: n.__setitem__("blocked_by", ["PC-B2"])),
+                         lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-B2"])),
                     edit(d, "PC-B2.json",
-                         lambda n: n.__setitem__("blocked_by", ["PC-B1"])))),
+                         lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-B1"]))),
+         needle=("CYCLE: only", "problems=1  advisories=")),
     case("invalid JSON rejected", "RED",
          lambda d: (d / "PC-B1.json").write_text("{not json")),
 
