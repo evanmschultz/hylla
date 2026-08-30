@@ -1,7 +1,7 @@
 {
   "id": "ES-plan-qa-proof",
   "cascade": "embed-split",
-  "parent": "ES",
+  "parent": null,
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

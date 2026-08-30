@@ -1,7 +1,7 @@
 {
   "id": "ES-plan-qa-falsification-r2",
   "cascade": "embed-split",
-  "parent": "embed-split",
+  "parent": null,
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,

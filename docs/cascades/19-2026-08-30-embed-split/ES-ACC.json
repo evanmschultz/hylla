@@ -38,7 +38,7 @@
       "ref": "crates/hylla-ingest/tests/embedding_pipeline.rs:260-310",
       "anchor_state": "existing",
       "kind": "test",
-      "label": "the existing SplitDeferred-stops-before-apply test this replaces"
+      "label": "the existing SplitDeferred-stops-before-apply test this segment ADDS ALONGSIDE - the pipeline segment RETIRES the deferred-error locks, this segment adds the retrieval test, and neither touches the other's region"
     },
     {
       "ref": "crates/hylla-llm/src/guard.rs:723-792",
@@ -77,6 +77,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T18:40:10Z",
+      "author": "orchestrator",
+      "body": "TWO BYTE-FALSE CLAIMS CORRECTED, both about what the pipeline segment retires, both re-derived twice by independent lenses. FIRST: this record says that segment 'has already RETIRED the two SplitDeferred lock tests IN THIS FILE'. There is exactly ONE in that file. The other locks live in the embedding module and the report module, and one of those is a POLICY-SPLIT lock rather than a deferred-error lock at all -- so both the COUNT and the LOCATION were wrong, and a child trusting the count would look for a second retirement in a file that never had one. SECOND: a context block was labelled as the test 'this replaces', which CONTRADICTS this record's own statement that the droplet ADDS and does not fight the existing locks, and contradicts the pipeline segment's carve-out. The label now states the actual division: that segment RETIRES, this one ADDS, neither touches the other's region. A shared-file split recorded two different ways on the two sides is how a serializer gets lost."
+    }
+  ],
   "outcome": null
 }
