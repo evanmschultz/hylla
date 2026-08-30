@@ -1,0 +1,62 @@
+{
+  "id": "ES-P1",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "PROBE: does inserting fragment nodes into cs BEFORE request_digest preserve same-candidate checkpoint replay",
+  "objective": "MEASURE BEFORE ANY BUILDER TOUCHES THE INGEST PATH. The whole cascade rests on one unverified assumption: that the DES-120:295 split can be applied to crates/hylla-ingest/src/pipeline.rs cs (built :1114-1119, RE-DERIVE) before request_digest (:1167, RE-DERIVE) without breaking the same-candidate replay branch (:1188-1198) or the write_digest at :1278. UNKNOWNS THIS PROBE MUST DECIDE, each with a captured artifact: (1) is request_digest a pure function of the ChangeSet contents such that a DETERMINISTIC split yields a STABLE digest across two identical runs - i.e. does re-running the same oversized fixture twice produce byte-identical request digests once fragments are injected; (2) does crates/hylla-ingest/src/pipeline/checkpoint_digest.rs (RE-DERIVE its embedding arm, hinted at :263-264 ContentFallback ordinals) fold the fallback POLICY into the digest, which would make a policy flip a digest conflict rather than a behaviour change; (3) does the EmbeddingPreparationReport / EmbeddingReceiptSeed path (crates/hylla-ingest/src/embedding.rs:352, crates/hylla-ingest/src/report.rs, RE-DERIVE) have a representable shape for a node that was SPLIT rather than embedded or rejected, or must a new receipt variant be minted; (4) whether eligible_content_count (pipeline.rs:1126, RE-DERIVE) counts the ORIGINAL or the FRAGMENTS after a split, since the DL-161 hard-fail at :1128 keys off it. NO PRODUCTION BYTES CHANGE. Scratch harness under a throwaway path only, deleted in-session; nothing under crates/ is edited. Report answers with captured stdout, not prose.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_digest.rs",
+    "crates/hylla-ingest/src/report.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE, the ONE observable: a CAPTURED on-disk transcript answering all four unknowns with executed output - specifically, two runs of the same oversized fixture through the real preparation path with deterministically injected fragment nodes produce request digests that are byte-identical to each other, or they do not, and the transcript SHOWS the two digests. An inert probe reporting prose without two printed digests fails this clause.",
+    "GUARD, can only say NO: git status over crates/ is clean at probe end - the probe changes ZERO production bytes. REFUTING OBSERVATION: any modified file under crates/ in the diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1114-1198",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "cs build then digest then same-candidate replay"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline/checkpoint_digest.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "digest inputs including the embedding arm"
+    },
+    {
+      "ref": "SPEC.md:295",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 one atomic branch-pinned ChangeSet"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(checkpoint) or test(digest)' --no-fail-fast. Report SELECTED test names: nextest test() is a SUBSTRING match and selects nothing silently, so a run selecting zero is a FAILED run. NEVER mktemp -d (DL-167).",
+    "LANE: this node OWNS the -p hylla-ingest suite for its duration. No sibling may mutate hylla-config, hylla-model, hylla-doc, hylla-storage or hylla-llm while it runs, because -p hylla-ingest compiles all of them (crates/hylla-ingest/Cargo.toml:12-20,38). That is why ES-DECL and ES-PROV are blocked_by this node."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

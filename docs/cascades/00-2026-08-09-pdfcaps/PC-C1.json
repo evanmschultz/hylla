@@ -22,9 +22,11 @@
     "PC-B1",
     "PC-B2",
     "PC-B3",
-    "PC-B4",
     "PC-B5",
-    "PC-SEAL"
+    "PC-SEAL",
+    "PC-B7",
+    "PC-B7-build-qa-proof",
+    "PC-B7-build-qa-falsification"
   ],
   "paths": [],
   "crates": [
@@ -35,32 +37,37 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "`rg -n 'PdfGateCaps::default' crates/ --type rust` - every remaining hit is inside a #[cfg(test)] module or is gate.rs's own impl Default. Enumerate the hits; do not report a bare count.",
-    "`rg -n 'resolve_pdf_gate_caps' crates/ --type rust` shows exactly two PRODUCTION call sites, in hylla-cli/src/cmd/ingest.rs and hylla-mcp/src/tools/ingest.rs, plus the definition and the re-export at crates/hylla-config/src/lib.rs:37. Split hits into production and #[cfg(test)] before reporting (DL-200).",
-    "cargo xtask ci green, run with NO builder in flight.",
-    "Every droplet's own named tests re-run green in one pass - a droplet that was green in isolation and red after its siblings landed is a finding, not a merge."
+    "rg -n 'PdfGateCaps::default' crates/ --type rust - every remaining hit is inside a #[cfg(test)] module or is the impl Default at crates/hylla-doc/src/gate.rs:82-93. ENUMERATE the hits with file:line; a bare count is not a report. Today's baseline for comparison is seven hits: crates/hylla-doc/src/loader.rs:165 plus crates/hylla-doc/src/gate.rs at :82 :468 :563 :575 :594 :616.",
+    "rg -n 'resolve_pdf_gate_caps' crates/ --type rust shows exactly TWO production call sites - crates/hylla-cli/src/cmd/ingest.rs (PC-B3) and crates/hylla-mcp/src/tools/ingest.rs (PC-B5) - plus the definition at crates/hylla-config/src/pdf_gate.rs:108 and the re-export at crates/hylla-config/src/lib.rs:41. Split hits into PRODUCTION and #[cfg(test)] before reporting; the cfg(test) boundary in that file is :119 (DL-200).",
+    "The conversion is single-sourced: rg -n 'TryFrom<hylla_config::PdfGateCaps>' crates/ --type rust shows ONE impl and it is in crates/hylla-doc. ZERO mirrored width helpers in hylla-cli or hylla-mcp - that is what PC-FORK OPTION A bought and what PC-B4's supersession assumed.",
+    "cargo xtask ci green with NO builder in flight. If the 70% coverage floor degrades to a REPORTED SKIP (xtask/src/main.rs:138-145 - absent cargo-llvm-cov) say so in the outcome; a skipped floor is not a met floor.",
+    "Every droplet's own named tests re-run green in ONE pass on the combined tree. A droplet green in isolation and red after its siblings landed is a FINDING not a merge."
   ],
   "context_blocks": [
-    {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/gate.rs:82-93",
-      "importance": "primary",
-      "label": "impl Default for PdfGateCaps - stays (tests construct tighter caps from it); it is the ONE legitimate remaining hit",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
-      "ref": "crates/hylla-config/src/lib.rs:37",
-      "importance": "supporting",
-      "label": "the re-export line that makes resolve_pdf_gate_caps reachable - a hit, not a call site",
-      "anchor_state": "existing"
-    },
     {
       "kind": "doc",
       "ref": "HYLLA.md:1",
       "importance": "primary",
       "label": "section 5: orchestrator runs the full gate; section 11 pins CARGO_TARGET_DIR to the standing gate dir, never mktemp -d",
       "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-config/src/lib.rs:41",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML PdfGateCaps resolve_pdf_gate_caps} - a hit not a call site"
+    },
+    {
+      "ref": "crates/hylla-config/src/lib.rs:37",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - the re-export is at :41"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:82-93",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "impl Default for PdfGateCaps - STAYS; tests construct tighter caps from it. The one legitimate remaining production-file hit"
     }
   ],
   "sizing": {
@@ -72,7 +79,8 @@
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci",
     "rg -n 'PdfGateCaps::default' crates/ --type rust",
-    "rg -n 'resolve_pdf_gate_caps' crates/ --type rust"
+    "rg -n 'resolve_pdf_gate_caps' crates/ --type rust",
+    "rg -n 'TryFrom<hylla_config::PdfGateCaps>' crates/ --type rust"
   ],
   "unknowns": [
     "xtask ci's 70% coverage floor degrades to a REPORTED SKIP when cargo-llvm-cov is absent (xtask/src/main.rs:132-141). If it skips, say so in the outcome - a skipped floor is not a met floor."

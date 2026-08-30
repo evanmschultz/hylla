@@ -31,32 +31,46 @@
   ],
   "context_blocks": [
     {
-      "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:17-23",
-      "importance": "primary",
-      "label": "the module-doc paragraph claiming a hylla-config -> hylla-doc dep 'would be a crate cycle' - true only once hylla-doc depends on hylla-config, which is exactly what may change",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "module doc - :17-19's cycle claim stays true and stays; :19-23's 'a follow-up can map each .value' is the stale promise"
     },
     {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:33-37",
+      "anchor_state": "existing",
       "kind": "code",
+      "label": "the PDF_GATE_DEFAULTS_TOML docstring - 'Until hylla-doc consumes this' wraps across :35-36"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:148-160",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "config_defaults_mirror_hylla_doc_gate_constants at :148 with the stale comment at :151 and six value assertions from :153 that must survive untouched"
+    },
+    {
       "ref": "crates/hylla-config/src/pdf_gate.rs:35-37",
-      "importance": "primary",
-      "label": "'Until hylla-doc consumes this cascade, these numbers are the config-side source of truth'",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - superseded by the :33-37 block which carries the wrap detail"
     },
     {
-      "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:148-152",
-      "importance": "primary",
-      "label": "config_defaults_mirror_hylla_doc_gate_constants - 'a QA finding until hylla-doc consumes this cascade'",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - superseded by the :148-160 block"
     },
     {
+      "ref": "crates/hylla-doc/Cargo.toml:15",
+      "anchor_state": "existing",
       "kind": "code",
+      "label": "hylla-config path dep - the PC-FORK OPTION-A edge that makes the old prose stale; already landed"
+    },
+    {
       "ref": "crates/hylla-config/Cargo.toml:11-19",
-      "importance": "supporting",
-      "label": "zero hylla deps - the fact the corrected paragraph asserts",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "zero hylla deps - the fact the KEPT half of the cycle paragraph asserts"
     }
   ],
   "sizing": {

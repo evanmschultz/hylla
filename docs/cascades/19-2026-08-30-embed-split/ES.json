@@ -1,0 +1,74 @@
+{
+  "id": "ES",
+  "cascade": "embed-split",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Oversized content SPLITS and each fragment carries a real vector; nothing reaches the provider above the declared per-model token cap",
+  "objective": "ROOT. GOVERNING CONTRACT = SPEC.md:283-298 DES-120 (ratified DL-218, DL-223), NOT the dispatch prose. Where they disagree DES-120 wins. Supporting: SPEC.md:277 INV-084 (split introduces no new kind), SPEC.md:280 INV-085 (split is user+orch-decidable, reserved from gated agent profiles), SPEC.md:132 DES-100 (deterministic path-derived id; the UUID half is UNSHIPPED per HYLLA.md 1, so fragments are scoped to the PATH id only), docs/MVP_DECISIONS_LOG.md:8745-8768 DL-246, :811-829 DL-41. NEVER cite SPEC 1.1.30 or 14.1 - those ids do not exist in SPEC.md; the live isolation invariant is SPEC.md:673 INV-200. THE DEFECT, byte-verified at HEAD: crates/hylla-ingest/src/embedding.rs:847-851 returns EmbeddingLowerError::SplitDeferred whenever the declared policy is Split and any slot came back over-cap, so split does not split - it aborts the whole batch and discards the vectors of siblings that embedded fine (:768-772 says so verbatim). crates/hylla-doc/src/split.rs:86 split_prose is PURE, TOTAL and CORRECT but has ZERO PRODUCTION CALLERS: rg over crates/ and app/src-tauri/src finds only the lib.rs:22 re-export and its own cfg(test) block. THE ARCHITECTURAL FACT THAT SHAPES EVERY CHILD: crates/hylla-ingest/src/pipeline.rs:1114-1119 builds the ONE ChangeSet cs, :1167 computes request_digest over BOTH cs and the prepared batch, :1225 calls guard_embed, :1236 lowers, :1289 hands changes:cs and embeddings:writes to apply_ingest_candidate in ONE atomic apply. DES-120:295 requires the whole split to be ONE atomic branch-pinned ChangeSet, and cs is the only ChangeSet reaching apply. Therefore THE SPLIT MUST RUN BEFORE THE DIGEST AT :1167, not at lowering time - injecting fragment nodes after the digest breaks same-candidate checkpoint replay at :1188-1198. Pre-flight is sufficient for that: crates/hylla-llm/src/guard.rs:129-158 already counts every input locally with the declared TokenCounter against GuardConfig::effective_cap before anything leaves the machine, and split_prose is deterministic, so the split is knowable pre-digest. The residual is guard.rs:261 TooLong{tokens:None} - a provider-isolated offender the local counter wrongly passed; that cannot be pre-split and DL-161 permits it to exit as a PERSISTED REPORTED rejection (NodeCore::embedding_rejected, crates/hylla-model/src/node.rs:371), which is exactly what DES-120:297 F allows. So no design fork exists there. WHAT IS ACTUALLY MISSING, per DES-120:298 S: plus this cascades own verification - a DECLARED TOKEN OVERLAP (only a CHARACTER overlap exists: crates/hylla-ingest/src/builder/chunk.rs:56 overlap_chars, :289 overlap_tail, and :39-41 states sizes are Unicode scalar values, i.e. a character rule DES-120:287-288 calls an INV-001 violation); a per-kind TOKEN budget and the DES-120:294 effective_limit = min(per-kind token budget, embedding effective cap); CODE splitting (DES-120:289 - over-cap CODE splits too, with its own syntactic boundary rule per :291, never the prose cascade); split provenance types (rg split_from, SplitState, fragment_index over crates/hylla-model/src = ZERO); the DES-120:295 ChangeSet transformation; and the pipeline wiring. WHAT ALREADY SHIPS AND MUST NOT BE RE-PLANNED: the per-model token cap and its FE/orch-MCP write DTO (crates/hylla-config/src/models.rs:325-352 AlgoModelSetting carries max_input_tokens, margin, fallback_policy and is serde deny_unknown_fields at :324, so a new declared leaf MUST be added there too or the FE write fails loud); the pre-flight guard and provider bisect; the reported-fallback event (crates/hylla-llm/src/fallback.rs:192 FallbackEvent). THE BAR IS RETRIEVAL, NOT ARITHMETIC: under the cap is necessary and not sufficient (DES-120:292, DL-246:8758-8761). The cascade acceptance is that oversized content is split, embedded, and then FOUND by a query targeting material carried by a NON-FIRST fragment - which simultaneously refutes silent truncation, since a prefix vector cannot match late content.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-doc/src/split.rs",
+    "crates/hylla-config/src/models.rs",
+    "crates/hylla-model/src/node.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-doc",
+    "hylla-config",
+    "hylla-model",
+    "hylla-llm"
+  ],
+  "acceptance": [],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:283-298",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 governing contract"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:847-851",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "SplitDeferred aborts the batch"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1114-1289",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "one ChangeSet then digest at 1167 then one atomic apply at 1289"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:86",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "split_prose zero production callers"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:8745-8768",
+      "anchor_state": "existing",
+      "kind": "decision",
+      "label": "DL-246 the split ruling"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

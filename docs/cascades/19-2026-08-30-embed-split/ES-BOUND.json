@@ -1,0 +1,78 @@
+{
+  "id": "ES-BOUND",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "The PROSE boundary rule becomes token-based and carries the declared neighbour overlap",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. SCOPE = crates/hylla-doc/src/split.rs ONLY. WHAT ALREADY SHIPS AND IS CORRECT: split_prose (:86, RE-DERIVE) is pure, total, deterministic, already TOKEN-based via an INJECTED Fn(&str)->usize counter (:89), already measures every candidate on its FULL concatenated text rather than summing part counts (:26-30), already implements the SPEC.md:293 sentence-then-clause-then-keep-intact cascade (:95-132), and already partitions losslessly so concatenation equals the input (:32-35). DO NOT REWRITE IT. WHAT IS MISSING, and it is the SPEC.md:292 failure named verbatim: split_prose emits ZERO OVERLAP between adjacent fragments. pack() (:179, RE-DERIVE) joins units by bare concatenation and every unit lands in exactly one fragment, so adjacent fragments share nothing. SPEC.md:292 makes the overlap a RETRIEVAL property, not a splitting artifact - an answer straddling a boundary must still match ONE chunk whole, and zero-overlap chunking loses exactly those hits. The overlap is a DECLARED TOKEN COUNT on the same declaration path as the cap (ES-DECL owns the declaration; this segment CONSUMES it as a parameter, since hylla-doc must not read config - crates/hylla-doc/Cargo.toml:15 does dep hylla-config but split.rs:26-30 deliberately injects instead) and MUST be SNAPPED TO A TOKEN BOUNDARY so it never begins mid-token. THE CHARACTER PRIOR ART TO PORT AND NOT COPY: crates/hylla-ingest/src/builder/chunk.rs:289 overlap_tail snaps FORWARD to the first whitespace - that is a WORD boundary over CHARS, and SPEC.md:288 and :292 require a TOKEN boundary against the declared per-model tokenizer. A whitespace snap is NOT a token snap and shipping it here is the most likely wrong implementation. ALSO IN SCOPE: the SPEC.md:294 arithmetic effective_limit = min(per-kind token budget, embedding effective cap) is RESOLVED by ES-DECL and PASSED IN here; split.rs:79-81 already documents that the caller owns that min and this function only enforces it - keep that division. NOT IN SCOPE: code splitting (ES-CODE, which needs bage and therefore lives in hylla-ingest); the ChangeSet transformation (ES-XFORM).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL",
+    "ES-PROV"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/split.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE: prose split under a NONZERO declared token overlap yields adjacent fragments that SHARE content - fragment[i+1] begins with a suffix of fragment[i] measuring the declared token count, and the shared run begins at a token boundary of the declared tokenizer. At HEAD adjacent fragments share NOTHING, so an INERT change fails this. This is SPEC.md:297's owed gate adjacent_chunks_share_the_declared_overlap.",
+    "SUBTREE GUARD, can only say NO: with a ZERO declared overlap the existing behaviour is byte-identical to HEAD. REFUTING OBSERVATION: any pre-existing split.rs test at :220-297 (RE-DERIVE) changing verdict or needing an edit - overlap is additive, not a rewrite of the cascade.",
+    "SUBTREE GUARD, can only say NO: every emitted fragment still measures at or under effective_limit ON ITS FULL TEXT INCLUDING the prepended overlap. REFUTING OBSERVATION: a fragment whose overlap pushes it over the limit - the overlap must be inside the budget, not on top of it, or the split re-creates the over-cap it exists to remove.",
+    "SUBTREE GUARD, can only say NO: losslessness survives. The fragments' content minus the overlap prefixes still partitions the input exactly (split.rs:32-35). REFUTING OBSERVATION: a character dropped, truncated or rewritten under a nonzero overlap."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:292",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "declared token overlap, snapped to a token boundary, a retrieval property"
+    },
+    {
+      "ref": "SPEC.md:293-294",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "prose cascade and effective_limit"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:86-132",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "split_prose, correct and overlap-less"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:179-190",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pack, bare concatenation, the zero-overlap site"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:282-304",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "overlap_tail, the CHARACTER prior art not to copy"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc --no-fail-fast. This lane is NOT disjoint from -p hylla-ingest (crates/hylla-ingest/Cargo.toml:16 deps hylla-doc), so NO sibling may run the ingest suite while this segment builds - that is why ES-CODE, ES-XFORM, ES-WIRE and ES-ACC all sit downstream of it. It is also NOT disjoint from -p hylla-config or -p hylla-model, hence the blocked_by on both ES-DECL and ES-PROV.",
+    "FALSIFIER, MUST BE RUN AND GO RED: set the declared overlap to a nonzero token count and then make the overlap-emitting branch a no-op (return the base fragments unchanged). Re-run; the adjacent-share test MUST fail. Restore and re-run green. This mutation reproduces exactly the SPEC.md:292 failure - converting the boundary rule to tokens while silently dropping the overlap.",
+    "FALSIFIER 2, MUST BE RUN AND GO RED: replace the token-boundary snap with chunk.rs:289's whitespace snap. Re-run; the mid-token assertion MUST fail. Restore."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

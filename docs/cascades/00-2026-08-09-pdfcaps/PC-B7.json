@@ -14,11 +14,12 @@
     "PC-SEAL"
   ],
   "paths": [
-    "crates/hylla-doc/src/gate.rs"
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-doc/src/loader.rs"
   ],
   "crates": [
-    "hylla-doc",
-    "hylla-config"
+    "hylla-config",
+    "hylla-doc"
   ],
   "acceptance": [
     "ORACLE: one test builds a hylla_config::PdfGateCaps whose six Resolved<u64> values are SIX DISTINCT sentinels (no two equal; none equal to a gate.rs MAX_* constant) converts it and asserts the resulting hylla_doc::gate::PdfGateCaps equals the expected struct field-for-field. A dropped field a defaulted field or two fields crossed all surface as an inequality. An INERT tree fails this clause: there is no TryFrom to call.",
@@ -87,6 +88,11 @@
       "ts": "2026-08-30T14:25:00Z",
       "author": "planner",
       "body": "ORCHESTRATOR-OWED FIELD REPAIR. node.py exposes paths only at create time and this node was minted before the DocLoadError placement was settled. paths MUST read exactly: crates/hylla-doc/src/gate.rs AND crates/hylla-doc/src/loader.rs - the TryFrom sits beside PdfGateCaps in gate.rs while the new error variant sits on DocLoadError at loader.rs:41 so hylla-mcp's existing DocLoaderBind(#[from] DocLoadError) at tools/ingest.rs:74 carries it to the wire with no new mcp variant. loader.rs is also PC-B1's file which is why blocked_by carries PC-B1. SCHEDULING: PC-B7 and PC-B1 both validate through -p hylla-doc so the blocked_by edge is a test-command serializer not a courtesy."
+    },
+    {
+      "ts": "2026-08-30T10:56:11Z",
+      "author": "orchestrator",
+      "body": "PATHS WRITTEN DIRECTLY BY THE ORCHESTRATOR, and the reason is a tooling gap rather than a preference: node.py exposes no writer for paths on an EXISTING node -- SETTABLE is status, title, objective, risky, require_children_complete; AMENDABLE is acceptance and validation_plan. The planner correctly reported this as owed instead of editing JSON around the gate. Owned by SM-B4.\n\nTHE SET IS BOTH FILES AND THAT IS LOAD-BEARING: the TryFrom lives in gate.rs, while the error variant must land on DocLoadError in loader.rs so that IngestToolError::DocLoaderBind(#[from] DocLoadError) carries it with NO new mcp variant -- that is HOW PC-B4 is superseded rather than merely relocated. An incomplete paths would also DISABLE the concurrent-write detector for every sibling touching these files."
     }
   ],
   "outcome": null

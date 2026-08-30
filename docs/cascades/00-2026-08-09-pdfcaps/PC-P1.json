@@ -31,20 +31,6 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
-      "importance": "primary",
-      "label": "the same live-wiring test PC-P0 used - identical command, opposite expected outcome",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/gate.rs:141-148",
-      "importance": "primary",
-      "label": "PdfGateError::PageCountExceeded { pages, cap } - the exact typed rejection to look for",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
       "ref": "crates/hylla-ingest/src/pipeline.rs:919-929",
       "importance": "supporting",
       "label": "run_file(...).await? - why the rejection fails the whole ingest instead of being reported as a skip",
@@ -63,6 +49,24 @@
       "importance": "supporting",
       "label": "7150544-byte vendored native library required by both probe legs; deliberately not a tracked repo artifact",
       "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:756-835",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the same vehicle PC-P0 used at :769 - identical commands opposite expected outcome. SKIP guard :772-778"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - the vehicle is at :756-835"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:141-148",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PdfGateError::PageCountExceeded { pages cap } at :143 raised from gate.rs:244 - the exact typed rejection leg A looks for"
     }
   ],
   "sizing": {

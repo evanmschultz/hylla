@@ -9,9 +9,7 @@
   "objective": "Attack PC-B4 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. IngestToolError gains a variant naming both the offending config KEY and the observed VALUE (NO SILENT CAPS: the caller can always report exactly which declared cap was refused).\n  2. The variant carries an #[error(...)] message including key and value, and is NOT #[error(transparent)] - the wrapped source would be a bare TryFromIntError, which names nothing.\n  3. No existing variant's meaning changes; the enum still satisfies clippy::result_large_err (the new variant is a String + u64, far under the boxed Ingest arm's floor).\n  4. cargo check -p hylla-mcp green and clippy -D warnings green. The variant is unconstructed until PC-B5; a pub(crate) enum variant does not trip dead_code, so this droplet stands alone.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "PC-B4"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -47,6 +45,16 @@
       "ts": "2026-08-30T04:39:36Z",
       "author": "orchestrator",
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
+    },
+    {
+      "ts": "2026-08-30T14:55:00Z",
+      "author": "planner",
+      "body": "DO NOT DISPATCH. target_id PC-B4 is SUPERSEDED (verdict SUPERSEDED status failed) under PC-FORK OPTION A; this twin grades a contract that will never be built. The blocked_by PC-B4 edge was REMOVED only because check_nodes FAILs a node blocked on a terminal-failed record - removal is not a release to run. ORCHESTRATOR-OWED: retire this node and mint build-QA twins for PC-B7 instead. The planner does not author QA nodes (FORMAT 4.6)."
+    },
+    {
+      "ts": "2026-08-30T10:56:11Z",
+      "author": "orchestrator",
+      "body": "RETIRED -- DO NOT DISPATCH. PC-B4 is SUPERSEDED under the PC-FORK Option A ruling: the typed width error it owned now lands on DocLoadError inside hylla-doc, delivered by PC-B7, so there is no separate mcp-side variant left to grade. These twins have no live target contract.\n\nPC-B4 reads failed rather than superseded because node.py's status vocabulary is pending|in_progress|complete|failed|blocked with no superseded member, and pending->complete is an illegal transition. THE STATUS IS A TOOLING ARTIFACT; the outcome verdict token SUPERSEDED carries the meaning. Recorded so a future reader does not mistake a vocabulary limit for a build failure."
     }
   ],
   "outcome": null

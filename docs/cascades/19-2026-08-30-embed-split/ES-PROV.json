@@ -1,0 +1,79 @@
+{
+  "id": "ES-PROV",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Split provenance: typed split state carrying origin and ordered fragment index, persisted and queryable",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. WHAT DOES NOT EXIST, verified: rg over crates/hylla-model/src for split_from, SplitState, split_origin, fragment_index, split_exhausted returns ZERO. WHAT DOES EXIST and is the sibling to model against: NodeCore::embedding_rejected (crates/hylla-model/src/node.rs:371, RE-DERIVE) - a persisted boolean whose contract is documented at :144 and whose default-false is test-locked at :902-903; SnapshotWindow on every node. SPEC.md:295 requires each fragment to carry TYPED SPLIT STATE with ORIGIN and ORDERED FRAGMENT INDEX, containment direction unchanged, NO NEW EDGE KIND. SPEC.md:277 INV-084 requires that splitting introduce NO NEW NODE KIND either, and that TERMINAL EXHAUSTION persist as typed QUERYABLE state so the over-budget case is reviewable without catalog noise - the exhaustion payload is already shaped by crates/hylla-doc/src/split.rs:61-65 ProseSplit::Exhausted{token_count} (RE-DERIVE), which SPEC.md:294 says persists ONCE, no loops. SPEC.md:278 names the owed gate split_introduces_no_kind. SCOPE OF THIS SEGMENT: (a) the hylla-model types - a fragment's origin is the ORIGIN NODE'S PATH ID plus a 0-based fragment index, and the exhaustion flag with its token_count; (b) the hylla-storage-libsql column, migration and round-trip so the state survives a real on-disk write and reopen, and is QUERYABLE per INV-084 which means an indexed column where Hylla filters on it (INV-029). SCOPE BOUNDARY - DO NOT PLAN THESE HERE: the ChangeSet transformation that USES these types is ES-XFORM; the id derivation rule is ES-XFORM; DES-100's UUID half is UNSHIPPED on both the GDD and full-ingest paths per HYLLA.md 1, so fragments are scoped to the PATH id ONLY and a builder that mints a uuid here is out of scope. ORDERING INSIDE THIS SEGMENT IS THE SUB-PLANNER'S JOB: the model type and the storage column are two crates and hylla-storage-libsql compiles hylla-model, so they are SERIAL, not parallel - one needs a blocked_by on the other.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-P1"
+  ],
+  "paths": [
+    "crates/hylla-model/src/node.rs",
+    "crates/hylla-storage-libsql/src"
+  ],
+  "crates": [
+    "hylla-model",
+    "hylla-storage-libsql",
+    "hylla-storage"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE: a node written through the real embedded libsql adapter carrying split state (origin path id + ordered fragment index) reads back with that exact state after the connection is dropped and reopened, and a node with terminal split exhaustion reads back with its persisted token_count. At HEAD no such state is representable, so an INERT change fails this.",
+    "SUBTREE GUARD, can only say NO: splitting introduces NO new node kind and NO new edge kind. REFUTING OBSERVATION: a new kind string or a new EdgeFamily variant appearing in this segment's diff (SPEC.md:277 INV-084, SPEC.md:295).",
+    "SUBTREE GUARD, can only say NO: split state is DISTINCT from embedding_rejected and neither writes the other. REFUTING OBSERVATION: a split that sets embedding_rejected, or an over-cap rejection that sets split state - crates/hylla-model/src/node.rs:144 and :1225 already lock the analogous confusion for eligibility."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:295",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "fragments carry typed split state with origin and ordered index"
+    },
+    {
+      "ref": "SPEC.md:277-278",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "INV-084 no new kind, exhaustion is typed queryable state"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:144",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "embedding_rejected contract, the sibling flag to model against"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:371",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeCore embedding_rejected field"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:56-66",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "ProseSplit::Exhausted token_count, the exhaustion payload shape"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model --no-fail-fast for the type child, then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast for the persistence child. THESE TWO ARE SERIAL, not parallel: hylla-storage-libsql compiles hylla-model, so the second child is blocked_by the first. The segment as a whole is DISJOINT from ES-DECL's -p hylla-config lane and runs concurrently with it.",
+    "FALSIFIER, MUST BE RUN AND GO RED: after the persistence child lands, drop the new column from the migration and re-run -p hylla-storage-libsql; the round-trip test MUST fail. Restore and re-run green. Separately, revert the split-state field to a no-op stub and confirm the model test goes red - a green suite is also what an inert change produces.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. A new NodeCore field or a new storage enum variant lands E0004 on the workspace's only exhaustive matches (HYLLA.md 2.1)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -8,6 +8,11 @@
       "ts": "2026-08-30T09:08:21Z",
       "author": "orchestrator",
       "body": "CITATION DRIFT -- RE-DERIVE BEFORE ANY BUILDER DISPATCH (HYLLA.md \u00a712: line numbers from any source are hints). Semantics all still hold at HEAD 0f12f2c3; only offsets moved. hylla-config/src/lib.rs re-export :37 -> :41 (cited by PC-P0 leg C and PC-C1). hylla-cli/src/cmd/ingest.rs resolve_doc_loader :466-488 -> :559-575, bind_at now :567 (PC-B3). hylla-mcp/src/tools/ingest.rs resolve_doc_loader :505-521 -> :696-705, Cascade::standard(\"\", None) :513 -> :697, bind_at :519 -> :703 (PC-B5). VERIFIED EXACT and unmoved: crates/hylla-ingest/tests/builder_doc.rs:311 (PC-B1), pdf_gate.rs:108 and the cfg(test) boundary at :119 (PC-P0)."
+    },
+    {
+      "ts": "2026-08-30T14:45:00Z",
+      "author": "planner",
+      "body": "ORDERING VERIFIED not merely assumed. PC-P0 carries blocked_by [] and PC-B1 PC-B2 PC-B3 all carry PC-P0 so no CLI-touching builder can precede it. PC-B5 and PC-B7 reach it transitively through PC-B1. That encodes the requirement that the control leg run at PRE-FIX HEAD: PC-B1 changes PdfiumDocLoader::bind_at's arity which makes crates/hylla-cli/src/cmd/ingest.rs:567 non-compiling and the vehicle unrunnable. NO EDGE ADDED - the existing graph already satisfied it."
     }
   ],
   "outcome": null,
@@ -26,19 +31,14 @@
     "hylla-config"
   ],
   "acceptance": [
-    "Leg A (control, REQUIRED RED): HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported, the existing live-wiring test PASSES unchanged - files_ingested == 2, files_skipped == 0. A declared cap of one page did not reject a multi-hundred-page corpus.",
-    "Leg B (baseline sanity, REQUIRED GREEN): the same test with NO env var also passes, so leg A's pass is not an artifact of a broken harness.",
-    "Leg C (static control): `rg -n 'resolve_pdf_gate_caps' crates/ --type rust` returns hits ONLY inside crates/hylla-config/src/pdf_gate.rs plus the re-export at crates/hylla-config/src/lib.rs:37, and every pdf_gate.rs hit other than the definition at :108 sits below the #[cfg(test)] mod tests boundary at :119. Record the exact hit list - 'zero PRODUCTION callers', never 'zero callers' (DL-200).",
-    "Raw stdout/stderr of all three legs preserved as a durable artifact; a claimed measurement with no retained artifact is not evidence."
+    "Leg A (control REQUIRED RED-BY-PASSING): HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported and the existing live-wiring test at crates/hylla-cli/src/cmd/ingest.rs:756-835 PASSES unchanged - files_ingested == 2 files_skipped == 0. A declared cap of one page did not reject a multi-hundred-page corpus. THIS IS THE DEFECT and it must be captured at PRE-FIX HEAD: PC-B1's bind_at signature change makes hylla-cli non-compiling so this leg is UNRUNNABLE afterwards.",
+    "Leg B (baseline sanity REQUIRED GREEN): the same test with NO env var also passes so leg A's pass is not an artifact of a broken harness.",
+    "Leg A and Leg B both require the SKIP line at :773-776 to be ABSENT from captured stdout. The test early-returns when vendor/pdfium/lib/libpdfium.dylib is missing so a SKIPped leg A would pass VACUOUSLY. Assert the absence; report UNRUN otherwise.",
+    "Leg C (static control): rg -n 'resolve_pdf_gate_caps' crates/ --type rust returns hits ONLY inside crates/hylla-config/src/pdf_gate.rs plus the re-export at crates/hylla-config/src/lib.rs:41 and every pdf_gate.rs hit other than the definition at :108 sits BELOW the #[cfg(test)] mod tests boundary at :119. Record the exact hit list. Say 'zero PRODUCTION callers' never 'zero callers' (DL-200).",
+    "Leg D (accept-vs-control for leg C itself): the SAME rg shape run against WEIGHTS_DEFAULTS_TOML / resolve_weights_config resolves SIX production pushes. A null with no positive control is not a measurement.",
+    "Raw stdout/stderr of every leg preserved as a durable artifact under docs/evidence/. A claimed measurement with no retained artifact is not evidence."
   ],
   "context_blocks": [
-    {
-      "kind": "code",
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
-      "importance": "primary",
-      "label": "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs - the probe vehicle; already binds vendor/pdfium/lib/libpdfium.dylib and ingests fixtures/papers, asserting files_ingested == 2",
-      "anchor_state": "existing"
-    },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/common.rs:69-80",
@@ -54,18 +54,47 @@
       "anchor_state": "existing"
     },
     {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/loader.rs:165",
-      "importance": "primary",
-      "label": "gate(&bytes, &PdfGateCaps::default()) - why leg A is expected to pass",
-      "anchor_state": "existing"
-    },
-    {
       "kind": "file",
       "ref": "fixtures/papers/quant-ph-0702225.pdf",
       "importance": "supporting",
       "label": "2438489-byte real arXiv PDF, far more than 1 page",
       "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:756-835",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs at :769 - the probe vehicle. Binds vendor/pdfium/lib/libpdfium.dylib at :771 ingests fixtures/papers at :779 asserts files_ingested == 2 at :823. Loud SKIP guard :772-778"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RETIRED POINTER - the vehicle is at :756-835. :567 is resolve_doc_loader's bind_at call"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:69-88",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_cascade pushes Layer::from_env() last so HYLLA_DOC__PDF_GATE__MAX_PAGES lands as doc.pdf_gate.max_pages at highest precedence - the declaration DOES reach the cascade; only the consumer is missing"
+    },
+    {
+      "ref": "crates/hylla-config/src/lib.rs:41",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the re-export leg C must classify as a HIT not a production caller"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:103-119",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_pdf_gate_caps defined at :108; the #[cfg(test)] mod tests boundary is :119 - every other hit in this file sits below it"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:165",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "gate(&bytes &PdfGateCaps::default()) - why leg A is expected to PASS today"
     }
   ],
   "sizing": {
@@ -77,7 +106,8 @@
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=1 cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
-    "rg -n 'resolve_pdf_gate_caps|PDF_GATE_DEFAULTS_TOML' crates/ --type rust"
+    "rg -n 'resolve_pdf_gate_caps|PDF_GATE_DEFAULTS_TOML' crates/ --type rust",
+    "rg -n 'WEIGHTS_DEFAULTS_TOML|resolve_weights_config' crates/ --type rust"
   ],
   "unknowns": [
     "If the vendored dylib is absent the test early-returns with an eprintln SKIP and leg A would pass VACUOUSLY. The probe MUST assert the SKIP line is ABSENT from stdout before recording leg A as RED.",

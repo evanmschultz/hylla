@@ -1,0 +1,43 @@
+{
+  "id": "PC-B7-build-qa-falsification",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "PC-B7 build-QA falsification",
+  "objective": "Can the claim be false? PC-B7 lands the TryFrom converting hylla_config::PdfGateCaps (six Resolved<u64>) into hylla_doc::gate::PdfGateCaps (five usize + one u64), plus the error variant on DocLoadError, under the Option A ruling recorded in PC-FORK.\n\nTHE DEFECT THIS SERVES: declared doc.pdf_gate.* is SILENTLY DISCARDED today. crates/hylla-doc/src/loader.rs:165 calls the COMPILED PdfGateCaps::default() over the MAX_* consts in crates/hylla-doc/src/gate.rs, and resolve_pdf_gate_caps (crates/hylla-config/src/pdf_gate.rs:108) has ZERO production callers. Ingest WORKS -- it enforces compiled ceilings and drops the operator's declaration. That is a first-rule violation plus NO SILENT CAPS, and SILENCE is the failure mode, so an oracle must observe a DECLARED value ARRIVING, never merely that ingest succeeded. RE-DERIVE every line.\n\nATTACK FIRST: whether the conversion is lossy or panicking. Six u64 narrowing to five usize plus one u64 is exactly where an unchecked cast or an unwrap hides. A TryFrom that cannot fail is not a TryFrom.\n\nSECOND: whether the error variant genuinely lands on DocLoadError (crates/hylla-doc/src/loader.rs:41) so IngestToolError::DocLoaderBind (crates/hylla-mcp/src/tools/ingest.rs:74) carries it with NO new mcp variant. If a new mcp variant appeared, PC-B4 was RELOCATED rather than SUPERSEDED and the supersession claim is false.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B7"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-doc/src/loader.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "Every clause of the target's acceptance array is graded individually against real bytes, with the declared-value-arrives observation shown to FAIL against unfixed code.",
+    "The conversion is proven total or fail-loud: no unchecked `as` narrowing, no unwrap, no expect on the u64-to-usize path. REFUTING OBSERVATION: a width that silently truncates on a 32-bit target."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc --no-fail-fast, and cargo check --manifest-path crates/hylla-doc/Cargo.toml --all-targets. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a zero-selection run is a FAILED run. NEVER mktemp -d (DL-167)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,77 @@
+{
+  "id": "ES-DECL",
+  "cascade": "embed-split",
+  "parent": "ES",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "The declaration surface: a declared token OVERLAP, a declared per-kind TOKEN budget, and the DES-120 effective_limit",
+  "objective": "SUB-PLAN. DECOMPOSE FURTHER; do not build from this node. SCOPE = the hardcodes-nothing half of DES-120. WHAT ALREADY SHIPS AND MUST NOT BE REBUILT: crates/hylla-config/src/models.rs ModelEntry carries max_input_tokens (:210, RE-DERIVE), margin, tokenizer, fallback_policy, max_batch_tokens, max_batch_items; the FE/orch-MCP WRITE DTO AlgoModelSetting (:325-352, RE-DERIVE) mirrors them and is serde deny_unknown_fields (:324), and its validate() (:371) reuses the read-side domains. WHAT IS MISSING per SPEC.md:298 DES-120 S: (a) a DECLARED NEIGHBOUR OVERLAP expressed as a TOKEN COUNT on the SAME declaration path as the cap - SPEC.md:292 requires it be snapped to a token boundary so it never begins mid-token, and names the exact failure to catch: converting the boundary rule from characters to tokens while silently dropping the overlap, or a nonzero declared overlap that yields non-overlapping chunks; (b) a DECLARED PER-KIND TOKEN BUDGET, because SPEC.md:294 defines effective_limit = min(per-kind token budget, embedding effective cap) and only the second operand exists today (GuardConfig::effective_cap, crates/hylla-llm/src/guard.rs:67, RE-DERIVE); (c) the effective_limit resolver itself. THE EXISTING CHARACTER SURFACE IS THE ANTI-PATTERN TO REPLACE, NOT EXTEND: crates/hylla-ingest/src/builder/chunk.rs:43 ChunkParams is documented at :39-41 as counting Unicode scalar values, :56 overlap_chars, :289 overlap_tail - SPEC.md:287-288 calls a compiled character constant an INV-001 violation. DO NOT COMPILE A DEFAULT: HYLLA.md first rule plus DL-227. A shipped user-editable DEFINITION layer is the permitted shape and MUST be pushed as the LEAST-SPECIFIC cascade layer so a caller declaration still wins - crates/hylla-config/src/cascade.rs push appends MORE specific and resolve_raw walks rev (RE-DERIVE both). THIS EXACT DEFECT SHIPPED TWICE ALREADY in docs/cascades/03-2026-08-10-emb-batch: EB-R2 (a surface that never pushed the definition layer, so a valid operator declaration answered MissingKey) and EB-R6 (a declared token bound leaving the item axis silently unbounded). Do not mint a third. EVERY NEW LEAF MUST LAND ON ALL THREE OF: ModelEntry read side, AlgoModelSetting write DTO plus validate plus to_layer_pairs, and the definition layer - a leaf on fewer than three is the EB-R2 shape.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-P1"
+  ],
+  "paths": [
+    "crates/hylla-config/src/models.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "SUBTREE ORACLE: a cascade in which the operator declares a per-model overlap in TOKENS and a per-kind token budget, and declares neither in a config file the binary compiled, resolves both through the shipped definition layer; and effective_limit resolves to min(per-kind token budget, embedding effective cap). At HEAD neither leaf exists, so an INERT change fails this.",
+    "SUBTREE GUARD, can only say NO: an operator declaration of either new leaf OUTRANKS the shipped definition. REFUTING OBSERVATION: a declared value that resolves to the definition value instead - that is the EB-R2 layer-order defect inverted.",
+    "SUBTREE GUARD, can only say NO: no compiled numeric default for the overlap or the per-kind budget exists that a user cannot override by declaration. REFUTING OBSERVATION: a const or a Default impl in crates/hylla-config supplying either value outside the definition TOML."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:287-294",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 declared token cap, declared token overlap, effective_limit"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:325-352",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AlgoModelSetting FE write DTO, deny_unknown_fields"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:39-57",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the character-based overlap DES-120 replaces"
+    },
+    {
+      "ref": "docs/cascades/03-2026-08-10-emb-batch/EB-R2.json",
+      "anchor_state": "existing",
+      "kind": "cascade",
+      "label": "the missing-definition-layer defect, do not repeat"
+    },
+    {
+      "ref": "docs/cascades/03-2026-08-10-emb-batch/EB-R6.json",
+      "anchor_state": "existing",
+      "kind": "cascade",
+      "label": "declared one axis, left the other silently unbounded"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "LANE COMMAND, every child of this node validates with: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast. This is DISJOINT from ES-PROV's -p hylla-model lane, so those two segments run CONCURRENTLY. It is NOT disjoint from -p hylla-ingest or -p hylla-doc, which compile hylla-config (crates/hylla-ingest/Cargo.toml:20, crates/hylla-doc/Cargo.toml:15) - hence blocked_by ES-P1 and hence ES-BOUND blocked on this.",
+    "Every child's FALSIFIER, MUST BE RUN AND GO RED: delete the definition-layer push for the new leaf and re-run; the resolve test MUST fail with the typed MissingKey for the exact keypath. Restore and re-run green. A green suite is also what an inert change produces.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. HYLLA.md 2.1: a per-crate command is blind to the devserver bin (crates/hylla-fe-api/Cargo.toml:47-49 required-features), and a new ConfigError variant lands E0004 on the only exhaustive SettingsError match."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
