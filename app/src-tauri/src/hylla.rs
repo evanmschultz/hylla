@@ -221,6 +221,13 @@ fn build_cascade() -> Cascade {
         Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML)
             .expect("WEIGHTS_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
     );
+    // `resolve_max_batch_tokens` compiles no fallback, so an ingest this shell
+    // serves cannot plan a request at all unless the shipped batch definition is
+    // in the stack. Below `from_env` so a declared bound still wins.
+    cascade.push(
+        Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML)
+            .expect("EMBED_BATCH_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
+    );
     cascade.push(Layer::from_env());
     cascade
 }
@@ -493,38 +500,110 @@ mod tests {
         cascade
     }
 
-    /// Asserts the EXACT eleven ambient env vars that can change what
-    /// [`build_cascade`]'s `Layer::from_env` feeds this shell's startup are
-    /// unset — asserted, never forced (no test mutates the process env).
+    /// Path overrides that would redirect this shell's state out of the test
+    /// sandbox and into ambient state.
+    const HERMETIC_PATH_ENV_NAMES: [&str; 2] = ["HYLLA_DATA_DIR", "HYLLA_STORAGE__DB_PATH"];
+
+    /// The ambient env vars that can change what [`build_cascade`]'s
+    /// `Layer::from_env` feeds this shell's startup: the width probe set the
+    /// config authority actually reads (including the BARE `models.embed_content`
+    /// key, where a legacy scalar is a loud migrate error rather than absence)
+    /// plus [`HERMETIC_PATH_ENV_NAMES`].
     ///
-    /// Only the `build_state_with` tests need this: they alone go through
-    /// `build_cascade`/`Layer::from_env`. The list is the two path keys plus
-    /// the width probe set the config authority actually reads — the BARE
-    /// `models.embed_content` key (a legacy scalar there is a loud migrate
-    /// error, not absence) and all eight `MODEL_ENTRY_LEAF_FIELDS` leaves, each
-    /// in its uppercase `HYLLA_` + `__` env projection. Duplicated here rather
-    /// than derived because the point is to LOCK the env authority boundary; it
-    /// must therefore stay byte-exact against
-    /// `models::algo_probe_keys("embed_content")`.
+    /// Derived through `Layer::from_env`'s own uppercase `HYLLA_` + `__`
+    /// projection: LOCKING the env authority boundary requires covering whatever
+    /// the authority currently probes, and a duplicated list stops doing that on
+    /// the next leaf.
+    fn hermetic_env_names() -> Vec<String> {
+        models::algo_probe_keys(EMBED_CONTENT_ALGO)
+            .expect("the algo id is canonical")
+            .into_iter()
+            .map(|key| {
+                format!(
+                    "{}{}",
+                    hylla_config::layers::ENV_PREFIX,
+                    key.to_ascii_uppercase().replace('.', "__")
+                )
+            })
+            .chain(
+                HERMETIC_PATH_ENV_NAMES
+                    .iter()
+                    .map(|name| (*name).to_owned()),
+            )
+            .collect()
+    }
+
+    /// Asserted, never forced — no test mutates the process env. Only the
+    /// `build_state_with` tests need this: they alone go through
+    /// `build_cascade`/`Layer::from_env`.
     fn assert_hermetic_env_unset() {
+        for name in hermetic_env_names() {
+            assert!(
+                std::env::var_os(&name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+    }
+
+    /// A complete `embed_content` route declaring NO batch bound — the only
+    /// source left for one is the shipped definition. Authless local provider:
+    /// resolution constructs a client and never issues a request.
+    const ROUTE_WITHOUT_A_BATCH_BOUND: &str = "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.ollama]\nbase_url = \"http://127.0.0.1:11434/v1\"\nauth_mode = \"none\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n";
+
+    /// [`build_cascade`] reads the real process env, so an ambient batch
+    /// declaration would answer for the shipped definition and falsify both
+    /// tests below. Asserted, never forced.
+    fn assert_batch_env_unset() {
         for name in [
-            "HYLLA_DATA_DIR",
-            "HYLLA_STORAGE__DB_PATH",
-            "HYLLA_MODELS__EMBED_CONTENT",
-            "HYLLA_MODELS__EMBED_CONTENT__MODEL",
-            "HYLLA_MODELS__EMBED_CONTENT__REASONING_EFFORT",
-            "HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS",
+            "HYLLA_EMBEDDINGS__BATCH__MAX_BATCH_TOKENS",
+            "HYLLA_EMBEDDINGS__BATCH__MAX_BATCH_ITEMS",
             "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS",
-            "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
-            "HYLLA_MODELS__EMBED_CONTENT__TOKENIZER",
-            "HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY",
-            "HYLLA_MODELS__EMBED_CONTENT__MARGIN",
+            "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_ITEMS",
         ] {
             assert!(
                 std::env::var_os(name).is_none(),
                 "{name} must be unset for this test to be hermetic"
             );
         }
+    }
+
+    /// An ingest this shell serves plans a request off the SHIPPED definition
+    /// when the operator declares no bound: the production cascade is the only
+    /// batch source, and the resolver compiles no fallback.
+    #[test]
+    fn build_cascade_resolves_a_batch_bound_with_no_declaration() {
+        assert_batch_env_unset();
+        let mut cascade = build_cascade();
+        cascade.push(Layer::defaults(ROUTE_WITHOUT_A_BATCH_BOUND).expect("valid route toml"));
+        let corpus_dim = hylla_config::Resolved {
+            value: std::num::NonZeroU32::new(8).expect("nonzero"),
+            provenance: hylla_config::Provenance::Default,
+        };
+        resolve_content_embedding_runtime(&cascade, &corpus_dim)
+            .expect("a route declaring no batch bound resolves through the shipped definition");
+    }
+
+    /// Precedence is the contract: the definition enters as a DEFAULTS layer, so
+    /// a more-specific layer's bound wins and still names the layer that
+    /// declared it.
+    #[test]
+    fn a_declared_batch_bound_outranks_the_shipped_definition() {
+        assert_batch_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).expect("utf8 tempdir");
+        std::fs::write(
+            path.as_std_path(),
+            "[embeddings.batch]\nmax_batch_tokens = 7\n",
+        )
+        .expect("write the operator config");
+
+        let mut cascade = build_cascade();
+        cascade.push(Layer::from_file(&path).expect("operator config layer"));
+        let resolved: hylla_config::Resolved<i64> = cascade
+            .resolve("embeddings.batch.max_batch_tokens")
+            .expect("a declared bound resolves");
+        assert_eq!(resolved.value, 7);
+        assert_eq!(resolved.provenance, hylla_config::Provenance::File(path));
     }
 
     /// E4C-1B0F: a configured width is resolved from the INJECTED cascade and

@@ -369,24 +369,31 @@ mod tests {
     /// resolver test fails, or constructs a client, BEFORE any request.
     const OLLAMA: &str = "[providers.ollama]\nbase_url = \"http://127.0.0.1:11434/v1\"\nauth_mode = \"none\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n";
 
-    /// The `models.embed_content` env leaves that would inject a REAL declaration
-    /// into a fixture cascade and silently falsify an "absent" case. Asserted
-    /// unset — never mutated; a test that writes the process env is not hermetic.
-    const HERMETIC_ENV_NAMES: [&str; 8] = [
-        "HYLLA_MODELS__EMBED_CONTENT",
-        "HYLLA_MODELS__EMBED_CONTENT__MODEL",
-        "HYLLA_MODELS__EMBED_CONTENT__REASONING_EFFORT",
-        "HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS",
-        "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
-        "HYLLA_MODELS__EMBED_CONTENT__TOKENIZER",
-        "HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY",
-        "HYLLA_MODELS__EMBED_CONTENT__MARGIN",
-    ];
+    /// The `models.embed_content` env names that would inject a REAL declaration
+    /// into a fixture cascade and silently falsify an "absent" case. Derived
+    /// from the config authority's own probe inventory through
+    /// `Layer::from_env`'s projection — a hand-listed set stops covering the
+    /// case it exists to prevent the moment a leaf is added.
+    fn hermetic_env_names() -> Vec<String> {
+        hylla_config::models::algo_probe_keys(EMBED_CONTENT_ALGO)
+            .expect("the algo id is canonical")
+            .into_iter()
+            .map(|key| {
+                format!(
+                    "{}{}",
+                    hylla_config::layers::ENV_PREFIX,
+                    key.to_ascii_uppercase().replace('.', "__")
+                )
+            })
+            .collect()
+    }
 
+    /// Asserted unset — never mutated; a test that writes the process env is not
+    /// hermetic.
     fn assert_hermetic_env_unset() {
-        for name in HERMETIC_ENV_NAMES {
+        for name in hermetic_env_names() {
             assert!(
-                std::env::var_os(name).is_none(),
+                std::env::var_os(&name).is_none(),
                 "{name} must be unset for this test to be hermetic"
             );
         }

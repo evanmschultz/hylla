@@ -7,7 +7,7 @@
   "lens": null,
   "title": "tauri and devserver cascades carry the same unpushed-definition regression",
   "objective": "THE SAME MEASURED REGRESSION EB-B12 FIXED FOR THE CLI, on the two other production cascade builders. Byte-verified by the orchestrator: app/src-tauri/src/hylla.rs:221 and :490 push ONLY hylla_config::WEIGHTS_DEFAULTS_TOML, and that cascade feeds resolve_content_embedding_runtime at :318; crates/hylla-fe-api/src/bin/devserver.rs:482 builds Cascade::standard from DEFAULT_ADDR_TOML plus WEIGHTS_DEFAULTS_TOML only, with the same resolver called at :494, and :1587 repeats the pattern. Neither pushes EMBED_BATCH_DEFAULTS_TOML, so both fail with 'required config key embeddings.batch.max_batch_tokens was not set in any layer (no silent default)'. THE DEVSERVER ONE REACHES THE E2E TIER: playwright.config.ts's webServer starts that binary, so the Playwright suite is exposed even though the workspace gate cannot see it. EXCLUDED ON EVIDENCE, do not touch: crates/hylla-fe-api/src/api.rs is a weights-only read-only cascade with no embedding resolution and its only nearby site is cfg(test).",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B12"
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SHIPPED",
+    "evidence": [
+      "SHIPPED. Both remaining production cascades now push the shipped definition. Tauri 361 -> 363,\nfe-api --all-features 61 -> 63. ORCHESTRATOR VERIFIED fe-api at 63/63 and the devserver push present.\n\nTHE FINDING THAT MATTERS MOST IS WHY THIS SURVIVED AT ALL: NEITHER SURFACE HAD A TEST EXERCISING THE\nRESOLVER OFF ITS PRODUCTION CASCADE. Every pre-existing test built a test-local explicit_cascade or\nweights_cascade, so the regression was STRUCTURALLY INVISIBLE -- no amount of running the existing\nsuite could have caught it. The builder wrote the missing tests rather than declaring the falsifier\nunnecessary, which the brief explicitly warned against. That is the generalisable lesson: a test\nthat constructs its own cascade proves nothing about the one production builds.\n\nDEPTH HANDLED CORRECTLY ON BOTH, AND DIFFERENTLY. Tauri pushes after the weights layer and before\nLayer::from_env. Devserver got a new shipped_defaults_toml() folding three disjoint-key defaults\ninto one string, because Cascade::standard takes the defaults argument FIRST and puts from_env LAST\n-- so precedence is structural there rather than positional, and a --config file and env outrank it\nby construction. It reasoned about the two mechanisms separately instead of copying one shape twice.\nNO compiled number at either site. It left devserver.rs:1587 alone, correctly identifying it as a\ntest-local helper rather than a production cascade.\n\nTWO FALSIFIERS, ONE PER SURFACE, AS THE RECORD DEMANDED -- a single mutation cannot show two pushes\nare load-bearing. Tauri: 362/363, the one red being its own new oracle with\nBatchBoundsUnresolved{MissingKey}. Devserver: 62/63, same shape. EACH MUTATION REDDENED ONLY ITS OWN\nSURFACE, which is what proves the two pushes are independently load-bearing. Denominators 363 and 63\nunchanged, zero compile aborts, both restored.\n\nIT CORRECTED MY BRIEF ON RUSTFMT. I told it --edition 2024; app/src-tauri/Cargo.toml:7 is\nedition = \"2021\". ORCHESTRATOR CONFIRMED: root rustfmt.toml:1 declares 2024, the app crate is\nworkspace-excluded and therefore NOT covered by cargo fmt --all, and HEAD's import order in that\nfile is edition-2021. The single hunk --edition 2024 reports is pre-existing and byte-identical to\nHEAD, none of the builder's lines. It verified its own code clean under BOTH editions rather than\npicking whichever passed. Standing repo condition, not introduced here.\n\nIT ALSO CORRECTED A DOC FIGURE: fe-api --all-features baseline is 61, not the 60 stated in\nHYLLA.md section 2.1.\n\nIT REPORTED A CO-RESIDENT EDIT IT DID NOT AUTHOR rather than reverting it -- the concurrent EB-B1h\nwork refactoring assert_hermetic_env_unset in the same file, which moved the tauri hash across\notherwise-identical restores. That is exactly the concurrency discipline the brief asked for:\nre-read, do not revert, report the collision."
+    ],
+    "ts": "2026-08-30T08:39:05Z"
+  }
 }

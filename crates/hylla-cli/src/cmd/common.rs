@@ -377,33 +377,50 @@ mod tests {
 
     use super::*;
 
-    /// The EXACT vectorless diagnostic payload [`resolve_embed_content_dim`]
-    /// emits. Asserted verbatim so the message can never drift into a vaguer
-    /// claim than the probe set it actually consulted (§1.1.22).
-    const VECTORLESS_DIAGNOSTIC: &str = "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus model, reasoning_effort, max_input_tokens, embedding_dim, tokenizer, fallback_policy, margin); settings.db model rows are not consulted by CLI startup; vector capability will not be configured";
+    /// The vectorless payload [`resolve_embed_content_dim`] emits: WORDING
+    /// spelled out (that is what must not drift), probe inventory taken from the
+    /// config authority. A hand-copied leaf list here would lock a set the
+    /// resolver no longer probes (§1.1.22).
+    fn expected_vectorless_diagnostic() -> String {
+        format!(
+            "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus {}); settings.db model rows are not consulted by CLI startup; vector capability will not be configured",
+            models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
+        )
+    }
 
-    /// The EXACT env names that could break a real-cascade test's hermeticity:
-    /// the eight `models.embed_content` leaves (a false "absent" width) PLUS
-    /// the two path overrides that would redirect the corpus/settings db out of
-    /// the test's sandbox and into ambient state. Asserted unset rather than
-    /// forced — no test ever mutates the process env.
-    const HERMETIC_ENV_NAMES: [&str; 10] = [
-        "HYLLA_MODELS__EMBED_CONTENT",
-        "HYLLA_MODELS__EMBED_CONTENT__MODEL",
-        "HYLLA_MODELS__EMBED_CONTENT__REASONING_EFFORT",
-        "HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS",
-        "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
-        "HYLLA_MODELS__EMBED_CONTENT__TOKENIZER",
-        "HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY",
-        "HYLLA_MODELS__EMBED_CONTENT__MARGIN",
-        "HYLLA_DATA_DIR",
-        "HYLLA_STORAGE__DB_PATH",
-    ];
+    /// Path overrides that would redirect the corpus/settings db out of the
+    /// test's sandbox and into ambient state.
+    const HERMETIC_PATH_ENV_NAMES: [&str; 2] = ["HYLLA_DATA_DIR", "HYLLA_STORAGE__DB_PATH"];
 
+    /// Env names that could break a real-cascade test's hermeticity: every
+    /// `models.embed_content` probe the config authority actually reads — any
+    /// one of them injects a REAL declaration and falsifies an "absent" width —
+    /// plus [`HERMETIC_PATH_ENV_NAMES`]. Derived through `Layer::from_env`'s own
+    /// projection so a widened leaf inventory widens this lock with it.
+    fn hermetic_env_names() -> Vec<String> {
+        models::algo_probe_keys(EMBED_CONTENT_ALGO)
+            .expect("the algo id is canonical")
+            .into_iter()
+            .map(|key| {
+                format!(
+                    "{}{}",
+                    hylla_config::layers::ENV_PREFIX,
+                    key.to_ascii_uppercase().replace('.', "__")
+                )
+            })
+            .chain(
+                HERMETIC_PATH_ENV_NAMES
+                    .iter()
+                    .map(|name| (*name).to_owned()),
+            )
+            .collect()
+    }
+
+    /// Asserted unset rather than forced — no test ever mutates the process env.
     fn assert_hermetic_env_unset() {
-        for name in HERMETIC_ENV_NAMES {
+        for name in hermetic_env_names() {
             assert!(
-                std::env::var_os(name).is_none(),
+                std::env::var_os(&name).is_none(),
                 "{name} must be unset for this test to be hermetic"
             );
         }
@@ -446,7 +463,7 @@ mod tests {
         bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
     }
 
-    /// A cascade with real keys but NOT one of the eight `models.embed_content`
+    /// A cascade with real keys but NOT one of the `models.embed_content`
     /// probes.
     fn unrelated_cascade() -> Cascade {
         let mut cascade = Cascade::new();
@@ -465,27 +482,28 @@ mod tests {
             .expect("typed ConfigError survives anyhow context")
     }
 
-    /// TRUE eight-key absence (a hand-built cascade, no process env involved)
-    /// resolves to `None` — vectorless is a legitimate, non-error state.
+    /// TRUE whole-inventory absence (a hand-built cascade, no process env
+    /// involved) resolves to `None` — vectorless is a legitimate, non-error
+    /// state.
     #[test]
-    fn embed_content_absent_from_all_eight_probes_resolves_to_none() {
+    fn embed_content_absent_from_every_probe_resolves_to_none() {
         let dim = resolve_embed_content_dim(&unrelated_cascade()).expect("absence is not an error");
         assert!(dim.is_none(), "no probe hit ⇒ vectorless, got {dim:?}");
     }
 
-    /// The diagnostic DERIVED from the config authority's probe inventory is
-    /// byte-identical to the verbatim payload — locking that the promoted
-    /// inventory (E4C-1B0F) reports exactly the eight keys the shared resolver
-    /// probes, with no drift in wording or key set.
+    /// The emitted diagnostic is byte-identical to the expected wording, and
+    /// names every key the shared resolver probes — so the message can never
+    /// claim a wider or narrower inventory than was consulted.
     #[test]
     fn derived_vectorless_diagnostic_matches_the_verbatim_payload() {
-        assert_eq!(vectorless_diagnostic().unwrap(), VECTORLESS_DIAGNOSTIC);
-        let keys = hylla_config::models::algo_probe_keys("embed_content").unwrap();
-        assert_eq!(keys.len(), 8);
+        let emitted = vectorless_diagnostic().unwrap();
+        assert_eq!(emitted, expected_vectorless_diagnostic());
+        let keys = models::algo_probe_keys(EMBED_CONTENT_ALGO).unwrap();
+        assert_eq!(keys.len(), 1 + models::MODEL_ENTRY_LEAF_FIELDS.len());
         assert_eq!(keys[0], "models.embed_content");
         for key in &keys {
             assert!(
-                VECTORLESS_DIAGNOSTIC.contains(key.trim_start_matches("models.embed_content.")),
+                emitted.contains(key.trim_start_matches("models.embed_content.")),
                 "the diagnostic names every probed key: {key}"
             );
         }
@@ -645,7 +663,7 @@ mod tests {
         // Exact payload; only tracing's own timestamp/level/target framing may
         // surround it.
         assert!(
-            out.contains(VECTORLESS_DIAGNOSTIC),
+            out.contains(&expected_vectorless_diagnostic()),
             "diagnostic carries the exact provable payload: {out:?}"
         );
     }

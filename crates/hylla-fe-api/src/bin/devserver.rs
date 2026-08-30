@@ -56,6 +56,22 @@ use tokio::sync::Mutex;
 /// against a live backend.
 const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 
+/// The least-specific layer of this process's cascade: the pinned address plus
+/// the shipped `hylla-config` definitions, disjoint keys folded into ONE
+/// defaults string.
+///
+/// The batch definition is what lets an ingest this server serves plan a request
+/// with NO declared bound — `resolve_max_batch_tokens` compiles no fallback.
+/// Carried as the `Cascade::standard` defaults argument so a `--config` file and
+/// the environment both outrank it by construction.
+fn shipped_defaults_toml() -> String {
+    format!(
+        "{DEFAULT_ADDR_TOML}{}{}",
+        hylla_config::WEIGHTS_DEFAULTS_TOML,
+        hylla_config::EMBED_BATCH_DEFAULTS_TOML
+    )
+}
+
 /// This binary's top-level error type: `anyhow` is not a dependency of this
 /// crate (bin-edge errors here just need to print and exit non-zero), so a
 /// boxed `std::error::Error` plays that role instead.
@@ -478,10 +494,7 @@ async fn main() -> Result<(), BoxError> {
     // width resolve off the identical layer stack, so two independently-built
     // cascades can never disagree after a mid-run env change. Built FIRST, so
     // an invalid `fe_api_addr` now fails before any storage is opened.
-    let cascade = Cascade::standard(
-        &format!("{DEFAULT_ADDR_TOML}{}", hylla_config::WEIGHTS_DEFAULTS_TOML),
-        None,
-    )?;
+    let cascade = Cascade::standard(&shipped_defaults_toml(), None)?;
     let addr = resolve_addr(&cascade)?;
 
     // `--db <path>` (D1): a persistent on-disk corpus surviving restarts,
@@ -1592,6 +1605,69 @@ mod tests {
             cascade.push(hylla_config::Layer::defaults(override_toml).expect("operator override"));
         }
         cascade
+    }
+
+    /// A complete `embed_content` route declaring NO batch bound — the only
+    /// source left for one is the shipped definition. Authless local provider:
+    /// resolution constructs a client and never issues a request.
+    const ROUTE_WITHOUT_A_BATCH_BOUND: &str = "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.ollama]\nbase_url = \"http://127.0.0.1:11434/v1\"\nauth_mode = \"none\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n";
+
+    /// `Cascade::standard` reads the real process env, so an ambient batch
+    /// declaration would answer for the shipped definition and falsify both
+    /// tests below. Asserted unset — never mutated.
+    fn assert_batch_env_unset() {
+        for name in [
+            "HYLLA_EMBEDDINGS__BATCH__MAX_BATCH_TOKENS",
+            "HYLLA_EMBEDDINGS__BATCH__MAX_BATCH_ITEMS",
+            "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS",
+            "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_ITEMS",
+        ] {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+    }
+
+    /// An ingest this server serves plans a request off the SHIPPED definition
+    /// when the operator declares no bound: the production defaults layer is the
+    /// only batch source in the stack, and the resolver compiles no fallback.
+    #[test]
+    fn shipped_defaults_resolve_a_batch_bound_with_no_declaration() {
+        assert_batch_env_unset();
+        let mut cascade =
+            Cascade::standard(&shipped_defaults_toml(), None).expect("the production defaults");
+        cascade.push(
+            hylla_config::Layer::defaults(ROUTE_WITHOUT_A_BATCH_BOUND).expect("valid route toml"),
+        );
+        let corpus_dim = Resolved {
+            value: NonZeroU32::new(8).expect("nonzero"),
+            provenance: hylla_config::Provenance::Default,
+        };
+        hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
+            .expect("a route declaring no batch bound resolves through the shipped definition");
+    }
+
+    /// Precedence is the contract: the definition sits UNDER the `--config`
+    /// layer, so a declared bound wins and still names the file that declared it.
+    #[test]
+    fn a_declared_batch_bound_outranks_the_shipped_definition() {
+        assert_batch_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).expect("utf8 tempdir");
+        std::fs::write(
+            path.as_std_path(),
+            "[embeddings.batch]\nmax_batch_tokens = 7\n",
+        )
+        .expect("write the operator config");
+
+        let cascade = Cascade::standard(&shipped_defaults_toml(), Some(&path))
+            .expect("the production defaults under an operator file");
+        let resolved: Resolved<i64> = cascade
+            .resolve("embeddings.batch.max_batch_tokens")
+            .expect("a declared bound resolves");
+        assert_eq!(resolved.value, 7);
+        assert_eq!(resolved.provenance, hylla_config::Provenance::File(path));
     }
 
     /// One retracted node (veracity 0.0) carrying a unique FTS term.
