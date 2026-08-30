@@ -1,0 +1,31 @@
+{
+  "id": "TG-M1a-build-qa-proof-r2",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "TG-M1a build-QA proof round 2",
+  "objective": "Is the claim supported? TARGET TG-M1a, BUILD phase, ROUND 2.\n\nTHIS RERUN EXISTS BECAUSE OF A SPLIT VERDICT. Round 1's proof lens returned SUPPORTED and the\nfalsification lens REFUTED; DL-212 makes the refutation binding and the agreeing half is NOT a pass.\nREAD BOTH ROUND-1 VERDICTS IN FULL FIRST, field outcome.evidence, and decide whether the refutation\nstill stands against the code AS IT NOW IS.\n\nWHAT THE ROUND-1 PROOF LENS ESTABLISHED, so you attack the remaining surface rather than re-treading:\nthe old regex constant is BYTE-ABSENT, replaced by command-keyed tables plus a getopt-style scanner,\nwith both former call sites converted; the oracle is PER-CASE MESSAGE EQUALITY rather than\ntruthiness, so a denial arriving for a DIFFERENT reason fails the case; all five fail-opens deny and\nboth false positives return no objection; and the change is NOT INERT, because the pre-state regex\nmatched an ordinary read flag and would have fired.\n\nTHE REACHABILITY CLAIM TO TEST HARDEST, because the whole grading rests on it: the write-side verdict\nfunction is production-reachable ONLY for write-confined personas, and the MECHANISM branch has ZERO\nproduction callers -- so every defect this droplet fixed was mechanism-only and NO production-reachable\nobservable exists today. If that is right, the direct-import suite is the correct and only oracle and\nan unconfined probe is vacuous. If it is wrong, the droplet grades something unreachable while a\nreachable path goes ungraded. DERIVE IT from the real branch conditions; do NOT assume the persona\nasymmetry, which has come out THREE different ways in this cascade.\n\nTHE COVERAGE GAP TO DECIDE, raised by a sibling lens and of THE SAME CLASS AS THIS DROPLET'S OWN\nEIGHTH DEFECT: the mechanism arm still returns no objection for in-place editors ABSENT from its\ntable, and three were named that are in neither that table nor the mutating set. This droplet's\nacceptance names an EXACT set, so it is arguably out of scope -- but THIS FILE HAS NOW PRODUCED SIX\nFAILED-OPEN ENUMERATIONS and a table of in-place editors is exactly that shape. Decide whether the\nacceptance is too narrow, and say which, with reasons.\n\nDO NOT ATTEMPT A FALSIFIER MUTATION. Reverting needs a file write and THE GATE UNDER TEST DENIES\nEVERY WRITE PATH A QA PERSONA HAS -- measured repeatedly this session. Report any refusal VERBATIM\nand substitute byte-grounded evidence; never route around it. The builder's own recorded red\ndifferential is a CLAIM, not an observation, and must not be accepted as verified.\n\nTHE SUITE RACES ITSELF on a shared fixture -- a KNOWN defect minted as TG-F30. If your count differs\nbetween runs, RE-RUN AND SAY SO; a one-off low count is that race, not a red. A real red reproduces.\n\nLine numbers in the graph and in this droplet's own record are STALE by up to 230 lines. RE-DERIVE\neverything. Parse stdout JSON hookSpecificOutput.permissionDecision, NEVER the exit code -- EVERY row\nexits 0 INCLUDING DENIES. A GREEN SUITE IS NOT EVIDENCE OF COVERAGE: two executed security escapes\nwere open in this file while the suite read 588/588, because they were ALLOWS the suite never asked\nabout.\n\nNever let a probed payload reach a shell -- pass probe strings as ARGV. That construction caused a\nreal git push to origin this session.\n\nREAD-ONLY on git, unconditionally.\n\nOpen with `TG-M1a: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-M1a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

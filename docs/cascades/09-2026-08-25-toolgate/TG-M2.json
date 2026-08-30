@@ -10,11 +10,14 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
+    "TG-F32",
     "TG-F6",
     "TG-M1",
     "TG-M1-build-qa-falsification-r2",
-    "TG-M1-build-qa-proof",
-    "TG-M1a"
+    "TG-M1-build-qa-proof-r2",
+    "TG-M1a",
+    "TG-M1a-build-qa-falsification-r2",
+    "TG-M1a-build-qa-proof-r2"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py (production)",

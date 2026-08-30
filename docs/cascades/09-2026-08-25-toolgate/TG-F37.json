@@ -1,0 +1,45 @@
+{
+  "id": "TG-F37",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one separator arm reads raw text where its twin reads parser state",
+  "objective": "SUSPECTED-BY-DERIVATION, TRACED LINK BY LINK ON REAL BYTES BY THE TG-F11 BUILD-QA LENS: TWO SEPARATOR EXCEPTIONS ON THE SAME LOOP USE DIFFERENT MECHANISMS, AND ONLY ONE OF THEM CAN BE DISARMED BY THE ESCAPE BRANCH.\n\nOne exception tests the RAW TEXT SUFFIX of the accumulated segment. Its neighbour, one line above, tests a STATE FLAG. The escape branch copies the escaped character pair VERBATIM into the accumulator and RESETS THE FLAG -- so it correctly disarms the flag-based arm and CANNOT disarm the text-based one, because the raw character survives in the accumulated text.\n\nTHE CONSEQUENCE, TRACED: the escaped form leaves the accumulator ending in the raw character, so the separator is not treated as a separator, so the whole string stays ONE SEGMENT. The tokenizer then yields a BALANCED result, which means the unparseable-segment rescue -- the fallback that scans raw text for a gated word -- never fires. The command-position tracker yields the first word, closes command position, and the escaped operator is not in the set that reopens it. THE GATED PROGRAM AFTER IT IS NEVER JUDGED. In the real shell the escaped character is an ordinary word character, the operator that follows is a genuine separator, and the gated command runs.\n\nTHE ASYMMETRY IS THE WHOLE DEFECT, AND THE FIX IS ALREADY IN THE FILE. The correct mechanism exists ONE LINE ABOVE and is used by the neighbouring arm. This is not a missing feature; it is one arm reaching for raw text where its twin reaches for parser state. DO NOT PATCH THIS BY SPECIAL-CASING THE ESCAPED SPELLING -- make the arm use the same state the other arm uses, so the escape branch disarms both by construction.\n\nTHE SUITE HAS THE TWIN CASE FOR THE OTHER OPERATOR AND IT PASSES, precisely because that arm reads parser state. So the suite is GREEN while this arm is open -- the green-suite-unasked-ALLOW class, which has now produced several findings in this cascade. A sweep confirms there is NO row for the escaped form of the affected operator.\n\nCONFIRM BOTH HALVES BY EXECUTION BEFORE BUILDING: that the real shell runs the gated command in this spelling, and that the gate ALLOWS it. The lens could do neither -- it holds no shell and the gate refuses its probes -- so this is DERIVED, not measured. If either half fails to reproduce, close REFUTED; that is a legitimate outcome.\n\nUse a HARMLESS READ-ONLY gated verb for the probe. The parse is identical for a read verb and a mutating one, so a mutating verb is never necessary -- and a payload reaching a shell caused a real push to origin this session.\n\nThe git rule runs unconditionally for both personas, so an unconfined probe is NOT vacuous here -- but DERIVE the arm from the real branch conditions rather than taking it from this brief.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-F36",
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "An escaped character preceding a separator does not suppress that separator, so a gated command after it is still judged. REFUTING OBSERVATION: the escaped spelling allowing while the plain spelling denies. An INERT tree fails this if the derivation holds -- confirming it by execution is the first step.",
+    "GUARD, may only say NO: genuine uses of the operator that are NOT separators still parse as one segment and still ALLOW. REFUTING OBSERVATION: a control from the accept-vs-control probe denying, or the twin operator's existing behaviour changing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "EXECUTE BOTH HALVES FIRST: confirm the real shell runs the gated command in this spelling, and confirm the gate ALLOWS it, through the REAL hook parsing stdout JSON hookSpecificOutput.permissionDecision -- NEVER the exit code, since EVERY row exits 0 INCLUDING DENIES. If either half does not reproduce, close REFUTED.",
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count before and after. ADD A ROW for the escaped form -- a sweep found the twin operator's row but none for this one, which is why the suite reads green.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED. Mutate a SCRATCHPAD COPY, never the live gate -- it decides every concurrent agent's authority. Confirm EXACTLY the new cases fail and no others, and DISTINGUISH A RED SUITE FROM A CRASH on traceback count AND case count. THE TWIN OPERATOR'S EXISTING ROW MUST STAY GREEN -- if it reds, the repair changed the wrong arm.",
+    "Use a HARMLESS READ-ONLY gated verb; pass probe strings as ARGV and never let one reach a shell."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

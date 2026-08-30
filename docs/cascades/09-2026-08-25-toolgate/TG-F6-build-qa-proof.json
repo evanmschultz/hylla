@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for TG-F6",
   "objective": "Grade TG-F6 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A REDIRECT THAT RESOLVES TO A NODE RECORD IS REFUSED REGARDLESS OF SPELLING OR INDIRECTION. REFUTING OBSERVATION: a redirect to PC-B7.JSON, or through a symlink whose own name lacks the suffix, allowing -- both allow today.\n  2. GUARD, may only say NO: the sanctioned node-writer path still writes records. REFUTING OBSERVATION: python3 -B node.py ceasing to work, which stops every planner and is worse than the hole it closes.\n  3. GUARD, may only say NO: an ordinary non-record JSON file elsewhere in the tree is unaffected. REFUTING OBSERVATION: a write to a package.json or a fixture being newly denied.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-F6"
@@ -53,5 +53,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "TG-F6: SUPPORTED. THE FIX IS A RESOLVER, NOT A NAME LIST -- which is why it holds where seven sibling enumerations did not. Both suffix tests moved to the same helper together, and the lens explained why that mattered: had only one moved, a case-varied record would deny with the WRONG reason.\n\nALL THREE CLAUSES EXECUTED THROUGH THE REAL HOOK with the reason PINNED, not merely the verdict -- the case-varied and mixed-case spellings and a suffixless link onto a record all deny AND the assertion requires the deny text to name a record, so a denial arriving for another reason fails. The writer still works, verified independently because the lens's own three suite runs went through that exempt path live.\n\nIT FOUND A CONTROL THAT CANNOT FAIL, and said so rather than counting it: one ordinary-JSON case runs under an UNCONFINED persona, which never reaches the write verdict at all, SO IT PASSES UNDER ANY IMPLEMENTATION. Clause 3 is carried by the other two cases; the inert one is telemetry. That is exactly the DL-241 reasoning applied to a control rather than to an oracle.\n\nPERSONA ARM RE-DERIVED: the record rule is live for EVERY confined persona, while the mechanism arm remains test-only. Graph line numbers were stale by about 111 lines on all three symbols and were re-derived from bytes.\n\nSUITE 588/588 ACROSS THREE IDENTICAL RUNS, zero tracebacks, no shared-fixture race observed.\n\nTWO MINOR FINDINGS, BOTH ABOUT THE SAME AUTHORITY CLASS, AND BOTH ROUTED RATHER THAN ABSORBED -- MINTED AS TG-F34. First, clause 1's universal wording over-claims: the resolver follows SYMLINKS, and A HARD LINK HAS NO CANONICAL NAME, so linking a record to an innocuous path and then truncating that path destroys the record's inode with BOTH STEPS ALLOWED. The lens correctly noted this is ALREADY A DECLARED CASCADE RESIDUAL scoping the claim to parse-time resolution, so it is a wording defect here rather than a new hole -- and it labelled it SUSPECTED-EXECUTABLE rather than executed, because creating the link is a mutation it is forbidden from making. Second, a confined persona can RENAME a node record out from under its path, because source-inspection for moves is consulted only on the mechanism arm; the suite tests only the cross-directory form, which denies on its destination. That scoping was DELIBERATE and recorded in a sibling's outcome, so it is a known boundary being re-surfaced with a concrete consequence.\n\nFalsifier UNVERIFIED BY THIS LANE -- the gate denies this persona every write path -- and the builder's recorded differential is explicitly labelled a CLAIM. No workaround attempted, no mutation made. Sizing re-derived against a planner record of zeros."
+    ],
+    "ts": "2026-08-30T14:36:04Z"
+  }
 }

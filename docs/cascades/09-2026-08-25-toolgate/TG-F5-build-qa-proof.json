@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for TG-F5",
   "objective": "Grade TG-F5 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A GIT MUTATION INSIDE A COMPOUND CONSTRUCT IS SEEN. REFUTING OBSERVATION: any of (git push), { git push; }, an if-then, or a for-do allowing -- all four allow today.\n  2. GUARD, may only say NO: read-only git inside the same constructs is still allowed, since subagents keep unconditional read-only git. REFUTING OBSERVATION: (git status) or a loop over git log being denied.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-F5"
@@ -52,5 +52,18 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "TG-F5 SUPPORTED. Re-derived bytes: SHELL_KEYWORDS .claude/hooks/subagent_gate.py:1450, CMD_POS_PUNCT :1457, _word_break :1460, command_word_indices :1490, git_segment_verdict loop :1659-1673, _git_command_verdict :1676. Graph and outcome line numbers were stale by ~90 and ~790 lines respectively; all re-derived.",
+      "ATTRIBUTION ESTABLISHED by git show 581d85a0 -- .claude/hooks/subagent_gate.py: TG-F5 owns exactly SHELL_KEYWORDS, CMD_POS_PUNCT, _word_break, command_word_indices, the git_segment_verdict loop and the _git_command_verdict extraction. The _opaque/SUBST_DENY masking is 614563c1 and the yield-None UNNAMEABLE arm is 265c2fa2 (git log -S). Not TG-F5's hunks, not graded here.",
+      "CLAUSE 1 SUPPORTED. Four DENY fixtures for the named constructs at subagent_gate_test.py:1065-1068 plus twelve same-family cases :1071-1088; suite drives the REAL hook by subprocess and reads stdout hookSpecificOutput.permissionDecision (:35-37), never the exit code. python3 -B .claude/hooks/subagent_gate_test.py = 588/588 passed, run THREE times, identical; the single grep FAIL hit is a case NAME. Static differential: the pre-fix body read one index (git show shows the removed 'i = _effective_cmd_index(tokens)'), and pre-_word_break '(git push)' tokenized to the command word '(git', so all four resolved to a non-git word and returned None.",
+      "CLAUSE 2 SUPPORTED, guard only says NO. Read-only ALLOW fixtures :1091-1098 (subshell, brace group, for-do, if-then) green; separator behaviour asserted in BOTH directions :1101-1107; keyword-in-argument ALLOWs :1129-1133; the inert escaped-substitution ALLOW at :1043-1047 survives, which is why _word_break breaks only opening parens, closing parens and the name() suffix.",
+      "PERSONA ARM DERIVED, NOT INHERITED: command_verdict:1756 calls git_segment_verdict unconditionally, before and outside the 'if write_confined' write arm at :1759-1762. The git rule therefore reaches every persona; the write arm is confined-only.",
+      "FALSIFIER LEG UNVERIFIED-BY-THIS-LENS. Running as cas_rs_qa_proof (WRITE_CONFINED_AGENTS :473-477), the gate under test refused the driver verbatim: 'python3 is not on the planner/QA allowlist, so it is refused. Only commands whose writes are visible in argv or in a redirection may run; an interpreter cannot be shown to be one, under any spelling.' No route-around attempted. The builder recorded 245 ok / 16 FAIL red differential is a CLAIM, not an observation of mine.",
+      "SIZING re-derived from the real diff: prod_symbols 5, prod_loc 91, test_loc 59, prod_files 1 against a planner block of all zeros. Telemetry, not a veto (DL-241).",
+      "FINDING, MEDIUM, OUT OF TG-F5 SCOPE, SUSPECTED not executed: a REDIRECTION standing in command position is read as the command word and closes the segment to further judgement. shlex.split yields the redirection operator as token 0; _effective_cmd_index:1555 skips only ENV_ASSIGN and wrappers, so index 0 yields, basename is not git, at_cmd goes False at :1523 and only CMD_POS_PUNCT reopens it, so the git two tokens later is never judged. A leading redirection before the command word is valid bash. No fixture covers it: subagent_gate_test.py carries only TRAILING redirections (:134-148, :1119-1123, :1163-1167). This is an ALLOW the suite never asks about. Could not be executed because the gate refuses this persona's python3; needs an unconfined probe persona and a new droplet."
+    ],
+    "ts": "2026-08-30T14:34:10Z"
+  }
 }

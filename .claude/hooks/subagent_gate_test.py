@@ -1256,6 +1256,56 @@ CASES = [
      'echo "$(gh pr view 12)"', BUILD, "ALLOW"),
     ("a mutating gh inside a loop body still denies",
      "for r in a; do gh gist create $r; done", BUILD, "DENY"),
+
+    # --- ANSI-C quoting and the rest of the bash/shlex word divergence.
+    # Bash resolves `$'...'` before it execs, so these ARE git; shlex kept the
+    # `$` and the git rule never saw the program it gates. Both arms, because
+    # the confined arm's tool allowlist answers this whole class for its own
+    # reason and reports the bypass ABSENT.
+    ("ANSI-C spelled git push — THE BYPASS", "$'git' push", BUILD, "DENY"),
+    ("ANSI-C spelled git push, confined arm", "$'git' push", PLAN, "DENY"),
+    ("a partly ANSI-C spelling joins into the same word",
+     "$'g'it push", BUILD, "DENY"),
+    ("octal escapes spell it without a letter in sight",
+     r"$'\147\151\164' push", BUILD, "DENY"),
+    ("hex escapes spell it too", r"$'\x67it' push", BUILD, "DENY"),
+    ("ANSI-C quoting reaches the eval carrier",
+     "eval $'git' push", BUILD, "DENY"),
+    ("ANSI-C quoting reaches a substitution body",
+     "echo \"$($'git' push)\"", BUILD, "DENY"),
+    # The rest of the class: words bash renders from state argv does not carry.
+    ("a brace list expanding to git push — THE BYPASS",
+     "{git,push}", BUILD, "DENY-UNNAMEABLE"),
+    ("a brace list, confined arm", "{git,push}", PLAN, "DENY-UNNAMEABLE"),
+    ("locale quoting is undecidable, so it denies",
+     '$"git" push', BUILD, "DENY-UNNAMEABLE"),
+    ("a glob in command position is undecidable",
+     "/usr/bin/gi* push", BUILD, "DENY-UNNAMEABLE"),
+    ("a parameter in command position is undecidable",
+     "$CMD push", BUILD, "DENY-UNNAMEABLE"),
+    # The controls, each beside its accept. Denying these would teach agents to
+    # route around the gate, which costs more than the spelling it closed.
+    ("an ANSI-C spelled READ is still a read",
+     "$'git' status", BUILD, "ALLOW"),
+    ("an ANSI-C spelling of an ordinary command still runs",
+     "$'echo' hi", BUILD, "ALLOW"),
+    ("ANSI-C text inside double quotes is inert, so it runs",
+     "grep -F \"$'git'\" crates", BUILD, "ALLOW"),
+    ("a parameter in an argument decides no authority",
+     "echo $HOME", BUILD, "ALLOW"),
+    ("a feature flag from a variable still runs",
+     "cargo build --features $F", BUILD, "ALLOW"),
+    ("a dollar inside a quoted pattern is data",
+     "rg '\\$pattern' crates", BUILD, "ALLOW"),
+    ("brace GROUPING is not a brace list", "{ git status; }", BUILD, "ALLOW"),
+    ("the test builtin keeps its bracket",
+     "[ -f Cargo.toml ] && echo y", BUILD, "ALLOW"),
+    ("a line continuation splitting the program name — THE BYPASS",
+     "gi\\\nt push", BUILD, "DENY"),
+    ("a line continuation splitting it, confined arm",
+     "gi\\\nt push", PLAN, "DENY"),
+    ("a continuation between arguments is still just a space",
+     "rg -n policy \\\ncrates", BUILD, "ALLOW"),
 ]
 
 # A `tool_input` that is not a mapping raises inside the decision path, which
@@ -1482,6 +1532,78 @@ UNITS = [
      "uniq /tmp/a /tmp/b", False),
 ]
 
+
+def _words(command):
+    """Words the gate forms for one command, exactly as production forms them.
+
+    The oracle for ANSI-C quoting is the TOKENIZER, not a verdict: a segment
+    denied for an unrelated reason is no evidence the word resolved, and every
+    rule downstream reads whatever this returns.
+    """
+    expanded, _ = gate._mask_substitutions(gate._prerender(command))
+    return [gate.split_tokens(s.strip())
+            for s in gate.split_segments(expanded) if s.strip()]
+
+
+def _cmd_word(command):
+    """The word the gate will treat as the program, or None when undecidable."""
+    tokens = gate._word_break(_words(command)[0])
+    i = gate._effective_cmd_index(tokens)
+    return None if i is None else tokens[i]
+
+
+# Expected word lists are bash's own, captured with `printf '[%s]' "$@"`.
+TOKENS = [
+    # (label, command, expected segments of words)
+    ("ANSI-C quoting resolves to the program bash runs",
+     "$'git' push", [["git", "push"]]),
+    ("a partly ANSI-C spelling joins into one word, as bash joins it",
+     "$'g'it push", [["git", "push"]]),
+    ("octal escapes spell the same three letters",
+     r"$'\147\151\164' push", [["git", "push"]]),
+    ("hex escapes spell them too", r"$'\x67it' push", [["git", "push"]]),
+    # An embedded space makes ONE word, so bash execs a program literally named
+    # `git push`. Rendering it as two words would invent an invocation.
+    ("an embedded space stays inside the word",
+     "$'git push'", [["git push"]]),
+    # The terminator is escaped, so the word runs past it and the `;` is data.
+    ("an escaped quote does not end the word or open a segment",
+     r"echo $'a\'b;c'", [["echo", "a'b;c"]]),
+    ("double quotes suppress ANSI-C quoting, as they do in bash",
+     "grep -F \"$'git'\" crates", [["grep", "-F", "$'git'", "crates"]]),
+    # A continuation is removed BEFORE words are split, so it joins a word
+    # rather than breaking one. shlex kept the newline and the word was a name
+    # no program has.
+    ("a line continuation inside a word joins it, as bash joins it",
+     "gi\\\nt push", [["git", "push"]]),
+    ("a continuation inside double quotes is removed too",
+     '"gi\\\nt" push', [["git", "push"]]),
+    ("single quotes keep a continuation literal, as bash keeps it",
+     "echo 'a\\\nb'", [["echo", "a\\\nb"]]),
+]
+
+RESOLVE = [
+    # (label, command, expected command word — None = undecidable, denied)
+    ("ANSI-C spelling resolves to the gated program", "$'git' push", "git"),
+    ("octal spelling resolves to it too", r"$'\147\151\164' push", "git"),
+    # Bash renders these from state this gate cannot read — a message catalog,
+    # the filesystem, the environment — so no word can be named.
+    ("locale quoting is undecidable", '$"git" push', None),
+    ("a brace list is undecidable", "{git,push}", None),
+    ("a glob in command position is undecidable", "/usr/bin/gi* push", None),
+    ("a parameter in command position is undecidable", "$CMD push", None),
+    # The controls. An expansion in an ARGUMENT decides no authority, and the
+    # grouping keyword and the test builtin are words, not expansions.
+    ("a parameter in an argument leaves the command word alone",
+     "echo $HOME", "echo"),
+    ("a feature flag from a variable leaves it alone",
+     "cargo build --features $F", "cargo"),
+    ("brace GROUPING is not a brace list", "{ git status; }", "{"),
+    ("the test builtin keeps its bracket", "[ -f x ]", "["),
+    ("an ANSI-C spelling of an ordinary command still resolves",
+     "$'echo' hi", "echo"),
+]
+
 fails = 0
 ESCAPE_LINK.unlink(missing_ok=True)
 ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
@@ -1548,6 +1670,24 @@ for label, cmd, expects_deny in UNITS:
     if not ok:
         print(f"        got={reason}")
 
-total = len(CASES) + len(EXTRA) + len(UNITS)
+for label, cmd, expected in TOKENS:
+    got = _words(cmd)
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [WORDS] TOKENIZER: {label}")
+    if not ok:
+        print(f"        got={got} want={expected}")
+
+for label, cmd, expected in RESOLVE:
+    got = _cmd_word(cmd)
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{str(expected):5}] CMD-WORD: {label}")
+    if not ok:
+        print(f"        got={got!r}")
+
+total = len(CASES) + len(EXTRA) + len(UNITS) + len(TOKENS) + len(RESOLVE)
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

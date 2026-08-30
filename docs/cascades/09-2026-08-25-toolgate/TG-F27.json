@@ -1,0 +1,45 @@
+{
+  "id": "TG-F27",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an interpreter the gate allows can spawn a shell the gate never sees",
+  "objective": "MEASURED THIS SESSION, AND IT IS THE LARGEST HOLE FOUND IN THIS CASCADE. The gate sees ONLY THE BASH TOOL STRING. An UNCONFINED persona that runs an interpreter can have that interpreter spawn a shell -- a python script calling into bash with a gated command -- and the gate NEVER SEES IT, because the gated words never appear in the string the gate was handed.\n\nTHIS IS NOT THEORETICAL. It executed accidentally this session: a probe script built a shell command by STRING CONCATENATION around a payload under test, one payload contained a separator, and A REAL git push TO ORIGIN RESULTED. Nobody intended it, the gate was working exactly as designed, and it was powerless -- the push was spawned by a running interpreter, not typed as a Bash command. That is the whole finding in one incident.\n\nIT DEFEATS THE SECTION 6 CONTRACT ENTIRELY. HYLLA.md section 6 makes every subagent read-only on git UNCONDITIONALLY, overriding any spawn instruction, and names this gate as the enforcement. For unconfined personas that enforcement has a hole wide enough to drive any gated command through, including push.\n\nTHE CONFINED ARM ALREADY CLOSES THIS, BY A MECHANISM THE UNCONFINED ARM HAS NO COUNTERPART FOR: confined personas cannot run a non-pinned interpreter at all, by tool allowlist. So the asymmetry that has concealed four bypasses in this file is here too -- a confined-only probe reports this as ABSENT. The unconfined arm is the only one that shows it.\n\nDO NOT FIX THIS BY PATTERN-MATCHING SCRIPT CONTENTS. A script is arbitrary code; deciding what it will spawn is undecidable in general, and an enumeration of spawn spellings is the failed-open shape this cascade has already replaced three times. DERIVE THE MECHANISM. The honest candidates are a real capability boundary rather than a string check -- an OS-level or environment-level restriction on what a spawned interpreter can reach -- or an explicit, LOUD acceptance that unconfined personas are trusted on this axis, recorded where a reader cannot miss it. WEIGH BOTH; recommend one; do not silently pick the cheap one.\n\nIF THE ANSWER IS THAT THIS CANNOT BE CLOSED AT THE GATE, SAY SO PLAINLY AND STOP. That is a legitimate outcome and it is a DEVELOPER RULING, not a builder decision -- the gate would then be documented as a convenience for unconfined personas and a capability boundary only for confined ones, which contradicts how section 6 currently describes it. Report BLOCKED and route it up rather than shipping a partial measure that reads as a fix.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-F26",
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A gated command reached through an interpreter the gate ALLOWED does not execute unobserved on the unconfined arm. REFUTING OBSERVATION: an allowed interpreter spawning a gated command with no gate record of it. An INERT tree fails this -- it is the measured state today, and it executed a real push this session.",
+    "GUARD, may only say NO: ordinary interpreter work that spawns nothing gated still ALLOWS. REFUTING OBSERVATION: a control from the accept-vs-control probe denying. Over-denial here is severe, because running a script is the single most common thing an unconfined persona does."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count reported before and after.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED. Perform the mutation ON A SCRATCHPAD COPY of the gate and its test, never in place -- the live gate decides every concurrent agent's authority and a half-reverted gate has already been measured flipping controls. Confirm EXACTLY the new cases fail and no others, and DISTINGUISH A RED SUITE FROM A CRASH ON TWO OBSERVABLES, traceback count AND case count, since a crash aborts collection and reports FEWER cases.",
+    "Accept-vs-control through the REAL hook with stdout JSON hookSpecificOutput.permissionDecision parsed -- NEVER the exit code, since EVERY row exits 0 INCLUDING DENIES. BOTH persona arms: the CONFINED arm reads green on this class via the tool allowlist, so a confined-only probe reports the bypass as ABSENT.",
+    "NEVER let a probed payload reach a shell. Pass probe strings as ARGV; do NOT build a command by string concatenation around them. That exact construction caused the real push this droplet exists to prevent."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

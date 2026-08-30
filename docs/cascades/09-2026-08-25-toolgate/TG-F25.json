@@ -10,6 +10,10 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
+    "TG-F17",
+    "TG-F18",
+    "TG-F19",
+    "TG-F20",
     "TG-F21",
     "TG-SEAL"
   ],

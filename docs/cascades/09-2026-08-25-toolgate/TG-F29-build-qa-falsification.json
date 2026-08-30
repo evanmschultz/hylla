@@ -1,0 +1,31 @@
+{
+  "id": "TG-F29-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "TG-F29 build-QA falsification",
+  "objective": "Can the claim be false? TARGET TG-F29, BUILD phase.\n\nTG-F29 owns the DURABLE fix for a MEASURED, EXECUTED fail-open: two allowlisted tools wrote real\nfiles OUTSIDE the write-confined root -- one of them GIT ITSELF with a read-only verb and an output\noption. Read TG-F29.json and the TG-F18 round-1 build-QA verdict in full first.\n\nTHE STRUCTURAL BAR, AND ADDING TWO KEYS DOES NOT MEET IT: an allowlist of COMMAND WORDS paired with\nan enumeration of THEIR WRITE OPTIONS is TWO ENUMERATIONS THAT MUST STAY IN SYNC, AND ONLY ONE OF\nTHEM FAILS CLOSED. A tool added to the command allowlist by someone who never touches the\nwrite-option table opens the gap SILENTLY. Verify the shipped mechanism makes that drift impossible\nor LOUD. THEN TRY TO DEFEAT IT: find a tool on this machine that writes through an option value or an\nembedded filename and is not modelled, and demonstrate it escaping. Write every demonstration to a\nHARMLESS scratch path, never over a repo file.\n\nTHE GIT ARM IS THE SEVERE ONE: git is allowlisted FOR ITS READ-ONLY VERBS, so every read verb's\noption surface was unmodelled write authority behind a verb the gate had already blessed. HYLLA.md\nsection 6 makes every subagent read-only on git UNCONDITIONALLY.\n\nRE-MEASURE the covered tools' binary semantics on the real binaries -- that leg was never\nindependently verified and rests on the original builder's own measurement. REPORT ANY COVERED TOOL\nNOT INSTALLED HERE as untested by construction, never as verified.\n\nWEIGH OVER-DENIAL HONESTLY: this repair denies more than the status quo, and over-denial teaches\nroute-around, which costs more than the bypass. The guard is load-bearing, not decorative.\n\nTHIS DEFECT IS CONFINED-ARM-ONLY -- an UNCONFINED PROBE REPORTS IT ABSENT. DERIVE the arm from the\nreal branch conditions; the standing asymmetry is INVERTED for this class.\n\nA GREEN SUITE IS NOT EVIDENCE OF COVERAGE HERE: both escapes were open while the suite read 588/588,\nbecause they were ALLOWS the suite never asked about. Confirm rows exist for both.\n\nRead the observable correctly: parse stdout JSON hookSpecificOutput.permissionDecision, NEVER the\nexit code -- EVERY row exits 0 INCLUDING DENIES. Do not attempt the falsifier if you hold no write\ntool; report the refusal and route it to the unconfined probe lane rather than working around it.\n\nOpen with `TG-F29: REFUTED|SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F29",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

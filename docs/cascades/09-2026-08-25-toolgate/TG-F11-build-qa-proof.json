@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for TG-F11",
   "objective": "Grade TG-F11 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A GIT MUTATION INSIDE A GROUPING CONSTRUCT IS JUDGED AS THE COMMAND IT IS, FOR SUBSHELL AND BRACE GROUP BOTH. REFUTING OBSERVATION: '(git push)' or '{ git push; }' allowing from a subagent persona -- both allow today, while the bare form denies.\n  2. GUARD, may only say NO: a grouped READ-ONLY git command still ALLOWS. REFUTING OBSERVATION: '(git status)' or '(git diff)' denying. Subagents are unconditionally permitted read-only git, and a fix that denies reads takes away a capability the rules grant.\n  3. GUARD, may only say NO: ordinary commands are untouched. REFUTING OBSERVATION: any of 'rg -n', 'cp -r', 'mkdir -p', 'rm -rf', 'tee -a', 'touch -a', or a legitimate grouped pipeline, newly denying. A gate that refuses working commands gets routed around, which costs more than the bypass.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-F11"
@@ -53,5 +53,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "TG-F11: SUPPORTED on all three clauses, every one executed against the real hook. Suite 588/588 on THREE identical runs with zero tracebacks -- no shared-fixture race.\n\nIT HANDLED A HONEST AWKWARDNESS RATHER THAN HIDING IT: clause 1's premise was ALREADY FALSE at build time, because a sibling droplet had closed the hole first. The builder MEASURED that rather than assuming, and said so; the property still holds, so the claim is supported while the attribution is not. The lens confirmed this and recorded the mismatch as a process finding -- the acceptance array and the shipped symbol DO NOT INTERSECT, since the diff changed separator handling and touched no grouping code at all. That is worth naming: a node can pass its own oracle on work someone else did.\n\nPERSONA ARM DERIVED FROM BYTES: the git rule is reached UNCONDITIONALLY by both arms, with only the write rules gated on confinement. Clause 3 was checked in the HARDER direction, under the confined persona rather than the permissive one.\n\nNEW MAJOR FINDING, SUSPECTED-BY-DERIVATION AND MINTED AS TG-F37 -- AN ASYMMETRY WHERE THE CORRECT MECHANISM ALREADY EXISTED ONE LINE ABOVE. The separator exception for one operator tests the RAW TEXT SUFFIX of the accumulated segment, while the pre-existing exception for its neighbour uses a STATE FLAG. The escape branch copies the escaped pair verbatim into the accumulator AND resets the flag -- so it correctly disarms the flag-based arm and CANNOT disarm the text-based one, because the raw character survives in the text. The lens traced the consequence link by link: the segment never splits, the tokenizer yields a balanced result so the unparseable-rescue never fires, the command-position tracker closes after the first word, and the gated program is never re-entered as a command word. ALLOW.\n\nTHE SUITE HAS THE TWIN CASE FOR THE OTHER OPERATOR AND IT PASSES -- precisely because that arm uses the state flag. So the suite reads green while the asymmetric arm is open: the green-suite-unasked-ALLOW class again, for the third time in this wave.\n\nCorrectly NOT folded into this node's close, since it concerns the shipped extra rather than the acceptance. Falsifier UNVERIFIED BY THIS LANE with the refusal quoted verbatim; the builder's differential not credited. Sizing re-derived against a planner record of zeros."
+    ],
+    "ts": "2026-08-30T14:39:38Z"
+  }
 }

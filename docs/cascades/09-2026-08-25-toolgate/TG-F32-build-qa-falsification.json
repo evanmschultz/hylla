@@ -1,0 +1,31 @@
+{
+  "id": "TG-F32-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "TG-F32 build-QA falsification",
+  "objective": "Can the claim be false? TARGET TG-F32, BUILD phase.\n\nTG-F32 closes the SEVENTH failed-open enumeration in this file, and the most structural one: the\nmechanism arm DELIBERATELY DROPS THE COMMAND ALLOWLIST, so every remaining detector on it is\nNAME-KEYED -- the in-place scanner returns an empty scan for any command absent from its two-entry\ntable, and the mutating set is name-keyed too. THE ARM IS A NAME DENYLIST, the construct HYLLA.md\nsection 1 rules out as an authority boundary, and which THIS FILE'S OWN COMMENT ALREADY REJECTS WHILE\nNAMING THE COUNTEREXAMPLE VERBATIM. Read TG-F32.json in full first.\n\nDO NOT ACCEPT A FIX THAT ADDS NAMES. That is the defect restating itself, and it is now seven for\nseven: every failed-open defect in this cascade has been an enumeration, and every repair that HELD\nmade the UNDECIDABLE case DENY. If the shipped fix adds interpreter names, REFUTE IT by naming\nanother -- a differently-versioned interpreter, or one installed later.\n\nVERIFY REACHABILITY FIRST, because it decides how you can test at all. At the time this was found the\nmechanism arm had NO PRODUCTION CALLER, so nothing could execute it and the finding was honestly\nlabelled VERIFIED-BY-BYTES AND UNEXECUTED. A successor node is meant to wire the arm up and is now\nBLOCKED behind this one. If the arm is still unreachable, drive it BY DIRECT IMPORT exactly as the\nsuite does -- and SAY that is what you did rather than implying a production observation.\n\nESTABLISH WHICH INTERPRETERS ACTUALLY EXIST ON THIS HOST. The original lens was careful to separate\npresent binaries from absent ones and refused to count absent ones as counterexamples. Hold that\nstandard: REPORT ANY NOT INSTALLED as untested by construction, never as verified.\n\nWEIGH OVER-DENIAL HONESTLY. This arm exists to PERMIT real work; denying every unmodelled command\ncould make it useless rather than safe. A BLOCKED routed to the developer is a better outcome than a\npartial measure that reads as a fix.\n\nCHECK THE THIRD ACCEPTANCE CLAUSE CAREFULLY, because it encodes the reasoning error that let this\nsurvive review: AN ENUMERATED REFUTING OBSERVATION CANNOT FALSIFY A UNIVERSALLY QUANTIFIED CLAUSE. A\nclause saying every write is denied is not satisfied by denying the five writes someone listed. Where\na clause is universal its refuting observation must be universal too, or the clause must be narrowed\nto what it actually grades.\n\nPoint every probe at a NONEXISTENT target so nothing can actually be written. Pass probe strings as\nARGV; never let one reach a shell -- that construction caused a real push to origin this session.\nParse stdout JSON hookSpecificOutput.permissionDecision, NEVER the exit code, since EVERY row exits 0\nINCLUDING DENIES. A GREEN SUITE IS NOT EVIDENCE OF COVERAGE here: this whole class is invisible to a\nsuite that never asks about it.\n\nThe suite races itself on a shared fixture (TG-F30). If counts differ between runs, RE-RUN AND SAY\nSO; a real red reproduces.\n\nOpen with `TG-F32: REFUTED|SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F32",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

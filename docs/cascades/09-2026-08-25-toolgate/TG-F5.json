@@ -52,5 +52,36 @@
       "SHIPPED, commit 581d85a0. Suite 229 -> 261, exit 0.\n\nTHE MECHANISM IS THE POINT, and it is not a keyword denylist. subagent_gate.py:655\ncommand_word_indices tracks WHERE THE PARSER IS EXPECTING A COMMAND, rather than skipping a list of\nnamed prefixes -- which is why nestings nobody handed the builder resolve too. :615 SHELL_KEYWORDS is\nhonoured ONLY in command position, the shell's own rule, and that is what keeps `grep -r git .` an\nargument rather than a command. :622 CMD_POS_PUNCT and :625 _word_break exist because `(` and `)` are\nmetacharacters that break a word wherever a shell accepts one, while shlex splits on whitespace only\n-- so `(git push)` arrived as the single command word `(git`. :703 git_segment_verdict now iterates\nEVERY command word in a segment; :718 holds the unchanged per-command logic.\n\nFALSIFIER EXECUTED AND RED, THEN RESTORED, and its breadth is the evidence: reverting to the\nsingle-index read gave exit 1, 245 ok / 16 FAIL, ALL 261 CASES EXECUTED -- a red suite, explicitly not\na crash. The four measured constructs allowed again plus TWELVE more of the same family: while-do,\nuntil-do, else, elif, a case arm, a function definition, subshell-in-loop-body, brace group after &&,\n((...)), ! git push, time (git push), and gh pr merge in a loop. Restored to 261/261.\n\nORDINARY SEPARATORS STILL SPLIT, asserted in BOTH directions so a construct hole was not traded for a\nseparator hole: `git status | head` ALLOW against `echo x | git commit -F -` DENY; `cargo build && git\nlog` ALLOW against `cargo build && git push` DENY; `ls; git status` ALLOW against `ls; git commit -m x`\nDENY. Read-only git allows inside subshell, brace group, for-do and if-then. `git push &` still denies.\n\nTHE OVER-REACH THE EXISTING SUITE CAUGHT, and why fixtures must never be adjusted to fit: the first\n_word_break split on EVERY paren, which denied `echo $(git push)` -- a case the suite pins as inert.\nVerified against real bash that the string is a SYNTAX ERROR (exit 2), so git push never runs and\nbreaking there invents a construct. Narrowed to opening parens, closing parens and the name() suffix.\n\nTWO ADJACENT FAMILIES LEFT OPEN AND NAMED RATHER THAN QUIETLY SKIPPED, both pre-existing: `&` is not a\nsegment separator, so `cat x & git push` is missed (the `git push &` control denies only because git is\nalready first); and process substitution `cat >(git push)` glues the paren behind `>`.\nAll verdicts read from stdout JSON permissionDecision, never the exit code. Injection refused."
     ],
     "ts": "2026-08-30T03:56:28Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-30T14:33:20Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show --numstat 581d85a0: subagent_gate.py +91/-4, subagent_gate_test.py +59; new prod symbols SHELL_KEYWORDS, CMD_POS_PUNCT, _word_break, command_word_indices, _git_command_verdict; planner block was all zeros",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 91,
+        "test_loc": 59,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 5
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 91
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 59
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

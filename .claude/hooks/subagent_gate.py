@@ -210,6 +210,117 @@ def _backtick_body(command: str, i: int):
     return command[start:], n
 
 
+_ANSI_C_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+                  "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\",
+                  "'": "'", '"': '"', "?": "?"}
+_HEX = "0123456789abcdefABCDEF"
+
+
+def _ansi_c_body(command: str, i: int):
+    """Decoded value of a `$'` opened just before `i`, and the index past its
+    close.
+
+    Octal and hex forms are decoded too: `$'\\147\\151\\164'` is the same three
+    letters, so leaving them would close one spelling of the word and none of
+    the others.
+
+    A backslash escapes the terminator, so a quote-blind scan ends the word
+    early and every later word shifts by one. An unterminated body runs to the
+    end — bash rejects it, and text no shell accepts is not a word to resolve.
+    """
+    out, n = [], len(command)
+    while i < n:
+        c = command[i]
+        if c == "'":
+            return "".join(out), i + 1
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        e = command[i + 1:i + 2]
+        if e in _ANSI_C_SIMPLE:
+            out.append(_ANSI_C_SIMPLE[e])
+            i += 2
+        elif e in ("x", "u", "U"):
+            width = {"x": 2, "u": 4, "U": 8}[e]
+            j = i + 2
+            while j < n and j - i - 2 < width and command[j] in _HEX:
+                j += 1
+            if j == i + 2:
+                out.append("\\" + e)
+                i += 2
+            else:
+                out.append(chr(int(command[i + 2:j], 16)))
+                i = j
+        elif e in "01234567":
+            j = i + 1
+            while j < n and j - i <= 3 and command[j] in "01234567":
+                j += 1
+            out.append(chr(int(command[i + 1:j], 8) & 0xFF))
+            i = j
+        elif e == "c" and i + 2 < n:
+            out.append(chr(ord(command[i + 2].upper()) ^ 0x40))
+            i += 3
+        elif e:
+            out.append("\\" + e)
+            i += 2
+        else:
+            out.append("\\")
+            i += 1
+    return "".join(out), n
+
+
+def _prerender(command: str) -> str:
+    """Apply the renderings bash performs BEFORE it splits words, so the gate
+    tokenizes the text the shell tokenizes.
+
+    Two of them, both invisible to shlex, both yielding `git` from text shlex
+    renders as something else — `$'git'` and a line continuation inside the
+    word. This is a TOKENIZER seam, not a verdict seam: every rule downstream
+    reasons about whatever word comes out of here, so patching one verdict
+    would leave the rest reading the same wrong word.
+
+    Both are suppressed inside single quotes, exactly as bash suppresses them;
+    a line continuation is removed inside double quotes, where ANSI-C quoting
+    is literal. Denying inert text teaches agents to route around the gate.
+
+    A decoded value is re-emitted single-quoted, with the `'\\''` idiom for an
+    embedded quote, so a separator or a space the escape produced stays DATA
+    through segment splitting and tokenizing, as it is to bash.
+    """
+    out, i, n, quote = [], 0, len(command), ""
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                if command[i + 1:i + 2] == "\n":
+                    i += 2
+                    continue
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            out.append(c)
+            quote = "" if c == quote else quote
+            i += 1
+        elif c == "\\":
+            if command[i + 1:i + 2] == "\n":
+                i += 2
+                continue
+            out.append(command[i:i + 2])
+            i += 2
+        elif command[i:i + 2] == "$'":
+            value, i = _ansi_c_body(command, i + 2)
+            out.append("'" + value.replace("'", "'\\''") + "'")
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+            i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 # Stands where a substitution stood, so the outer segment keeps a WORD there.
 # Blanking to whitespace deleted the word, and a deleted word reads as an
 # absent one: `git $(echo notes list)` degraded to bare `git`, which the git
@@ -1268,11 +1379,12 @@ REFUSED_WRAPPERS = frozenset({"xargs", "sudo", "doas"})
 
 UNNAMEABLE_CMD_DENY = (
     "the command this segment would run cannot be determined, so it is denied: "
-    "either a launcher option this gate does not model, or a launcher "
-    "(`xargs`, `sudo`, `doas`) whose command comes from stdin or another "
-    "identity. An unprovable command word is refused rather than guessed. Run "
-    "the command directly. Report BLOCKED to the orchestrator if it cannot be "
-    "spelled without the launcher."
+    "a launcher option this gate does not model, a launcher (`xargs`, `sudo`, "
+    "`doas`) whose command comes from stdin or another identity, or an "
+    "expansion standing in command position — a parameter, a brace list, a "
+    "glob — that only the shell resolves. An unprovable command word is "
+    "refused rather than guessed. Spell the program name out and run it "
+    "directly. Report BLOCKED to the orchestrator if it cannot be."
 )
 
 # Same class as UNNAMEABLE_CMD_DENY — a word that cannot be determined — but it
@@ -1411,6 +1523,35 @@ def command_word_indices(tokens):
         i, at_cmd = k + 1, False
 
 
+# A brace LIST — the only brace form that mints a different word. A lone brace
+# is the grouping keyword, and denying it would refuse `{ git status; }`.
+_BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+
+
+def _unrenderable(word: str) -> bool:
+    """True when the shell will run a program this word does not name.
+
+    Not a spelling denylist: the question is whether ANY expansion survives
+    tokenizing in command position, and every survivor is undecidable for the
+    same reason — `$X`, `{git,push}` and `gi*` each resolve to a program argv
+    does not carry. `$'...'` is decoded before this is asked, so the decidable
+    half of the class resolves rather than denying.
+
+    Scoped to the command WORD. Ordinary commands carry `$` in their arguments
+    all day, and refusing `echo $HOME` would teach route-around while proving
+    nothing about authority.
+
+    `[` is the test builtin and `[[` its keyword, so neither is a glob here.
+    """
+    if word in SHELL_KEYWORDS or word in CMD_POS_PUNCT:
+        return False
+    if "$" in word or "*" in word or "?" in word:
+        return True
+    if "[" in word and word != "[":
+        return True
+    return bool(_BRACE_LIST.search(word))
+
+
 def _effective_cmd_index(tokens):
     """First index the shell reads as the command — past VAR=val and every
     launcher — or None when no word can be shown to be it.
@@ -1436,7 +1577,7 @@ def _effective_cmd_index(tokens):
     # runs git. Nothing can name that word, so it joins the launchers above
     # rather than resolving to the opaque marker and reading as an unknown but
     # harmless binary.
-    if i < len(tokens) and _opaque(tokens[i]):
+    if i < len(tokens) and (_opaque(tokens[i]) or _unrenderable(tokens[i])):
         return None
     return i
 
@@ -1587,7 +1728,7 @@ def _git_command_verdict(tokens, i: int) -> str | None:
 
 def command_verdict(command: str, write_confined: bool, depth: int = 0) -> str | None:
     """Deny reason for a whole command string, or None — recursing into shell payloads."""
-    command, substitutions = _mask_substitutions(command)
+    command, substitutions = _mask_substitutions(_prerender(command))
     for body in substitutions:
         if depth >= MAX_SHELL_DEPTH:
             return (f"nested command substitution past depth "

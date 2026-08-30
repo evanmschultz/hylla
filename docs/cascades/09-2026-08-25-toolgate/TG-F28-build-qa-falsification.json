@@ -1,0 +1,31 @@
+{
+  "id": "TG-F28-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "TG-F28 build-QA falsification",
+  "objective": "Can the claim be false? TARGET TG-F28, BUILD phase.\n\nTG-F28 closes a bypass where a git global -c VALUE is skipped UNEXAMINED, while git EXECUTES some\nconfig values -- a pager value beginning with an exclamation mark runs through the shell. So a\nread-only-looking git invocation can execute an arbitrary command while the gate sees only a read\nverb it allows. Read TG-F28.json in full first.\n\nFIRST, VERIFY THE PREMISE BY OBSERVATION. Run git with such a -c value against a HARMLESS MARKER in a\nSCRATCH directory and confirm the marker actually runs. --help IS NOT A SUFFICIENT ORACLE (HYLLA.md\nsection 12). If it does NOT reproduce, the droplet should have closed REFUTED and you should say so.\n\nTHE GATE'S ORIGINAL REASONING WAS CORRECT FOR THE CASE IT WAS WRITTEN FOR -- a -c value does not\ndecide authority, because the EXPANDED form of a substitution in that position allows too. True for\nSUBSTITUTIONS. FALSE for literals that name an executable. Check the fix distinguishes those rather\nthan breaking the substitution case that was already right.\n\nDO NOT ACCEPT A DENYLIST OF DANGEROUS CONFIG KEYS. The measured instance is almost certainly not the\nonly key whose value git executes, and an enumeration is incomplete on the day it ships -- the\nfailed-open shape this cascade has replaced FOUR times. The sound direction is treating an\nunexaminable -c value as UNDECIDABLE and denying. If an enumeration shipped, REFUTE IT by finding\nanother executable-valued key.\n\nWEIGH OVER-DENIAL: -c also carries ordinary harmless configuration, and over-denial teaches\nroute-around.\n\nThe git rule runs UNCONDITIONALLY for both personas, so unlike the write-arm defects an unconfined\nprobe is NOT vacuous here -- but DERIVE that from the real branch conditions rather than taking it\nfrom this brief.\n\nRead the observable correctly: parse stdout JSON hookSpecificOutput.permissionDecision, NEVER the\nexit code -- EVERY row exits 0 INCLUDING DENIES.\n\nNEVER point git at a real remote, and never let a probed payload reach a shell -- pass probe strings\nas ARGV. String concatenation around a payload caused a real push to origin this session.\n\nOpen with `TG-F28: REFUTED|SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F28",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

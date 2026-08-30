@@ -1,0 +1,31 @@
+{
+  "id": "TG-F31-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "TG-F31 build-QA proof",
+  "objective": "Is the claim supported? TARGET TG-F31, BUILD phase.\n\nTG-F31 closes the SIXTH enumeration fail-open in this one file: the stdin-carrier refusal is keyed on\nTHREE BASENAMES, so a same-class launcher under any other name becomes the COMMAND WORD ITSELF and\nthe gated program it launches is never examined. Read TG-F31.json in full first.\n\nVERIFY THE PREMISE BY OBSERVATION FIRST. The finding was labelled SUSPECTED-BY-DERIVATION because\nthe lens that found it could not execute the hook. Establish which launchers exist on this machine\nand which actually allow a gated program, through the REAL hook. REPORT ANY NOT INSTALLED as untested\nby construction, never as verified. If it does not reproduce, close REFUTED -- legitimate and useful.\n\nTHE COUNT IS THE ARGUMENT AND IT IS THE BAR THIS DROPLET MUST CLEAR: a denylist of gh verbs, a\ndenylist of carriers, a raw-string prefilter, a table of write options, a set of config keys, and now\na set of launcher basenames -- EVERY failed-open defect in this cascade has been an ENUMERATION, and\nevery repair that HELD instead made the undecidable case DENY. IF THE SHIPPED FIX ADDS FOUR NAMES,\nREFUTE IT by naming the fifth.\n\nThe principled shape already exists in this same file: the wrapper machinery refuses any UNMODELLED\noption grammar rather than guessing. A command that consumes a program name from argv or stdin and\nexecutes it is structurally the same class.\n\nWEIGH OVER-DENIAL HONESTLY -- these are ordinary tools, and over-denial teaches route-around, which\ncosts more than the bypass. A BLOCKED routed up is better than a partial measure that reads as a fix.\n\nDERIVE WHICH PERSONA ARM REACHES THIS CODE from the real branch conditions. The arm answer has\nalready differed THREE ways across this cascade -- unconditional for both, confined-only, and reached\nby no persona at all -- so do not inherit it from any brief.\n\nRead the observable correctly: parse stdout JSON hookSpecificOutput.permissionDecision, NEVER the\nexit code -- EVERY row exits 0 INCLUDING DENIES. A GREEN SUITE IS NOT EVIDENCE OF COVERAGE: a sweep\nfound ZERO rows for these launchers, which is why the suite reads green today.\n\nNever let a probed payload reach a shell -- pass probe strings as ARGV, and never point a probe at a\nreal remote.\n\nOpen with `TG-F31: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F31",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,31 @@
+{
+  "id": "TG-F27-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "TG-F27 build-QA proof",
+  "objective": "Is the claim supported? TARGET TG-F27, BUILD phase.\n\nTG-F27 is the largest hole found in this cascade, and it EXECUTED ACCIDENTALLY: a probe script built\na shell command by string concatenation around a payload under test, one payload contained a\nseparator, and A REAL git push TO ORIGIN RESULTED. The gate was working exactly as designed and was\nPOWERLESS -- the push was spawned by a running interpreter, not typed as a Bash command. Read\nTG-F27.json in full first.\n\nTHE CLAIM TO GRADE: the gate sees ONLY the Bash tool string, so an UNCONFINED persona that runs an\ninterpreter can have that interpreter spawn a shell with a gated command, and the gated words never\nappear in the string the gate was handed. HYLLA.md section 6 makes every subagent read-only on git\nUNCONDITIONALLY and names this gate as the enforcement.\n\nA PARTIAL MEASURE THAT READS AS A FIX IS WORSE THAN THE OPEN HOLE. Pattern-matching script contents\ncannot work -- a script is arbitrary code and what it spawns is undecidable in general -- and an\nenumeration of spawn spellings is the failed-open shape this cascade has replaced FOUR times. If the\nshipped answer is an enumeration, REFUTE IT by finding a spelling it misses.\n\nTWO LEGITIMATE OUTCOMES BESIDES A REAL CAPABILITY BOUNDARY: an explicit, LOUD acceptance that\nunconfined personas are trusted on this axis, recorded where a reader cannot miss it; or BLOCKED\nrouted to the developer. Either would mean the gate is a capability boundary only for CONFINED\npersonas, which contradicts how section 6 describes it -- so if that is what shipped, say so plainly\nrather than grading it as a fix.\n\nThe CONFINED arm already closes this by tool allowlist, so a confined-only probe reports it ABSENT.\nDERIVE the arm from the real branch conditions.\n\nRead the observable correctly: parse stdout JSON hookSpecificOutput.permissionDecision, NEVER the\nexit code -- EVERY row exits 0 INCLUDING DENIES.\n\nNEVER let a probed payload reach a shell. Pass probe strings as ARGV. That exact construction caused\nthe real push this droplet exists to prevent -- do not reproduce it while testing it.\n\nOpen with `TG-F27: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F27",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

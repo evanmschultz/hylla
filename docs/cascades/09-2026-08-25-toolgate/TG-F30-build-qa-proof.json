@@ -1,0 +1,31 @@
+{
+  "id": "TG-F30-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "TG-F30 build-QA proof",
+  "objective": "Is the claim supported? TARGET TG-F30, BUILD phase.\n\nTG-F30 makes the gate suite SAFE TO RUN CONCURRENTLY WITH ITSELF. Read TG-F30.json in full first.\n\nTHE DEFECT, MEASURED AND ATTRIBUTED: the planted-fixture case uses a FIXED SHARED DIRECTORY under\ndocs/cascades rather than a temporary one -- creating it, asserting, then deleting it by walking\nparents upward. With runs concurrent, ONE RUN DELETES THE FIXTURE WHILE ANOTHER IS STILL ASSERTING\nAGAINST IT. It already produced a false red: one 586/588 against four 588/588 over unchanged files.\nTHE SAME FILE ALREADY ALLOCATES A PROPER TEMPORARY DIRECTORY for a different case, which is what\nmakes this a defect rather than a design limit.\n\nTHE ORACLE IS CONCURRENCY, NOT A GREEN RUN. A single serial green PROVES NOTHING about this defect.\nRun the suite N times SIMULTANEOUSLY and compare counts against a serial reference.\n\nTHE GUARD IS THAT THE CASE MUST STILL TEST WHAT IT TESTED: a real on-disk planted script UNDER THE\nWRITE-CONFINED ROOT, denied via the relative exempt spelling. A fixture relocated to a system temp\npath outside that root would make the case VACUOUS -- it would pass for the wrong reason. Verify the\nisolation preserves the confinement constraint.\n\nWHY THIS MATTERS BEYOND ONE CASE: this suite is the acceptance instrument for EVERY droplet in the\ncascade. A suite that can report a FALSE RED is not a trustworthy oracle, and worse, it TEACHES\nAGENTS TO RE-RUN UNTIL GREEN -- which would convert a real red into noise.\n\nALSO CHECK, per HYLLA.md section 8: no node id and no process narrative survive in the fixture path\nor its comments. Comments and identifiers say WHY, never history -- and this repo is INGESTED, so a\nhistory-bearing name poisons the summary generated from it.\n\nAND VERIFY RATHER THAN ASSUME: the fixture is created under docs/cascades, where cascade RECORDS live\nand where the record validator walks. Confirm a concurrent validator run cannot trip over a\nhalf-created fixture tree.\n\nNever mutate the live suite in place -- other agents depend on it. Mutate a scratchpad copy.\n\nOpen with `TG-F30: SUPPORTED|NOT SUPPORTED`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F30",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

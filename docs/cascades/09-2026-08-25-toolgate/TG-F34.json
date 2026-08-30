@@ -1,0 +1,46 @@
+{
+  "id": "TG-F34",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a node record can be destroyed by hard link or rename around the writer",
+  "objective": "TWO ROUTES BY WHICH A WRITE-CONFINED PERSONA CAN DESTROY A NODE RECORD WITHOUT GOING THROUGH THE WRITER, both found by the TG-F6 build-QA lens and both on the LIVE confined arm. They are one seam -- RECORD INTEGRITY UNDER PATH ALIASING -- and the record rule that guards it resolves only one of the two aliasing mechanisms.\n\nROUTE ONE, HARD LINKS. The record guard canonicalises through a resolver that follows SYMLINKS. A HARD LINK HAS NO CANONICAL NAME -- it IS the file, under a second name -- so linking a record to an innocuous path and then truncating that path destroys the record's inode WITH BOTH STEPS ALLOWED. The linking command is judged on its DESTINATION only, and the write-target extractor has no entry for it. Labelled SUSPECTED-EXECUTABLE by the lens, which could not create the link because it is forbidden the mutation -- CONFIRM OR REFUTE IT BY EXECUTION on a THROWAWAY record you create yourself, never on a live one.\n\nROUTE TWO, RENAME. A confined persona can MOVE a node record out from under its path, because source-inspection for moves is consulted ONLY on the mechanism arm, which no persona reaches. The suite tests only the cross-directory form, which denies on its DESTINATION and therefore proves nothing about the same-directory form. This scoping was DELIBERATE and recorded in a sibling droplet's outcome -- so this droplet is not reversing a decision, it is supplying the CONSEQUENCE that decision was taken without.\n\nWHY THIS MATTERS MORE THAN AN ORDINARY WRITE ESCAPE: node records ARE the cascade's memory. DL-211 confines writes so that records change only through the writer, which enforces write-once outcomes, terminal statuses and legal transitions. A persona that can truncate or rename a record around the writer can erase a refuting verdict -- and this session has already measured how much damage an overwritten evidence field does, when the orchestrator itself destroyed a lens's findings by a bad direct edit.\n\nONE ROUTE IS A WORDING DEFECT AS WELL AS A HOLE, AND BOTH HALVES NEED FIXING. The guarding clause claims to hold REGARDLESS OF INDIRECTION, which is FALSE for hard links, while the cascade record separately and correctly scopes the claim to parse-time resolution. A clause whose stated universality exceeds its mechanism is the shape that lets the next reader assume cover that does not exist -- and an ENUMERATED refuting observation cannot falsify a UNIVERSALLY QUANTIFIED clause, which is how this survived review. EITHER narrow the clause to what the mechanism actually delivers, or extend the mechanism. Do not leave them disagreeing.\n\nWEIGH OVER-DENIAL HONESTLY: linking and renaming are ordinary operations, and denying them wholesale would break real work. The narrow question is whether a RECORD can be reached by either route, not whether these commands are dangerous in general.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-F33",
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A node record cannot be truncated or renamed by a write-confined persona except through the writer. REFUTING OBSERVATION: a record's bytes changing, or its path ceasing to hold it, after a sequence in which every step was ALLOWED. An INERT tree fails this -- both routes are open today, one executed-pending-confirmation and one byte-established.",
+    "GUARD, may only say NO: linking and renaming files that are NOT records still ALLOW. REFUTING OBSERVATION: a control from the accept-vs-control probe denying. These are ordinary operations and denying them wholesale breaks real work.",
+    "The guarding clause's stated scope matches its mechanism. REFUTING OBSERVATION: a clause claiming to hold REGARDLESS OF INDIRECTION while the mechanism resolves only symlinks -- a universal claim whose refuting observation is enumerated is not graded, which is how this survived review."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CONFIRM OR REFUTE ROUTE ONE BY EXECUTION on a THROWAWAY record you create yourself under the permitted root. NEVER on a live node record -- records are the cascade's memory and an erased verdict is unrecoverable. If it does not reproduce, close that half REFUTED.",
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count before and after. ADD ROWS for the same-directory rename -- the suite currently tests only the cross-directory form, which denies on its destination and therefore proves nothing about this.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED. Mutate a SCRATCHPAD COPY, never the live gate. Confirm EXACTLY the new cases fail and no others, and DISTINGUISH A RED SUITE FROM A CRASH on traceback count AND case count.",
+    "Accept-vs-control through the REAL hook on the CONFINED arm, parsing stdout JSON hookSpecificOutput.permissionDecision -- NEVER the exit code, since EVERY row exits 0 INCLUDING DENIES. Derive the arm from the real branch conditions; the mechanism arm is reached by no persona, which is precisely why route two is open."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

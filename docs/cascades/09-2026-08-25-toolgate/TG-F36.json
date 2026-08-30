@@ -1,0 +1,52 @@
+{
+  "id": "TG-F36",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a wrapper's chdir moves the cwd the pinned-script anchor resolves against",
+  "objective": "EXECUTED BY THE TG-F2 BUILD-QA LENS, WHICH THEN DELIBERATELY STOPPED SHORT OF THE MUTATION THAT WOULD COMPLETE IT: A WRAPPER'S DIRECTORY-CHANGE OPTION DEFEATS THE REALPATH PIN THE INTERPRETER EXEMPTION EXISTS TO PROTECT.\n\nTHE CHAIN, EACH LINK BYTE-GROUNDED. The wrapper grammar lists the directory-change option as VALUE-TAKING, so the wrapper scanner correctly steps over both it and its value -- and the command word therefore resolves to the BARE INTERPRETER, which SATISFIES the exemption's interpreter anchor. Meanwhile the exemption resolves a RELATIVE script path against the PAYLOAD CWD only. THE WRAPPER'S CHDIR IS INVISIBLE TO THAT RESOLUTION. So the gate believes it is authorising a pinned script at one path while the shell will run whatever sits at the SAME RELATIVE PATH UNDER A DIFFERENT DIRECTORY.\n\nWHAT IS VERIFIED AND WHAT IS NOT, kept strictly apart: the ALLOW verdict is VERIFIED, and the interpreter was observed running with the moved working directory. The full exploit is SUSPECTED-BY-CONSTRUCTION, because completing it requires PLANTING A FILE inside the persona-writable root -- a mutation the lens refused to make. CONFIRM IT YOURSELF with a THROWAWAY file you create and delete, and if it does NOT reproduce, close REFUTED.\n\nTHIS IS THE THIRD TIME THIS EXACT FAMILY HAS FAILED, AND THE PATTERN IS THE POINT. First the script side was unanchored. Then the script side was anchored and THE INTERPRETER SIDE WAS LEFT BASENAMED, which was an arbitrary-code-execution hole. Now both are anchored and THE CWD THE ANCHOR RESOLVES AGAINST IS ATTACKER-INFLUENCED. Each fix anchored one input and left another client-controlled input feeding the same decision. THE LESSON A SIBLING LENS ALREADY WROTE DOWN: ANCHORED X IS NOT ANCHORED EVERY CLIENT-CONTROLLED INPUT TO X. Do not close only the wrapper option in front of you -- ENUMERATE EVERY INPUT THAT FEEDS THIS RESOLUTION and say which are client-controlled.\n\nTWO CANDIDATE SHAPES, and derive rather than assume: drop the directory-change option from the wrapper grammar so the chain becomes unprovable and DENIES, which is the undecidable-must-deny direction that has held everywhere else in this file; or require an ABSOLUTE pinned path whenever ANY wrapper option can move the working directory. The second is stronger if the option set can grow; the first is simpler if it cannot. WEIGH BOTH.\n\nZERO SUITE COVERAGE TODAY: the only related row is an ALLOW control, so this interaction is never asked and the suite reads green while it is open. Add rows for it.\n\nTHE EXEMPTION IS REACHED ONLY UNDER WRITE-CONFINEMENT, so an unconfined probe of it is VACUOUS BY CONSTRUCTION -- but DERIVE that from the real branch conditions rather than taking it from this brief; the arm answer has come out three different ways across this cascade.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-F35",
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The pinned-script exemption resolves against a directory no client input can move. REFUTING OBSERVATION: an exempt spelling allowing while the shell would execute a file at a DIFFERENT path than the one the gate authorised. An INERT tree fails this -- the ALLOW is executed and confirmed today.",
+    "GUARD, may only say NO: the sanctioned writer and the pinned suites still run for the personas that depend on them. REFUTING OBSERVATION: a control from the accept-vs-control probe denying. Over-denial here breaks the cascade's own tooling, which is the one thing these personas cannot work without."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CONFIRM THE CHAIN with a THROWAWAY file you create under the permitted root and delete afterwards. NEVER plant anything that could persist as a real script. If it does not reproduce, close REFUTED.",
+    "ENUMERATE EVERY CLIENT-CONTROLLED INPUT feeding the exemption's resolution, and state which are anchored and which are not. This family has now failed three times by anchoring one input and leaving another; a fix that closes only the observed option repeats it.",
+    "python3 -B .claude/hooks/subagent_gate_test.py, differential count before and after. ADD ROWS for the wrapper-chdir interaction -- there are none today, which is why the suite reads green.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED. Mutate a SCRATCHPAD COPY, never the live gate. Confirm EXACTLY the new cases fail and no others, and DISTINGUISH A RED SUITE FROM A CRASH on traceback count AND case count.",
+    "Accept-vs-control through the REAL hook on the CONFINED arm, parsing stdout JSON hookSpecificOutput.permissionDecision -- NEVER the exit code, since EVERY row exits 0 INCLUDING DENIES."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "author": "orchestrator",
+      "ts": "2026-08-30T14:39:38Z",
+      "body": "INDEPENDENTLY CORROBORATED BY A SECOND LENS. This defect was found by the TG-F2 build-QA proof and then, separately and without knowledge of it, by the TG-F15 build-QA falsification lens. Two lenses reaching the same chain from different targets is the strongest signal this cascade produces -- treat the chain as established and spend the effort on the FIX, not on re-deriving the defect.\n\nTHE SECOND LENS SUPPLIED THE COMPLETE END-TO-END SCENARIO, entirely inside a write-confined persona's GRANTED authority: create a directory under the permitted root; write an arbitrary file there through a permitted command whose redirection target is confined; then invoke the exempt spelling through the cwd-moving wrapper, so the interpreter resolves the pinned RELATIVE path under the planted directory. THE WARRANT FOR THE WRITE STEP IS THE SUITE'S OWN COMMENT, which states that a persona writing its own copy of a validator under the permitted root is LEGAL -- the same comment that justifies the interpreter anchor defeats the cwd anchor. Both the short and long spellings of the option are modelled as value-taking and both are skipped, and the same chain reaches the WRITE-AUTHORITY exemption by substituting the other pinned script.\n\nCOVERAGE ABSENCE IS PROVED, NOT ASSERTED: exactly one suite row mentions the option and it is an ALLOW control on the unconfined arm. ZERO rows combine a cwd-changing wrapper with an exempt script.\n\nEXACT ROWS FOR THE UNCONFINED PROBE, from that lens, to be run with the payload cwd at the repo root and a write-confined agent type: the exempt validator invoked through the short-option form and through the long-option form, each expected to ALLOW today and required to DENY after the fix. CONTROLS THAT MUST STAY ALLOW: the wrapper in front of an ordinary command on the unconfined arm, the plain exempt invocation, and the exempt invocation behind the builtin-forcing wrapper.\n\nITS PROPOSED SHAPE, ARGUED RATHER THAN ASSERTED: it offered the narrow per-option refusal and REJECTED ITS OWN OPTION as still an enumeration, preferring either an ABSOLUTE-PATH requirement whenever any cwd-affecting wrapper is present, or moving the option out of the modelled grammar into the fail-closed undecidable path the wrapper machinery already argues for. It named the concrete cost: one existing ALLOW control would need respelling or an explicit carve-out."
+    }
+  ],
+  "outcome": null
+}
