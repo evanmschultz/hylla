@@ -8992,3 +8992,56 @@ the one production path reaching a chat model.
 *Falsifiable: an MVP ingest path that executes ingested code or spawns a subprocess; a doc asserting
 ingestion may target untrusted sources; a doc asserting a per-artifact trust flag exists at MVP; new
 MVP work building an ingest trust gate; a claim this ruling changes DL-1's GDD/editing arm.*
+
+## DL-250 · LSP-assisted ingest is MVP and REQUIRED; ingestion RUNS CODE and MVP assumes it is trusted — supersedes DL-249's never-execute clause (dev-ruled 2026-08-31)
+
+**RULED: language servers are NECESSARY NOW, not roadmap.** They are how cross-file EDGE CORRECTNESS
+is achieved: when a function calls another function in another file, the LSP is what identifies the
+target and gets the ids right. LSP-assisted ingest is therefore **MVP scope**.
+
+**CONSEQUENCE, stated plainly because it is the whole point: MVP INGESTION RUNS CODE.** Language
+servers execute code as part of analysis — rust-analyzer runs `build.rs` and proc-macros, tsserver
+runs tsconfig plugins, gopls has toolchain-directive exec paths (DL-40, `:775-777`). **DL-249's
+clause that the enforced invariant is "ingestion NEVER EXECUTES INGESTED CODE" is RETRACTED.** It was
+true only of the pre-LSP ingest path and is false of the one we are building.
+
+**DL-249's SURVIVING HALF, unchanged and still ruled:** MVP builds NO trust machinery on the
+ingestion path; per-artifact trust state is ROADMAP (RM20); the axis is EXECUTION rather than
+visibility; DL-1's GDD/editing arm is untouched.
+
+**THE MVP SAFETY POSTURE IS AN ASSUMPTION, NOT A GUARANTEE, AND MUST BE STATED AS ONE.** We assume
+the code being ingested is trusted, because it is the user's own code and they chose to ingest it.
+**Every ingest TOOL DEFINITION and CLI surface MUST SAY: DO NOT INGEST UNTRUSTED CODE.** That warning
+is not a nicety — it is the entire control at MVP, so it must reach the agent and the operator at the
+point of use, not only in a design document. Post-MVP the warning stays and gains a pointer to the
+supported way to do it safely; wording for that is deferred.
+
+**WHY THE STATIC RESOLVER IS NOT ENOUGH — and equally, why the graph is NOT currently wrong.** The
+shipped resolver is deny-by-default and its failure mode is a MISSING or COARSER edge, never a false
+one: `crates/hylla-ingest/src/builder/code.rs:1801` records "the coarse attribution is a MISS on
+precision, never a false edge", `:1810-1814` emits a decl→decl `references` edge ONLY when bage
+vouched an `ImportedName` AND the resolver bound one concrete in-corpus origin, and AF10 states
+"NONE constructs a false decl bind — all miss/coarse-direction". What is MISSED without an LSP:
+type-directed calls where the callee never arrived through a named import (the largest gap),
+re-export chains — the resolver binds the module a path literally names, one hop, never the final
+symbol home — `&dyn`/trait dispatch, dynamic `import()`, and `#[cfg]`-gated imports.
+`crates/hylla-ingest/src/resolve/mod.rs:68-71` already carries an `AmbiguityReason` taxonomy
+described as the "LSP-only ambiguity taxonomy", so the integration seam is designed and unused.
+
+**MEASURED STATE, so the work is scoped honestly.** The registry and operator surface EXIST:
+`crates/hylla-settings/src/lsp.rs` ships `lsp_set`/`lsp_list`/`lsp_get`, `hylla lsp` ships in
+`crates/hylla-cli/src/cmd/lsp.rs`, and the GDD edit gate already refuses code-language legs without a
+registration. **INGEST HAS ZERO LSP WIRING** — `rg -ni lsp crates/hylla-ingest/src/` returns one
+comment and no call. Wiring LSP into ingest edge resolution is NEW MVP WORK.
+
+**CONSEQUENCES OWED:**
+- `SPEC.md` INV-191 says MVP ingest never runs a language server. That is now FALSE and must state
+  the assumption instead.
+- `HYLLA.md`'s ingestion bullet and DL-249's never-execute wording must match this ruling.
+- Ingest tool definitions (`hylla_ingest` MCP surface) and the `hylla ingest` CLI must carry the
+  DO-NOT-INGEST-UNTRUSTED-CODE warning.
+- A plan unit is owed for LSP-assisted edge resolution consuming `Resolution::Ambiguous`.
+
+*Falsifiable: an MVP plan treating LSP-assisted ingest as roadmap; a doc asserting MVP ingestion
+never executes code; an ingest tool definition with no untrusted-code warning; a claim the static
+resolver emits false edges.*

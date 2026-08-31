@@ -238,19 +238,21 @@ Decided, load-bearing every wave:
   (§6.14). Contributors BYO embeddings (no bundled default, fail-loud unset); the dev/test route we
   actually use is recorded in `docs/HANDOFF.md`, not here.
 - **Trust boundary (DL-1, ingestion arm superseded by DL-249)**: TWO surfaces, distinct rules.
-  (1) **Ingestion** — **MVP BUILDS NO TRUST MACHINERY HERE. The invariant is NEVER EXECUTE INGESTED
-  CODE, and MVP ASSUMES what goes in is trusted (DL-249).** The axis is EXECUTION, never visibility:
-  reading bytes does not run them, so **file visibility is not the hazard; code EXECUTION is.**
-  Enforced today: STATIC ANALYSIS ONLY, NEVER runs code, NEVER runs code-executing git ops (no
-  `git status`-class ops; ingest git reader = pure-Rust gix `Options::isolated()` +
-  `filter_config_section` denying repo-local config, so filter drivers are structurally dead, not
-  merely unused; no subprocess); untrusted content always fenced ⟪HYLLA_DATA⟫.
-  **PER-ARTIFACT TRUST STATE — each artifact carrying its own trusted flag — IS ROADMAP (RM20), NOT
-  MVP.** It becomes REQUIRED when something actually RUNS ingested code: DL-40's LSP-assisted ingest
-  (rust-analyzer `build.rs`/proc-macros, tsserver plugins, gopls toolchain paths) or RM19/RM23's
-  sandboxed dynamic analysis. **No ingest-side trust gate is built at MVP, and its absence is
-  CORRECT rather than a defect** — `crates/hylla-cli/src/cmd/ingest.rs` holds no trust check, and
-  `ensure_trusted` is scoped to GDD/edit entries. (2) **GDD/editing**
+  (1) **Ingestion** — **MVP INGESTION RUNS CODE, ASSUMES ITS INPUT IS TRUSTED, AND BUILDS NO TRUST
+  MACHINERY (DL-250, superseding DL-249's never-execute clause).** LSP-assisted ingest is MVP and
+  REQUIRED: language servers are how cross-file EDGE CORRECTNESS is achieved, and they execute code —
+  rust-analyzer `build.rs`/proc-macros, tsserver plugins, gopls toolchain paths.
+  **THE MVP CONTROL IS A WARNING, NOT A GATE, so it must reach the point of use: every ingest tool
+  definition and CLI surface SAYS "DO NOT INGEST UNTRUSTED CODE."**
+  The axis is EXECUTION, never visibility: reading bytes does not run them, so **file visibility is
+  not the hazard; code EXECUTION is.** Non-LSP ingest remains static — no subprocess, no
+  code-executing git ops; ingest git reader = pure-Rust gix `Options::isolated()` +
+  `filter_config_section` denying repo-local config, so filter drivers are structurally dead rather
+  than merely unused. Untrusted content always fenced ⟪HYLLA_DATA⟫.
+  **PER-ARTIFACT TRUST STATE — each artifact carrying its own trusted flag — plus sandbox isolation
+  are ROADMAP (RM20/RM19/RM23), and together they are what REPLACES the assumption**, making it safe
+  to ingest code you do not own. **No ingest-side trust gate is built at MVP, and its absence is
+  CORRECT rather than a defect.** (2) **GDD/editing**
   — TRUSTED (dev-owned/actively-worked) repos ONLY, NEVER untrusted; gated by the MVP **trust
   popup** (VS Code/Claude Code-style "do you trust this?"; dirs+repos persisted in settings.db;
   GDD/edit tools refuse on untrusted). On trusted repos git status/LSP/format (bage GDD-IDE tools) =
