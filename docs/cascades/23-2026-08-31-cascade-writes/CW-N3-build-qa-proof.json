@@ -1,0 +1,36 @@
+{
+  "id": "CW-N3-build-qa-proof",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof of CW-N3",
+  "objective": "Grade CW-N3, which made context_blocks replaceable whole through node.py. THE POINT OF THE DROPLET is that cmd_anchor replaces by REF EQUALITY and can never DROP a block, so a lens that refutes a whole context set had no way to retract it, and every anchored record rots the moment a line is inserted above it in node.py. THE REPRESENTATION WAS DECIDED AND IS NOT REOPENABLE: an element is one --value carrying the same key=value spec string --context-block already takes, parsed by _parse_blocks, so the parser stays the single place a block's shape is defined and anchor_state is preserved BY CONSTRUCTION. A JSON-blob-per-value form was considered and rejected. RE-DERIVE EVERY PATH, SYMBOL AND LINE; the builder itself reported that its own edit shifted every node.py line at or below the insertion point, so any number you were given is a hint. EXECUTE, do not derive: python3 -B .claude/skills/cascade/node_test.py, expecting 67/67, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Report both verbatim. Counts are telemetry, never grounds to fail. YOUR LENS IS PROOF: is the claim SUPPORTED? Confirm the emptying refusal and the backtick guard BOTH still fire on this field, that a comma-bearing label round-trips, and that a rewritten record survives the validator.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N3"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

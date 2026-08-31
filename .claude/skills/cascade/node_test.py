@@ -192,6 +192,22 @@ METACHAR_STEP = ("python3 -B .claude/skills/cascade/node_test.py; "
 ANCHOR_REF = ".claude/skills/cascade/node.py:74-101"
 ANCHOR_TEXT = "def _parse_blocks"
 
+# The set a refuted lens disowns, and the two blocks that replace it. Both replacement refs are
+# REAL, so the validator's resolution rules run on the bytes rather than skipping an unresolvable
+# ref and certifying green by silence.
+STALE_BLOCKS = ["ref=stale/one.rs:1-4,anchor_state=new,label=first stale",
+                "ref=stale/two.rs:1-4,anchor_state=new,label=second stale",
+                "ref=stale/three.rs:1-4,anchor_state=new,label=third stale"]
+STALE_REFS = ["stale/one.rs:1-4", "stale/two.rs:1-4", "stale/three.rs:1-4"]
+ANCHOR_STALE = ("anchor", "--id", "PC-B1",
+                *[arg for spec in STALE_BLOCKS for arg in ("--context-block", spec)])
+CB_EXISTING = "ref=.claude/skills/cascade/node.py:198-229,anchor_state=existing,kind=code"
+CB_NEW = "ref=.claude/skills/cascade/node_test.py:1,anchor_state=new,label=x"
+CB_WANT = [{"ref": ".claude/skills/cascade/node.py:198-229",
+            "anchor_state": "existing", "kind": "code"},
+           {"ref": ".claude/skills/cascade/node_test.py:1",
+            "anchor_state": "new", "label": "x"}]
+
 
 def _gate_allows(cmd: str) -> bool:
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
@@ -652,6 +668,41 @@ R = [
          "anchor", "--id", "PC-B1", "--context-block",
          f"ref={ANCHOR_REF},anchor_state=existing,anchor_text={ANCHOR_TEXT},"
          "importance=primary,kind=code,label=the parser under test",
+         after=lambda d: unaccused(d, "PC-B1")),
+
+    # --- context_blocks is the one planner-authored set with no retraction: `anchor` adds a
+    # block or re-points one ref, so a context set a lens refutes stays in the record beside its
+    # correction. It rewrites through the parser `create` and `anchor` already use, which is what
+    # keeps anchor_state on every element a repair writes — the field the checker's fabrication
+    # rule reads, and therefore the one a repair must not be able to drop. ---
+    case("replace rewrites the WHOLE context_blocks set, each element keeping the "
+         "anchor_state it was supplied with", "OK",
+         "replace", "--id", "PC-B1", "--field", "context_blocks",
+         "--value", CB_EXISTING, "--value", CB_NEW,
+         pre=ANCHOR_STALE,
+         after=lambda d: node(d, "PC-B1")["context_blocks"] == CB_WANT),
+    case("replace refuses a context_block with no anchor_state, naming the ref, and the "
+         "prior set SURVIVES", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "context_blocks",
+         "--value", "ref=.claude/skills/cascade/node.py:198-229",
+         pre=ANCHOR_STALE,
+         out_has="anchor_state=existing|new",
+         after=lambda d: [b["ref"] for b in node(d, "PC-B1")["context_blocks"]]
+         == STALE_REFS),
+    case("replace refuses emptying context_blocks — a blanked set asserts nothing", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "context_blocks",
+         pre=ANCHOR_STALE,
+         out_has="an empty list is the state this verb repairs",
+         after=lambda d: [b["ref"] for b in node(d, "PC-B1")["context_blocks"]]
+         == STALE_REFS),
+    case("replace refuses a backticked context_block — a shell may have eaten it", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "context_blocks",
+         "--value", f"ref=x.rs:1,anchor_state=new,label={chr(96)}apply{chr(96)}"),
+    # The stored shape is judged by the checker that reads the cited bytes, never by node.py
+    # agreeing with itself about what it wrote.
+    case("the VALIDATOR accepts the context_blocks that replace wrote", "OK",
+         "replace", "--id", "PC-B1", "--field", "context_blocks",
+         "--value", CB_EXISTING, "--value", CB_NEW,
          after=lambda d: unaccused(d, "PC-B1")),
 
     metachar_prose_survives_amendment(),

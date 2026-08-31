@@ -1,8 +1,11 @@
 //! `hylla lsp {list,add,remove}`: the operator door onto the BYO language-server
 //! registry ([`SettingsDb::lsp_set`]/`lsp_list`/`lsp_remove`).
 //!
-//! Without this surface the registry has no writer, so every code-language GDD
-//! edit stays refused by the MCP `lsp-unavailable` gate that reads it.
+//! Without this surface the registry has no writer, so the MCP `lsp-unavailable`
+//! gate that reads it refuses every CONTENT-LANDING code-language leg —
+//! `edit_region` and the `create_file`/`move_file` DESTINATION. Removal legs
+//! (`delete_file`, a `move_file` SOURCE) vacate a path instead of landing bytes,
+//! make no structural claim, and are NOT gated.
 //!
 //! HARDCODES NOTHING: `--command`, `--arg` and `--root-marker` are all REQUIRED
 //! flags. `--arg`/`--root-marker` accept a bare occurrence for an explicit empty

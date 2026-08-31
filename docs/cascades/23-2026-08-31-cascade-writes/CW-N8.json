@@ -1,0 +1,40 @@
+{
+  "id": "CW-N8",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the collision rule stops counting pairs that already ran",
+  "objective": "The shared-file collision rule counts pairs that can never collide, because it does not model COMPLETION. A node whose status is complete or failed has already run and will never write again, so requiring a blocked_by edge to it demands an edge that orders nothing - which is the reasoning the checker ALREADY applies on the DL-212 barrier, in its own words, when it says an edge to a node that recorded no outcome 'did not order anything'. MEASURED, and the numbers are telemetry rather than the argument: across every cascade directory the rule emits 2857 collision problems, of which 749 name only terminal nodes; cascade 09 alone emits 1544, of which 210 are complete-versus-complete and 1028 pair a complete node against a pending one. THE DANGER THIS DROPLET MUST NOT CREATE is a rule that goes quiet on a real collision: two PENDING writers of one file must still fail, and a pending writer against a complete one is the case to think hardest about - the complete node will not write again, so there is nothing to serialize, but a reader must be able to tell that from a genuine miss. Suppressing a problem is not the same as proving it cannot happen, and a checker that skips what it cannot resolve is not evidence. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The shared-file collision rule emits NO problem for a pair in which every named node is terminal (complete or failed), and STILL emits one for a pair of two non-terminal writers of the same file with no edge between them. Both directions are locked by a synthesized fixture record in the checker's own suite, not by running it over docs/cascades - a suite that rests on live records asserts on state nobody owns."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/check_nodes_test.py . The floor is 134/134 and the new cases must raise it. No sibling droplet runs this command.",
+    "Report the BEFORE and AFTER problem count for docs/cascades/09-2026-08-25-toolgate as telemetry only. A count is never grounds to accept or reject this change; the fixture cases are the oracle.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED TWICE, MUTATING PRODUCTION AND NEVER THE ASSERTION: first make the new predicate treat EVERY pair as terminal and confirm the two-pending-writers case reds; restore. Then make it treat NO pair as terminal and confirm the all-terminal case reds; restore. A mutation that only loosens an assertion can never go red and does not count."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

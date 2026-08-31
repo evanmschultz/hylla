@@ -49,7 +49,11 @@ SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"
 # scope a refuted lens just repaired. Prose stays verbatim — a separator with no escape
 # shreds an author's clause.
 PATH_SHAPED = {"paths", "crates"}
-AMENDABLE = {"acceptance", "validation_plan"} | PATH_SHAPED
+# context_blocks is here because `anchor` can add a block or re-point one ref and can never DROP
+# one: a context set a lens refutes would otherwise stay in the record beside its own correction.
+# Its elements reach the record through `_parse_blocks`, the one place a block's shape is defined,
+# so a repair cannot spell a block the other write paths would refuse.
+AMENDABLE = {"acceptance", "validation_plan", "context_blocks"} | PATH_SHAPED
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
@@ -221,6 +225,11 @@ def cmd_replace(a):
     shreds any clause that legitimately contains it, silently, in a record that
     stays valid JSON. A PATH_SHAPED field is the exception and splits, because it
     must reach the record spelled exactly as `create` spells it.
+
+    A context_blocks element goes through the shared block parser rather than being
+    stored as given: a block whose anchor_state a repair could drop is a block the
+    checker's fabrication rule can no longer judge, so the refusal that guards it
+    must live on this path too, and it can only be the same one.
     """
     if a.field not in AMENDABLE:
         die(f"field {a.field!r} is not replaceable here (replaceable: {sorted(AMENDABLE)}). "
@@ -236,6 +245,8 @@ def cmd_replace(a):
             vals.append(text)
     if a.field in PATH_SHAPED:
         vals = _split(vals)
+    elif a.field == "context_blocks":
+        vals = _parse_blocks(vals)
     if not vals:
         die(f"`replace --field {a.field}` needs at least one non-empty value — "
             "an empty list is the state this verb repairs, never one it may write")
@@ -555,7 +566,8 @@ r.add_argument("--field", required=True,
                help=f"one of {sorted(AMENDABLE)}; the whole list is rewritten")
 r.add_argument("--value", action="append",
                help="ONE element; repeat the flag per element. Prose is stored verbatim; "
-                    f"{sorted(PATH_SHAPED)} also comma-split, as `create` does")
+                    f"{sorted(PATH_SHAPED)} also comma-split, as `create` does; a "
+                    "context_blocks element is one --context-block spec string")
 r.add_argument("--value-file", dest="value_file", action="append",
                help="one file, no shell substitution; a PATH_SHAPED field still comma-splits it")
 r.set_defaults(fn=cmd_replace)
