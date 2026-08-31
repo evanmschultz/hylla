@@ -1,0 +1,52 @@
+CW-N1 BUILD-QA PROOF evidence. All executed from repo root.
+
+SUITE: python3 -B .claude/skills/cascade/node_test.py . => 54/54 passed. Builder claim of 54/54 CONFIRMED.
+DIFF SCOPE: git diff on node.py + node_test.py => 2 files, +64 -3. node.py +12 -3, node_test.py +52 -0. SKILL.md diff has zero replace/paths/crates hits, so no doc spillover.
+
+RE-DERIVED LINES, post-change:
+  node.py:47-50 PATH_SHAPED rationale comment; :51 PATH_SHAPED = paths + crates; :52 AMENDABLE = acceptance + validation_plan union PATH_SHAPED
+  node.py:56-67 _split; :149 cmd_create routes paths and crates through _split
+  node.py:203-237 cmd_replace; :218-220 not-replaceable refusal; :221 blank filter; :222-225 backtick guard; :226-229 value-file; :230-231 PATH_SHAPED split; :232-234 emptying refusal. THE SPLIT RUNS BEFORE THE CHECK.
+  node.py:547-553 replace argparse help
+  node_test.py:231-260 create_and_replace_agree_on_paths; :439 crates flatten; :444 no-value refusal; :448 comma-bearing acceptance; :573 oracle invoked in R
+
+SURFACE 1 ORDERING. EXECUTED on throwaway dir docs/cascades/_qa-scratch-CW-N1, never a live record:
+  replace --field paths --value comma-only      => REFUSED rc=2, emptying message, record unchanged
+  replace --field paths with no --value         => REFUSED rc=2
+  replace --field paths --value space-comma-soup=> REFUSED rc=2
+  replace --field crates --value two-commas     => REFUSED rc=2
+  A comma-only value CANNOT blank a scope. Split-before-check is the correct order.
+
+SURFACE 2 GUARDS STILL FIRE. EXECUTED:
+  replace --field blocked_by => REFUSED, names block/unblock, replaceable set printed as acceptance, crates, paths, validation_plan
+  replace --field paths with a backtick pair => REFUSED, backtick message. Guard untouched by diff.
+  set --field paths => REFUSED. Settable set still objective, require_children_complete, risky, status, title. SETTABLE UNWIDENED.
+  value-file into acceptance => ONE element, commas intact. value-file into paths => flattens, same discipline as create.
+
+SURFACE 3 SCOPE. AMENDABLE widened by EXACTLY paths and crates, node.py:51-52. SETTABLE, blocked_by, outcome, id, parent, kind, target_id untouched in diff. context_blocks untouched, so CW-N3 scope intact.
+
+SURFACE 4 EQUIVALENCE. EXECUTED, element ORDER included:
+  X1 create --paths a/x.rs,a/y.rs --paths b/z.rs         => a/x.rs, a/y.rs, b/z.rs
+  X2 replace --value a/x.rs,a/y.rs --value b/z.rs        => a/x.rs, a/y.rs, b/z.rs, prior stale.rs gone
+  X3 create --paths a/x.rs --paths a/y.rs --paths b/z.rs => a/x.rs, a/y.rs, b/z.rs
+  X4 replace --value a/x.rs,a/y.rs,b/z.rs                => a/x.rs, a/y.rs, b/z.rs
+  Four input shapes, one array, identical order. ORACLE SUPPORTED.
+  DOWNSTREAM OBSERVABLE: check_nodes.py on the scratch dir raises the concurrent-write FAIL for X2 and X4 on a/x.rs, a/y.rs AND b/z.rs, i.e. the detector SEES replace-written elements. Under verbatim storage X4 holds one packed element and the detector goes blind on it. That is the real observable that dies if the change is reverted.
+
+SURFACE 5 PROSE VERBATIM. EXHAUSTIVE, not merely enumerated: AMENDABLE minus PATH_SHAPED is exactly acceptance and validation_plan, both executed:
+  replace --field acceptance with two comma-bearing clauses => TWO elements, commas intact
+  replace --field validation_plan --value run A, then B, then C => ONE element, commas intact
+
+COUNTERFACTUALS: DERIVED, NOT EXECUTED. Mutating .claude/skills/cascade/ is forbidden to this lane. Inert, PATH_SHAPED out of AMENDABLE, hits node.py:218-220 and exits 2, corroborated by the EXECUTED blocked_by refusal on the same branch. Verbatim, dropping node.py:230-231, leaves two elements against the three-element want at node_test.py:234, so node_test.py:231-260 goes RED. Builder-reported 51/54 and 52/54 are CONSISTENT but UNVERIFIED by me.
+
+HYLLA.md section 8 COMMENT GRADE: PASS. Added comments node.py:47-50, node.py:215-216, node_test.py:232-237 and the block above node_test.py:439 state WHY - the equality contract of the concurrent-write detector, and that a separator with no escape shreds prose. Zero dates, zero DL numbers, zero round references, zero was-X-now-Y in ADDED text. The DL-152 mention at node.py:36-40 is PRE-EXISTING and outside this diff.
+
+TELEMETRY, never grounds to fail: planner sizing prod_symbols=1 prod_loc=10 test_loc=35 prod_files=1. Re-derived: prod_symbols=1 PATH_SHAPED, prod_loc +12 -3, prod_files=1, test_loc +52. test_loc drift +17.
+
+MINOR / OWED, non-writable by this lane:
+  1. CW-N1.json:10 status=complete but CW-N1.json:74 outcome=null. Builder comment at :71 records the transition as denied. OWED orchestrator write: node.py outcome docs/cascades/23-2026-08-31-cascade-writes --id CW-N1 --verdict supported --status complete --ts 2026-08-31.
+  2. CW-N1 context_blocks anchors stale by this droplet own insertion: :27 node.py:47 -> 52, :33 node.py:198-229 -> 203-237, :39 node.py:51-62 -> 56-67, :45 node.py:144 -> 149.
+  3. node.py:550 f-prefix on a fragment with no placeholder. Cosmetic.
+  4. LITTER I CREATED AND CANNOT DELETE, rm denied to this persona: docs/cascades/_qa-scratch-CW-N1/ holding X1-X4.json plus vf.txt and vp.txt. Throwaway probe fixtures only, no live record touched. OWED cleanup by the orchestrator.
+
+VERDICT: SUPPORTED.

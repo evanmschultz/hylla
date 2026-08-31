@@ -1,0 +1,81 @@
+{
+  "id": "CW-N3",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "replace rewrites context_blocks whole, and anchor_state survives it",
+  "objective": "context_blocks is unreachable from cmd_replace, and cmd_anchor at node.py:164-172 can only ADD or re-point one ref - it can never DROP a block, so a lens that refutes a whole context set has no way to retract it. Add context_blocks to AMENDABLE and give cmd_replace a branch for it. DECIDED REPRESENTATION, and this is the question CW.json required be settled rather than deferred: an element is supplied as one --value carrying the SAME key=value spec string that --context-block already takes at create and anchor, parsed by _parse_blocks. Nothing new is invented, the parser is the single place the shape is defined, and anchor_state is preserved BY CONSTRUCTION because _parse_blocks at node.py:97-99 die()s when it is missing or outside existing|new. That is what stops a repair disarming the FORMAT.md:291-294 fabrication check the field feeds. A JSON blob per --value was rejected: it would be a second spelling of the same object, it silently accepts a block with no anchor_state, and shell-quoted JSON is the exact surface the backtick guard at node.py:216-219 exists for. --value-file stays available and holds one spec string. The emptying refusal stays in force.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N2"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "node.py replace --field context_blocks --value ref=.claude/skills/cascade/node.py:198-229,anchor_state=existing,kind=code --value ref=.claude/skills/cascade/node_test.py:1,anchor_state=new,label=x on a record already holding three DIFFERENT blocks leaves the record holding exactly those two objects, each carrying the anchor_state it was supplied with, and the three prior blocks gone. An inert change leaves the field not-replaceable, so nothing here survives one. Both refs are REAL so the next clauses are reachable.",
+    "replace --field context_blocks --value ref=.claude/skills/cascade/node.py:198-229 with no anchor_state exits 2 naming the ref and the required values, and the record on disk is UNCHANGED - a repair that could drop anchor_state would disarm the check the field exists to feed.",
+    "Running the validator over the directory holding the rewritten record, NO problem line names either block: the anchor_state rule at check_nodes.py:911-914 sees a present value, the existing ref resolves in range, and the no-usable-ref rule at check_nodes.py:976-988 stays silent. That is how the stored objects are shown to be the shape FORMAT describes."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/node.py:164-172",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "cmd_anchor, which can add but never drop a block"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:97-99",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the anchor_state refusal that preservation rests on"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:216-219",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the backtick guard that argues against a JSON-per-value spelling"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:77-80",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the validator rule a dropped anchor_state would disarm"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:102-104",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the anchor_state refusal that preserves the field by construction"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:222-225",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the backtick guard, untouched by this droplet"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 14,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py . The floor is whatever CW-N2 left green and the new cases must raise it. No sibling runs this command concurrently.",
+    "The clause-3 record is validated with python3 -B .claude/skills/cascade/check_nodes.py over the scratch directory holding it; report every context_block problem line verbatim, expecting none.",
+    "FALSIFIER, must go RED: bypass _parse_blocks in the new branch and store each --value as a bare string, then re-run - the anchor_state-preserved case must fail because the elements are no longer objects carrying it. Then remove context_blocks from AMENDABLE and the whole-list-rewrite case must fail on the not-replaceable refusal."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

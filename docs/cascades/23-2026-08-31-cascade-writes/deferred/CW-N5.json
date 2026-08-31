@@ -1,0 +1,121 @@
+{
+  "id": "CW-N5",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A retired child stops blocking a require_children_complete parent, and a live one starts blocking it",
+  "objective": "THIS IS THE MISSING BEHAVIOUR, and round 1 shipped a clause an inert change satisfied in its place. CW-R requirement 1 says a retired node does NOT block a parent carrying require_children_complete. Re-derived: NOTHING ENFORCES THAT FLAG ANYWHERE. cmd_set at node.py:175-195 validates SETTABLE, loads ONE record, checks STATUSES and LEGAL_NEXT, applies the QA sealing gate and saves - it never reads another record and never looks at children. In check_nodes.py the key appears only at the downstream_of JOIN at check_nodes.py:420-429, at the deadlock detector at check_nodes.py:471-487, and in the KNOWN field list at check_nodes.py:717; the first two ORDER rather than gate. And the checker has NO status allowlist, so a fixture writing the raw string retired and expecting GREEN asserts nothing. Make the flag REAL at the one seam that owns state transitions.\n\nTHE RULE IS DIRECT-CHILD ONLY. CASCADE_METHODOLOGY.md:404 reads that a planner node cannot close while a CHILD is open. The at-any-ancestor-depth framing the previous plan carried was an orchestrator invention and is WITHDRAWN, byte-verified by counterexample: docs/cascades/07-2026-08-24-seal-enforce/SE-B27M-plan-qa-proof.json:4,10 is failed with parent SE-SEAL, and SE-SEAL.json:29 carries require_children_complete FALSE - only the grandparent carries it true. An ancestor-depth rule would refuse to complete SE-SEAL forever. In cmd_set, when the field is status and the value is complete and the record carries require_children_complete true, read the records in the SAME directory whose parent field equals this id - DIRECT CHILDREN ONLY, no walk - and REFUSE unless every one of them is DISCHARGED, naming each offender and its status.\n\nTHE ACCEPTING SET ADMITS A DISCHARGED FAILURE, AND THIS IS THE SECOND CORRECTED PREMISE. Discharged means complete, or retired, or FAILED WITH A SUCCESSOR RERUN PRESENT. The previous plan accepted only complete or retired and would have wedged every cascade that has ever used rerun: cmd_rerun at node.py:406-486 DELIBERATELY leaves the failed predecessor on disk - node.py:476-477 writes the new record and prints that the old one is left in place - so this shape is the normal result of a rerun, not a defect, and the orchestrator performed 24 in one session. Byte-verified live: docs/cascades/01-2026-08-09-t0-eviction/T0-D1.json:56 carries require_children_complete true, its DIRECT child T0-D1-b-build-qa-falsification.json:10 is failed, and that child successor T0-D1-b-build-qa-falsification-r2.json:10 is complete. REUSE THE EXISTING DISCRIMINATION, DO NOT INVENT A SECOND ONE: check_nodes.py:379-383 already derives a successor id - a trailing -rN becomes -r(N+1), an unsuffixed id becomes -r2 - and asks only whether that id EXISTS. Existence is the whole test; do NOT add a liveness or status condition to it, because a second rule that disagrees with the checker is how the two surfaces drift apart. node.py already holds the same regex vocabulary at node.py:380-381.\n\nThe read is directory-local, matching load at node.py:104-108 and the whole-tree read at node.py:384-403. A record with no children is unaffected. This is enforce-the-declaration applied to our own tool: the flag was a declaration nobody checked, so it silently held nothing. Do NOT add any other child-inspecting rule, and do NOT touch the QA sealing-verdict gate at node.py:187-191.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N4",
+    "CW-R"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ONE COMMAND ON ONE PARENT, RUN OVER ONE FIRE-SET - node.py set --id PARENT --field status --value complete, on a directory holding a parent with require_children_complete true and one DIRECT child. Child failed with NO successor record present: EXIT 2, naming that child and its status. Child then retired: EXIT 0 and the parent reads complete on disk. Child failed with its -rN successor record present instead: EXIT 0. Same invocation, same parent, one discrimination - is this direct child discharged - so it is one observable and not three. Today ALL THREE exit 0 because cmd_set never reads a child, so an INERT change fails the first arm; a change that merely adds retired to a set literal fails it too; and a change that accepts only complete and retired fails the THIRD arm, which is the shape that would have wedged docs/cascades/01-2026-08-09-t0-eviction/T0-D1.json permanently.",
+    "The rule reads DIRECT CHILDREN ONLY and the same fire-set proves it: a GRANDchild that is failed and successor-less does NOT block, so a parent shaped like docs/cascades/07-2026-08-24-seal-enforce/SE-SEAL.json - require_children_complete false, carrying a failed twin, under a grandparent that carries it true - completes exactly as it does today. A pending, in_progress or blocked direct child DOES block, with the refusal naming it; a parent whose require_children_complete is false completes regardless of its children; a parent with no children completes.",
+    "No other transition is gated: setting that parent to in_progress or failed or blocked is unaffected by its children, and a QA node with a sealing verdict still completes exactly as before."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/node.py:175-195",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "cmd_set - today it never inspects children"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:104-108",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "load - the directory-local read this rule follows"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:420-429",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the only place require_children_complete is read, and it orders rather than gates"
+    },
+    {
+      "ref": "docs/cascades/20-2026-08-30-temporal-range/TR-CLOSE.json:28",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "a live require_children_complete parent over withdrawn children"
+    },
+    {
+      "ref": "docs/cascades/01-2026-08-09-t0-eviction/T0-D1.json:56",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "require_children_complete true over a DIRECT child that is failed with a complete -r2 successor - the shape a complete-or-retired accepting set would wedge forever"
+    },
+    {
+      "ref": "docs/cascades/07-2026-08-24-seal-enforce/SE-SEAL.json:29",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "require_children_complete FALSE while the grandparent carries it true - the record that refutes the any-ancestor-depth framing"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:379-383",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "_successor - the existence-only discrimination to REUSE, never to re-derive"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:476-477",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "cmd_rerun leaves the failed predecessor on disk by design, which is why a discharged failure must be accepted"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py . The floor is whatever CW-N4 left green and the new cases must raise it. NO sibling runs this command concurrently - the node.py lane is one blocked_by chain and the checker lane is ordered strictly behind its tail, because node_test.py:122 and :167 subprocess check_nodes.py.",
+    "FALSIFIER, must go RED, every mutation in PRODUCTION code and never in an assertion. ONE: drop retired out of the accepting set so only complete and discharged-failure pass - the retired-child arm must fail. TWO: restore it, then drop the successor test - the failed-with-successor arm must fail, which is the arm that proves the T0-D1 shape is admitted rather than merely mentioned. THREE: restore it, then remove the gate entirely - the failed-no-successor arm must fail by exiting 0. FOUR: restore it, then widen the child read from the direct-parent match to a full ancestor walk - the SE-SEAL-shaped case must go RED, which is the only evidence that the direct-child restriction is enforced rather than incidental."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T16:06:00Z",
+      "by": "orchestrator",
+      "basis": "Planner-measured values, applied by the orchestrator because the planner bash gate refused the create carrying them. CW-N5 was minted with zero sizing and an EMPTY paths array for the same reason - see the tool defect recorded in CW comments[1]. paths remains unwritable by anyone until CW-N1 lands, so CW-N5 sharing node.py with CW-N1..N4 is invisible to the concurrent-write rule at check_nodes.py:616-638 and is ordered ONLY by its blocked_by chain. A reviewer must check that by hand until both defects clear.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 18,
+        "test_loc": 45,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 18
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}

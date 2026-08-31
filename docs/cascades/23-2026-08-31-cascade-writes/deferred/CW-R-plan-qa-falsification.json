@@ -1,0 +1,49 @@
+{
+  "id": "CW-R-plan-qa-falsification",
+  "cascade": "CW",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "CW-R plan-QA falsification",
+  "objective": "Can the claim be false? TARGET CW-R, plan phase, ROUND 1. ATTACK IT TO REFUTE. CW-R is the HALF B re-plan created after CW's plan-QA hit the DL-237 two-round cap with BLOCKING findings from both lenses; your predecessor round refuted the previous version FIVE TIMES BLOCKING and its findings are in CW-plan-qa-falsification-r2.json outcome.evidence and docs/evidence/CW_R2_SOL_FALSIFICATION.txt. READ THOSE FIRST and check whether each repair is real or restated. THE NAMED MOST-LIKELY-WRONG: (A) A CORRECTED PREMISE RESTATED IN ITS REFUTED FORM. Two premises were withdrawn - the ancestor-depth rule (CASCADE_METHODOLOGY.md:404 says DIRECT children; SE-B27M-plan-qa-proof under SE-SEAL with rcc FALSE is the counterexample) and the accepting set (T0-D1 has rcc true, a failed direct child, and a complete -r2 successor). Hunt any child that still encodes either. (B) THE LAUNDERING REQUIREMENT WAS ROUTED, AND ROUTED REQUIREMENTS EVAPORATE. CW-R requirement 2 says retirement must record its ruling ATOMICALLY with the transition. Is there an owner, and is its clause an ORACLE an inert change fails, or is it satisfied by merely accepting a --ruling argument nobody checks? (C) THE FALSE-POSITIVE BUDGET. Any new checker FAIL sweeps 2149 real records in 18 directories. Does any clause BOUND the false-positive rate, or does the plan hope? Name a live record the new rule would wrongly redden - SE-SEAL and T0-D1 are two shapes that must stay green. (D) A PRESCRIBED MUTATION THAT NEVER REACHES ITS ASSERTION, and remember a QA twin cannot itself run one, so a clause requiring executed mutation evidence must ALSO schedule a build lane or it is permanently unverifiable. (E) THE ELEVEN TERMINAL SITES: re-derive them yourself and check the plan serves them through ONE named set rather than eleven inline spellings, and that a retired record still gets its anchors, id-uniqueness and parent resolution checked (VISIBLE IN POSITION, not skipped). (F) SCOPE: zero production Rust or TS, no cargo. A child naming a crates path is a finding. (G) node.py's own docstrings and CLI help go FALSE when Half A lands - does anything own that? RULES: re-derive every line number; an ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause; counts are telemetry never a veto; DL-237 part 3 BOUNDS a seal-blocking finding to five questions - anchors, sizing, falsifiable acceptance, sound ordering, composition - so classify anything outside them as ROUTED rather than blocking, and say so. Read-only: no Edit, no Write, no shell write. PERSIST YOUR OWN OUTCOME via node.py outcome. RETURN first line VERDICT: SUPPORTED or VERDICT: REFUTED.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-R",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-08-31T17:08:52Z",
+      "author": "orchestrator",
+      "body": "FINDINGS POINTER - this node's outcome.evidence carries the VERDICT LINE ONLY, not the findings. sol_record.py:80 stores head[:400] in the node and writes the full verdict text to the evidence file. The five BLOCKING findings of this round are at docs/evidence/CW_R_SOL_FALSIFICATION.txt and the raw capture is retained outside the repo. ANY LENS OR PLANNER TOLD TO READ THIS NODE'S outcome.evidence MUST OPEN THAT FILE - reading the array alone yields sixteen characters. ORCHESTRATOR CLASSIFICATION OF THE FIVE, so the next round does not re-litigate settled ones: finding 1 (stale FORMAT.md/SKILL.md anchors) is MINE, not the planner's - I edited both documents while this lens was running, shifting FORMAT.md by about twelve lines; CW-DOC2 was re-anchored after this lens read it, and this lens's report of unchanged operative fields is a read-order artifact, verified by reading the field afterwards. Findings 2, 3, 4 and 5 STAND and are the planner's to repair. Finding 3 is the strongest of the round and is CONFIRMED against real bytes: docs/cascades/00-2026-08-09-pdfcaps/cascade.json carries id PC with require_children_complete true, PC-B4 is a failed direct child of it, and its replacement PC-B7 is named BY RULING rather than by the derived -rN suffix - so a successor test that recognizes only -rN cannot find it and would wrongly redden a legitimately discharged record. That is precisely the false-positive class this cascade exists to avoid shipping, caught inside the cascade. Finding 5 is structural and gates the rest: CW-R requires children complete while its eight claimed children still carry parent CW, and parent has no writer until CW-N6 lands."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT: REFUTED",
+      "BLOCKING anchors: CW-DOC2.json:21,26-35 still grades FORMAT.md:111-112 and SKILL.md:242-246, but the claimed paragraphs are at FORMAT.md:123-124 and SKILL.md:258-262. CW-R.json:40 claims this was re-anchored, but no operative field changed.",
+      "BLOCKING falsifiability: CW-C1.json:80 requires an ancestry-only mutant to newly name SE-B27M-plan-qa-proof, but that live record has blocked_by empty at SE-B27M-plan-qa-proof.json:12. The widened blocked_by-ancestor rule can never reach it, so the prescribed RED is impossible.",
+      "BLOCKING false positive: CW-C2.json:22-24 and :79 reuse only the derived -rN successor test. PC-B4 is a failed direct child of rcc parent PC, has no PC-B4-r2, but PC-B4.json:10-16 and PC-B7.json:9 record its scanned non-rN replacement. The new rule wrongly reddens it and CW-APPLY does not repair that directory.",
+      "BLOCKING composition: CW-R.json:28 requires children complete, but CW-FX, CW-N4, CW-N5, CW-C1, CW-C2, CW-C3, CW-APPLY and CW-DOC still have parent CW. CW-R.json:35 only comments an owed repoint/unblock; CW-N6.json:20 schedules only the two QA-twin parent repairs.",
+      "BLOCKING composition: CW-R requirement 7 demands checker-derived retirements, while CW-C2.json:23 deliberately keeps pending children green and CW-APPLY.json:9 uses a hand list to recover TR-CLOSE-A, TR-CLOSE-B and TR-FILTER-NAV. Those pending withdrawals cannot be derived from CW-C2 output.",
+      "MAJOR routed: CW-N5.json:16, CW-N7.json:15 and CW-N8.json:15 have empty operative paths despite owning node.py and node_test.py; the exact scopes exist only as owed prose. C3 and N5 primary sizing also remains stale, but counts are telemetry and not a veto."
+    ],
+    "ts": "2026-08-31T17:03:45Z"
+  }
+}

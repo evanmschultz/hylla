@@ -1,0 +1,64 @@
+{
+  "id": "CW-N8",
+  "cascade": "CW",
+  "parent": "CW-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The context-block help enumerates the key allowlist it is checked against, from one constant",
+  "objective": "SECOND HALF OF SOL ROUND-2 FINDING 7 AND CW-R REQUIREMENT 6, and a DIFFERENT falsifier from CW-N7 - mutating the replace help cannot break this claim and mutating this help cannot break that one. Re-derived against real bytes: _parse_blocks enforces its key allowlist as an inline set literal at node.py:92, the set ref, anchor_state, kind, label. The SAME four keys are typed out again three times - in the _parse_blocks docstring at node.py:75, in the create subparser --context-block help at node.py:521-522, and in the anchor subparser --context-block help at node.py:529-530. Four spellings of one fact. Half A (CW-N2) widens the allowlist to carry importance and anchor_text, at which point three of those four spellings are FALSE and a planner reading --help cannot discover the keys the writer now accepts - which is the same class as the anchor_state defect recorded at node.py:70-73, where the only sanctioned write path could not express a field because nothing advertised it. Name the allowlist ONCE as a module constant, check against it in _parse_blocks, and RENDER all three help and docstring statements from it. Do NOT change which keys are accepted - CW-N2 owns that - and do not touch any other help string.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N7"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "node.py create --help and node.py anchor --help each print a --context-block line whose key list is EXACTLY the allowlist _parse_blocks refuses on, rendered from the single constant, so adding a key to the allowlist changes both rendered lines with no edit to either help string. Today all three sites are independent literals: a key added at node.py:92 alone leaves both help lines advertising four keys while the writer accepts six, and an INERT change fails this clause. A hand-corrected literal also fails it, because the test compares the rendered text against the constant rather than against a fixed expected string.",
+    "A context_block spec carrying a key OUTSIDE the constant is still refused naming that key, and every key INSIDE it is accepted - the help and the refusal read the same source, so no key can be advertised and rejected or rejected and advertised."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/node.py:74-101",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "_parse_blocks - allowlist literal at :92 and the docstring restating it at :75"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:521-522",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "create subparser --context-block help, second spelling of the same four keys"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:528-531",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "anchor subparser --context-block help, third spelling"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:70-73",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the recorded precedent - a field the write path could not express because nothing advertised it"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 35,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py . The floor is whatever CW-N7 left green and the new cases must raise it. NO sibling runs this command concurrently: this droplet is the TAIL of the node.py lane, and the whole checker lane is blocked behind it because node_test.py:122 and :167 subprocess check_nodes.py, which the checker lane mutates.",
+    "FALSIFIER, must go RED, in PRODUCTION code: add one key to the allowlist constant and revert ONE of the three rendered sites to its literal spelling - the parity case must fail naming that site. Repeat per site; a site whose reversion leaves the case green is a site the test does not reach and the builder must extend the test until it does, rather than report the site as covered."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

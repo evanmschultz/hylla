@@ -1,0 +1,69 @@
+{
+  "id": "CW-APPLY2",
+  "cascade": "CW",
+  "parent": "CW-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The pending withdrawn records are ruling-closed, not checker-derived",
+  "objective": "THE SECOND HALF OF THE ROUND-2 CONTRADICTION, SPLIT OUT SO EACH HALF KEEPS ONE ORACLE. Sol round-2 finding 4: CW-R requirement 7 says the sweep DERIVES its retirement set, while CW-C2 deliberately keeps PENDING children GREEN - so the pending withdrawn records could only reach CW-APPLY through a hand list. Both halves of that are correct and they are about DIFFERENT CLASSES, which is the resolution.\\n\\nWHY THE PENDING CLASS CANNOT BE DERIVED, STATED PLAINLY RATHER THAN ENGINEERED AROUND. A pending node withdrawn by ruling is byte-indistinguishable from a pending node with work left: same status, same edges, same fields. The only difference is the ruling text, which is prose, and a checker that scans prose for withdrawal is the laundering surface CW-R requirement 2 forbids. Firing on pending under require_children_complete would redden every live cascade - pending under a joining parent is ordinary open work. So this class is CLOSED BY ENUMERATED RULING, each member carrying its own file:line, and this droplet retires NOTHING outside that enumeration.\\n\\nTHE ENUMERATION, byte-verified 2026-08-31, three records, each pending under a parent carrying require_children_complete true: docs/cascades/20-2026-08-30-temporal-range/TR-CLOSE-A.json:10 and TR-CLOSE-B.json:10 under TR-CLOSE.json:28, and TR-FILTER-NAV.json:10 under TR-FILTER.json:30. THE RULING IS ON THE RECORDS THEMSELVES: TR-CLOSE-A.json:85 is orchestrator ruling R48 - WITHDRAWN BY ORCHESTRATOR RULING R48, this node is not failed and was never attempted, retired in favour of cascade 01 - and it states verbatim that there is no withdrawn status in the writer, so the withdrawal was recorded by title and comment rather than by misusing failed. That sentence is the whole justification for the retired status and for this droplet. Re-derive the same for TR-CLOSE-B and TR-FILTER-NAV at build time and quote each; a record whose ruling cannot be quoted is REPORTED, not retired (ruling R55-e).\\n\\nONE CALL PER RECORD: the ruling-carrying set --field status --value retired invocation CW-N4 ships, ruling text supplied to that same call, landing in the same save under the fixed marker. pending to retired must be a legal transition - CW-N4 acceptance clause 2 covers it.\\n\\nSCOPE IS ONE DIRECTORY, docs/cascades/20-2026-08-30-temporal-range. The terminal derived class is CW-APPLY and this droplet touches none of it. Nothing is deleted, moved, restored or re-kinded. No Python file is touched.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-APPLY",
+    "CW-N4"
+  ],
+  "paths": [
+    "docs/cascades/20-2026-08-30-temporal-range/"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE OBSERVABLE ON DISK, AND AN INERT CHANGE FAILS IT: TR-CLOSE-A, TR-CLOSE-B and TR-FILTER-NAV each read status retired AND each carries, from the SAME invocation that set it, the ruling that withdrew it under the fixed marker with the file:line it was quoted from. Today all three read pending and the call exits 2 twice over - retired is not a status and no ruling argument exists - so nothing inert satisfies this. A record retired without its ruling in the same save fails this clause, and so does a record whose quoted ruling does not NAME that record.",
+    "THE ENUMERATION IS CLOSED AND NOTHING OUTSIDE IT MOVES. Exactly those three records change status in docs/cascades/20-2026-08-30-temporal-range; a git diff limited to that directory shows three changed files and no others, and no record anywhere else under docs/cascades changes. If a fourth pending record is believed withdrawn it is REPORTED with its candidate ruling and left pending - a pending record retired on this droplet own judgement rather than on a quotable ruling is the fabrication ruling R55-e forbids.",
+    "GUARD, labelled: the validator over every directory under docs/cascades reports no problem line after that was absent before. CW-C2 does not fire on pending children, so this repair is expected to change no checker line at all - its evidence is the records, not the report. An inert change satisfies this and it can only say NO."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/20-2026-08-30-temporal-range/TR-CLOSE-A.json:85",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "ruling R48 WITHDRAWN BY ORCHESTRATOR RULING - the quotable ruling; it states verbatim that no withdrawn status exists so the withdrawal was recorded by comment"
+    },
+    {
+      "ref": "docs/cascades/20-2026-08-30-temporal-range/TR-CLOSE.json:28",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "require_children_complete true over two withdrawn pending children"
+    },
+    {
+      "ref": "docs/cascades/20-2026-08-30-temporal-range/TR-FILTER.json:30",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "require_children_complete true over TR-FILTER-NAV"
+    },
+    {
+      "ref": "docs/cascades/20-2026-08-30-temporal-range/TR-FILTER-NAV.json:10",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "pending and withdrawn - third member of the closed enumeration"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/20-2026-08-30-temporal-range , before and after, full problem list. The expected difference is EMPTY and that is the point: the pending class produces no checker line either way, which is exactly why it cannot be derived from one. Nothing runs the checker over this directory concurrently - CW-APPLY is strictly upstream and CW-DOC and CW-DOC2 are strictly downstream.",
+    "Sweep python3 -B .claude/skills/cascade/check_nodes.py over every OTHER directory under docs/cascades, before and after, and report the diff. It must be empty; a retirement here must not mint a wedge anywhere.",
+    "FALSIFIER, must go RED. retired is terminal so a record cannot be set back: take a pristine copy of the three files first. ONE: attempt the retirement WITHOUT supplying a ruling - it must exit 2 and leave the file byte-identical; if it exits 0 the ruling gate is not enforced and this droplet STOPS rather than proceeding. TWO: retire a FOURTH pending record in the same directory for which no ruling can be quoted - acceptance clause 2 must go RED on the four-changed-files diff, which is the only evidence the closed enumeration is enforced rather than described. Restore the pristine copies after each mutation and prove it with an empty git diff over the directory."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

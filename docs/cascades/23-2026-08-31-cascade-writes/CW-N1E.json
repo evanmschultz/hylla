@@ -1,0 +1,74 @@
+{
+  "id": "CW-N1E",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "explicit --empty reaches the three list fields, and nothing else",
+  "objective": "create can emit an EMPTY paths, crates or context_blocks list - node.py:144 and :153 pass whatever _split and _parse_blocks return, and neither refuses an absent flag - while cmd_replace refuses EVERY empty at node.py:224-226. So the two write paths disagree on the same field in the emptying direction, and a scope a lens has refuted DOWN to nothing cannot be repaired back to []. Today the only way to reach [] is to re-create the record, which is not available: id, parent, kind and target_id are create-only, so re-creating to empty one array would mint a different node. Add an explicit-empty flag to cmd_replace, spelled by the builder (--empty reads naturally), reaching the SAME three fields CW-N1 widened and no others. WHY THIS IS ITS OWN DROPLET AND NOT A CLAUSE ON CW-N1: it carries its own production falsifier and its own assertion set, which is exactly the second-oracle shape DL-242 makes a builder STOP on, and CW-N1's clause 3 argued it was one contract with the equivalence oracle. The seal's proof lens refuted that reading. One seam, one oracle (DL-241), so it splits rather than being labelled past decomposition. THE GUARD THAT MUST SURVIVE: a BARE empty - no --value and no --empty - stays REFUSED, because that is the truncated-shell-line case and the flag exists to make emptying DELIBERATE, never reachable by accident. Do NOT widen AMENDABLE further, and do NOT touch SETTABLE, blocked_by, outcome, id, parent, kind or target_id - parent is CW-N6's carve-out and is reached through set, never replace.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N6"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "replace --field paths --empty leaves the record's paths array as exactly [], and the same call works on crates and on context_blocks. Today it exits 2 - argparse rejects the unknown flag before cmd_replace runs - so an INERT change fails this clause. The record is otherwise byte-unchanged: emptying one array must not disturb a sibling field.",
+    "replace --field paths with NEITHER --value NOR --empty is still REFUSED with the existing emptying message, and replace --field paths --empty --value a/x.rs is REFUSED naming the combination. The second arm is the one an implementation forgets: a flag that silently loses to a --value, or silently discards one, makes the written scope depend on argument order.",
+    "replace --field acceptance --empty is REFUSED. Acceptance is what a node is GRADED by, and a node with no acceptance clauses cannot fail anything - emptying it is indistinguishable from passing it. The same refusal covers validation_plan. --empty reaches paths, crates and context_blocks and stops there."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/node.py:224-226",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the emptying refusal this flag makes deliberate rather than impossible"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:144",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "cmd_create emits an empty list here, which is the asymmetry"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:47",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AMENDABLE, the set --empty must not widen further"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:232-234",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the emptying refusal this flag makes deliberate rather than impossible"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AMENDABLE, the set --empty must not widen further"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py . The floor is whatever CW-N1 left green; the new cases must raise it. No sibling runs this command concurrently - the node.py lane is one blocked_by chain and this droplet sits behind CW-N1 in it.",
+    "FALSIFIER, must go RED: delete the --empty flag and re-run - the emptying case fails on the unknown flag. Restore it, then let --empty coexist with --value instead of refusing - the combination case fails. Restore, then allow --empty on acceptance - the acceptance-refusal case fails. Revert every mutation and prove it with an empty git diff over .claude/skills/cascade/."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,87 @@
+{
+  "id": "CW-DOC",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "FORMAT.md stops sanctioning the unscanned subdirectory for a withdrawn record, and names retired",
+  "objective": "THE FORMAT DOC CONTRADICTS THIS CASCADE, found by the round-1 falsification lens and re-derived against real bytes. docs/cascades/FORMAT.md:43-45 instructs that when a record stops being live it is MOVED to a superseded subdirectory, and states the mechanism plainly: the checker globs star-dot-json NON-RECURSIVELY, so a subdirectory removes a record from validation while leaving it in place for audit. That is the exact escape hatch this cascade exists to close. Every new rule CW-C1 and CW-C2 add can be dodged by one git mv, and CW-R requirement 1 - a retired record stays VISIBLE IN POSITION - is unenforceable while the operative format doc says otherwise. ELEVEN such subdirectories exist today across docs/cascades, so this is live practice, not a dead paragraph.\n\nTHE RESOLUTION IS RULED, NOT PROPOSED: orchestrator ruling R55-a, recorded in this record comments, TAKES the split on whether a REPLACEMENT exists, because it is not a new rule - it is the one check_nodes.py:379-383 already makes, applied to a second question. A record REPLACED by a scanned successor may still move to superseded, because the successor is in the tree and carries the lineage. A record WITHDRAWN BY RULING with NO replacement is marked retired IN PLACE and stays scanned - moving it deletes the only evidence the decision ever happened, which is the hiding CASCADE_METHODOLOGY section 8 forbids, and it is precisely the class that wedges a require_children_complete parent.\n\nSCOPE IS ONE PARAGRAPH AND ONE FILE. The status vocabulary at FORMAT.md:111-112 and the SKILL.md failure-vocabulary paragraph are CW-DOC2, split out because both round-2 lenses found this record carrying two oracles and ruling R55-c was never put into any operative field here. This droplet MOVES NO RECORD and RESTORES NO RECORD - the eleven existing subdirectories are inventoried in the report and left exactly where they are, per ruling R55-b, because relocating audit history is an orchestrator action and not a doc edit. Touch NO Python file.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-APPLY",
+    "CW-R",
+    "CW-APPLY2"
+  ],
+  "paths": [
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ROUND-2 ORACLE FOR THIS DROPLET IS NOW INERT-SATISFIED AND IS REPLACED. Re-derived 2026-08-31: docs/cascades/FORMAT.md:52-55 ALREADY carries the R55-a split - Move only a record a RULING retired, superseded by a scanned replacement, or ruled out of scope, NEVER one that is merely RED, and at :55 verbatim, A record withdrawn by ruling with NO replacement stays IN PLACE (ruling R55-a). The orchestrator landed that during its doc sweep, so the round-2 clause - that the current paragraph is unconditional and a reader following it produces the wedge - is FALSE against today bytes and an inert change would satisfy it. WHAT IS STILL FALSE, and it is the whole remaining claim: the paragraph says the record STAYS IN PLACE and names NO STATE for it. After CW-N4 the state is retired, and a reader following the current text leaves the record pending or failed forever - which is precisely the record CW-C2 reports as a wedge. THE ORACLE IS THAT CONTRAST: a reader following the REPAIRED :43-55 for a record withdrawn by ruling with no successor produces a record CW-C2 reports GREEN; a reader following the CURRENT text the same way produces one CW-C2 reports RED. Both readings are performed and both reports quoted. An INERT change fails, because the word retired appears nowhere in that section today.",
+    "The instruction at FORMAT.md:43-45 no longer states the move unconditionally at the point of instruction. Today the lead sentence says that when a record stops being live you move it to a superseded subdirectory, and states the mechanism - the checker globs star-dot-json NON-RECURSIVELY so a subdirectory removes it from validation - with the qualification arriving nine lines later under a heading about rules on the mover. After the repair the discrimination is AT the instruction: whether a scanned REPLACEMENT exists, the same test check_nodes.py:379-383 already makes. A reader who reads only the instruction cannot reach the bypass.",
+    "GUARD, labelled: the eleven existing superseded and deferred subdirectories are enumerated by path in the report and are UNCHANGED on disk - this droplet moves no record and restores none, per ruling R55-b. It writes ONE file, docs/cascades/FORMAT.md. The status vocabulary bullet, re-derived today at FORMAT.md:123-124, is NOT this droplet: it is CW-DOC2 with SKILL.md. An inert change satisfies this and it can only say NO."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/FORMAT.md:43-45",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "the paragraph that removes a non-live record from validation - the contradiction being resolved"
+    },
+    {
+      "ref": "docs/cascades/FORMAT.md:111-112",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "the status vocabulary, five values, no retired"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:27",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "STATUSES, the set the doc must equal after CW-N4"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:379-383",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "_successor - the replacement-exists test the doc split reuses"
+    },
+    {
+      "ref": "docs/cascades/FORMAT.md:52-55",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "the R55-a split ALREADY LANDED by the orchestrator doc sweep - :55 reads that a record withdrawn by ruling with NO replacement stays IN PLACE, which is why the round-2 oracle was inert-satisfied; what is still missing is the STATE it takes in place"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes , which must stay green. This droplet runs no suite because it changes no code; its evidence is the before-and-after verbatim quotation of FORMAT.md:43-45 in clause 1. It is ordered behind CW-APPLY because CW-APPLY mutates records the checker reads, so an earlier checker run here would be measuring a moving tree, and behind the whole checker lane because that lane mutates check_nodes.py, which this command runs.",
+    "A path-limited git diff over docs/cascades/FORMAT.md must be the ONLY change, and a directory listing of docs/cascades taken before and after must be identical - no record moved, none restored, none created.",
+    "FALSIFIER, must go RED against the DOC not a test: with the repaired paragraph in hand, follow it literally for a record withdrawn by ruling with no successor and show the record stays inside the scanned directory. Then follow the CURRENT paragraph the same way and show the record leaves validation while the CW-C2 rule reports GREEN over a tree that is still wedged. If both readings produce the same placement the repair changed nothing and this droplet has failed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T16:06:27Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING R55, on the two unknowns the round-2 planner routed to me and on the PROPOSED RULING it flagged but did not take.\n\nR55-a \u2014 THE FORMAT.md:43-45 BYPASS. The planner's proposed discrimination is TAKEN, because it is not a new rule: it is the one check_nodes.py:379-383 already makes, applied to a second question.\n  - A record SUPERSEDED BY A SCANNED REPLACEMENT may still move to <cascade>/superseded/. Its audit trail survives because the replacement is in the tree and carries the lineage.\n  - A record WITHDRAWN BY RULING WITH NO REPLACEMENT is marked `retired` IN PLACE and stays scanned. Moving it would delete the only evidence the decision ever happened, and CASCADE_METHODOLOGY \u00a78 forbids removing a node to make a tree look clean.\nWHY THIS MATTERS BEYOND TIDINESS: as written, FORMAT.md:43-45 is a one-`git mv` bypass of every rule CW-C1, CW-C2 and CW-C3 add, which would make CW.json requirement 2 unenforceable the day it lands. Eleven such subdirectories exist today, so this is live practice, not a hypothetical.\n\nR55-b \u2014 CW-DOC MOVES AND RESTORES NOTHING, and the eleven existing subdirectories are INVENTORIED AND LEFT ALONE. Relocating audit history is an orchestrator action under HYLLA.md \u00a712 and is not delegated inside this cascade. If the inventory shows records that SHOULD have stayed in place, that is a follow-on ruling with its own evidence, never a sweep executed as a side effect of a documentation droplet.\n\nR55-c \u2014 SKILL.md RIDES WITH THIS CASCADE, owned by CW-DOC (unknown U1). `.claude/skills/cascade/SKILL.md` documents the node.py subcommands; widening `replace` and adding a status makes it stale the moment CW-N1 and CW-N4 land. Shipping a tool whose own documentation contradicts it is the annotate-beside-the-contradiction defect this cascade exists to end, so it may not be deferred to a later doc pass. NOTE THE BOOTSTRAP: CW-DOC.paths cannot name SKILL.md today because `paths` has no writer, so this is recorded as an OWED non-writable field edit and is applied through the very subcommand CW-N1 builds.\n\nR55-d \u2014 FORMAT.md's status vocabulary (unknown U2) is CW-DOC's, same reason and same bootstrap. The acceptance already stated for CW-DOC \u2014 that the documented status set is identical to node.py's STATUSES \u2014 is the right oracle and covers this.\n\nR55-e \u2014 CW-APPLY's retirement set (unknown U3) is TAKEN AS THE PLANNER SET IT: the droplet derives its set from the CW-C2 sweep and REPORTS any record carrying no recorded ruling rather than retiring it. Retiring a record whose ruling nobody can quote would fabricate a decision, which is worse than leaving a wedge visible. TP-2-A-8d carrying require_children_complete over its own failed children TP-2-A-8d-1 and TP-2-A-8d-2 is exactly why the set must be derived rather than copied from the objective's five."
+    },
+    {
+      "ts": "2026-08-31T23:16:00Z",
+      "author": "cascade-planner-halfB-r2",
+      "body": "ROUND-2 REPAIR, FOUND HERE AND NOT REPORTED BY EITHER LENS: THIS DROPLET ORACLE HAD BECOME INERT-SATISFIED. The round-2 clause asserted that FORMAT.md:43-45 is unconditional today and that a reader following it produces the wedge. Re-derived against real bytes 2026-08-31: FORMAT.md:52-55 ALREADY carries the R55-a split, and :55 reads verbatim - A record withdrawn by ruling with NO replacement stays IN PLACE (ruling R55-a). The orchestrator landed that in its doc sweep, the same sweep that shifted the anchors Sol reported as finding 1. So the clause was satisfied by bytes already on disk and an inert change would have passed it. REPLACED, in the operative field. The remaining true gap is that the paragraph names NO STATE for a record that stays in place, so a reader following it leaves the record pending or failed forever - which is exactly what CW-C2 reports as a wedge. The oracle is now that contrast, performed BOTH ways with both CW-C2 reports quoted, and the word retired appears nowhere in that section today so nothing inert satisfies it. Clause 2 keeps the instruction-site half: the discrimination must be AT the instruction at :43-45, not nine lines later under a heading about rules on the mover. ORDERING: blocked_by CW-APPLY2 ADDED. REASON, and it is a test-scope collision not a file one - CW-APPLY2 mutates records under docs/cascades/20-2026-08-30-temporal-range while this droplet validation runs the checker over docs/cascades, so an earlier run here would measure a moving tree. Same reason the CW-APPLY edge already exists. OWED NON-WRITABLE FIELD EDIT: context_blocks has no deleter. DELETE the entry whose ref is docs/cascades/FORMAT.md:111-112 - it is anchor_state existing, the sweep moved that text to :123-124, and the status vocabulary belongs to CW-DOC2 rather than this droplet, so no replacement entry is added here."
+    }
+  ],
+  "outcome": null
+}
