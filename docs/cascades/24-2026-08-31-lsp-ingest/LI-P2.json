@@ -1,0 +1,34 @@
+{
+  "id": "LI-P2",
+  "cascade": "lsp-ingest",
+  "parent": "LI",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "which LSP request sequence reaches a type-directed callee",
+  "objective": "SETTLE WHICH LSP REQUEST SEQUENCE ACTUALLY REACHES A TYPE-DIRECTED CALLEE. This is the open question BLOCKER 2 left standing, and the build layer cannot be planned without an answer. THE HYPOTHESIS TO TEST, NOT TO ASSUME: prepare_call_hierarchy followed by outgoing_calls is the leading candidate now that bage v0.8.5 makes both callable, but that is a candidate and this probe exists to find out. Compare it against definition, type_definition, implementation and references on the SAME call sites, and report which ones actually return the callee for foo.bar() where foo's type is inferred rather than imported. AGAINST REAL SERVERS, per HYLLA.md section 3 - a mocked response cannot be sole evidence for resolution semantics. Use real rust-analyzer and real typescript-language-server. If a server is not installed, report SKIP naming the absent server; a skip is not a pass and not a failure. DETERMINISM IS PART OF THE QUESTION, not a footnote. Run the whole query set TWICE on FRESH server processes and compare. A server that answers differently on a cold index than a warm one makes edge emission non-deterministic, and a non-deterministic graph is a worse outcome than a sparse one. Report exactly what differed, including timing, and whether waiting for an indexing-complete signal removes the difference. REPORT THE FAILURE SHAPES TOO, because acceptance clause 2 is about them: what a server actually returns when it cannot resolve, when it is still indexing, and when it dies mid-query. Distinguish an empty result from a not-ready retry from a transport break - the client already models these as distinct and the probe should confirm the distinction survives contact with a real server. KEEP THE RAW TRANSCRIPTS as durable artifacts. EVERY SYMBOL AND LINE IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-ingest",
+    "hylla-settings"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

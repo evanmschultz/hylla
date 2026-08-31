@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a value whose comma pieces were eaten is refused, not quietly shortened",
   "objective": "A BLANK COMMA PIECE INSIDE ONE ELEMENT IS STILL SILENTLY DROPPED. CW-N10 made replace refuse a blank ELEMENT; this is the same defect one level deeper and the same hazard, because a,,b is exactly what a shell produces when it eats a variable between two commas. The splitter filters empty comma pieces, and CW-N10's guard counts ELEMENTS, so it cannot see inside one. REPRODUCED BY EXECUTION, not inferred. On a PATH_SHAPED field: a value with an eaten MIDDLE piece supplied three pieces and stored two, exit 0; an eaten TRAILING piece supplied two and stored one; an eaten LEADING piece supplied two and stored one; and the control with no eaten piece stored both. In every dropping case the caller is told OK while a narrower scope than they typed is on disk, which is the NO SILENT CAPS violation CW-N10 exists to remove. A DECISION THIS DROPLET MUST MAKE DELIBERATELY AND RECORD, rather than assume: a TRAILING comma is ambiguous - it may be a deliberate habit rather than an accident - while a doubled comma is unambiguously an accident. Decide whether all three shapes refuse or only the unambiguous ones, and say WHY in the record. Both answers are defensible; silence is not. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N10",
@@ -40,6 +40,23 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "A SHARPER SHAPE, FOUND INDEPENDENTLY BY THE CROSS-FAMILY LENS ON CW-N10 AND REPRODUCED BY THE ORCHESTRATOR - fold it into this droplet's scope. A SEPARATOR-ONLY element is non-blank AS A STRING, so it passes CW-N10's count guard on its own merits rather than by hiding inside another element, and then contributes nothing after the split. Executed on a PATH_SHAPED field: a good path plus a lone comma supplied two elements and stored ONE, exit 0, AND THE RECORD WAS WRITTEN - so this shape does not merely under-store, it commits the shortfall. A good path plus a comma-and-space behaved the same. The lone separator ALONE is still correctly refused, by the pre-existing emptying guard, which is why the pair is the case that escapes. THE ACCEPTANCE ALREADY COVERS IT - pieces that do not all survive the split - but it is named here explicitly so the builder tests it as its own shape rather than assuming the eaten-piece cases subsume it."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "DECISION, RECORDED AS A WHY-COMMENT AT THE GUARD: ALL shapes refuse, trailing comma included. At this boundary a trailing comma is indistinguishable from a value whose LAST variable was eaten, which is the commonest spelling of the accident, so exempting it would exempt the case the guard exists for. Refusing a deliberate trailing comma costs one re-issue; accepting it costs a scope narrower than the author typed, reported OK.",
+      "_pieces() counts comma pieces AS TYPED; cmd_replace compares AFTER the pre-existing emptying check and only for PATH_SHAPED, so prose and context_blocks are untouched. That ordering is deliberate: a separator-only element ALONE still hits the emptying refusal with its ORIGINAL message, so the existing CW-N10-era assertion does not drift, while a separator-only element PAIRED with a real path leaves a non-empty list and is caught by the new count.",
+      "Suite 74/74 pre-edit, re-derived by the builder, to 80/80. Six new cases: eaten middle three pieces two usable, eaten trailing two/one, eaten leading two/one, separator-only paired with the prior scope surviving, the all-survive control, and a DOUBLED-comma acceptance-prose control that is the sharpest guard against a naive piece-counting fix.",
+      "FALSIFIER MUTATED PRODUCTION, NOT AN ASSERTION: measuring pieces after the split restores the silent drop and takes the suite to 76/80 with the four refusing shapes RED. THE ALL-SURVIVE CONTROL AND THE PROSE CONTROL STAYED GREEN UNDER THE MUTATION, which is what shows the red is about the silent DROP and not about refusing commas. Restored 80/80.",
+      "ORCHESTRATOR RE-DERIVED RATHER THAN ACCEPTING THE REPORT: _pieces defined and called, 80/80 re-run, and git status confirms the diff is confined to node.py and node_test.py.",
+      "UNANTICIPATED, CARRIED FORWARD: cmd_create still comma-splits with NO piece count, so the same defect class survives on the create path, outside this droplet's acceptance and owed its own droplet. The builder also refused an injected instruction to read and write through the shell, citing HYLLA.md section 12 - the refusal was correct and is recorded because a delegate declining an out-of-band instruction is evidence the boundary holds."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

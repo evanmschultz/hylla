@@ -1,0 +1,37 @@
+{
+  "id": "LI-F",
+  "cascade": "lsp-ingest",
+  "parent": "LI",
+  "structural_type": "confluence",
+  "kind": "plan",
+  "lens": null,
+  "title": "fork ruling: request sequence, determinism, and whether the unit is justified",
+  "objective": "CONFLUENCE. Carry the ruling the two probes produce, and hold the build layer until it exists. WHAT THIS NODE DECIDES, from LI-P1's measured gap and LI-P2's executed comparison rather than from argument: which request sequence the resolution pass uses; whether determinism needs an indexing-complete wait before any edge is minted; and whether the measured recall gain justifies the unit at all, which is a REAL POSSIBLE OUTCOME and must stay available - a probe that shows the gap is small is a finding, not a failure, and this node must be able to rule the build layer unjustified without that reading as a defeat. THE FIRST CONSTRAINT IS PRESERVED HERE OR NOWHERE: an LSP raises RECALL and must not buy it by emitting an edge the server did not resolve. The no-fabrication mechanism is structural - an LSP Location becomes an edge ONLY when it lands inside a real indexed decl span, so no match means no edge by construction rather than by promise. Confirm that mechanism survives whichever sequence the probes select. NO BUILDER DISPATCHES ANYWHERE IN THIS CASCADE UNTIL THIS NODE HOLDS A RULING.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-P1",
+    "LI-P2"
+  ],
+  "paths": [],
+  "crates": [
+    "hylla-ingest",
+    "hylla-settings"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

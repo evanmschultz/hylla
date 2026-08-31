@@ -1,0 +1,36 @@
+{
+  "id": "LI-SEAL",
+  "cascade": "lsp-ingest",
+  "parent": null,
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "whole-tree seal: no builder dispatches until both lenses pass",
+  "objective": "THE BARRIER A BUILDER IS ORDERED BEHIND. DL-236 requires exactly one seal confluence of EVERY cascade, not only ones already holding build droplets, because the barrier is a RECORD and not prose - a deferral stated only in an objective is advisory, and advisory is not a barrier. WHAT THE SEAL CHECKS, whole-tree and unconditional at any depth: an acyclic blocker graph; no two sibling droplets sharing a file without a blocked_by between them; leaf acceptance composing into the cascade outcome; no orphan droplets; every blocked_by resolving; no duplicate id; and the seam-deferral hunt. NO BUILDER DISPATCHES ANYWHERE IN THIS CASCADE UNTIL BOTH SEAL LENSES PASS, however green a local subtree looks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-plan-qa-proof",
+    "LI-plan-qa-falsification",
+    "LI-F-plan-qa-proof",
+    "LI-F-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

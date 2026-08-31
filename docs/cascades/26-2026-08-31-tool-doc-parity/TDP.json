@@ -1,0 +1,54 @@
+{
+  "id": "TDP",
+  "cascade": "tool-doc-parity",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "a tool's wire description and its registry summary cannot part in silence",
+  "objective": "AN MCP TOOL'S WIRE DESCRIPTION AND ITS REGISTRY SUMMARY CAN DIVERGE SILENTLY, AND DID. The existing parity coverage does not reach hylla_ingest. The skills parity test iterates only the SKILL tool router, so hylla_ingest is outside its set. The bidirectional registry-router parity test reads wire NAMES and the planned flag, never TEXT. THE ONE TEXT COMPARISON THAT DOES EXIST IS PER-TOOL AND COVERS A DIFFERENT TOOL: hylla_search_description_is_locked_to_the_wire_contract in crates/hylla-mcp/src/tools/search.rs asserts a single token appears in both the summary and the description FOR hylla_search ONLY - it is a hand-written instance of exactly the property this cascade generalises, and it must stay green. So when the wire description gained the untrusted-code warning the registry summary kept the pre-warning text, and every agent-facing GENERATED DOC showed the unwarned version while the tool itself warned. WHY THIS MATTERS MORE THAN A TYPO. The generated docs render the SUMMARY and never the description, so the summary IS the docs' point of use. HYLLA.md's DL-250 control for MVP ingest is a WARNING RATHER THAN A GATE, which makes the warning reaching its point of use the control itself; and GENERATED TOOL DOCS is one of the seven invariants, so a generated doc disagreeing with the tool it documents is a defect against it. The two texts are aligned TODAY, but only by hand, and nothing stops them parting again. EVERY PATH, SYMBOL AND LINE IS A CLAIM TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "A SAFETY-BEARING PHRASE PRESENT IN A NON-SKILL TOOL'S WIRE DESCRIPTION IS PRESENT IN ITS REGISTRY SUMMARY, ENFORCED BY A TEST RATHER THAN BY HAND. Proven accept-vs-control: removing the phrase from one side alone REDS, and the aligned pair stays GREEN."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Re-derive the pre-edit baseline by running it before any edit.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: strip the warning from the registry summary alone and confirm the new test REDS while the pre-existing name-and-flag parity test stays GREEN - that pairing is what shows the new lock covers TEXT rather than duplicating the coverage that already exists. Restore and confirm green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "OPENED FROM A FINDING MP-SEAL RECORDED AS OWED AND NO DROPLET CARRIED. Kept as its own cascade rather than appended to cascade 12, which is sealed - a late droplet on a sealed tree means re-sealing the tree, and a root plus one droplet costs two records instead. The premise was re-derived before minting: the registry summary currently carries the warning, so the two texts are aligned by hand and the droplet's control case is the aligned pair, not a broken one."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "PLAN-QA PROOF SUPPORTED THE PLAN AND BYTE-REFUTED ONE SENTENCE IN IT, which is now corrected in the objective rather than left standing. The root claimed NOTHING compares the two strings; a per-tool text comparison does exist for hylla_search and asserts a single token appears in both its summary and its description. The GAP survives untouched - hylla_ingest is uncovered and both named parity tests were confirmed blind to text - so the cascade stands, but an absolute that is false is worse than a narrower true claim, and the existing test now joins the stay-green set. THE VACUITY CONTROL IS SOUND FOR ONE PAIR AND SILENT FOR EVERY OTHER TOOL, and that is the finding worth acting on. The acceptance prevents a rule matching NOTHING, because the positive arm asserts the rule fires on the real hylla_ingest strings. It does NOT prevent a rule matching ONLY hylla_ingest - and under a hand-maintained per-tool phrase list, a NEW tool whose description later gains a warning would be silently uncovered while the root's wording quantifies over every non-skill tool. The acceptance is amended so the identification rule must be DERIVED FROM THE DESCRIPTION TEXT and applied by ITERATING every non-skill routed tool. A TRAP FOR THE BUILDER, recorded because it is inviting: for hylla_ingest the summary and the description are byte-IDENTICAL today, which makes equality look like it works on this one pair. Containment is still the asserted relation - equality reds across the rest of the surface, where summaries are catalogue lines and descriptions are paragraphs. SEAL MINTED. Both twins remain mis-parented, which is the orchestrator's defect and needs a delete-and-remint that is not taken without approval."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "CROSS-FAMILY LENS REFUTED, AND ITS SHARPEST FINDING IS ONE THE PROOF LENS GOT WRONG. The proof lens called the acceptance an ORACLE; the falsification lens calls it a GUARD, and on the text it graded it was RIGHT - the two strings are ALREADY ALIGNED in production, so an inert change leaves the aligned case green and the clause could be satisfied by writing no test at all. THE AMENDED ACCEPTANCE ANSWERS THIS, and it landed after the lens started: it now requires accept-vs-control IN ONE RUN, where a pair carrying the phrase on ONE SIDE ONLY must FAIL. An inert tree cannot satisfy that half, because there is no assertion to fail it. The amendment also answers the scope finding, by requiring the rule be DERIVED FROM THE DESCRIPTION TEXT and applied by ITERATING every non-skill routed tool rather than resting on a hand-maintained list. ONE FINDING REMAINS GENUINELY OPEN AND IS OWED AT BUILD TIME: the phrase-selection rule is delegated without bounds. A weak anchor could stay matched while the rest of a warning disappears; a whole-warning literal would red on harmless rewording. Signal quality is UNVERIFIED until the droplet fixes a precise extraction rule, and the builder must record which it chose and why. INDEPENDENT CORROBORATION WORTH KEEPING: the lens found the divergence in git history rather than taking the record's word - one commit changed only the wire description and a later one aligned the registry summary. The defect this cascade locks against is not hypothetical."
+    }
+  ],
+  "outcome": null
+}

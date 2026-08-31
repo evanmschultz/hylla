@@ -1,0 +1,34 @@
+{
+  "id": "LI-F-plan-qa-proof",
+  "cascade": "lsp-ingest",
+  "parent": "LI",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof of LI-F",
+  "objective": "Grade LI-F in docs/cascades/24-2026-08-31-lsp-ingest/, the CONFLUENCE that carries this cascade's fork ruling and holds its entire build layer. It is the single highest-leverage node here and until now the only ungraded planner. WHAT IT DECIDES, from LI-P1's measured recall gap and LI-P2's executed request comparison rather than from argument: which LSP request sequence the resolution pass uses; whether determinism needs an indexing-complete wait before any edge is minted; and whether the measured recall gain justifies the unit AT ALL - a ruling of unjustified is a legitimate outcome and the node must be able to reach it without that reading as a defeat. THE CONSTRAINT IT MUST PRESERVE: an LSP raises RECALL and must not buy it by emitting an edge the server did not resolve. The claimed no-fabrication mechanism is STRUCTURAL - an LSP Location becomes an edge only when it lands inside a real indexed decl span, so no match means no edge by construction rather than by promise. A KNOWN GAP YOU SHOULD PRESS ON, already found and not yet owned by any node: decl_spans may lack METHOD-level granularity, so a correct server Location targeting a class method could land in the coarse enclosing class span or nowhere - which would make a decl-to-decl edge at method granularity unachievable without widening decl_spans first. Neither probe measures span coverage on the TARGET side. Settle whether that is real, and whether LI-F can rule without it. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Counts are telemetry. Say UNVERIFIED where you cannot settle something. EXECUTE, do not derive: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/24-2026-08-31-lsp-ingest. Report it verbatim. YOUR LENS IS PROOF: is the node SUPPORTED? Confirm it can actually be decided from what the two probes produce, and that its ruling would bind the build layer rather than merely advise it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-ingest",
+    "hylla-settings"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "LI-F",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

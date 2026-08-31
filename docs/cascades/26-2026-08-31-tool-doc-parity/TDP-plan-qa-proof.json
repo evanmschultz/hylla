@@ -1,0 +1,43 @@
+{
+  "id": "TDP-plan-qa-proof",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof of TDP",
+  "objective": "Grade the plan TDP and its single droplet TDP-LOCK in docs/cascades/26-2026-08-31-tool-doc-parity/. Read both records in full. THE DEFECT BEING LOCKED, as a claim for you to settle rather than accept: an MCP tool's wire description and its registry summary parted silently once already, because the skills parity test covers only the skill router and the registry-router parity test compares NAMES and a flag but never TEXT. Verify both of those coverage claims against the real test bodies - if either is wrong, the whole cascade may be redundant and that is the finding. THE DESIGN DECISION MOST WORTH ATTACKING: the droplet forbids byte equality as the oracle and asks instead for safety-phrase containment. Judge whether that is right, and whether the acceptance clause as written can be satisfied by a rule that matches NOTHING - the droplet claims its two-sided accept-vs-control prevents exactly that, so decide whether it really does. WHAT ELSE TO SETTLE: whether the acceptance clause is an ORACLE or a GUARD; whether one droplet is the right granularity or whether the identification rule and the assertion are two seams; whether the scope wording honestly bounds what the lock covers rather than implying universal coverage. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r - it consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Counts are telemetry. Say UNVERIFIED where you cannot settle something, and assign your own severities. EXECUTE, do not derive: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/26-2026-08-31-tool-doc-parity. Report it verbatim. YOUR LENS IS PROOF: is the plan SUPPORTED? Confirm the coverage gap is real, that the droplet would close it, and that its validation plan would actually detect a regression.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. Both coverage claims verified against the real test bodies: the skills parity test iterates only the skill router, so hylla_ingest is outside its set, and the bidirectional registry-router parity test reads names and the planned flag and never touches text. The cascade is NOT redundant.",
+      "IT BYTE-REFUTED ONE SENTENCE IN THE ROOT, now corrected: the claim that NOTHING compares the two strings is false - a per-tool comparison exists for hylla_search. The gap survives because hylla_ingest is uncovered, so the cascade stands, but the absolute was wrong and the existing test has joined the stay-green set.",
+      "PRIORITY RAISED, VERIFIED: the generated agent-facing docs render the SUMMARY and never the description, so the summary IS the docs' point of use. With DL-250's control being a warning rather than a gate, and GENERATED TOOL DOCS one of the seven invariants, the lock is worth having. Capped below BLOCKING because the wire description still reaches tools/list unmediated and the CLI surface carries the same warning.",
+      "GRANULARITY CONFIRMED AS ONE DROPLET, NOT TWO: the identification rule and the containment assertion are not separate seams, because a rule with no assertion locks nothing and the assertion cannot exist without the rule. The accept-vs-control pair is one oracle plus its control arm.",
+      "A TRAP RECORDED FOR THE BUILDER: for hylla_ingest the summary and description are byte-IDENTICAL today, which makes equality look workable on this one pair. Containment remains the asserted relation - equality reds across the rest of the surface, where summaries are catalogue lines and descriptions are paragraphs."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
+}

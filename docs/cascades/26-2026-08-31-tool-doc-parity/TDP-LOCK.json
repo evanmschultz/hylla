@@ -1,0 +1,43 @@
+{
+  "id": "TDP-LOCK",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a safety phrase in a wire description cannot vanish from its summary",
+  "objective": "TEST-LOCK THE TEXT RELATIONSHIP BETWEEN A TOOL'S WIRE DESCRIPTION AND ITS REGISTRY SUMMARY, for the NON-SKILL routers, which is exactly the set the existing parity tests do not reach. THE OBVIOUS ORACLE IS THE WRONG ONE AND MUST NOT BE BUILT. Byte equality between the two strings is FALSE BY DESIGN: the summary is a short catalogue line and the description is the full wire contract, so an equality assertion would either fail everywhere or force every summary to swell into a duplicate of its description. That would make the registry worse, not safer. THE PROPERTY THAT ACTUALLY MATTERS IS SAFETY-PHRASE CONTAINMENT: whatever the description says that an operator must not miss has to survive into the summary, because the summary is what the generated docs render. Decide DELIBERATELY, and record the decision with its why, how a safety-bearing phrase is identified - a declared per-tool phrase set, a marker in the description, or some other rule - and why the alternatives were rejected. A rule that silently matches nothing is the failure mode to design against here: it would pass forever and lock nothing, which is worse than no test because it reports coverage that does not exist. Assert that the rule actually MATCHES on the real hylla_ingest pair, so the test cannot be vacuous. SCOPE IT HONESTLY. If the lock covers only tools that declare a phrase, say so in the test's own name and its why-comment rather than letting a reader infer universal coverage. An enumerated check that claims to be universal is the labelling defect this cascade exists to stop. DO NOT WEAKEN OR DUPLICATE THE EXISTING PARITY TESTS - the name-and-flag registry-router test and the skills router test both stay green and untouched; this is a THIRD property, not a replacement. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/registry.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "A SAFETY-BEARING PHRASE PRESENT IN A NON-SKILL TOOL'S WIRE DESCRIPTION IS PRESENT IN ITS REGISTRY SUMMARY. THE IDENTIFICATION RULE MUST BE DERIVED FROM THE DESCRIPTION TEXT ITSELF - a marker the description carries - NEVER A HAND-MAINTAINED PER-TOOL LIST, and it MUST be applied by ITERATING EVERY NON-SKILL ROUTED TOOL, so a tool that gains a warning later is covered without a second edit. Accept-vs-control in one run: the real hylla_ingest pair MATCHES the rule and PASSES, and a pair carrying the phrase on one side only FAILS. Both halves are required - the match half is what stops the rule being vacuous, and the iteration requirement is what stops it covering exactly one tool while the clause claims to cover all of them."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Run it BEFORE any edit to re-derive the baseline yourself; new cases must raise the total.",
+    "ASSERT THE RULE FIRES ON REAL DATA, not only on a constructed pair. The test must show the real hylla_ingest description and summary both carry the phrase - if the identification rule were changed to match nothing, that assertion must be what fails.",
+    "THE TWO EXISTING PARITY TESTS STAY GREEN AND UNMODIFIED. Name them in the report and paste their results; a fix that buys its clause by loosening neighbouring coverage is refused.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: strip the warning from the registry summary alone, confirm the new test REDS while the name-and-flag parity test stays GREEN, then restore and confirm the raised total.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires the droplet to build and lint clean alone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
