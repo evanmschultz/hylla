@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "GR-B1b"
+    "GR-B1b",
+    "GR-B1b-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

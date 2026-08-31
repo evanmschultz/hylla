@@ -1,0 +1,35 @@
+{
+  "id": "GR-plan-qa-proof-r2",
+  "cascade": "gdd-reach",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA proof: GR",
+  "objective": "ROUND 2 on GR. Round 1 REFUTED from BOTH lenses. Grade the REPAIRED record and the CURRENT bytes, never the round-1 text. Both round-1 verdicts sit verbatim in the superseded twins' outcome.evidence in this directory - read them first and RE-TEST their findings rather than rediscovering them.\n\nTHE LOAD-BEARING REPAIR, and it is a retracted FALSE PREMISE rather than a wording change. GR's objective asserted there is no GDD READ tool at all. THAT WAS FALSE: hylla_gdd_read is wired at crates/hylla-mcp/src/registry.rs:404, scoped at :666, implemented at crates/hylla-mcp/src/tools/gdd.rs:1691 and :2307, with region and whole-file legs test-locked at gdd.rs:6104 and :6150, and MP-READ in docs/cascades/12-2026-08-27-mvp-parallel is complete. The orchestrator re-derived all of that against real bytes. Because the tool ships, the acceptance clause that rested on its absence was satisfiable by an INERT change, which DL-242 makes a defect outright - so the clause was REMOVED, not annotated, and the cross-reference is recorded as a comment on GR. VERIFY BOTH: that the tool really does ship where those anchors say, and that no surviving clause still rests on its absence.\n\nTHE SECOND REPAIR, an over-claimed oracle. Clause 1 said the end-to-end proof runs \"against a real corpus\". It does not: crates/hylla-cli/tests/lsp_gate_lifts_e2e.rs uses an in-memory db and a bare tempdir with a synthetic artifact - no git init, no ingest - and GR-B1b's own record already conceded the node is asserted through the tool result and never read back from a persisted row. The clause now STATES that limit instead of claiming past it. Judge whether the clause now matches what the test actually bears, and say so if it still over-claims.\n\nORDERING REPAIRS APPLIED, verify them: GR moved to in_progress, which clears the DL-212 barrier edge it held over two completed builders; and both build-QA twin PAIRS - GR-B1a's and GR-B1b's - were serialized, the falsification twin blocked_by the proof twin, because each twin RE-RUNS its target's required REDs and therefore WRITES the target's files. Confirm no unordered writer pair survives.\n\nWHAT IS KNOWN-OPEN AND IS NOT YOURS TO RE-RAISE AS NEW: GR-B1a is `complete` and `complete` is TERMINAL in node.py, so it cannot be demoted; its split build-QA verdict discharges only when GR-B1a-build-qa-falsification-r2 seals. The two remaining DL-212 barrier lines against GR-SEAL clear when the seal actually passes. Report them if they persist, but as STATE rather than as defects needing a new repair.\n\nTRUST BOUNDARY, and it is the one substantive risk in this cascade: GDD and editing target TRUSTED repos ONLY, never untrusted; ingest may target untrusted sources but does STATIC ANALYSIS ONLY and never runs code. The e2e oracle grants trust first - `trust add <repo> --dir` - because the LSP gate sits AFTER the trust gate. Any clause that would let a code-language GDD edit reach an untrusted repo is BLOCKING.\n\nEVIDENCE RULES: RE-DERIVE every path, symbol and line before relying on it, including every one above. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Treat every ABSENCE claim as UNVERIFIED unless positively demonstrated - the round-1 defect here WAS a false absence claim. Counts are telemetry, never grounds to fail a plan.\n\nYOUR LENS IS PROOF: is the claim SUPPORTED against the current tree? EXECUTE `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/11-2026-08-27-gdd-reach` and report it verbatim; the orchestrator measured problems=3 after the repairs and that is a claim to confirm or refute.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A production surface registers an LSP server, and a code-language GDD edit that refuses today succeeds after registration - proven end to end against a real corpus.",
+    "An agent can READ a region and a whole file through Hylla MCP, so the edit loop never requires a builtin file tool.",
+    "Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade must stay independent of it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GR",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

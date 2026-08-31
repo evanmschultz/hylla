@@ -6,16 +6,15 @@
   "kind": "plan",
   "lens": null,
   "title": "Make GDD reachable: register an LSP and read through Hylla",
-  "objective": "TWO byte-verified blockers make HYLLA.md section 1's product goal - agents edit through Hylla's GDD tools, never their built-in file tools - UNIMPLEMENTABLE today. First, every code-language edit is gated on an LSP registration and there is NO production surface to create one, so hylla_graph_edit refuses on all Rust, TS and Python targets. Second, there is no GDD READ tool at all, so an agent must use its builtin Read to know what to edit - which defeats the goal even where editing works. Both are small and independent of the large D2.5 runtime work.",
-  "status": "pending",
+  "objective": "Every code-language GDD edit is gated on an LSP registration. hylla_graph_edit refuses on Rust, TS and Python targets unless a server is registered for the language, and the operator surface that creates that registration is what this cascade builds. GDD READ IS OUT OF SCOPE HERE AND IS ALREADY SHIPPED: hylla_gdd_read is wired at crates/hylla-mcp/src/registry.rs:404 with its scope row at :666, and implemented at crates/hylla-mcp/src/tools/gdd.rs:1691 and :2307, delivered by MP-READ in docs/cascades/12-2026-08-27-mvp-parallel. An objective that asserts the tool is absent makes any clause resting on that absence satisfiable by an INERT change, which is what DL-242 forbids. This cascade is independent of the D2.5 runtime work.",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A production surface registers an LSP server, and a code-language GDD edit that refuses today succeeds after registration - proven end to end against a real corpus.",
-    "An agent can READ a region and a whole file through Hylla MCP, so the edit loop never requires a builtin file tool.",
-    "Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade must stay independent of it."
+    "A production surface registers an LSP server through the shipped hylla binary, and a code-language GDD edit that refuses with the typed lsp-unavailable tag BEFORE registration SUCCEEDS after it - proven end to end over a real hylla serve stdio session. THE CORPUS IS IN-MEMORY and the node is asserted through the tool result, never read back from a persisted row; saying 'against a real corpus' would claim an oracle this test does not bear.",
+    "Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade stays independent of it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -30,6 +29,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "GDD READ IS OWNED ELSEWHERE AND IS DONE. hylla_gdd_read is wired at crates/hylla-mcp/src/registry.rs:404, scoped at :666, and implemented at crates/hylla-mcp/src/tools/gdd.rs:1691 and :2307, with region and whole-file legs test-locked at gdd.rs:6104 and :6150. MP-READ in docs/cascades/12-2026-08-27-mvp-parallel is complete. The former acceptance clause resting on its ABSENCE was removed rather than annotated, because a clause an inert change satisfies cannot grade anything and both lenses said so."
+    }
+  ],
   "outcome": null
 }

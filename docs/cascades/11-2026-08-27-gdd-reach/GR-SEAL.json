@@ -10,8 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GR-plan-qa-proof",
-    "GR-plan-qa-falsification"
+    "GR-plan-qa-proof-r2",
+    "GR-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],
