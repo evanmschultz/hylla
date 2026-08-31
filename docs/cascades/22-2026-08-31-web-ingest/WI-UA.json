@@ -1,0 +1,96 @@
+{
+  "id": "WI-UA",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Crossref grants us the polite pool, and an undeclared contact is REPORTED rather than silently halved",
+  "objective": "SHIPPED DEFECT, MEASURED 2026-08-30. crates/hylla-ingest/src/retraction/mod.rs:44 sends the user agent hylla-ingest-retraction/0.1 with a plus-prefixed https url and no mailto. Three live Crossref requests in one session read the response headers back: the mailto form was granted x-api-pool polite-single at x-rate-limit-limit 10, while our shipped user agent and a bare curl were both granted public-single at 5. This is a LIVE PRODUCTION PATH that feeds veracity, so the cost is staler retraction data, not merely slower ingest. THE FIX IS NOT A BETTER CONSTANT. The contact identity becomes a DECLARATION threaded from WI-C2 through build_http_client into both source constructors and out to the CLI call sites at crates/hylla-cli/src/cmd/retraction.rs:345-346. THE INTERESTING HALF IS THE UNDECLARED CASE. Today an undeclared contact silently drops us to the public pool, which is precisely the silent degradation HYLLA.md section 1 bans. This droplet makes the posture a RETURNED TYPED VALUE alongside the client - polite when a contact is declared, degraded when it is not - so no caller can reach the degraded path without holding the fact in its hands. DELIBERATELY NOT A NEW RetractionError VARIANT: a new variant in a crate the devserver consumes obliges a full workspace all-features check per HYLLA.md section 2.1, which would force this droplet onto a quiet tree and serialize it against every other WI lane for no product gain. ESCALATED, NOT DECIDED HERE: whether an undeclared contact should HARD-FAIL the retraction run or proceed with the reported downgrade is an orchestrator ruling. This droplet builds the machinery that makes either ruling implementable and makes the current silence impossible; see unknowns.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "WI-SEAL",
+    "WI-C2"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/retraction/mod.rs",
+    "crates/hylla-ingest/src/retraction/crossref.rs",
+    "crates/hylla-ingest/src/retraction/openalex.rs",
+    "crates/hylla-cli/src/cmd/retraction.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "THE ONE ORACLE, ACCEPT VERSUS CONTROL AGAINST THE LIVE SERVICE: one test issues two real Crossref requests through the PRODUCTION client builder and reads the x-api-pool response header off each. The client built from a Declared contact must be granted a pool whose value starts with polite; the client built from the current shipped user agent string must be granted a pool whose value starts with public. Asserting the header we SEND would be inert-satisfied by any string edit; asserting the pool we are GRANTED cannot be, because only the service decides it. The control arm is what proves the accept arm measured something.",
+    "GUARD: the live test is gated exactly as the existing live tier is - an ignore attribute plus an assert_eq that HYLLA_RETRACTION_LIVE equals 1 - so a bare run reports it SKIPPED and a deliberate run that forgot the variable fails LOUD on the assert instead of early-returning green.",
+    "GUARD: build_http_client returns the client together with a typed posture value, and the undeclared input returns the degraded posture. A caller cannot obtain a client without also obtaining the posture, so the downgrade cannot be dropped on the floor.",
+    "GUARD: the string hylla-ingest-retraction/0.1 with the plus-prefixed https url appears nowhere in production source after this droplet - only inside the control arm of the oracle test, where it is the deliberate negative case.",
+    "GUARD: crates/hylla-cli builds against the new arity and threads the resolved declaration rather than constructing a contact of its own."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/retraction/mod.rs:40-46",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_http_client - the defect site and the timeout-bounded builder to extend"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/mod.rs:30",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "HTTP_TIMEOUT and HTTP_CONNECT_TIMEOUT - both already set per HYLLA.md section 8"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/crossref.rs:56",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "crossref client constructor"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/openalex.rs:35",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "openalex client constructor"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/crossref.rs:229-236",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "live_crossref_fetch - the exact ignore-plus-env-assert SKIP convention to copy"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/crossref.rs:22",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "CROSSREF_WORKS_BASE - the endpoint the oracle requests"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/retraction.rs:345-346",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the two constructor call sites that must thread the declaration"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 95,
+    "test_loc": 130,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_RETRACTION_LIVE=1 cargo nextest run -p hylla-ingest -E 'test(crossref_pool)' --run-ignored all",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --all-targets",
+    "FALSIFIER, RUN IT AND RECORD BOTH ARMS: revert build_http_client to send the shipped plus-https user agent while leaving the oracle assertions untouched, then re-run the live command above. It MUST go RED because Crossref grants the reverted client the public pool, and the accept arm asserts a polite grant. Restore the declared mailto form and it must go GREEN. This is the mutation that reintroduces the exact shipped defect, and a green run that has never been shown to go red on it proves nothing.",
+    "A DEFAULT RUN SKIPS THE ORACLE. The ignore gate means a bare nextest reports SKIPPED, and a SKIP is not a pass. This droplet is not green until the live command has been executed and the granted pool value for BOTH arms has been quoted verbatim in the outcome evidence."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

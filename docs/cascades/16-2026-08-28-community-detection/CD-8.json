@@ -1,0 +1,79 @@
+{
+  "id": "CD-8",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Projection contract: node set, edge weight derivation, unresolved-import class",
+  "objective": "DL-149 at docs/MVP_DECISIONS_LOG.md:3983-3994 rules the edge set is imports, WEIGHTED, containment at low or zero weight, and SPEC DES-140 at SPEC.md:445 repeats imports-weighted. THE MODEL CARRIES NO WEIGHT. crates/hylla-model/src/edge.rs:203-235 is the whole Edge struct - from, to, edge_family, relation_kind, scope, algo_provenance, confidence, confidence_tier, veracity, version - and there is no weight field of any kind. Re-derive those lines. Worse, imports edges are DEDUPLICATED at mint through push_import_edge and a seen_edges set in crates/hylla-ingest/src/builder/code.rs, so multiplicity between a given from and to is exactly one and raw edge count cannot supply the weight either. The ruled weight must therefore be DERIVED, and how it is derived changes the partition. Three further facts the derivation must answer, each a hint to re-derive: imports edges are minted at TWO granularities from the same source file, file-to-file and file-to-decl, around code.rs:1571-1598, so a naive projection double-counts one import; an UNRESOLVED import target is minted against a synthetic code.ImportTarget node at ConfidenceTier::Ambiguous with confidence 0.5 around code.rs:1037-1052 and would become a spurious high-degree hub if admitted; and EdgeQuery at crates/hylla-model/src/query.rs:103-118 filters by kinds and by an Option SnapshotPredicate, which is the only surface the projection may read through. Produce the projection contract as an EVIDENCED FORK for the developer: candidate node sets, candidate weight derivations, and an ADMIT-or-EXCLUDE decision for the unresolved class, each with its measured consequence. RESOLVE NOTHING - DL-149 ruled WEIGHTED without ruling weighted BY WHAT, so the pick is a developer ruling.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/evidence/CD_PROJECTION_CONTRACT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The memo enumerates candidate weight derivations and, for each, names the concrete partition consequence measured on a real ingested corpus of this repository, not only its definition. A derivation listed with no stated effect on grouping cannot be chosen between and fails this clause.",
+    "The memo states, from re-derived bytes, whether a weight field exists anywhere on the edge row - the hylla-model struct, the libsql adapter schema and the wire DTO - and reports each of the three independently. A single grep over one crate is not the oracle: a weight column present in storage and absent on the model would change the whole fork.",
+    "The double-granularity question is answered explicitly: the memo states whether file-to-file and file-to-decl imports edges between the same pair of files are collapsed, counted separately, or one of the two is dropped, and what each choice does to a re-exporting module. A contract silent on this ships a partition whose weights nobody can explain.",
+    "The unresolved code.ImportTarget class is decided ADMIT or EXCLUDE with its degree consequence MEASURED, not asserted: the memo records how many such targets exist in a real ingested corpus of this repository and the maximum in-degree one of them reaches. An exclusion stated without the count is an unfalsifiable claim about a hub that may not exist.",
+    "THE ORIENTATION FORK IS EVIDENCED AND LEFT UNRESOLVED, exactly like the weight fork, because it changes the partition and nothing in the record decides it. crates/hylla-model/src/edge.rs:192 declares an Edge DIRECTED and carries from and to, so an imports edge runs importer to imported; the graphify reference converts directed graphs to undirected, recorded at CD-2 objective; and SPEC DES-140 at SPEC.md:445-447 is SILENT on orientation while naming a FLOW objective. Re-derive all three. The memo names each arm - PRESERVE DIRECTION as map-equation flow, or an EXPLICITLY DEFINED SYMMETRIZATION that states how a reciprocal pair and a one-way pair each combine into an undirected weight - and for each arm reports the grouping consequence MEASURED on a real ingested corpus of this repository, including how many imports pairs in that corpus are reciprocal, since a corpus with near-zero reciprocity makes the two arms nearly equivalent and one with high reciprocity does not. An arm listed with no measured consequence fails this clause, and so does a memo that picks one.",
+    "The fork is delivered UNRESOLVED with each arm argued from evidence, and the memo states plainly that DL-149 ruled WEIGHTED without ruling weighted BY WHAT and that no record rules the orientation at all. A memo that picks one derivation or one orientation and presents it as following from DL-149 or DES-140 fails this clause."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-model/src/edge.rs:203-235",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Edge struct - no weight field"
+    },
+    {
+      "ref": "crates/hylla-model/src/query.rs:103-118",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EdgeQuery kinds plus Option SnapshotPredicate"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/code.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "imports_edge mint, dedup, unresolved ImportTarget"
+    },
+    {
+      "ref": "SPEC.md:443-449",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-140"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:3983-3994",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DL-149 imports-weighted"
+    },
+    {
+      "ref": "docs/evidence/CD_PROJECTION_CONTRACT.md",
+      "anchor_state": "new",
+      "kind": "evidence",
+      "label": "the memo this node writes"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "No Cargo invocation. Read-only over crates/hylla-model/src/edge.rs, crates/hylla-model/src/query.rs, crates/hylla-ingest/src/builder/code.rs and the libsql edge schema, plus row counts read out of an existing real ingested corpus through the Hylla read surface. Disjoint from every sibling test selection by construction."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

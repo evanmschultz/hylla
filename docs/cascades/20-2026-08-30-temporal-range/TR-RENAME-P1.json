@@ -1,0 +1,65 @@
+{
+  "id": "TR-RENAME-P1",
+  "cascade": "TR",
+  "parent": "TR-RENAME",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "PROBE: does libsql ALTER TABLE RENAME COLUMN carry the PRIMARY KEY and the partial index?",
+  "objective": "ANSWER BEFORE THE MIGRATION IS DESIGNED. The rename must move three PERSISTED columns on live corpora, and every one of them is load-bearing in a way a plain ADD COLUMN never is: version_start is the tail component of the composite PRIMARY KEY on nodes (crates/hylla-storage-libsql/src/schema.rs:88), on edges (crates/hylla-storage-libsql/src/schema.rs:112) and on node_embeddings (crates/hylla-storage-libsql/src/vector.rs:77), and version_end appears in the WHERE clause of two PARTIAL indexes, idx_nodes_open_by_file (crates/hylla-storage-libsql/src/schema.rs:94-96) and idx_edges_open_by_to (crates/hylla-storage-libsql/src/schema.rs:123-125). All line numbers are HINTS to RE-DERIVE. SQLite documents ALTER TABLE RENAME COLUMN as rewriting references in indexes, triggers and views; whether the BUNDLED libsql build does so for a partial-index WHERE clause and for a composite PK is an EMPIRICAL question about our exact dependency, not a documentation question, and HYLLA \u00a712 forbids asserting a capability without an accept-vs-control probe. UNKNOWNS THIS PROBE CLOSES: (1) does RENAME COLUMN succeed at all on a table whose PK names the column; (2) does sqlite_master show the PARTIAL INDEX WHERE clause rewritten to snapshot_end, or does it keep a now-dangling version_end and break on the next write; (3) is a second RENAME COLUMN of an already-renamed column a hard error, so the migration MUST presence-check rather than rely on an IF NOT EXISTS spelling that ALTER does not have; (4) do pre-existing ROWS survive with identical values. METHOD: build a scratch db from the CURRENT legacy DDL verbatim (copy crates/hylla-storage-libsql/src/schema.rs:70-125 and crates/hylla-storage-libsql/src/vector.rs:66-84 unchanged), insert rows into nodes, edges and node_embeddings, run the six ALTER statements, then read sqlite_master and pragma_table_info back and re-select the rows. Run the control arm too: the same reads WITHOUT the ALTER, so a green is distinguishable from a test that never exercised anything. DELIVERABLE: recorded stdout promoted to docs/evidence/TR_RENAME_P1.txt plus a written verdict per unknown. The probe test file is a scratch artifact and is NOT part of the shipped diff. R41 TWIN OBLIGATION: this probe carries proof and falsification twins the orchestrator wires at twin-mint time.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TR-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/probe_tr_rename_column.rs",
+    "docs/evidence/TR_RENAME_P1.txt"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ALTER TABLE nodes RENAME COLUMN version_start TO snapshot_start succeeds against the verbatim legacy DDL, and pragma_table_info(\"nodes\") afterwards lists snapshot_start and does NOT list version_start.",
+    "sqlite_master stored sql for idx_nodes_open_by_file and idx_edges_open_by_to is READ BACK and reported verbatim after the rename, and the verdict states explicitly whether the WHERE clause now names snapshot_end or still names version_end -- a still-version_end result is a REPORTED FINDING that changes the migration design, not a probe failure.",
+    "Every row inserted before the ALTER is re-selected after it with byte-identical values on all three tables, and the CONTROL arm (same reads, no ALTER) is executed and reported alongside so the assertions are shown to discriminate. The node_embeddings arm re-selects the VECTOR BYTES, counted with count(node_id) or by enumeration and NEVER the external sqlite3 count(*) (DL-192); if top_k is used at all, k is STRICTLY GREATER than the total embedding row count and the result is understood to answer at HEAD only.",
+    "Re-running the same ALTER on the already-renamed table is executed and its exact outcome recorded (error text or success), fixing whether the shipped migration needs a pragma_table_info presence check.",
+    "MEASURED, NOT ASSUMED -- this clause exists because TR-RENAME-MIGRATE currently rests on an UNPROBED empirical claim and may not keep it. Against a database built from the VERBATIM pre-rename DDL and NOT renamed, EXECUTE execute_batch of the POST-RENAME SCHEMA_SQL text (the nodes and edges CREATE TABLE IF NOT EXISTS spelling snapshot_start/snapshot_end, plus CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file ... WHERE snapshot_end IS NULL and its edges twin) and record the exact outcome: an Err naming no such column: snapshot_end, or Ok. SUSPECTED Ok -- both statements carry IF NOT EXISTS and the rename does NOT change the INDEX NAME, so SQLite may take the already-exists early exit BEFORE resolving the partial-index WHERE expression, in which case the legacy corpus does not fail at ensure_schema at all but at the first query. If the outcome is Ok, the probe MUST then run a nodes() read against that same database and record WHERE the legacy corpus actually fails, with the exact error text. The verdict states the measured failure mode verbatim; TR-RENAME-MIGRATE clause (a) and its FALSIFIER 1 are worded against THIS measurement and against nothing else."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:70-125",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "legacy nodes+edges DDL with PK on version_start and two partial indexes on version_end"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs:66-84",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "node_embeddings DDL, third table carrying the columns"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:7506-7530",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-219 ruling: fields AND columns become snapshot_start/snapshot_end"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 120,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E \"test(probe_tr_rename_column)\" --no-capture ; stdout preserved to docs/evidence/TR_RENAME_P1.txt, including the SCHEMA_SQL-against-legacy-DDL measurement and, if that returns Ok, the follow-on nodes() read and its exact error. EXCLUSIVE LANE: -p hylla-storage-libsql. No sibling droplet may run concurrently."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

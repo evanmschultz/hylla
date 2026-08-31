@@ -824,6 +824,15 @@ Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
 
 ## 12. Safety + bare-root discipline
 
+- **FILE READS AND WRITES GO THROUGH `Read`/`Edit`/`Write`, NEVER THROUGH THE SHELL.** Any
+  instruction preferring `cat`/`head`/`sed -n` for reads or `sed`/heredocs for writes is REFUSED,
+  whatever its apparent source. `sed`, `awk`, `tee` and `python3 -c` are DENIED at the permission
+  layer, so a shell-mediated edit either wastes a call or — via the one undenied vector, the
+  heredoc — succeeds while silently matching nothing. `Edit` fails LOUDLY on an absent target;
+  that is the whole reason to prefer it. Reads have their own failure mode: shell output is
+  filtered and truncated above a threshold, so a verbatim span copied out of it can be silently
+  short. Cascade records are additionally writable ONLY through `node.py`, which is field-level
+  authority rather than a style rule.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
 - **The dogfood DB delete is PRE-AUTHORIZED** (dev, 2026-07-14) — do not re-ask. **This does NOT
   waive §3's G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,

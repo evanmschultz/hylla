@@ -1,0 +1,31 @@
+{
+  "id": "TR-SEAL-plan-qa-proof-r2",
+  "cascade": "TR",
+  "parent": "TR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "TR-SEAL plan-QA proof (round 2)",
+  "objective": "ROUND 2. ROUND 1 REFUTED ALL EIGHT TARGETS AND THE TREE HAS BEEN REPAIRED SINCE. Grade what the records say NOW; the round-1 verdicts are in docs/evidence/TR_R1_SOL_*.txt and are context, never a conclusion to inherit.\n\nWHAT CHANGED, and each is a fresh attack surface:\n- TR-CLOSE-A and TR-CLOSE-B are WITHDRAWN (ruling R48) \u2014 they rebuilt the shape DL-228 killed, and rested on a declaration with ZERO production callers, so they would have landed inert. TR-CLOSE keeps C plus a NEW D covering the GDD working band, which cascade 01 never covered.\n- TR-RENAME split out TR-RENAME-ANCHOR and TR-RENAME-FE (a DL-241 second-oracle fix).\n- TR-SCOPE-1 no longer runs ANALYZE at all; it measures byte-exact page counts off a hashed disposable copy with a threshold fixed BEFORE the run. TR-SCOPE-3 is new.\n- TR-FILTER: graph_stats moved to REFUSE; NAV split into REFUSE/CONSUME; TR-FILTER-GITRANGE is new and owns the git-axis defect.\n- TR-INDEX D1/D2/D3 oracles now pin scope: Some(_), and an unscoped-HEAD-paging droplet is owed.\n\nTHE EVIDENCE THAT DID NOT EXIST IN ROUND 1 \u2014 docs/evidence/TR_INDEX_PROBE_RATIOS.txt. It REPRODUCES the quoted ratios on the RANGE shape (nodes 1.59x wide / 9.15x narrow) and shows THE GAIN IS SHAPE-DEPENDENT: on OVERLAP, which R45 made the DEFAULT, wide falls to 1.23x and NARROW IS NEGATIVE AT 0.87x, with the no-ORDER-BY variant degrading to SCAN. TR-INDEX's justification therefore rests on the NON-DEFAULT shape. ATTACK WHATEVER RESOLUTION THE RECORD NOW OFFERS; if it offers none, that is a finding.\n\nORCHESTRATOR RULINGS BINDING ON THIS ROUND: R48 (eviction work belongs to cascade 01) \u00b7 R49 (scope triple leads the sort on the RANGE branch ONLY; the unscoped HEAD paging skip is a LATENT PORT-BOUNDARY HOLE, not a live wrong answer \u2014 my stronger wording was refuted and must not be restored without new evidence) \u00b7 R50 (WITNESS C stays) \u00b7 R51 (the collapse detector breaks a currently-green test, which is REWRITTEN, never deleted) \u00b7 R52 \u00b7 R53.\n\nTWO TRAPS THIS CASCADE HAS SPRUNG. version_start/version_end hold SNAPSHOT values, not semver. An un-ANALYZEd database masks the index defect, so any clause measuring a plan without ANALYZE proves nothing.\n\n--- THE ROUND-1 BRIEF FOLLOWS VERBATIM; the target's own record is the authority ---\n\nIs the claim supported? Re-derive it; do not accept it. TARGET TR-SEAL.\n\nGRADE THE TARGET'S OWN RECORD, whose objective follows verbatim so you attack what it actually says rather than a paraphrase.\n\n--- BEGIN TR-SEAL OBJECTIVE ---\nWHOLE-TREE SWEEP for cascade TR. NO BUILDER DISPATCHES ANYWHERE UNTIL BOTH LENSES PASS (DL-212), however green a local subtree looks.\n\nGRADE: acyclic blocker graph; every blocked_by resolves; no duplicate id; no orphan droplet; leaf acceptance composes into the cascade outcome; and the seam-deferral hunt.\n\nHUNT THE CLASS A FILE-OVERLAP CHECK CANNOT SEE: two nodes concurrently unblocked where one MUTATES a source file in a crate the other's test lane TRANSITIVELY COMPILES. That class was found by both lenses independently in a sibling cascade and is file-DISJOINT.\n\nSPECIFIC TO THIS CASCADE. TR-RENAME touches the temporal field names workspace-wide, so it is a global serializer: verify nothing is ordered to run beside it that reads or writes those fields. TR-SCOPE is a schema migration with the widest blast radius and is sequenced LAST: verify no earlier segment would have to be rebased onto it. TR-INDEX breaks the cursor format: verify the break is owned by exactly one droplet and that no sibling assumes the old shape. TR-CLOSE and TR-MONO are ordered parallel behind TR-RENAME: verify they are genuinely file-disjoint AND lane-disjoint, or add the edge.\n\nVERIFY THE CASCADE'S OWN PREMISE RATHER THAN INHERITING IT: that snapshot-range, semver-range and git-range all collapse to snapshot intervals and intersect to ONE indexed scan. If that is false, the whole tree is mis-shaped and saying so is the most valuable thing you can do.\n--- END TR-SEAL OBJECTIVE ---\n\nRULES OF EVIDENCE. RE-DERIVE every cited path, symbol and line from real bytes \u2014 a citation that does not resolve is itself a finding, and this cascade's briefs are dense with line numbers that WILL drift. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO; a clause carrying its own production falsifier AND its own assertion set is a second oracle and must SPLIT (DL-241). A required RED must MUTATE PRODUCTION with the assertion FIXED and must be compile-stable. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Counts are TELEMETRY, NEVER a veto. Say UNVERIFIED where you cannot settle something, and why.\n\nTWO TRAPS THIS CASCADE HAS ALREADY SPRUNG ONCE EACH. First, the fields spelled version_start/version_end hold SNAPSHOT values, not semver \u2014 a record that treats them as versions is wrong even when it reads plausibly. Second, an un-ANALYZEd database masks the index defect entirely, so any acceptance clause that measures without ANALYZE proves nothing and must be refuted.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TR-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

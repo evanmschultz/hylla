@@ -1,0 +1,38 @@
+{
+  "id": "WI-R1",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Verify and ledger the two manifest edits WI needs: dom_smoothie acquisition and ipnet promotion",
+  "objective": "Builders NEVER edit the workspace dependency table; Cargo.toml line 17 states that adding or updating a dep is orchestrator-only and builders surface the need. This node surfaces it with evidence and writes the ledger row, so that every later WI droplet compiles against a pin somebody verified rather than one a design document asserted. TWO manifest edits are needed and they are DIFFERENT KINDS. ONE, ACQUISITION: dom_smoothie is absent from Cargo.lock entirely, verified by this planner. It is the readability extractor for hylla-readability. The design under review recorded 0.18.0 MIT released 2026-06-07 not yanked with an empty OSV result and a positive control proving the zero was real, its normal dependency set as dom_query flagset foldhash gjson html-escape once_cell phf tendril thiserror unicode-segmentation, and a Config carrying max_elements_to_parse and char_threshold and disable_json_ld and readable_min_score and readable_min_content_length. EVERY ONE OF THOSE IS A HINT TO RE-DERIVE, NOT A FACT. TWO, PROMOTION: ipnet resolves at Cargo.lock line 3110 as version 2.12.0 but it is TRANSITIVE ONLY and does not appear in the workspace dependency table, so hylla-web cannot reference it with workspace = true. Promoting a transitive pin to a direct one is still a dependency decision under HYLLA.md section 2 and still needs its recorded verification. NO CARGO COMMAND IS RUN BY THIS NODE. It reads bytes, queries registries and advisory sources, and writes prose.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "docs/DEPENDENCIES.md gains a row for dom_smoothie and a row for ipnet, each carrying the exact pin, the release date, the yanked flag, the license, the advisory-source result WITH a named positive control proving a zero result is a real zero and not a broken query, the rejected alternatives, and a dated or event-based re-evaluation trigger, per HYLLA.md section 2 which states that registry resolution alone is not verification.",
+    "The node reports the EXACT workspace-dependency-table lines the orchestrator must add, and reports whether the released dom_smoothie artifact is older than 72 hours, because HYLLA.md section 2 requires taking the previous stable when the latest is younger than that.",
+    "The node states, from the crate own source rather than from the design document under review, which dom_smoothie Config fields are caps and whether the crate REPORTS having hit any of them or truncates silently. That answer is the input WI-X2 needs and it is currently an open unknown; if the crate reports nothing, the node says so plainly rather than assuming a reporting hook exists.",
+    "The node states whether dom_smoothie or any crate in its dependency tree pulls in a second HTTP client or any JS engine. Either finding is a BLOCKING result for this cascade, not a footnote."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. No cargo. Evidence is the docs/DEPENDENCIES.md diff plus the recorded registry and advisory responses; verification is that every claim names the call that produced it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -70,14 +70,14 @@
 | tree-sitter-yaml | 0.7.2 | |
 | **pdfium-render** | 0.9.2 | **binding only — ships NO native lib.** Runtime dynamic-bind (default via `libloading`) to a per-platform pdfium |
 | pdfium-binaries (bblanchon) | chromium/7934 (PDFium 152.0.7934.0) | native lib source; per-platform `.tgz` (linux/mac/win/musl/wasm). An xtask step downloads the right asset per target triple; load at runtime |
-| **lopdf** | **0.44.0** (`crates/hylla-doc/Cargo.toml:23`) | **SHIPPED production dep** — the pure-Rust structural pre-parse gate that runs BEFORE pdfium (`crates/hylla-doc/src/gate.rs`, SPEC §12.24 / DEFERRED RM22). **NOT a pdfium fallback; BOTH run.** **Re-evaluation trigger (event-based):** any pdfium-render major bump, or any new `PdfGateError` variant |
+| **lopdf** | **0.44.0** (`crates/hylla-doc/Cargo.toml:24`) | **SHIPPED production dep** — the pure-Rust structural pre-parse gate that runs BEFORE pdfium (`crates/hylla-doc/src/gate.rs`, SPEC §12.24 / DEFERRED RM22). **NOT a pdfium fallback; BOTH run.** **⚠ HARD SECURITY FLOOR: `>= 0.42.0`. NEVER downgrade below it.** RUSTSEC-2026-0187 is a SIGABRT reachable from a ~21 KB crafted file that `catch_unwind` CANNOT contain — it aborts the process, so the gate's own unwind guard is no defence. The gate is the FIRST thing an untrusted PDF touches (HYLLA §1 trust boundary), which makes this the worst place in the tree to regress. 0.44.0 is clear; the floor is recorded because the pin alone does not stop a future downgrade. **Re-evaluation trigger (event-based):** any pdfium-render major bump, any new `PdfGateError` variant, or any advisory naming lopdf |
 | ~~pdf-extract / pdf~~ | 0.12.0 / 0.10.0 | **NOT dependencies** — evaluated 2026-07-07, never adopted. Historical row, retained so the evaluation is not repeated |
 
 ## MCP + FE
 
 | Item | Pin | Notes |
 |---|---|---|
-| **rmcp** | 2.1.0 | official Rust MCP SDK; `features=["server"]`, stdio transport supported. **The repo README's `0.16.0` snippet is STALE — pin 2.1** |
+| **rmcp** | 2.1.0 | official Rust MCP SDK; `features=["server"]`, stdio transport supported. **The repo README's `0.16.0` snippet is STALE — pin 2.1.** ⚠ **A FULL MAJOR BEHIND: latest stable is 3.1.4** (2026-08-20, unyanked, MSRV 1.88, zero OSV advisories on a check with a positive control). **The 3.x "stateless" rework is Streamable-HTTP and client-lifecycle and does NOT apply to us — we are stdio on `serve()`, which 3.0 preserves.** What DOES hit us is MRTR: `ServerHandler::call_tool` returns MRTR-aware enums and we HAND-WRITE `call_tool` (`crates/hylla-mcp/src/lib.rs`). Blast radius 24 files referencing rmcp, of which 19 are in `hylla-mcp` and 5 in `hylla-harness`/`hylla-cli`; 38 `#[tool(` sites. **`lagom` carries ZERO rmcp — no lockstep upgrade needed.** Re-evaluation trigger: before the upgrade droplet dispatches, re-verify 3.1.4 is still latest and still unyanked |
 | tauri | 2.11.5 | + tauri-build 2.6.3 (versions independently) |
 | @tauri-apps/api | 2.11.1 | frontend IPC |
 | @tauri-apps/cli | 2.11.4 | |
@@ -279,3 +279,28 @@ that both originate in ingest input — an UNTRUSTED surface under HYLLA §1.
   rustsec/advisory-db.
 - UNVERIFIED: upstream maintenance recency was not queried, and the changelog naming the release
   that removed `quote`/`join` was not fetched — only the end state at 2.0.1 is verified.
+
+## REJECTED DEPENDENCIES — evaluated, declined, with the reason
+
+Recorded so the same candidate is not re-proposed and re-researched. A rejection here is a
+decision, not a shortage of effort.
+
+- **Ferrules** (Rust PDF structure extraction) — **REJECTED.** GPL-3.0 against Hylla's Apache-2.0
+  (`Cargo.toml` `license = "Apache-2.0"`), and not on crates.io. It also hard-pins
+  `ort = "=2.0.0-rc.9"` — a release candidate, a direct §2 conflict — needs an ONNX YOLO model at
+  runtime, is macOS-first, and depends on `pdfium-render` 0.8.27 **static** against our 0.9.2 dylib,
+  which collides with the `OnceCell` panic our own loader documents. It does genuinely extract
+  figures; every other axis disqualifies it.
+- **Microsoft `markitdown`** (Python) — **NOT A DEPENDENCY.** It has **ZERO epub support**, which was
+  the gap it was proposed to close, and its core dep `magika` pulls onnxruntime plus a bundled neural
+  net that `cargo xtask size` would report as zero. If ever wanted, it is a **user-declared external
+  converter** the user installs and declares, never a shipped dep — so §2 never has to govern PyPI.
+- **Firecrawl** — **server REJECTED, SDK conditionally allowed.** The server is AGPL-3.0 and drives a
+  Playwright browser pool that EXECUTES REMOTE JAVASCRIPT, conflicting with the DL-1 ingest trust
+  boundary. The SDKs are MIT (Rust crate 2.17.0). Permitted only as a **user-declared option** for
+  URL/DOI ingest against a service the USER operates — never bundled, never spawned by us, never a
+  local document parser. Superseded in preference by the local-first design; see
+  `docs/design/LOCAL_WEB_INGEST.md`.
+- **The `epub` crate** — **REJECTED, GPL-3.0.** `rbook` (Apache-2.0) is the permissive alternative and
+  is the one to use for the pure-Rust epub path. Recorded because `epub` is the obvious search hit and
+  the licence is easy to miss.

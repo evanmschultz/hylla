@@ -1,0 +1,81 @@
+{
+  "id": "TR-CLOSE-D",
+  "cascade": "TR",
+  "parent": "TR-CLOSE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Working-band deletion closes its incident edges, through the real GDD leg.",
+  "objective": "SEAM: the GDD WORKING band has NO incident-edge close at all, and TR-CLOSE-C does not reach it. RE-DERIVED, not taken from any brief: crates/hylla-gdd/src/reingest.rs:522-556 reingest_intersection_working_set projects a deleted contained child to WorkingSetOp::Close and routes the whole fold through hylla_storage::Storage::advance_working_set; crates/hylla-storage-libsql/src/advance.rs:728-751 handles that op with ONE UPDATE nodes SET version_end and touches no other table; and close_incident_edges has ZERO references outside crates/hylla-storage-libsql/src/apply.rs (declared crates/hylla-storage-libsql/src/apply.rs:1876, ONLY call site crates/hylla-storage-libsql/src/apply.rs:1720). So a mid-session GDD deletion closes the node and leaves every edge incident to it OPEN at HEAD - the same defect TR-CLOSE-C repairs on the committed band, live on the working band, owned by nothing. NOT FOLDED INTO TR-CLOSE-C, and the reason is contractual rather than stylistic: HYLLA.md section 1 makes apply and advance_working_set two DIFFERENT general write units with different validate-and-CAS contracts, working rows carry no per-edit history, and the closing snapshot is adapter-derived as working(N, next seq) rather than caller-supplied. One seam, one oracle therefore means one more droplet. ORACLE: after a GDD deletion driven through the GDD leg, the incident working-band edge row is CLOSED. The oracle MUST drive the deletion through the GDD path, never through apply - an apply-driven oracle would be green on TR-CLOSE-C alone and prove nothing here.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TR-CLOSE-C",
+    "TR-RENAME-ANCHOR"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/advance.rs",
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql",
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "ORACLE - ONE named assertion: working_band_delete_closes_the_incident_edge_through_the_gdd_leg. Real on-disk libsql. Seed a committed file carrying nodes N and M and an open edge N to M. Open a GDD session and drive a real edit through the production GDD leg that deletes N - the crates/hylla-gdd/src/reingest.rs:556 reingest_intersection_working_set path, reaching storage ONLY via Storage::advance_working_set, never via apply. A direct row read then shows the N to M edge with a non-NULL end bound at the SAME adapter-derived working snapshot that closed N. It goes RED if the edge stays open, RED if the edge closes at a different snapshot than the node, and RED if the deletion is routed through apply instead - which is the whole point, because TR-CLOSE-C already makes an apply-driven version of this green.",
+    "GUARD: an edge P to Q whose endpoints this fold neither closed nor advanced remains OPEN at HEAD. Only edges anchored to an identity this fold made absent are retired.",
+    "GUARD: a WorkingSetOp::Advance - the ordinary in-place mid-session edit, which is the overwhelming majority of working-band ops - closes NO incident edge. Only Close seeds the retirement.",
+    "GUARD: the edge close lands INSIDE the SAME advance_working_set transaction as the node close, after every op has passed validate_and_plan, so a validate-all-before-any-write fold cannot be torn by a partial edge write.",
+    "The clause is locked at the PORT, not only in the adapter: the case is added to hylla_test_support's storage contract suite so crates/hylla-test-support/tests/self_test.rs InMemoryStorage must mirror it, and the real-libsql contract run exercises it.",
+    "GUARD: builds and passes clippy -D warnings ALONE, with no allow(dead_code) anywhere in the diff.",
+    "SCOPE FENCE, checkable from the diff: crates/hylla-storage-libsql/src/apply.rs is UNTOUCHED. The committed-band seeding is TR-CLOSE-C and must not be re-opened here.",
+    "SCOPE FENCE: the DL-217 literal reading - an edge closes whenever an endpoint VERSION changes - is NOT this droplet on either band. crates/hylla-storage-libsql/src/schema.rs:98-113 carries no endpoint version on the edges row, so an edge cannot observe which version of its endpoint it referenced. That remains ESCALATED to the orchestrator as a design fork."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-gdd/src/reingest.rs:522-556",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "reingest_intersection_working_set - deleted contained child becomes WorkingSetOp::Close"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs:728-751",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the Close arm - ONE UPDATE against nodes, no edge leg"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1876",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "close_incident_edges - declared here, called only from apply.rs:1720, unreachable from the working band"
+    },
+    {
+      "ref": "crates/hylla-test-support/src/contract.rs:5166",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "the committed-band twin of the lock this droplet owes the working band"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(working_band_delete_closes_the_incident_edge_through_the_gdd_leg)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(self_test)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql -p hylla-test-support --all-targets -- -D warnings",
+    "CONTROL, must be RUN and go RED on the tree as it stands AFTER TR-CLOSE-C lands: the named assertion must still fail, because TR-CLOSE-C touches only apply.rs. A GREEN control means TR-CLOSE-C already covered the working band and this droplet is unnecessary - report that and STOP.",
+    "FALSIFIER, a PRODUCTION mutation RUN and RED with every assertion UNCHANGED: remove the incident-edge seeding from the WorkingSetOp::Close arm in crates/hylla-storage-libsql/src/advance.rs so the node closes alone - compile-stable, no test edit. The named assertion goes RED with the N to M edge still open. Restore, re-run GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,78 @@
+{
+  "id": "WI-W2",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The SSRF verdict re-runs on every redirect hop, not only on the url the user typed",
+  "objective": "THE SINGLE MOST COMMON SSRF IMPLEMENTATION BUG: a guard that runs once, on the url the user supplied. A url at a host the user trusts can return 302 to the instance-metadata address, and every check performed before the first connection is then worthless. reqwest 0.13.4 exposes redirect Policy custom, which is the load-bearing primitive - it runs per hop and can refuse. This droplet builds the hylla-web client constructor: request timeout and connect timeout from the declaration per HYLLA.md section 8, https_only unless declared otherwise, no_proxy so an ambient HTTP_PROXY cannot silently redirect an ingest away from the host we checked, a declared redirect hop limit rather than a compiled one, and the WI-W1 verdict wired into the custom redirect policy so every hop is checked. It adds reqwest to hylla-web as a workspace reference - the SAME client crate the retraction path already uses; a second HTTP client is forbidden by the cascade root. THE FIXTURE SERVER IS WHY THE POLICY IS DATA: the test binds a loopback fixture server and DECLARES a policy that permits loopback while still denying link-local, which is only possible because WI-C1 made the ranges a declaration. That is the declaration proving its own worth rather than being asserted to have it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "WI-W1"
+  ],
+  "paths": [
+    "crates/hylla-web/Cargo.toml",
+    "crates/hylla-web/src/client.rs",
+    "crates/hylla-web/src/lib.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE, ACCEPT VERSUS CONTROL THROUGH A REAL REDIRECT: a loopback fixture server serves two paths. The refuse path answers 302 with a Location pointing at http on 169.254.169.254; fetching it through the production client must return the typed SSRF refusal naming the link-local range AND naming the hop that triggered it, and the metadata host must never be connected to. The allow path answers 302 to a second fixture path that returns 200 with a known body, and fetching it must return that body. An inert change fails both arms because no client exists; a guard that only checks the first url fails the refuse arm while passing the allow arm, which is exactly the discrimination this oracle exists to make.",
+    "GUARD: the client sets both a request timeout and a connect timeout from the resolved declaration, asserted by constructing it from a cascade whose two timeout values differ from each other and from any value appearing elsewhere in the crate.",
+    "GUARD: the client sets no_proxy, asserted by a test that sets an HTTP_PROXY-style environment value pointing at an unroutable address and shows the fetch still reaches the fixture server rather than the proxy.",
+    "GUARD: exceeding the DECLARED redirect hop limit is a typed error naming the limit and the hop count, never a silent stop at a partial result. NO SILENT CAPS applies to hop counts as much as to byte counts.",
+    "GUARD: Cargo.lock gains no second HTTP client row as a result of this droplet, and hylla-web references reqwest with workspace = true."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/retraction/mod.rs:40-46",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the existing timeout-bounded reqwest builder shape - the same client crate reused not a second one"
+    },
+    {
+      "ref": "Cargo.toml:69",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "reqwest 0.13 workspace pin with rustls and http2 - the only HTTP client permitted"
+    },
+    {
+      "ref": "Cargo.lock:4245-4246",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "reqwest resolves at 0.13.4 - the version whose redirect Policy custom this droplet relies on"
+    },
+    {
+      "ref": "crates/hylla-web/src/ssrf.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the WI-W1 verdict the redirect policy calls per hop"
+    },
+    {
+      "ref": "crates/hylla-web/src/client.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the declared and guarded client constructor"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 150,
+    "test_loc": 170,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-web -E 'test(redirect)'",
+    "FALSIFIER, RUN IT AND RECORD BOTH: move the address check so it runs only on the originally supplied url and not inside the redirect policy, re-run the SAME command with assertions untouched - it must go RED on the refuse arm while the allow arm stays green; revert and both must be GREEN.",
+    "SANDBOX NOTE, RECORD IT RATHER THAN WORKING AROUND IT: HYLLA.md section 2.1 states that loopback-bind tests fail under sandbox solely because local port binding is denied. If this lane fails to bind, rerun it outside the sandbox - a bind failure is NOT a product result and must never be recorded as one."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

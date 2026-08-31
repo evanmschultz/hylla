@@ -1,0 +1,67 @@
+{
+  "id": "RA",
+  "cascade": "RA",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Make dogfooding visible: the delta D25 does not own",
+  "objective": "Developer goal: watch agents fire, workflows run, the kanban populate. RE-DERIVED AGAINST BYTES: every piece the brief names is ALREADY OWNED by the live cascade docs/cascades/18-2026-08-29-d25/. hylla-runtime::run empty braces (crates/hylla-runtime/src/lib.rs:39) = D25-N1/N1b/N2a-N2f. Route RESOLUTION = D25-R0/R1/R2/R3/R3b-R3f. Admission plus the accepted-and-discarded --capability (crates/hylla-cli/src/cmd/workflow.rs:44-54 declares it, :68-85 never reads it, re-derived) = D25-A1..A3c, D25-MINT, D25-W1. CLI workflow run that only looks up a def = D25-W2. EventEmitter reaching production = D25-N2a, which reads the Engine::new emitter and concurrency policy off a declaration. DUPLICATING ANY OF THAT WOULD PUT TWO CASCADES ON ONE FILE. RA plans ONLY the delta D25 leaves: (1) NOBODY asserts a real run's rows reach the KANBAN - D25-N2e's oracle reads audit.db by child run id, and the settings.db workflow_events to Board to FE leg has no node in any cascade. (2) The FE kanban e2e is fed by a SEEDER whose spawner is SCRIPTED (crates/hylla-workflow/examples/kanban_demo.rs:19-20, app/tests/e2e/kanban.spec.ts:12-13), so a green e2e is not evidence any agent fired. (3) No runnable DEFAULT DEFINITION exists on disk - packaging/ holds only lagom/ - so after D25 lands the developer still has nothing to point hylla workflow run at. RA takes ONLY crates D25 never claims: D25's 45 validation lanes are hylla-runtime 28, hylla-cli 8, hylla-settings 4, hylla-mcp 3, hylla-harness 2, and ZERO hylla-workflow. RA lives entirely in -p hylla-workflow plus packaging/ assets, so no file and no test lane collides with D25. Cross-cascade ordering is NOT expressible in blocked_by; RA-X records it as an explicit external gate the orchestrator enforces at dispatch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every RA node writes only files that appear in no D25 node's paths[], and runs only test lanes that appear in no D25 node's validation_plan - re-derived by RA-X against the real records, never asserted here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/21-2026-08-31-run-assembly"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T00:00:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT (orchestrator). check_nodes.py RED with exactly 3 problems, all one owed action: the two plan-QA twins RA-plan-qa-proof and RA-plan-qa-falsification do not exist, and node.py block REFUSES a dangling blocker, so RA-SEAL cannot pre-carry their edges. After authoring both twins run, verbatim: python3 -B .claude/skills/cascade/node.py block docs/cascades/21-2026-08-31-run-assembly --id RA-SEAL --on RA-plan-qa-proof ; python3 -B .claude/skills/cascade/node.py block docs/cascades/21-2026-08-31-run-assembly --id RA-SEAL --on RA-plan-qa-falsification . That clears all three."
+    },
+    {
+      "ts": "2026-08-30T00:01:00Z",
+      "author": "planner",
+      "body": "ESCALATION, DL-157 interim guard: RA-D1 ships a workflow DEFINITION as an on-disk asset under packaging/workflows/ with zero production Rust, which is what HYLLA.md section 1 requires of our defaults and is NOT a compiled-in workflow. SPEC 14.1/14.2 are pending re-derivation and the guard says escalate rather than decide, so an orchestrator ruling is wanted before RA-D1 dispatches. RA-P1 depends on the ruling only through its blocked_by and can be re-pointed at a Rust-built definition if RA-D1 is fenced."
+    },
+    {
+      "ts": "2026-08-30T00:02:00Z",
+      "author": "planner",
+      "body": "SCOPE FINDING, the reason this cascade is small. Every item the brief named is already owned by docs/cascades/18-2026-08-29-d25/: runtime run module = D25-N1/N1b/N2a-N2f; route resolution = D25-R0..R3f; --capability accepted-and-discarded = D25-A1..A3c + D25-MINT + D25-W1; CLI workflow run that never executes = D25-W2; EventEmitter reaching production = D25-N2a. D25 cannot dispatch today: check_nodes.py on that dir is RED with 17 problems, three of them D25-SEAL blocking on terminal FAILED records (D25-plan-qa-falsification-r6, D25-R-plan-qa-falsification-r6, D25-S-plan-qa-falsification-r6), plus three SPLIT VERDICTS at D25, D25-R and D25-S. THE HIGHEST-VALUE ACTION FOR THE DEVELOPER'S GOAL IS UNBLOCKING D25, NOT RUNNING RA. RA delivers only the delta D25 leaves unowned: the settings.db workflow_events to Board leg nobody asserts, and the absent default definition asset."
+    },
+    {
+      "ts": "2026-08-31T03:39:12Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING R54 -- SHIP THE DEFINITION ASSET. RA-D1 is CLEARED to dispatch.\n\nHYLLA.md section 1 is unambiguous and it is the FIRST rule, to which everything else is subordinate: our own defaults ship as downloadable, user-editable DEFINITIONS, never as compiled-in behaviour. A workflow definition living at packaging/workflows/ with zero production Rust is exactly the required shape. Building the same workflow in Rust would be the violation, not the safe choice.\n\nThis also PAYS DOWN existing conformance debt rather than adding to it. Judge, Fusion, HookKind and FailureMode are COMPILED variants today (def.rs:114, :122, engine.rs:960, :964, hooks.rs:71-77, audit_agent.rs:92) and zero definition assets exist under packaging/ -- ls packaging/ is lagom/ only. That gap is HANDOFF section 4b rows 4-6 under DL-196. The first definition asset in the tree is the first step out of it, and it establishes the loading path every later definition needs.\n\nWHY THE GUARD FIRED AND WHY IT IS SATISFIED: DL-157's interim guard says escalate rather than decide while SPEC 14.1/14.2 await re-derivation. Escalating was correct. The ruling does not depend on that re-derivation, because it rests on the first rule, which no SPEC section may narrow -- a clause present in a record and absent from HYLLA.md is a defect in HYLLA.md, never a repeal.\n\nFENCE, so this ruling is not read wider than it is: it authorizes ONE shipped definition asset plus the code that LOADS it. It does NOT authorize converting Judge or Fusion to definitions in this cascade -- that is the owed DL-196 work and needs its own plan and its own oracles.\n\nRA-P1 keeps its blocked_by on RA-D1; no re-pointing to a Rust-built definition is needed."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "D25 owns runtime run/routes/admission/CLI-exec: jq over docs/cascades/18-2026-08-29-d25/*.json paths[] and validation_plan[]",
+      "D25 lanes = hylla-runtime 28, hylla-cli 8, hylla-settings 4, hylla-mcp 3, hylla-harness 2, hylla-workflow ZERO; RA is hylla-workflow + packaging only, so zero file and zero lane collision",
+      "kanban write side unreached: crates/hylla-workflow/src/event.rs:398,:404 EventEmitter, every constructor site cfg(test) or examples/kanban_demo.rs",
+      "kanban read side complete: crates/hylla-settings/src/event_log.rs:90 events_after; devserver.rs:422,:575; app/src-tauri/src/settings_cmds.rs:381,:404; app/src-tauri/src/lib.rs:303",
+      "no workflow definition asset exists: packaging/ holds only lagom/{enrichment,gdd-editor,researcher}.toml + README.md",
+      "check_nodes RED with 3 problems, all the orchestrator-owed plan-QA twins; recorded as OWED edit in comments[0]"
+    ],
+    "ts": "2026-08-30T00:03:00Z"
+  }
+}

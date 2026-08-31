@@ -1,0 +1,89 @@
+{
+  "id": "RA-D1",
+  "cascade": "RA",
+  "parent": "RA",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A default workflow DEFINITION ships on disk, and our own validator accepts it",
+  "objective": "packaging/ contains only lagom/ (enumerated: enrichment.toml, gdd-editor.toml, researcher.toml, README.md) - there is not one workflow definition asset anywhere in the tree, so even after D25 lands the developer has nothing to point hylla workflow run at, and HYLLA.md section 1's 'our own defaults ship as downloadable, user-editable DEFINITIONS' has no artifact behind it. This droplet ships ONE asset: a single-agent workflow definition as JSON under packaging/workflows/, plus the lock that our own type and our own validator accept it. It ships NO Rust production symbol and NO loader - a loader carrying a compiled packaging path would put a path constant outside hylla-config, and the loading surface is D25-N1's decode leg, not this cascade's. The asset is inert bytes until something reads it, which is exactly why it is safe to land while D25 is still red.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RA-SEAL"
+  ],
+  "paths": [
+    "packaging/workflows/single-agent.json",
+    "crates/hylla-workflow/tests/shipped_definitions.rs"
+  ],
+  "crates": [
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "THE ORACLE: the shipped packaging/workflows asset deserializes into hylla_workflow::def::WorkflowDefinition through serde and then passes hylla_workflow::validate::validate with an EMPTY error vector, asserted against the real file bytes read from disk - and when validate returns errors the test prints the typed {code, path, message} records rather than a boolean, so a malformed default names its own fault.",
+    "GUARD: the test ENUMERATES packaging/workflows and fails when the enumeration is empty, naming the directory. A test that iterates an empty dir and reports green is the silent-skip class, and it would pass with the asset deleted.",
+    "GUARD: the shipped definition contains at least one def::Node::Agent. A default definition with no agent node can never spawn anything, so it would satisfy every other clause while being worthless as the thing the developer runs.",
+    "GUARD: no .rs file under crates/hylla-workflow/src is modified. The deliverable is a DECLARATION plus its lock; any production symbol added here is a compiled-in default, which HYLLA.md section 1 forbids outright."
+  ],
+  "context_blocks": [
+    {
+      "ref": "packaging/lagom",
+      "anchor_state": "existing",
+      "kind": "dir",
+      "label": "the ONLY packaging assets that exist today - lagom policies, no workflow definitions"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/def.rs:42",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "pub struct WorkflowDefinition - the serde target"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/def.rs:102",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "pub enum Node - seven variants, Agent among them"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/validate.rs:1-20",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "validate() returns ALL violations as typed {code,path,message}, MAX_NESTING 3"
+    },
+    {
+      "ref": "crates/hylla-workflow/tests/e2e_golden.rs:189",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "golden_def() - a WorkflowDefinition built in Rust; the shape the asset must express in JSON"
+    },
+    {
+      "ref": "packaging/workflows/single-agent.json",
+      "anchor_state": "new",
+      "kind": "asset",
+      "label": "the shipped default definition"
+    },
+    {
+      "ref": "crates/hylla-workflow/tests/shipped_definitions.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "label": "the enumerate-parse-validate lock"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 45,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -E 'test(shipped_definition)'",
+    "FALSIFIER, RUN IT AND RECORD BOTH: delete packaging/workflows/single-agent.json, re-run the SAME command with assertions untouched, and it must go RED naming the empty enumeration; restore the file and it must go GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,84 @@
+{
+  "id": "WI-C1",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The web-fetch policy is DECLARED and resolves through hylla-config with provenance",
+  "objective": "Everything the fetch seam needs to be non-hardcoded lands as ONE declaration section resolved through the single config cascade: request timeout, connect timeout, maximum response bytes, redirect hop limit, https-only, the SSRF denied CIDR list, and the per-host minimum request interval. HYLLA.md section 1 first rule forbids a compiled constant a user cannot override even when its VALUE is the one we want, and NO SILENT CAPS forbids a ceiling that trips without saying so. crates/hylla-config/src/pdf_gate.rs is the exact precedent and should be followed rather than reinvented: a defaults TOML const folded into the defaults layer, dotted keys, a Resolved value per field carrying its provenance, a positive-validated resolve that treats zero as InvalidCap rather than as unlimited, and an absent key as a loud MissingKey. THE SSRF DENYLIST IS DATA, NOT CODE. It ships in the defaults layer as CIDR strings covering at minimum loopback, link-local 169.254.0.0/16 and fe80::/10, RFC1918 private ranges, CGNAT 100.64.0.0/10, unspecified 0.0.0.0 and ::, unique-local fc00::/7, and IPv4-mapped IPv6, so that WI-W1 checks a declaration rather than a compiled table and so that a test can DECLARE a policy permitting loopback in order to exercise a fixture server. std Ipv4Addr is_global is UNSTABLE at our rust-version 1.90 pinned in Cargo.toml line 10 and therefore CANNOT be used; explicit CIDRs parsed with ipnet are the mechanism. This droplet parses and validates the CIDR strings so a malformed range is a loud config error at resolve time rather than a runtime surprise; it does NOT decide any address verdict, which is WI-W1.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-config/src/web.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "THE ORACLE: resolve_web_fetch_policy over a cascade holding ONLY the shipped defaults layer returns every field with a defaults Provenance, and over the same cascade with a TOML layer overriding the timeout and the max response bytes returns exactly those two fields carrying the TOML provenance and every other field still carrying defaults. One call, one returned struct, assertions on values AND on provenance - an inert change fails because neither the function nor the section exists.",
+    "GUARD: an absent key is a typed MissingKey naming the dotted key, asserted against a cascade with that one key removed. A resolver that substitutes a built-in value for an absent declaration is the hardcode this droplet exists to prevent.",
+    "GUARD: a zero or negative cap is a typed InvalidCap naming the key and the offending value, never a silently-disabled ceiling. There is deliberately no 0-means-unlimited escape, matching the pdf-gate rule.",
+    "GUARD: a malformed CIDR string in the denylist is a typed error naming the offending entry at RESOLVE time, and the resolved policy exposes parsed ranges rather than raw strings, so no consumer can reach a range that was never validated.",
+    "GUARD: no cap value, no endpoint, no timeout and no CIDR appears anywhere in this crate outside the defaults TOML const. A second copy of any of them is a rival source of truth."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:38",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PDF_GATE_DEFAULTS_TOML - the defaults-layer const pattern to mirror"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:88-101",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "resolve_cap - positive validation with typed InvalidCap and preserved provenance"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:108",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "resolve_pdf_gate_caps - the resolver shape to mirror"
+    },
+    {
+      "ref": "crates/hylla-config/src/lib.rs:26",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pub mod pdf_gate - where pub mod web is added"
+    },
+    {
+      "ref": "Cargo.toml:10",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "rust-version 1.90 - why Ipv4Addr is_global is unavailable and CIDRs must be declared"
+    },
+    {
+      "ref": "crates/hylla-config/src/web.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the web declaration section"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 130,
+    "test_loc": 110,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(web_fetch)'",
+    "FALSIFIER, RUN IT AND RECORD BOTH: delete one key from the defaults TOML const, re-run the SAME command with assertions untouched - it must go RED naming that key as MissingKey; restore and it must go GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

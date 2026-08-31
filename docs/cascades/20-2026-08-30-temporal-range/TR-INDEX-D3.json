@@ -1,0 +1,78 @@
+{
+  "id": "TR-INDEX-D3",
+  "cascade": "TR",
+  "parent": "TR-INDEX",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the edges range read SEEK: composite index plus snapshot-leading order and five-column resume.",
+  "objective": "THE EDGES ANALOGUE OF TR-INDEX-D2, and a SEPARATE droplet because it carries its OWN observable: the edges query plan is a different falsifier from the nodes one, and the edges resume tuple is a different shape. Probe-measured gains on edges were 1.13x wide and 4.93x narrow; as on nodes the real win is asymptotic (interval seek instead of a full-scope visit). THREE PARTS, none sufficient alone. (1) add CREATE INDEX IF NOT EXISTS idx_edges_temporal ON edges (scope_kind, artifact_id, branch, snapshot_start, from_id, to_id, edge_family, relation_kind) to SCHEMA_SQL beside idx_edges_identity (crates/hylla-storage-libsql/src/schema.rs:115) and idx_edges_open_by_to (schema.rs:123) -- the snapshot column leads and the FOUR-COLUMN EDGE IDENTITY TAIL follows it, so the index covers both the interval seek and the resume ordering. R44: LOOKUP SPEED OUTRANKS DB SIZE -- do NOT narrow this index to save the tail. (2) in edges_sql (reads.rs:783), emit 'ORDER BY snapshot_start ASC, from_id ASC, to_id ASC, edge_family ASC, relation_kind ASC' ONLY on the RANGE comparators (Before / AtOrBefore / After / AtOrAfter, crates/hylla-model/src/query.rs:50-57, plus whatever two-sided variant TR-FILTER landed); HEAD (snapshot None) and At(_) KEEP the existing four-column identity ordering at reads.rs:799 because they gain nothing and would pay a sort. (3) under that same range branch ONLY, widen the row-value resume at reads.rs:790 from '(from_id, to_id, edge_family, relation_kind) > (?, ?, ?, ?)' to the FIVE-column '(snapshot_start, from_id, to_id, edge_family, relation_kind) > (?, ?, ?, ?, ?)', fed from the widened ResumeKey::Edge that TR-INDEX-D1 already carries; HEAD/At keeps the four-column form. Same correctness argument as nodes: the edges primary key (schema.rs:112) includes version_start, so ONE edge identity yields MULTIPLE historical rows inside a range and a four-column resume would SKIP the remainder of an identity straddling a page boundary. OPERATIONAL TRAP: pre-ANALYZE the planner picks the composite index EVEN UNDER THE BAD SORT and reverts after ANALYZE -- every plan assertion here MUST run ANALYZE on the fixture db first or it is a FALSE GREEN. FIELD SPELLING: assumes post-TR-RENAME snapshot_start for the Rust field; the SQL COLUMN spelling is an OWED UNKNOWN (no writer for the unknowns field) -- schema.rs:110-111 still spells the edges columns version_start/version_end at HEAD, so RE-DERIVE from real bytes. SERIALIZED BEHIND D2 BY SHARED FILES: both edit schema.rs SCHEMA_SQL and reads.rs, and both validate inside -p hylla-storage-libsql. R41 TWIN OBLIGATION: proof twin plus falsification twin; the falsifier MUST mutate PRODUCTION and never loosen an assertion.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-INDEX-D2"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/reads.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE: against a real on-disk libsql fixture on which ANALYZE HAS BEEN RUN, EXPLAIN QUERY PLAN for the SQL edges_sql builds from an EdgeQuery with scope PINNED to Some(_) and snapshot set to each of the SIX start-axis-bounded comparators -- Before, AtOrBefore, After, AtOrAfter, BornWithin{lo:Some,hi:Some}, Overlaps{lo:Some,hi:Some} -- reports SEARCH over edges USING idx_edges_temporal, the EQP detail NAMES snapshot_start in the seek constraint rather than the scope triple alone, and the plan text contains NEITHER SCAN over edges NOR USE TEMP B-TREE FOR ORDER BY. SCOPE MUST BE PINNED AND THAT IS NOT A STYLISTIC CHOICE: EdgeQuery::scope is Option<Scope> (crates/hylla-model/src/query.rs, scope None documented as no scope filter) and crates/hylla-storage-libsql/src/reads.rs emits the three scope equality clauses ONLY under if let Some(scope), so with scope None the three leading index columns are unconstrained, the planner reports SCAN, and an unpinned clause would FAIL ON A CORRECT IMPLEMENTATION. The unscoped shape is graded by its own guard below. An INERT change fails this clause: the index alone leaves the planner on idx_edges_identity once ANALYZE has run.",
+    "GUARD, and it RETRACTS the seek claim for one shape rather than hiding it: Overlaps{lo:Some,hi:None} carries NO start-axis bound at all -- its lowering emits only the snapshot_end clause -- so no interval seek on snapshot_start is possible and none is asserted. What is required of it is exactly: the plan rides idx_edges_temporal through the scope-triple equality and contains no USE TEMP B-TREE FOR ORDER BY.",
+    "GUARD, unscoped range reads are SUPPORTED and are NOT refused: an EdgeQuery with scope None and a range comparator returns the same row multiset as the same query run once per scope and unioned, and its plan is an ORDERED traversal of idx_edges_temporal. Its plan text WILL contain SCAN, because the leading equality columns are unconstrained, and that is CORRECT; what it must NOT contain is USE TEMP B-TREE FOR ORDER BY. No seek is claimed for this shape.",
+    "GUARD, EXECUTED not asserted: the acceptance test EXECUTES ANALYZE on the fixture db and the plan-capture helper is UNREACHABLE without it -- the helper takes the value the ANALYZE call returns as its input, so no plan in this droplet can be captured on an un-analyzed db. A test cannot assert its own prior statement; the reachability is the mechanism.",
+    "GUARD: EXPLAIN QUERY PLAN for snapshot None (HEAD) and for At(_) still shows the four-column edge-identity ordering with no USE TEMP B-TREE FOR ORDER BY, and this droplet changes neither their ORDER BY nor their resume predicate.",
+    "GUARD, SCOPED paging: range-comparator edge paging with scope pinned to Some(_) is EQUAL_TO_UNPAGED at page sizes 1, 7 and 100 against real on-disk libsql, on a fixture in which at least one (from_id, to_id, edge_family, relation_kind) identity has THREE historical rows inside the queried range and at least one row carries the empty-string relation_kind sentinel -- same multiset, same order, no row skipped and none repeated.",
+    "GUARD, UNSCOPED paging, and this clause is the whole reason the ORDER BY and the resume row value lead with the scope triple: on a fixture carrying TWO scopes that share BOTH an edge identity and a snapshot_start, unscoped range-comparator paging is EQUAL_TO_UNPAGED at page sizes 1, 7 and 100 -- no row is skipped by a page boundary landing inside the cross-scope duplicate group. A five-column (snapshot_start, from_id, to_id, edge_family, relation_kind) resume tuple alone CANNOT satisfy this: the edges primary key is (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start) (crates/hylla-storage-libsql/src/schema.rs), so that tuple is non-unique across scopes and the second scope row is skipped.",
+    "GUARD: ensure_schema creates the index on a fresh db AND on a db already carrying the pre-change schema, and a second ensure_schema call is a no-op."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "edges DDL 98-113 with PK 112, idx_edges_identity 115, idx_edges_open_by_to 123"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "edges_sql 783, four-column row-value resume 790, four-column ORDER BY 799"
+    },
+    {
+      "ref": "crates/hylla-model/src/query.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "SnapshotPredicate 46 and EdgeQuery::snapshot 117"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 50,
+    "test_loc": 130,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E \"test(edges) + test(schema)\". EXCLUSIVE LANE on hylla-storage-libsql; serial behind TR-INDEX-D2 by blocked_by, no concurrent sibling in this crate.",
+    "FALSIFIER 1, must be RUN and go RED before green, mutating PRODUCTION and never the assertion: restore the unconditional four-column ORDER BY in edges_sql. The post-ANALYZE edges plan oracle then FAILS with its assertion text unchanged and the crate still compiling. Restore, re-run, GREEN.",
+    "FALSIFIER 2, run separately, proving the index alone is INERT: keep the new ordering and delete the idx_edges_temporal DDL from SCHEMA_SQL. The same oracle FAILS -- neither half alone satisfies it.",
+    "FALSIFIER 3, run separately, and it is the one that grades the UNSCOPED paging guard: drop the three scope-triple columns from the range-branch ORDER BY and from the resume row value, leaving the five-column form. The scoped guards stay GREEN and the UNSCOPED paging guard goes RED on the cross-scope duplicate fixture. Compile-stable, assertion untouched.",
+    "MEASUREMENT POSTURE: the segment ratios quoted for edges (1.13x wide, 4.93x narrow) are UNRETAINED -- no artifact exists under docs/evidence/ and the probe sources live only in a scratch dir. Do NOT cite them as evidence. The orchestrator owes the promoted artifact at docs/evidence/TR_INDEX_PROBE_RATIOS.txt; until it exists this droplet stands on its own plan-shape oracle."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30",
+      "author": "planner-repair",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- field: objective. REPLACE THE WHOLE VALUE WITH EXACTLY:\n\nTHE EDGES ANALOGUE OF TR-INDEX-D2, and a SEPARATE droplet because it carries its OWN observable: the edges query plan is a different falsifier from the nodes one, and the edges resume tuple is a different shape. Every line number here is a HINT to RE-DERIVE. THREE PARTS, none sufficient alone. (1) add CREATE INDEX IF NOT EXISTS idx_edges_temporal ON edges (scope_kind, artifact_id, branch, snapshot_start, from_id, to_id, edge_family, relation_kind) to SCHEMA_SQL beside idx_edges_identity (crates/hylla-storage-libsql/src/schema.rs:115) and idx_edges_open_by_to (schema.rs:123) -- the snapshot column leads the FOUR-COLUMN EDGE IDENTITY TAIL, so the index covers both the interval seek and the resume ordering. R44: LOOKUP SPEED OUTRANKS DB SIZE -- do NOT narrow this index to save the tail. (2) in edges_sql (reads.rs:783), emit ORDER BY scope_kind ASC, artifact_id ASC, branch ASC, snapshot_start ASC, from_id ASC, to_id ASC, edge_family ASC, relation_kind ASC ONLY on the RANGE comparators -- the full non-At set after TR-FILTER lands: Before, AtOrBefore, After, AtOrAfter (crates/hylla-model/src/query.rs:50-57), BornWithin (TR-FILTER-BIRTH) and Overlaps (TR-FILTER-OVERLAP). HEAD (snapshot None) and At(_) KEEP the existing four-column identity ordering at reads.rs:799. THE THREE SCOPE COLUMNS LEAD DELIBERATELY: pinned scope makes them equality-constrained and SQLite drops them from the sort, so the seek is unaffected; unscoped they make the read an ordered index walk instead of a temp-b-tree sort and make the resume tuple UNIQUE. (3) under that same range branch ONLY, widen the row-value resume at reads.rs:790 from (from_id, to_id, edge_family, relation_kind) > (?, ?, ?, ?) to the EIGHT-column (scope_kind, artifact_id, branch, snapshot_start, from_id, to_id, edge_family, relation_kind) > (?, ?, ?, ?, ?, ?, ?, ?), fed from the widened ResumeKey::Edge that TR-INDEX-D1 carries; HEAD/At keeps the four-column form.\n\nCORRECTNESS ARGUMENT, both halves: the edges primary key (schema.rs:112) includes version_start, so ONE edge identity yields MULTIPLE historical rows inside a range and a four-column resume would SKIP the remainder of an identity straddling a page boundary. AND scope is Option<Scope> with scope None a SUPPORTED read (crates/hylla-model/src/query.rs:105; reads.rs:474-482 emits the scope equality clauses only under if let Some(scope)), so a five-column (snapshot_start plus identity) tuple is ALSO non-unique across scopes. The eight-column tuple is the primary key reordered and is therefore unique.\n\nPLANNER RULING, ESCALATED AND REVERSIBLE, identical to D2: scope triple leads on the RANGE branch ONLY. Unscoped HEAD paging keeps its pre-existing cross-scope skip and is a NAMED follow-up droplet, not a silent gap.\n\nOPERATIONAL TRAP: pre-ANALYZE the planner picks the composite index EVEN UNDER THE BAD SORT and reverts after ANALYZE -- every plan capture here MUST be unreachable without an executed ANALYZE on the fixture db, or it is a FALSE GREEN.\n\nMEASUREMENT POSTURE: the ratios quoted for edges (1.13x wide, 4.93x narrow) are UNRETAINED -- no artifact exists under docs/evidence/ and the probe sources survive only in a scratch dir. They are not evidence and settle nothing. The orchestrator owes docs/evidence/TR_INDEX_PROBE_RATIOS.txt.\n\nFIELD AND COLUMN SPELLING, RESOLVED -- THIS IS NOT AN UNKNOWN: TR-RENAME-SQL renames the PERSISTED COLUMNS to snapshot_start/snapshot_end and its oracle asserts pragma_table_info reports both and NEITHER old name (DL-219). RE-DERIVE the spelling from schema.rs bytes; do not record it as unresolved.\n\nSERIALIZED BEHIND D2 BY SHARED FILES: both edit schema.rs SCHEMA_SQL and reads.rs, and both validate inside -p hylla-storage-libsql.\n\nR41 TWIN OBLIGATION: proof twin plus falsification twin; the falsifier MUST mutate PRODUCTION and never loosen an assertion.\n\nALSO OWED, field: title. REPLACE WITH EXACTLY: Make the scoped edges range read SEEK: composite index, scope-then-snapshot-leading order, eight-column resume."
+    }
+  ],
+  "outcome": null
+}

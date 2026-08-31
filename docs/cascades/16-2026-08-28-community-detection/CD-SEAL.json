@@ -17,7 +17,9 @@
     "CD-5-plan-qa-falsification-r4",
     "CD-5-plan-qa-proof",
     "CD-plan-qa-falsification-r4",
-    "CD-plan-qa-proof"
+    "CD-plan-qa-proof",
+    "CD-1",
+    "CD-8"
   ],
   "paths": [],
   "crates": [],

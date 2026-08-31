@@ -1,0 +1,107 @@
+{
+  "id": "TR-INDEX-D5",
+  "cascade": "TR",
+  "parent": "TR-INDEX",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "An unscoped HEAD paged drain stops skipping rows at a cross-scope page boundary.",
+  "objective": "THE FOLLOW-UP ORCHESTRATOR RULING R49 EXPLICITLY OWES, and it exists so the gap is OWNED rather than named inside somebody acceptance prose. R49 put the scope triple at the head of the sort and the resume row value on the RANGE branch ONLY, leaving the HEAD and At(_) branches untouched because extending them changes the output ORDER of every existing unscoped read. This droplet is where that change is paid for.\\n\\nTHE MECHANISM, byte-verified this session. nodes_sql (crates/hylla-storage-libsql/src/reads.rs:760-776) resumes with node_id > ? and orders ORDER BY node_id ASC. edges_sql (crates/hylla-storage-libsql/src/reads.rs:783-806) resumes with the four-tuple row value (from_id, to_id, edge_family, relation_kind) > (?,?,?,?) and orders by that same tuple. The scope equality clauses are emitted ONLY under if let Some(scope) -- crates/hylla-storage-libsql/src/reads.rs:436-444 for nodes and :474-482 for edges -- and NodeQuery::scope / EdgeQuery::scope are Option<Scope> with scope None an explicitly SUPPORTED read. The nodes PRIMARY KEY is (scope_kind, artifact_id, branch, node_id, version_start) (crates/hylla-storage-libsql/src/schema.rs:88) and the edges PK is the scope triple plus the four identity columns plus version_start (:112). So an UNSCOPED resume tuple that omits the scope triple is NON-UNIQUE, and a page boundary landing inside a cross-scope duplicate group SKIPS the remaining members. Under a HEAD or At(_) predicate at most one row per (scope, id) is live, so the collision needs two SCOPES -- which is exactly what the resume tuple fails to distinguish.\\n\\nHOW REACHABLE IT IS, STATED HONESTLY RATHER THAN INFLATED -- and this DEMOTES the severity R49 assumed, without repealing the droplet. Production ids are namespaced by construction: NodeIdBuilder::new roots every id at <artifact_id>@<branch> (crates/hylla-model/src/ids.rs:44-56) and every corpus-scoped concept id carries the __corpus__@concepts sentinel prefix (crates/hylla-model/src/scope.rs:34-38), so the ingest path does not MINT a colliding pair. What is NOT enforced anywhere is that a NodeId reaching the storage port obeys that convention: NodeId is a tuple struct over SmolStr with a private field and a derived Deserialize (crates/hylla-model/src/ids.rs:22-23), so any wire-parsed or deserialized id is an arbitrary string, and the PK deliberately admits the duplicate. The defect is therefore a LATENT hole at a port boundary with zero enforcement, not a routinely-hit bug. It is real, it is a wrong ANSWER rather than a slow one when hit, and the fix also deletes the whole class. THE SEVERITY WORDING IS ESCALATED TO THE ORCHESTRATOR in the planner comment on this node.\\n\\nTHE FIX: lead the ORDER BY and the resume row value with (scope_kind, artifact_id, branch) on the HEAD and At(_) branches, matching what R49 already did on the RANGE branch. When scope is Some the triple is CONSTANT, so scoped reads see no observable order change; only unscoped reads reorder, and that reorder IS the fix rather than a side effect. TR-INDEX-D1 already widens ResumeKey::Node to carry the triple -- re-derive its shipped shape before wiring rather than assuming it.\\n\\nNO PERFORMANCE CLAIM IS MADE OR OWED HERE. This is a CORRECTNESS droplet. docs/evidence/TR_INDEX_PROBE_RATIOS.txt measures the composite index on the RANGE shape and shows the gain is shape-dependent, with the R45-default OVERLAP narrow case NEGATIVE at 0.87x and the no-ORDER-BY overlap variant degrading to SCAN nodes; none of those figures transfer to an unscoped HEAD read, whose leading index columns are unconstrained by definition. Any acceptance clause here asserting a seek would FAIL ON A CORRECT IMPLEMENTATION and none is written.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-INDEX-D4"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/cursor.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE -- ONE PREDICATE (an UNSCOPED paged drain returns exactly the multiset the unpaged read returns), two same-predicate witnesses, ONE falsifier. FIXTURE, written through the real apply() path against real embedded libsql and owned entirely by the test: two scopes -- Scope::Artifact for two distinct (artifact_id, branch) pairs -- each holding a node whose NodeId string is BYTE-IDENTICAL, both open at HEAD, plus enough surrounding rows that a page boundary can be forced onto the duplicate. WITNESS A, nodes: nodes(NodeQuery{scope: None, snapshot: HEAD}) drained unpaged returns BOTH duplicate-id rows; nodes_page over the same query at limit 1, then 2, then 3, drained to exhaustion by cursor, returns the SAME multiset. Today the paged drain is SHORT by the second duplicate, because the resume predicate node_id > ? at crates/hylla-storage-libsql/src/reads.rs:763 skips it. WITNESS B, edges, the identical predicate on the other table: two scopes each holding an edge whose (from_id, to_id, edge_family, relation_kind) tuple is byte-identical, both open at HEAD; the paged drain at limits 1, 2 and 3 must equal the unpaged drain, and today it is short. An INERT change fails both.",
+    "GUARD: SCOPED reads are byte-identical -- for scope Some(_), the returned rows AND their order are unchanged from the pre-change behaviour on the same fixture, because the leading triple is constant within a scope. A test asserting the pre-change scoped order must still pass without being rewritten.",
+    "GUARD: the RANGE branch is NOT touched by this droplet. Whatever TR-INDEX-D1 through TR-INDEX-D3 shipped for the range comparators -- ordering, resume shape, plan shape -- is re-run unchanged and stays green. This droplet edits the HEAD and At(_) branches only.",
+    "GUARD: a cursor minted before this change is REJECTED LOUD, never silently reinterpreted, if the encoding changes at all. Re-use the existing foreign-cursor rejection assertion (crates/hylla-storage-libsql/src/reads.rs:2185 nodes_page_rejects_a_foreign_cursor) and extend it rather than writing a parallel one. If TR-INDEX-D1 already widened the encoding such that this droplet changes no bytes, that must be SHOWN, not assumed.",
+    "GUARD: truncation reporting is unchanged -- an explicit limit still reports truncation exactly as crates/hylla-storage-libsql/src/reads.rs:1224 nodes_page_honors_limit_and_reports_truncated asserts. NO SILENT CAPS is not weakened to buy the ordering change.",
+    "GUARD, NEGATIVE AND DELIBERATE: NO clause asserts a seek, an index choice, a temp-b-tree absence, or a wall-clock ratio for the unscoped read. An unscoped query leaves the composite index leading columns unconstrained, so a seek assertion would fail on a CORRECT implementation. Any performance clause appearing here is a plan defect."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "nodes_sql 760-776 node_id > ? and ORDER BY node_id ASC; edges_sql 783-806 four-tuple row value; scope arms 436-444 and 474-482 emitted only under if let Some(scope); ResumeKey minting 340 and 375; foreign-cursor rejection 2185; truncation lock 1224"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "nodes PRIMARY KEY 88 and edges PRIMARY KEY 112 -- both lead with the scope triple, so a scope-less resume tuple is non-unique by design"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/cursor.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "ResumeKey::Node encoding 47 -- the format that must fail loud rather than be silently reinterpreted"
+    },
+    {
+      "ref": "crates/hylla-model/src/ids.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "NodeId 22-23 is a SmolStr newtype with a derived Deserialize; NodeIdBuilder::new 44-56 namespaces at artifact@branch by CONVENTION, and nothing enforces it at the storage port"
+    },
+    {
+      "ref": "crates/hylla-model/src/scope.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "Scope 27-32 Artifact | Corpus; corpus sentinel namespace 34-38"
+    },
+    {
+      "ref": "docs/evidence/TR_INDEX_PROBE_RATIOS.txt",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "why no perf clause belongs here: the gain is RANGE-shape only, OVERLAP narrow is 0.87x, and an unscoped read constrains no leading index column"
+    },
+    {
+      "ref": "TR-INDEX-D4",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "predecessor; tail of the D1-D4 chain, same crate and overlapping lane"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 45,
+    "test_loc": 115,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE (hylla-storage-libsql -- EXCLUSIVE): cargo nextest run -p hylla-storage-libsql -E \"test(page) + test(cursor)\". Serial behind TR-INDEX-D4 by blocked_by, which is itself the tail of the D1-D2-D3-D4 chain, so this droplet is LAST in the crate and has no concurrent sibling. The filter overlaps TR-INDEX-D1 lane exactly; that is why the chain edge is mandatory rather than conservative.",
+    "cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings (the droplet must build and lint clean ALONE).",
+    "cargo check --workspace --all-targets --all-features -- REQUIRED only if the cursor encoding or a pub signature changes. Re-derive first: if TR-INDEX-D1 already widened ResumeKey::Node to carry the scope triple, this droplet may add no public surface at all. Do not skip on assumption; check the shipped bytes of cursor.rs and state which case holds.",
+    "REQUIRED RED, RUN IT, mutates PRODUCTION with assertions FIXED and compile-stable: in crates/hylla-storage-libsql/src/reads.rs, revert the HEAD/At(_) branch resume predicate and ORDER BY to the pre-change node_id-only form for nodes and the four-tuple form for edges, leaving every type and signature intact. Witness A AND witness B must go RED, each paged drain returning a strictly smaller multiset than its unpaged control. Restore, re-run, GREEN. One falsifier reddens both witnesses, which is why this is one oracle and not two.",
+    "CONTROL PROVING THE FIXTURE IS NOT VACUOUS: assert BEFORE the fix -- or equivalently under the falsifier -- that the unpaged drain and the paged drain DIFFER, naming the concretely missing row id and its scope. A test whose two sides are equal for the wrong reason (a fixture whose ids do not actually collide, or a page size that never lands on the boundary) proves nothing; the missing-row assertion is what makes the skip visible.",
+    "RE-DERIVE BEFORE WIRING, all of them hints: nodes_sql crates/hylla-storage-libsql/src/reads.rs:760-776, edges_sql :783-806, node_predicates scope arm :436-444, edge_predicates scope arm :474-482, nodes PK crates/hylla-storage-libsql/src/schema.rs:88, edges PK :112, ResumeKey minting crates/hylla-storage-libsql/src/reads.rs:340 and :375, ResumeKey encoding crates/hylla-storage-libsql/src/cursor.rs:47. Line numbers move under D1-D4; re-derive every one.",
+    "Tier: real embedded libsql on disk, rows written through the production apply() path. No double, no hand-written SQL in the test -- the read must go through nodes/nodes_page and edges/edges_page so the production SQL builders are the thing under test."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T04:20:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- field: unknowns. node.py exposes no unknowns writer. ADD EXACTLY these two entries, and note that the FIRST one contradicts a severity word in R49 and needs a ruling before this droplet is dispatched.\n\n(1) \"SEVERITY OF THE CROSS-SCOPE SKIP IS OVERSTATED BY R49 AND IS ESCALATED, NOT ACCEPTED. R49 calls it a SILENT WRONG ANSWER on unscoped HEAD paging. Byte-verified: the SKIP MECHANISM is real -- the resume tuple omits the scope triple while both PRIMARY KEYs lead with it (crates/hylla-storage-libsql/src/schema.rs:88 and :112) -- but production id minting does not produce the colliding pair it needs. NodeIdBuilder::new roots every id at <artifact_id>@<branch> (crates/hylla-model/src/ids.rs:44-56) and corpus concept ids carry the __corpus__@concepts sentinel (crates/hylla-model/src/scope.rs:34-38), so two scopes do not share a node_id on the ingest path. What IS byte-verified is that NOTHING at the storage port enforces that convention: NodeId is a SmolStr newtype with a derived Deserialize (crates/hylla-model/src/ids.rs:22-23), so a wire-parsed or deserialized id is an arbitrary string. ACCURATE WORDING: a latent unenforced-uniqueness hole at a port boundary that yields a wrong answer when hit, not a routinely-hit wrong answer. The droplet stands either way -- it costs little and closes the class -- but the plan text must not claim a reachability that was not demonstrated. ORCHESTRATOR RULING OWED on the wording; a capability-ABSENCE-shaped claim in either direction needs the CASCADE_METHODOLOGY section 11.2 treatment before it is written into a doc.\"\n\n(2) \"WHETHER THE PORT SHOULD REJECT A NON-NAMESPACED NodeId AT ALL is a DIFFERENT seam and is NOT folded in here. Enforcing the NodeIdBuilder convention at apply() would remove the collision at the source rather than surviving it at the cursor, but it is a validation change in hylla-model/hylla-storage with its own blast radius across every fixture in the workspace, its own lane, and its own oracle. This droplet fixes the READ so a duplicate cannot silently truncate a drain; it deliberately does not decide whether the duplicate should have been writable. If the orchestrator wants the write-door guard, it is a new droplet under a different segment.\""
+    },
+    {
+      "ts": "2026-08-31T01:25:42Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR CORRECTION TO R49 -- THE PLANNER IS RIGHT AND MY WORDING WAS WRONG.\n\nI called the unscoped HEAD paging skip a SILENT WRONG ANSWER. That overstates it, and overstatement in a plan record is the same class of defect as understatement.\n\nWHAT IS BYTE-VERIFIED: the skip MECHANISM is real. The nodes PK (schema.rs:88) and edges PK (:112) both lead with the scope triple, while the resume tuples omit it, so a resume key is non-unique across scopes and a row is skippable at a page boundary.\n\nWHAT I GOT WRONG: production ids are NAMESPACED BY CONSTRUCTION. NodeIdBuilder::new roots every id at <artifact_id>@<branch> (ids.rs:44-56) and corpus ids carry __corpus__@concepts (scope.rs:34-38), so INGEST NEVER MINTS THE COLLIDING PAIR. The defect is not routinely hit.\n\nTHE ACCURATE STATEMENT: a LATENT UNENFORCED-UNIQUENESS HOLE AT A PORT BOUNDARY. NodeId is a SmolStr newtype with a DERIVED Deserialize (ids.rs:22-23), so any wire-parsed id is arbitrary and the construction-time namespacing does not bind it. The guarantee is a convention of the minting path, not an invariant of the type.\n\nR49 STANDS -- TR-INDEX-D5 is still owed and still gets its own oracle. What changes is the JUSTIFICATION: it closes a port-boundary hole rather than a live wrong answer, and its record must say so. This is the docs/CASCADE_METHODOLOGY.md \u00a711.2 class: I asserted a capability claim without the accept-vs-control probe that would have bounded it, and the planner supplied the refutation. Do not restore the stronger wording without new evidence."
+    }
+  ],
+  "outcome": null
+}

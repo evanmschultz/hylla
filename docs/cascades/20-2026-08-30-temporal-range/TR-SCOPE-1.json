@@ -1,0 +1,96 @@
+{
+  "id": "TR-SCOPE-1",
+  "cascade": "TR",
+  "parent": "TR-SCOPE",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Measure the real scope-triple duplication and index-key fanout on the live corpus before any table is rebuilt.",
+  "objective": "DECIDE WHETHER TR-SCOPE SHIPS AT ALL. The planner DDL-derived arithmetic says the interning win is a CONSTANT fanout factor on top of the TR-INDEX measured 9.28x asymptotic win, while the cost is a destructive rebuild of the two hottest tables under a migration framework that does not exist. That trade must be MEASURED, not estimated, and this probe measures it WITHOUT mutating anything. DDL-DERIVED BASELINE THE PROBE MUST CONFIRM OR REFUTE, byte-verified from crates/hylla-storage-libsql/src/schema.rs and crates/hylla-storage-libsql/src/vector.rs this session. The scope triple (scope_kind, artifact_id, branch) is physically stored, per row, on nodes FOUR times for a closed row and FIVE for an open one: the table row (crates/hylla-storage-libsql/src/schema.rs:71-73), the PRIMARY KEY autoindex (crates/hylla-storage-libsql/src/schema.rs:88 -- nodes is a ROWID table and the PK is not INTEGER PRIMARY KEY, so it builds its own unique autoindex), idx_nodes_identity (crates/hylla-storage-libsql/src/schema.rs:91-92), idx_nodes_enrichment_status (crates/hylla-storage-libsql/src/schema.rs:330-331), and idx_nodes_open_by_file for open rows only (crates/hylla-storage-libsql/src/schema.rs:94-96). THE SEGMENT BRIEF SAYS FOUR AND NAMES ONLY THREE INDEXES -- it missed idx_nodes_enrichment_status, which is created separately in ENRICHMENT_INDEX_SQL rather than inside SCHEMA_SQL. On edges it is stored THREE times closed and FOUR open: the row (crates/hylla-storage-libsql/src/schema.rs:99-101), the PK autoindex (crates/hylla-storage-libsql/src/schema.rs:112, eight columns of which seven are TEXT), idx_edges_identity (crates/hylla-storage-libsql/src/schema.rs:115-116), and idx_edges_open_by_to for open rows (crates/hylla-storage-libsql/src/schema.rs:123-125). TWO FURTHER TABLES CARRY THE TRIPLE AND THE BRIEF NAMES NEITHER: node_embeddings (crates/hylla-storage-libsql/src/vector.rs:70-77, table row plus PK autoindex, two copies) and doi_nodes (crates/hylla-storage-libsql/src/schema.rs:167-171, likewise two). TR-INDEX adds one composite index carrying the triple to each of nodes and edges, taking nodes to FIVE closed and SIX open, edges to FOUR closed and FIVE open. WHAT THE PROBE MUST PRODUCE. One, the enumerated real index inventory from the live corpus rather than from the DDL, so a drifted or hand-created index is caught. Two, the MEASURED average stored width of the triple against the measured average width of the rest of each index key -- node_id and file_path are long path-derived strings, so the SHARE of the key the triple occupies is what sets the fanout ratio, and a triple that is 15 percent of the key buys about 1.18x more keys per page while one that is 45 percent buys about 1.8x. Three, an ANALYZE-first EXPLAIN QUERY PLAN capture on the TR-INDEX composite path, because the cascade OPERATIONAL TRAP records that an un-ANALYZED database masks the defect entirely and reports a false green. Four, a stated go or no-go against the alternative of DEFERRING this segment and shipping TR-INDEX alone. NON-MUTATING BY CONSTRUCTION: read-only SQL only, and never the external sqlite3 binary count-star or count-rowid on node_embeddings -- DL-192 records that libsql_vector_idx is chosen as a covering index over an empty b-tree and the result is ANALYZE-state dependent. Use count(node_id) or enumerate. R41: this droplet gets an independent proof lens and an independent cross-family falsification lens, authored by the orchestrator, not by this planner.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-INDEX-D2",
+    "TR-INDEX-D3",
+    "TR-RENAME-MIGRATE",
+    "TR-RENAME-SQL",
+    "TR-SEAL",
+    "TR-INDEX"
+  ],
+  "paths": [],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE: a PRESERVED raw artifact under docs/evidence/ records, for EACH of nodes, edges, node_embeddings and doi_nodes, the MEASURED PRAGMA page_count of two scratch databases built from that table's REAL key values read out of a disposable copy of the dogfood corpus -- database A whose SOLE remaining table is WITHOUT ROWID and carries the CURRENT key shape with the scope triple spelled out as three TEXT columns, database B whose SOLE remaining table is WITHOUT ROWID and identical except that the triple is replaced by ONE dense INTEGER surrogate -- each VACUUMed with every helper table dropped before its page count is read, and states the resulting A-over-B page-count ratio per table. Page counts are byte-exact and include record headers, serial types and page utilisation, which is precisely what length(TEXT) cannot express: length() counts CHARACTERS, and no arithmetic over it measures a b-tree.",
+    "GUARD: the artifact enumerates, from the disposable copy via sqlite_master and pragma_index_info rather than from the DDL, every index on nodes, edges, node_embeddings and doi_nodes whose key carries scope_kind, and states the per-row copy count SEPARATELY for open and closed rows on each table. The DDL-derived figures it must confirm or refute are: nodes FOUR closed and FIVE open today (the row crates/hylla-storage-libsql/src/schema.rs:70-89, the PK autoindex crates/hylla-storage-libsql/src/schema.rs:88, idx_nodes_identity crates/hylla-storage-libsql/src/schema.rs:91-92, idx_nodes_enrichment_status crates/hylla-storage-libsql/src/schema.rs:330-331, plus idx_nodes_open_by_file crates/hylla-storage-libsql/src/schema.rs:94-96 for open rows only); edges THREE closed and FOUR open (the row crates/hylla-storage-libsql/src/schema.rs:98-113, the PK autoindex crates/hylla-storage-libsql/src/schema.rs:112, idx_edges_identity crates/hylla-storage-libsql/src/schema.rs:115-116, plus idx_edges_open_by_to crates/hylla-storage-libsql/src/schema.rs:123-125 for open rows only); node_embeddings TWO (crates/hylla-storage-libsql/src/vector.rs:69-78) and doi_nodes TWO (crates/hylla-storage-libsql/src/schema.rs:165-172); TR-INDEX adds one composite per table on top. An index present in the copy but absent from the DDL invalidates the DDL figures, never the measurement.",
+    "GUARD: the artifact records the disposable copy path and its SHA-256, and states that the LIVE corpus was never opened by the probe at all -- the copy is made by the orchestrator, subagents run no state-mutating file operations. Every write the probe performs lands in the copy or in the scratch databases under a scratch directory. NO ANALYZE IS RUN ANYWHERE: ANALYZE writes sqlite_stat1 into whatever database it touches, so it is not read-only; page counts do not depend on planner statistics, and EXPLAIN QUERY PLAN measurement is owned by TR-INDEX-D4, not duplicated here.",
+    "GUARD: no count(*) and no count(rowid) is issued against node_embeddings anywhere in the run; its key columns are copied by EXPLICIT column list (DL-192: libsql_vector_idx is an expression index over an empty b-tree, the external sqlite3 binary picks it as a covering index, and the resulting aggregate is ANALYZE-state dependent rather than reliably zero).",
+    "GUARD: with the corpus env variable unset the probe reports SKIP naming the absent scope and does NOT pass; a missing artifact is a FAIL, never an accept.",
+    "CONSUMER, both arms, so neither verdict dead-ends: the artifact states one token against a threshold FIXED BEFORE THE RUN at 1.50 -- RE-OPEN when the measured page-count ratio is at least 1.50 on BOTH the nodes and the edges b-tree, CONFIRM-DEFERRAL otherwise -- and the orchestrator records that token and the measured per-table ratios into the AF56 entry of docs/DEFERRED.md:1113-1135 as the re-evaluation evidence AF56 names this probe as owning. 1.50 is predetermined because interning adds a b-tree probe per read on the exact lookup path R44 protects, and a ratio below it cannot plausibly pay for that probe. RE-OPEN authorises a NEW follow-up segment outside cascade 20; under R46 it NEVER authorises interning work inside it."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "nodes and edges DDL with both PK autoindexes, idx_nodes_identity, idx_nodes_open_by_file, idx_edges_identity, idx_edges_open_by_to, doi_nodes, and ENRICHMENT_INDEX_SQL idx_nodes_enrichment_status"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "node_embeddings carries the same triple in its row and its PK autoindex"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/lib.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "scope_columns renders Scope to the triple at one seam; corpus scope is the empty-string sentinel never NULL"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "HYLLA_TR_SCOPE_PROBE_DB=<orchestrator-supplied DISPOSABLE byte-for-byte copy of the dogfood corpus, path plus SHA-256 recorded in the artifact>. Every command below names that copy or a scratch path under a scratch directory; the live corpus path appears nowhere in the run.",
+    "nodes, current shape -- sqlite3 SCRATCH_NODES_A: ATTACH 'COPY' AS src; CREATE TABLE k(scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, node_id TEXT NOT NULL, version_start INTEGER NOT NULL, PRIMARY KEY(scope_kind,artifact_id,branch,node_id,version_start)) WITHOUT ROWID; INSERT INTO k SELECT scope_kind,artifact_id,branch,node_id,version_start FROM src.nodes; DETACH src; VACUUM; PRAGMA page_count;",
+    "nodes, interned shape -- sqlite3 SCRATCH_NODES_B: ATTACH 'COPY' AS src; CREATE TABLE s(scope_id INTEGER PRIMARY KEY, scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, UNIQUE(scope_kind,artifact_id,branch)); INSERT INTO s(scope_kind,artifact_id,branch) SELECT DISTINCT scope_kind,artifact_id,branch FROM src.nodes; CREATE TABLE k(scope_id INTEGER NOT NULL, node_id TEXT NOT NULL, version_start INTEGER NOT NULL, PRIMARY KEY(scope_id,node_id,version_start)) WITHOUT ROWID; INSERT INTO k SELECT s.scope_id,n.node_id,n.version_start FROM src.nodes n JOIN s ON s.scope_kind=n.scope_kind AND s.artifact_id=n.artifact_id AND s.branch=n.branch; DROP TABLE s; DETACH src; VACUUM; PRAGMA page_count; -- DROP TABLE s BEFORE VACUUM is load-bearing: the measured file must hold k and nothing else, or the surrogate arm is charged for the lookup table it is not being asked about here.",
+    "edges, both arms -- the same A/B pair against src.edges, key columns (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,version_start) per crates/hylla-storage-libsql/src/schema.rs:112, with the triple replaced by scope_id in arm B; DROP TABLE s before VACUUM in arm B; PRAGMA page_count on each.",
+    "node_embeddings and doi_nodes, both arms -- the same A/B pair against src.node_embeddings key columns (scope_kind,artifact_id,branch,node_id,version_start) per crates/hylla-storage-libsql/src/vector.rs:69-78 and src.doi_nodes key columns (doi,scope_kind,artifact_id,branch,node_id) per crates/hylla-storage-libsql/src/schema.rs:165-172. EXPLICIT column lists only; NO count(*) and NO count(rowid) against node_embeddings at any point (DL-192).",
+    "Index inventory -- sqlite3 COPY: SELECT m.name, m.tbl_name, m.sql FROM sqlite_master m WHERE m.type='index' AND m.tbl_name IN ('nodes','edges','node_embeddings','doi_nodes'); then pragma_index_info per returned name to confirm scope_kind is in the key and whether the index is partial. Read-only SELECTs; this is the inventory guard's evidence.",
+    "Control arm proving the measurement is not vacuous: with HYLLA_TR_SCOPE_PROBE_DB UNSET the probe reports SKIP naming the absent scope and does not pass.",
+    "NO cargo command anywhere: this probe compiles nothing and runs no test binary, so it shares no Cargo lane with any sibling and never contends for the standing gate target dir. NO ANALYZE: it would write sqlite_stat1 and the page-count measurement does not use planner statistics."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- field: title. Replace the ENTIRE title field with this verbatim text: Measure the scope-triple page cost on a disposable corpus copy and record it as AF56's re-evaluation evidence."
+    },
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- field: objective. Replace the ENTIRE objective field with this verbatim text, from 'SUPPLY AF56' to the final 'not by this planner.':\n\nSUPPLY AF56'S RE-EVALUATION EVIDENCE. This probe no longer decides whether TR-SCOPE ships. R46 decided that: interning is DEFERRED, recorded as AF56 in docs/DEFERRED.md:1113-1135, on the developer ruling that lookup speed outranks db size. AF56 names THIS probe as the one that owns the measurement, and states its own falsifier as a measured range query over an interned schema matching or beating the non-interned one at corpus scale. So the probe measures, and both arms of its verdict have a consumer: RE-OPEN authorises a NEW follow-up segment outside cascade 20, CONFIRM-DEFERRAL is written back into AF56 by the orchestrator. Neither arm authorises interning work inside cascade 20.\n\nWHAT IT MEASURES, AND WHY THE PREVIOUS METHOD COULD NOT SUPPORT ITS OWN CLAIM. The earlier plan derived a keys-per-page fanout ratio from avg(length(scope_kind)+length(artifact_id)+length(branch)) against avg(length(node_id)). That is not measurable arithmetic: SQLite's length() on TEXT counts CHARACTERS, not bytes; the sum omits the record header, the serial-type varints, and page utilisation entirely; and no function of those numbers is a page read. It measured size arithmetic and called it speed. The method is now DIRECT and PHYSICAL. For each of nodes, edges, node_embeddings and doi_nodes, build TWO scratch databases from that table's REAL key values, each holding ONE WITHOUT ROWID table and nothing else: arm A carries the current key shape with the triple as three TEXT columns, arm B replaces the triple with one dense INTEGER surrogate and is otherwise identical. VACUUM each, drop the surrogate lookup table before the VACUUM so arm B is not charged for a table it is not being asked about, then read PRAGMA page_count. The ratio of those two page counts IS the fanout gain, byte-exact, header-inclusive, utilisation-inclusive, over real corpus key values. The GO threshold is PREDETERMINED at 1.50 on BOTH the nodes and the edges b-tree, fixed before the run because interning adds a b-tree probe per read on the exact lookup path R44 protects and a ratio below that cannot plausibly pay for it.\n\nNOT READ-ONLY BY ASSERTION -- READ-ONLY BY BOUNDARY, STATED. The earlier plan claimed to measure 'WITHOUT mutating anything' and then ran sqlite3 ANALYZE, which writes planner statistics into the database it is run against. That contradiction is removed at the root rather than papered over: this probe runs NO ANALYZE and captures NO query plan. Page counts do not depend on sqlite_stat1, and plan measurement is owned by TR-INDEX-D4, which already ANALYZEs before every capture and must not have that work duplicated. The LIVE corpus is never opened by this probe at all: the orchestrator supplies a DISPOSABLE byte-for-byte copy through an env-named path -- subagents run no state-mutating file or git operations -- and the probe records that copy path and its SHA-256 in the artifact. Every write it performs lands in the copy or in the scratch databases under a scratch directory. With the env variable unset it reports SKIP naming the absent scope, never a false PASS.\n\nDDL-DERIVED FIGURES THE INVENTORY MUST CONFIRM OR REFUTE, byte-verified from crates/hylla-storage-libsql/src/schema.rs and crates/hylla-storage-libsql/src/vector.rs. The scope triple is physically stored on nodes FOUR times for a CLOSED row and FIVE for an OPEN one: the table row (schema.rs:70-89), the PRIMARY KEY autoindex (schema.rs:88 -- nodes is a ROWID table and the PK is not INTEGER PRIMARY KEY, so it builds its own unique autoindex), idx_nodes_identity (schema.rs:91-92), idx_nodes_enrichment_status (schema.rs:330-331, created separately in ENRICHMENT_INDEX_SQL rather than inside SCHEMA_SQL), and idx_nodes_open_by_file for open rows ONLY (schema.rs:94-96, WHERE version_end IS NULL). On edges it is THREE closed and FOUR open: the row (schema.rs:98-113), the PK autoindex (schema.rs:112, eight columns of which seven are TEXT), idx_edges_identity (schema.rs:115-116), and idx_edges_open_by_to for open rows only (schema.rs:123-125). node_embeddings carries it twice (vector.rs:69-78, row plus PK autoindex) and doi_nodes twice (schema.rs:165-172). TR-INDEX adds one composite per table on top, taking nodes to FIVE closed and SIX open and edges to FOUR closed and FIVE open. The inventory is enumerated from the COPY via sqlite_master and pragma_index_info rather than from the DDL, so a drifted or hand-created index is caught.\n\nDL-192 IS BINDING HERE: no count(*) and no count(rowid) against node_embeddings anywhere in the run. libsql_vector_idx is an expression index over an empty b-tree, the external sqlite3 binary picks it as a covering index, and the resulting aggregate is ANALYZE-state dependent rather than reliably zero. Copy its key columns by explicit column list.\n\nR41: this droplet gets an independent proof lens and an independent cross-family falsification lens, authored by the orchestrator, not by this planner."
+    },
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- fields: paths, context_blocks. (a) paths is currently the empty list; the probe now produces a preserved artifact, so set paths to exactly one element: docs/evidence (b) append ONE context block: ref=docs/evidence, anchor_state=existing, kind=dir, label=preserved raw page-count capture lands here; a claimed measurement with no retained artifact is not evidence (DL-107/DL-108)."
+    },
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- CORRECTION to the objective replacement text recorded above. That text contains one bare 'vector.rs:69-78' citation, which check_nodes.py rejects as AMBIGUOUS: two files match (crates/hylla-search/src/vector.rs and crates/hylla-storage-libsql/src/vector.rs). When applying it, spell that ONE occurrence as crates/hylla-storage-libsql/src/vector.rs:69-78 -- the sentence reads 'node_embeddings carries it twice (crates/hylla-storage-libsql/src/vector.rs:69-78, row plus PK autoindex)'. Every other citation in that text is already crate-qualified or is schema.rs, which resolves uniquely."
+    }
+  ],
+  "outcome": null
+}

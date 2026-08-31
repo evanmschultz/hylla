@@ -1,0 +1,80 @@
+{
+  "id": "WI-INGEST",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Sub-plan: fetched bytes become a versioned document node through the EXISTING pipeline",
+  "objective": "THE HALF THIS PLANNER WILL NOT GUESS AT. WI-C1 through WI-S3 deliver a guarded fetch seam, a readability extractor and scholarly resolvers - and every one of them is a LIBRARY WITH NO PRODUCTION CALLER, which is the exact zero-production-callers defect HYLLA.md section 10 flags on crate after crate. This segment owns turning them into the capability the developer ruled for: ingest this paper from a DOI or a URL. A sub-planner decomposes it, because the doc pipeline shape is where a wrong guess is expensive and this planner has grounded the fetch side, not the minting side. WHAT IS ALREADY BUILT AND MUST BE REUSED RATHER THAN REBUILT, all verified against real bytes by this planner. crates/hylla-doc/src/loader.rs:155 - DocLoader::load takes bytes as a Vec plus a BlobStore, so a FETCHED pdf needs no new parsing surface at all. crates/hylla-doc/src/loader.rs:165 - the hostile-pdf gate runs on the raw bytes BEFORE pdfium is handed the document, so a fetched pdf inherits the whole gate for free; note the residual recorded in HYLLA.md section 10 that pdfium is already BOUND by then, which the gate does not prevent. crates/hylla-doc/src/gate.rs:201 - gate takes a byte slice and a caps struct. crates/hylla-doc/src/gate.rs:186 - GateReport, the reporting surface. crates/hylla-ingest/src/builder/docload.rs:124 - DocLoadBuilder::build_file, the existing doc-to-nodes builder, which is FILE ORIENTED and is the seam a sub-planner must examine first. Paper chunking is crates/hylla-ingest/src/builder/chunk.rs and is NOT in hylla-doc. THE QUESTIONS THE SUB-PLANNER OWNS, none of which this planner is answering. (1) The content-type switch: an application/pdf response routes to the existing gate and loader, a text/html response routes to hylla-readability, and anything else is a typed refusal naming the type - where does that switch live so that neither hylla-web nor hylla-readability acquires a pdfium dependency. (2) Provenance on the minted node: url, retrieval timestamp, HTTP status, content type, source API, plus the extracted title, byline, published time and site name - and whether they round-trip through storage. (3) Losslessness: the raw fetched bytes into the BlobStore, exactly as a local document already does. (4) IDENTITY AND VERSIONING, the hardest question: what is the ArtifactRef and branch for a url or a DOI, and how does the arXiv version suffix WI-S3 preserves become a Version rather than merely a string in a field. DL-217 requires a path-derived id plus a version-scoped uuid on every node and every edge, and HYLLA.md warns the DL-217 cascade exists on NEITHER the GDD nor the full-ingest path, so the sub-planner must read docs/HANDOFF.md section 4b before assuming any temporal behaviour. (5) EMBEDDINGS REQUIRED is a graph-validity invariant: an ingest containing eligible content nodes that publishes with no embedding and no reported rejection is a violation, so the web path must reject a missing embedding declaration BEFORE publication exactly as every other ingest surface does. (6) The entry point - CLI, MCP tool, or both - and the fact that a surface nobody can call is not the capability that was ruled for. SCHEDULING NOTE THE SUB-PLANNER INHERITS: this segment lands on hylla-ingest, hylla-doc and probably hylla-cli or hylla-mcp. WI-UA already owns crates/hylla-ingest/src/retraction and crates/hylla-cli/src/cmd/retraction.rs, so any child touching those files needs an explicit edge on WI-UA even though WI-UA will normally have completed long before.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-X4",
+    "WI-S3",
+    "WI-UA"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every child droplet names ONE observable serving its whole acceptance array, and no child re-implements a surface named in this objective as already built - reuse or a written reason it cannot be reused.",
+    "At least one child delivers a PRODUCTION entry point a developer can invoke, so the cascade ends with the ruled capability reachable rather than with libraries nobody calls.",
+    "No child publishes a document node without an embedding and without a persisted reported rejection, and no child accepts a missing embedding declaration.",
+    "No child adds a JS engine, a headless browser, a second HTTP client, or a compiled endpoint, cap, timeout or contact identity."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:155-159",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "DocLoader::load takes bytes and a BlobStore - a fetched pdf needs no new parser"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:165",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the gate runs on raw bytes before pdfium sees the document"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:201",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "gate takes a byte slice and a caps struct"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:186",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "GateReport - the existing cap reporting surface a fetched pdf inherits"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:124",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "DocLoadBuilder::build_file - file oriented and the seam to examine first"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the chunker - it lives in hylla-ingest not hylla-doc"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/22-2026-08-31-web-ingest",
+    "Per-child lanes are the sub-planner responsibility. It MUST re-derive the file and lane overlap against WI-UA before assigning any child to hylla-ingest or hylla-cli."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

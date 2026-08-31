@@ -1,0 +1,51 @@
+{
+  "id": "WI-P1",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Executed probe: a HOSTNAME that resolves to a denied address is refused, and the checked address is the connected one",
+  "objective": "HYLLA.md section 5 requires an executed probe on every RISKY unit. WI-W1 and WI-W2 both take ADDRESSES as their subject, and the gap neither closes by construction is the step between a hostname and an address. Checking the hostname string loses to a name that simply resolves to a denied address, and checking a resolved address then re-resolving before connecting loses to DNS rebinding, where the second lookup returns a different answer than the one that was approved. reqwest ClientBuilder exposes resolve and resolve_to_addrs precisely so the checked address is the connected address; whether the shipped WI-W2 client actually closes that window is a QUESTION, not an assumption, and this probe answers it against running code rather than against a reading of it. THE PROBE IS ACCEPT VERSUS CONTROL. Accept: a hostname declared to resolve to a denied address is refused with the typed SSRF error, and no connection to that address is observed. Control: the same hostname declared to resolve to a permitted fixture address returns the fixture body. A probe with only the refuse arm cannot distinguish a working guard from a client that refuses everything. NO PRODUCTION CODE CHANGES. If the probe finds the window open, that is a FINDING routed to the orchestrator and it becomes a droplet, not a fix smuggled into a probe.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "WI-W2"
+  ],
+  "paths": [
+    "crates/hylla-web/tests/probe_dns.rs"
+  ],
+  "crates": [
+    "hylla-web"
+  ],
+  "acceptance": [
+    "The probe REPORTS, with recorded output, whether a hostname resolving to a denied address is refused by the shipped client, and whether the address the guard approved is provably the address connected to - naming the mechanism it observed rather than the mechanism it expected.",
+    "Both arms executed and both outputs recorded. A refuse-only run is not evidence.",
+    "If the resolve-then-pin window is open, the probe returns a FINDING naming the exact file and line where the second resolution happens, and does NOT modify production source."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-web/src/client.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the shipped client whose resolve-then-connect ordering is the probe subject"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 120,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-web -E 'test(probe_dns)' --run-ignored all",
+    "Record raw stdout under docs/evidence/. A probe whose output was not preserved is a claim, not a measurement."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "WI-W2",
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

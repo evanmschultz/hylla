@@ -1,0 +1,86 @@
+{
+  "id": "TR-FILTER-SEARCH",
+  "cascade": "TR",
+  "parent": "TR-FILTER",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Stop discarding BoundedRead.window: collapse it to a predicate and make hylla_search filter on it.",
+  "objective": "DEFECT ONE ITSELF. crates/hylla-mcp/src/authority_gate.rs:62-66 states verbatim that window is an \"AUTHORITY CEILING GUARD, not a result filter ... the R read tools (B3) do NOT consume it to narrow their rows\"; byte-verified this session, BoundedRead.window (crates/hylla-mcp/src/authority_gate.rs:66) has ZERO production readers while bounded.at has many. hylla_search accepts version_range on the wire (crates/hylla-mcp/src/tools/search.rs:347), resolves it, validates it against the pin, and then builds its SearchQuery with snapshot: Some(bounded.at) at crates/hylla-mcp/src/tools/search.rs:515 -- the range is thrown away. A tool that accepts a parameter and silently discards it violates fail-loud.\\n\\nTWO PARTS, ONE SEAM: the collapse and its first consumer. The collapse cannot be proved without a consumer (a helper with no caller is inert) and the consumer cannot exist without the collapse.\\n\\n(1) Add BoundedRead::temporal(&self) -> SnapshotPredicate in crates/hylla-mcp/src/authority_gate.rs. window: None -> self.at unchanged. window: Some(b) -> SnapshotPredicate::Overlaps { lo: b.lower, hi: Some(b.upper.unwrap_or(pin_snapshot)) }.\\n\\nTHE CLAMP IS AN AUTHORITY REQUIREMENT, NOT A CONVENIENCE: resolve_bounded_read only guarantees upper <= pin when upper is Some (crates/hylla-mcp/src/authority_gate.rs:133-140). An OPEN-ABOVE window (upper: None, lower: Some) collapsed naively would produce an unbounded hi and read PAST the pin -- a lagom scope hole. hi therefore defaults to the pin. self.at is always At(_) by construction (crates/hylla-mcp/src/authority_gate.rs:159); any other comparator is an internal contract breach and must fail loud there, never silently widen.\\n\\n(2) Wire ONE consumer: crates/hylla-mcp/src/tools/search.rs:515 becomes snapshot: Some(bounded.temporal()). Do NOT touch crates/hylla-mcp/src/tools/search.rs:449-452 -- `now` stays the resolved pin because it is the activation-decay recency origin and the reinforce stamp, not a filter. Do NOT touch the vector arm: crates/hylla-mcp/src/tools/search.rs:459-465 already REFUSES a version_range with a typed VectorModeUnsupported because VectorIndex::top_k takes no snapshot argument, and that refusal is correct and must survive.\\n\\n(3) Correct the docstring at crates/hylla-mcp/src/authority_gate.rs:62-66: it now describes behaviour that is no longer true. State what is true NOW -- no correction narrative, no dates, no DL numbers as narrative (HYLLA.md 8).\\n\\nR41 TWIN OBLIGATION: TR-FILTER-OVERLAP must be complete with its proof and falsification twins returned before this droplet is dispatched -- SnapshotPredicate::Overlaps must exist and be lowered in both SQL builders or temporal() cannot be written. This droplet carries its own proof and falsification twins.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TR-FILTER-BIRTH"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/authority_gate.rs",
+    "crates/hylla-mcp/src/tools/search.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "THE ORACLE: against a real libsql corpus seeded with node A (opened committed 1, still open, matching the query term) and node B (opened committed 5, same term), run hylla_search twice with version_pin resolving to committed 5: once with no version_range, once with version_range spanning committed 2..committed 3. The unranged call returns A and B; the ranged call returns A ONLY. Today both calls return the identical set because the range is discarded -- so an inert change FAILS this clause by construction.",
+    "GUARD, authority clamp: an OPEN-ABOVE range (lower present, upper absent) under a pin at committed 3 returns no row born after committed 3 -- the collapsed hi is the pin, never unbounded.",
+    "GUARD, no range means no change: with version_range absent, the SearchQuery.snapshot is byte-identical to the resolved bounded.at and the hit set matches the pre-change behaviour exactly.",
+    "GUARD, vector arm untouched: hylla_search with mode set and a version_range still returns the typed VectorModeUnsupported naming version_range, and never reaches the collapse.",
+    "GUARD, ranking origin unchanged: the activation-decay recency origin is still the resolved pin, not a range endpoint.",
+    "GUARD, prose truth, BOTH files: crates/hylla-mcp/src/authority_gate.rs contains no surviving sentence asserting that read tools do not consume window; AND crates/hylla-mcp/src/tools/resolve.rs no longer asserts that a closed two-sided range 'needs BOTH predicates (storage takes one comparator per query)' or that 'a caller applies them as an intersection of two reads' -- SnapshotPredicate::Overlaps makes both sentences false and this droplet is what makes them false. Replacement text in both files is present-tense and carries no dated or DL-numbered correction narrative.",
+    "GUARD, no orphaned helper (planner RULING, do not re-open -- DELETE, do not document): SnapshotBounds::lower_predicate and upper_predicate are REMOVED together with the two assertion blocks that are their only callers, inside the cfg(test) module. After this droplet, rg 'lower_predicate|upper_predicate' over crates/ and app/src-tauri/src returns ZERO. Their entire documented purpose is the two-read intersection Overlaps replaces; keeping a reachable helper whose docstring describes a superseded design is the prose-truth defect wearing a different hat."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/authority_gate.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "BoundedRead + the not-a-result-filter docstring this droplet falsifies"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/search.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "run_search: version_range accepted, SearchQuery.snapshot built from bounded.at, vector arm refusal"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/resolve.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "SnapshotBounds lower/upper Options the collapse consumes"
+    },
+    {
+      "ref": "TR-FILTER-OVERLAP",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "supplies SnapshotPredicate::Overlaps and its lowering"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 120,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE (exclusive on hylla-mcp; no sibling may run a hylla-mcp command concurrently): cargo nextest run -p hylla-mcp -E test(authority_gate)+test(search)+test(resolve)",
+    "REQUIRED RED FALSIFIER, run it and record the output: in crates/hylla-mcp/src/tools/search.rs, revert the SearchQuery construction to snapshot: Some(bounded.at). The oracle test MUST go RED because the ranged and unranged calls collapse to the same hit set -- exactly the defect today. Restore, re-run, GREEN. The falsifier mutates PRODUCTION code, the assertion is untouched and compile-stable.",
+    "NO SECOND MANDATED RED (DL-242 ORACLE-vs-GUARD). The clamp, vector-arm, ranking-origin, prose-truth and orphaned-helper clauses are NO-clauses over the SAME new symbol BoundedRead::temporal and the SAME call site the oracle falsifier already mutates; no split of that symbol exists that is not test-only (DL-242 TP-2-A-8f-2 case). They are proved by the named cases below. FLAGGED TO ORCH: the two plan lenses disagreed on whether the clamp is a second oracle -- it is an AUTHORITY property (HYLLA.md section 1: pinned snapshot bounds are part of the authority boundary), so if orch rules it a second oracle it splits into its own droplet rather than losing evidence.",
+    "DELETION SWEEP, run it and record the output: ripgrep for lower_predicate and upper_predicate across crates/ and app/src-tauri/src returns ZERO after the change. Before the change it returns five hits -- crates/hylla-mcp/src/tools/resolve.rs:76 the docstring, :98 and :105 the two fns, :584 and :590 the two cfg(test) assertions. Re-derive those line numbers rather than trusting them.",
+    "Tier: real embedded libsql through the production MCP handler run_search, real ChangeSet apply for the fixture rows. The FTS lowering under test is the real one landed by TR-FILTER-OVERLAP.",
+    "Cases: (1) ranged-vs-unranged hit-set contrast -- the oracle; (2) open-above range clamped to the pin, asserting the concrete excluded row rather than an empty set; (3) absent range is byte-identical to bounded.at; (4) vector plus version_range still VectorModeUnsupported; (5) temporal() returns At(_) unchanged when window is None and Overlaps when window is Some; (6) a non-At self.at fails loud rather than widening.",
+    "clippy: cargo clippy -p hylla-mcp --all-targets -- -D warnings",
+    "Report explicitly whether any tier was skipped; a skipped tier is not a pass."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T02:00:04Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT (plan repair; acceptance + validation_plan already amended in place).\n\n(1) paths[] -- ADD one entry, giving:\ncrates/hylla-mcp/src/authority_gate.rs\ncrates/hylla-mcp/src/tools/search.rs\ncrates/hylla-mcp/src/tools/resolve.rs\nWHY: the new prose-truth and orphaned-helper clauses edit resolve.rs. Byte-verified: resolve.rs:71-81 states a closed two-sided range needs BOTH predicates and that a caller applies them as an intersection of two reads -- SnapshotPredicate::Overlaps makes that false, and this droplet is the one that makes it false. SnapshotBounds::lower_predicate (:98) and upper_predicate (:105) have ZERO production callers; their only callers are the assertions at :584 and :590, inside the cfg(test) module opening at :493. RULED: delete both helpers and both assertion blocks. No sibling droplet edits resolve.rs, so no new blocked_by edge is owed.\n\n(2) sizing -- prod_files 2 -> 3; prod_symbols and prod_loc are plan-QA's to re-derive (two deletions plus a docstring rewrite in the added file).\n\n(3) objective -- REPLACE numbered item (3) with EXACTLY:\n(3) Correct the prose in BOTH files it falsifies. crates/hylla-mcp/src/authority_gate.rs:62-66 describes window as an authority ceiling that read tools do not consume; crates/hylla-mcp/src/tools/resolve.rs:71-81 describes a closed range as needing two predicates intersected caller-side. Both are false after this change. State what is true NOW -- no correction narrative, no dates, no DL numbers as narrative (HYLLA.md section 8). Delete SnapshotBounds::lower_predicate and upper_predicate with the two cfg(test) assertions that are their only callers; a reachable helper whose docstring describes the superseded two-read design is the same prose defect in code form.\n\n(4) objective/blocked_by DISAGREEMENT, cosmetic, fix the PROSE not the edge. blocked_by is [TR-FILTER-BIRTH] while the objective's R41 paragraph names TR-FILTER-OVERLAP. The EDGE IS CORRECT AND MUST NOT CHANGE: TR-FILTER-BIRTH blocked_by TR-FILTER-OVERLAP, so the edge is transitively stricter, and BIRTH mutates hylla-model and hylla-storage-libsql which this droplet's -p hylla-mcp suite links and exercises -- co-scheduling them is the never-co-schedule-a-mutator-with-its-suite case. REPLACE the R41 sentence 'TR-FILTER-OVERLAP must be complete with its proof and falsification twins returned before this droplet is dispatched -- SnapshotPredicate::Overlaps must exist and be lowered in both SQL builders or temporal() cannot be written.' with EXACTLY:\nTR-FILTER-OVERLAP must be complete with its proof and falsification twins returned before this droplet is dispatched -- SnapshotPredicate::Overlaps must exist and be lowered in every SQL builder or temporal() cannot be written. The recorded edge is on TR-FILTER-BIRTH, which is stricter and deliberate: BIRTH is itself blocked on OVERLAP, and BIRTH mutates hylla-model and hylla-storage-libsql, which this droplet's -p hylla-mcp suite links and exercises, so the two can never run concurrently either."
+    }
+  ],
+  "outcome": null
+}

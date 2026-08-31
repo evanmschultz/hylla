@@ -1,0 +1,77 @@
+{
+  "id": "TR-FILTER-NAV-REFUSE",
+  "cascade": "TR",
+  "parent": "TR-FILTER",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "graph_nav refuses a version_range with a typed error instead of discarding it.",
+  "objective": "THE FIRST HALF OF THE CONCEDED TR-FILTER-NAV SPLIT. run_graph_nav (crates/hylla-mcp/src/tools/link.rs:165) accepts version_range on the wire (GraphNavParams field at crates/hylla-mcp/src/tools/link.rs:79), passes it to resolve_authority at crates/hylla-mcp/src/tools/link.rs:179-186, and then reads bounded.at ONLY (crates/hylla-mcp/src/tools/link.rs:188, consumed at :190, :207 and :216). The window is DISCARDED. A tool that accepts a parameter and silently drops it violates fail-loud and is the input-was-ignored half of NO SILENT CAPS.\\n\\nREFUSAL, NOT CONSUMPTION, and the distinction is the whole point of the split. graph_nav is a TRAVERSAL: each hop resolves ONE node through read_node_at (crates/hylla-mcp/src/tools/link.rs:190 and :216), a POINT predicate returning a single row, and a target absent at the pin already resolves to NodeNotFound and is SKIPPED (crates/hylla-mcp/src/tools/link.rs:216-222). Feeding a WINDOW into that walk would silently drop hops -- trading one silent-input defect for a silent-output one. Multi-version traversal is a separate design, not a wiring change. run_imports_find, the flat reverse lookup at crates/hylla-mcp/src/tools/link.rs:253, is the shape a window narrows and is TR-FILTER-NAV-CONSUME.\\n\\nADD ToolError::RangeUnsupported { tool: &static str, why: &static str } to crates/hylla-mcp/src/tools/search.rs beside VectorModeUnsupported (crates/hylla-mcp/src/tools/search.rs:47-55), which is the same refusal for the same reason. SAFE, re-verified this session: ToolError is pub(crate) (crates/hylla-mcp/src/tools/search.rs:35) and its ONLY match, the From<ToolError> for rmcp::ErrorData at crates/hylla-mcp/src/tools/search.rs:87-92, carries a catch-all arm at :90, so no exhaustive match breaks.\\n\\nREFUSE BEFORE resolve_authority DOES STORAGE WORK, mirroring the vector arm at crates/hylla-mcp/src/tools/search.rs:428 -- a refusal that first pays for a mapping fetch is a refund, not a refusal. That ordering is OBSERVABLE and is witness B below.\\n\\nR41 TWIN OBLIGATION: TR-FILTER-SEARCH must be complete with its proof and falsification twins returned before dispatch. This droplet shares crates/hylla-mcp/src/tools/search.rs with it and the whole crate suite, so the two can never run concurrently. It carries its own proof and falsification twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-FILTER-SEARCH"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/link.rs",
+    "crates/hylla-mcp/src/tools/search.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE -- ONE PREDICATE (run_graph_nav refuses a version_range BEFORE doing any authority or storage work), two same-predicate witnesses, ONE falsifier. WITNESS A: against real embedded libsql with a corpus that resolves cleanly, hylla_graph_nav called with a well-formed version_range returns Err(ToolError::RangeUnsupported) naming the tool hylla_graph_nav. Today the identical call returns Ok with a walk computed at bounded.at, so an INERT change fails this clause. WITNESS B, which is what makes the ordering observable rather than merely asserted: the same call with a version_range whose endpoints resolve to NOTHING (a git hash recorded in no snapshot_versions row, or an artifact with zero mapping rows) ALSO returns RangeUnsupported -- today that call returns the authority-resolution failure instead, so an implementation that refuses AFTER resolve_authority fails witness B while passing witness A. Both witnesses die under the one falsifier below.",
+    "GUARD: hylla_graph_nav with NO version_range walks exactly as before -- same visited set, same order, hop for hop, over the same fixture.",
+    "GUARD: ToolError::RangeUnsupported carries a static tool name and a static why, and reaches the wire through the existing catch-all arm of From<ToolError> for rmcp::ErrorData (crates/hylla-mcp/src/tools/search.rs:87-92) with no new match arm and no exhaustiveness break.",
+    "GUARD: hylla_imports_find is NOT touched by this droplet -- it still reads Some(bounded.at) at crates/hylla-mcp/src/tools/link.rs:270 and its unranged and ranged hit sets remain identical. Consuming the window there is TR-FILTER-NAV-CONSUME and is a separate observable.",
+    "GUARD: every other ToolError-returning tool in the crate is unchanged; the vector arm still refuses a version_range with VectorModeUnsupported (crates/hylla-mcp/src/tools/search.rs:428), not the new variant."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/link.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "run_graph_nav 165; GraphNavParams version_range 79; resolve_authority 179-186; at = bounded.at 188; read_node_at 190 and 216; NodeNotFound skip 216-222"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/search.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "ToolError pub(crate) 35; VectorModeUnsupported 47-55; the ONLY match, with catch-all, 87-92; the pre-storage vector refusal 428"
+    },
+    {
+      "ref": "TR-FILTER-SEARCH",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "predecessor; same crate and same search.rs file, so never concurrent"
+    },
+    {
+      "ref": "TR-FILTER-NAV-CONSUME",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "successor; same file link.rs, consumes the window in the OTHER handler"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 22,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE (hylla-mcp -- EXCLUSIVE): cargo nextest run -p hylla-mcp -E \"test(link)\". Serialized behind TR-FILTER-SEARCH by blocked_by and ahead of TR-FILTER-NAV-CONSUME, which edits the SAME FILE and takes the SAME filter. No concurrent sibling in this crate.",
+    "cargo clippy -p hylla-mcp --all-targets -- -D warnings (the droplet must build and lint clean ALONE).",
+    "cargo check --workspace --all-targets --all-features -- REQUIRED: this droplet adds a variant to ToolError. ToolError is pub(crate) (crates/hylla-mcp/src/tools/search.rs:35) so the blast radius is in-crate, but HYLLA.md section 2.1 makes the workspace check mandatory for an added enum variant and the devserver bin is invisible to a per-crate command. Workspace-wide, so TR-SEAL owns the ordering.",
+    "REQUIRED RED, RUN IT, mutates PRODUCTION with assertions FIXED and compile-stable: delete the refusal branch from run_graph_nav in crates/hylla-mcp/src/tools/link.rs, leaving ToolError::RangeUnsupported declared so the crate still compiles. Witness A AND witness B must go RED -- A because the call returns Ok with a walk, B because it returns the authority-resolution failure. Restore, re-run, GREEN. One falsifier reddens both witnesses, which is why this is one oracle.",
+    "ORDERING RE-DERIVATION, before wiring: confirm the refusal sits ABOVE the resolve_authority call currently at crates/hylla-mcp/src/tools/link.rs:179-186 and above the max_hops ZeroBound check at :166-167 or below it as the builder judges -- but it MUST precede resolve_authority, or witness B cannot pass. Re-derive the line numbers; they are hints.",
+    "Tier: real embedded libsql through the production run_graph_nav handler; real ChangeSet apply for fixture rows. No double.",
+    "Cases: (1) witness A, ranged call returns RangeUnsupported; (2) witness B, ranged call with an unresolvable endpoint ALSO returns RangeUnsupported; (3) unranged walk byte-identical to the pre-change visited set; (4) imports_find unranged and ranged still identical, proving this droplet did not reach into the other handler; (5) vector plus version_range still VectorModeUnsupported."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

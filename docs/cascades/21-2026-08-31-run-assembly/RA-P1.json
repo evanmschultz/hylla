@@ -1,0 +1,88 @@
+{
+  "id": "RA-P1",
+  "cascade": "RA",
+  "parent": "RA",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Probe: does a real Engine run leave rows the kanban can actually render",
+  "objective": "The kanban READ path is complete and tested - app/src/features/kanban/{KanbanPage.tsx,board.ts,useWorkflowEvents.ts}, Tauri hylla_workflow_events registered at app/src-tauri/src/lib.rs:303 over workflow_events_impl (app/src-tauri/src/settings_cmds.rs:381,:404), devserver GET /workflow_events over fetch_workflow_events (crates/hylla-fe-api/src/bin/devserver.rs:422,:575). Both transports read exactly one API: hylla_settings::event_log::events_after (crates/hylla-settings/src/event_log.rs:90). The WRITE side is EventEmitter (crates/hylla-workflow/src/event.rs:398,:404), whose every constructor site is a #[cfg(test)] mod or examples/kanban_demo.rs - re-derived, zero production callers. And Board::fold (crates/hylla-workflow/src/board.rs:118) has zero production callers on either side, because the FE folds in TS instead. NOTHING IN ANY CASCADE ASSERTS THAT THE ROWS A REAL RUN WRITES ARE THE ROWS THE BOARD CAN RENDER: D25-N2e's oracle reads a child run id back out of audit.db, a different database. This probe measures that leg and changes ZERO production LOC. It does NOT claim an agent fired: its spawner is scripted inline, mirroring the FakeHarness pattern in engine.rs tests, because the real WorkflowAgentSpawner leg (crates/hylla-harness/src/workflow.rs:224, impl AgentSpawner :257) is D25-N2e's and route resolution is D25-R3's. What it settles is narrower and currently unmeasured: whether the durable event stream of a real Engine::run over the SHIPPED definition is board-renderable at all, and which columns it produces.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RA-D1"
+  ],
+  "paths": [
+    "crates/hylla-workflow/tests/kanban_visibility_probe.rs"
+  ],
+  "crates": [
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "THE ORACLE: a real Engine::run over the RA-D1 shipped definition, with a real EventEmitter over a REAL ON-DISK settings.db, produces rows that events_after(None, Some(run_id), None) returns and Board::fold places into at least one named column for that run id - and the probe RECORDS the exact step-key-to-column map it observed, because that map is what the FE kanban will show for a real run and it has never been measured.",
+    "GUARD: the read goes through events_after, never through the emitter's in-process broadcast channel. The FE only ever sees durable rows, so a probe reading the live channel would prove a property the FE cannot depend on.",
+    "GUARD: the settings.db is a real file on disk that the probe opens, writes through, and reads back - an in-memory db would not exercise the same durability the two FE transports read from.",
+    "GUARD: zero lines under any crates/*/src change. A probe that needs a production edit to run is a build droplet wearing a probe label."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-workflow/src/event.rs:398-415",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "EventEmitter and ::new - persist-then-broadcast; every constructor site today is a test or the example"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/board.rs:110-124",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "Board::fold - pure, and its docstring REQUIRES pre-scoping to a single run or step keys collide across runs"
+    },
+    {
+      "ref": "crates/hylla-settings/src/event_log.rs:90-95",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "events_after(after,run_id,limit) - the ONE api both FE transports call"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:422",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "fetch_workflow_events - devserver leg, route registered :575"
+    },
+    {
+      "ref": "app/src-tauri/src/settings_cmds.rs:381",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "workflow_events_impl - Tauri leg, command registered app/src-tauri/src/lib.rs:303"
+    },
+    {
+      "ref": "crates/hylla-workflow/examples/kanban_demo.rs:1-22",
+      "anchor_state": "existing",
+      "kind": "example",
+      "label": "the ONLY producer of workflow_events today, and its spawner is scripted - which is why a green kanban e2e is not evidence an agent fired"
+    },
+    {
+      "ref": "crates/hylla-workflow/tests/kanban_visibility_probe.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "label": "the probe"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 130,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -E 'test(kanban_visibility)' --nocapture",
+    "FALSIFIER, RUN IT AND RECORD BOTH: pass a run_id that no event carries to events_after, assertions untouched, and the fold must yield an EMPTY column map - a probe whose board is non-empty for an unknown run is folding across runs, the cross-run collision board.rs:114-117 warns about."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

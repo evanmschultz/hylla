@@ -1,0 +1,70 @@
+{
+  "id": "WI-C4",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Every scholarly endpoint is a DECLARED base url, resolved with provenance",
+  "objective": "HYLLA.md section 1 first rule forbids a compiled constant a user cannot override by declaration, and a service base url is exactly such a constant. A user pointing Hylla at a Crossref mirror, an institutional OpenAlex proxy, or a locally-run resolver must be able to say so without a recompile, and a test must be able to point the whole scholarly path at a loopback fixture server by DECLARATION rather than by a test-only code path - which is also what makes WI-S1, WI-S2 and WI-S3 testable deterministically at all. This droplet declares the base urls the scholarly resolvers need: the DOI content-negotiation host, the OpenAlex works base, the Unpaywall works base, and the arXiv query API base. Same pdf-gate pattern as the rest of the web section: defaults TOML const, dotted keys, Resolved values carrying provenance, absent key as a loud MissingKey. FINDING RECORDED RATHER THAN FIXED HERE: crates/hylla-ingest/src/retraction/crossref.rs:22 and crates/hylla-ingest/src/retraction/openalex.rs:16 hold COMPILED base urls on a live production path, which is the same conformance gap this droplet closes for the new path. Migrating those two is deliberately OUT OF SCOPE - it would put this cascade on hylla-ingest files WI-UA already owns - and is routed to the orchestrator as a separate unit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-C3"
+  ],
+  "paths": [
+    "crates/hylla-config/src/web.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "THE ORACLE: resolve_web_endpoints over a defaults-only cascade returns every base url with a defaults Provenance, and over the same cascade with a TOML layer overriding two of them returns exactly those two carrying the TOML provenance while the rest still carry defaults. One call, one struct, values and provenance both asserted.",
+    "GUARD: an absent endpoint key is a typed MissingKey naming the dotted key. A resolver that falls back to a built-in url for an absent declaration reintroduces the compiled constant this droplet removes.",
+    "GUARD: a declared value that does not parse as an absolute url with a scheme is a typed error naming the key and the value, so a malformed endpoint fails at resolve time rather than at request time.",
+    "GUARD: no base url literal appears anywhere in hylla-config outside the defaults TOML const."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/retraction/crossref.rs:22",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "a compiled base url on a live path - the gap this droplet closes for the new path only"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/openalex.rs:16",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the second compiled base url on a live path"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs:108",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "resolve_pdf_gate_caps - the resolver shape to mirror"
+    },
+    {
+      "ref": "crates/hylla-config/src/web.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the web section this droplet extends"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 95,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(web_endpoints)'",
+    "FALSIFIER, RUN IT AND RECORD BOTH: delete one endpoint key from the defaults TOML const, re-run the SAME command with assertions untouched - it must go RED naming that key as MissingKey; restore and it must go GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

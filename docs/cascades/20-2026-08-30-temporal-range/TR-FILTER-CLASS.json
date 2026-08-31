@@ -1,0 +1,90 @@
+{
+  "id": "TR-FILTER-CLASS",
+  "cascade": "TR",
+  "parent": "TR-FILTER",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Close the class: no surface accepts version_range and silently ignores it.",
+  "objective": "Fixing the wired tools one at a time leaves the DEFECT CLASS open -- a tool that accepts version_range on the wire and drops it. Five request DTOs still carry the field with no consumer and no refusal: crates/hylla-mcp/src/tools/read.rs:39 (hylla_node_full), crates/hylla-mcp/src/tools/skill.rs:571 (hylla_skill_run), crates/hylla-mcp/src/tools/enrich.rs:236 and :435, crates/hylla-mcp/src/tools/concepts.rs:504.\\n\\nALL FIVE REFUSE, with the typed ToolError::RangeUnsupported, before any storage touch. Why refuse rather than wire: hylla_node_full resolves ONE node through read_node_at (crates/hylla-mcp/src/tools/read.rs:129), a point read whose result is a single row -- over a window one identity has many rows and the tool has no shape to return them. hylla_skill_run traverses (crates/hylla-mcp/src/tools/skill.rs:743 passes Some(bounded.at) into the walk), the same per-hop single-identity problem TR-FILTER-NAV ruled for graph_nav. The enrichment and concept surfaces use the pin as a CEILING for generation and submission, not as a retrieval filter; a window there has no defined meaning and none has been ruled.\\n\\nTHEN CLOSE THE CLASS with one test over every wire name whose request DTO carries version_range: hylla_search, hylla_node_full, hylla_graph_nav, hylla_imports_find, hylla_god_nodes, hylla_shortest_path, hylla_graph_stats, hylla_concept_group, hylla_skill_run, hylla_enrichment_context, hylla_enrichment_ready, hylla_submit_concepts. For each, a call carrying a version_range must EITHER return a result set differing from the identical unranged call, OR return RangeUnsupported. Never the same result set with no refusal -- that third outcome is the defect, and the test is what makes adding a thirteenth tool that reintroduces it fail loudly. The list is hand-maintained by construction, matching this crate existing registry-parity discipline; state that in the test docstring as the reason it must be extended, not as history.\\n\\nR41 TWIN OBLIGATION: TR-FILTER-ANALYTICS must be complete with its proof and falsification twins returned before this droplet is dispatched -- the class test asserts the consumption behaviour every earlier droplet lands, and this droplet shares the hylla-mcp crate and test lane with all of them, so none may run concurrently. This droplet carries its own proof and falsification twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-FILTER-ANALYTICS"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/read.rs",
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-mcp/src/tools/enrich.rs",
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "THE ORACLE (one named assertion, universally quantified over the LIVE routed surface): a test derives the range-bearing tool set MECHANICALLY -- HyllaServer::combined_tool_router().list_all(), keeping every wire name whose input_schema properties map contains 'version_range' -- exactly as crates/hylla-mcp/src/lib.rs:1664-1667 already reads schemas off the live router. It then asserts EXACT PARITY between that derived set and a declared classification table naming each tool CONSUMES or REFUSES, and for every entry issues the identical call twice against a real seeded libsql corpus, once without a version_range and once with one spanning a window that excludes some seeded rows. A CONSUMES tool must return a DIFFERENT result set; a REFUSES tool must return the typed RangeUnsupported. A tool in the derived set with no table entry FAILS, and a table entry not in the derived set FAILS. Today at least five tools return the same result set with no refusal, so an inert change fails this clause; and a thirteenth tool that adds version_range without classifying it fails it too, which a hand-maintained list could never do.",
+    "GUARD: hylla_node_full, hylla_skill_run, hylla_enrichment_context, hylla_enrichment_ready and hylla_concept_extract_ready each return RangeUnsupported naming their own tool, with ZERO storage reads performed -- the refusal precedes resolve_authority in every one of the five handlers.",
+    "GUARD: every tool in the derived set, called WITHOUT a version_range, behaves exactly as before -- same rows, same errors, same pin.",
+    "GUARD: the classification table's docstring states WHY a new range-bearing tool must be classified, in present tense, carrying no dated or DL-numbered narrative (HYLLA.md section 8)."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/read.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "hylla_node_full: version_range accepted, read_node_at point read"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/skill.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "hylla_skill_run: version_range accepted, walk pinned at bounded.at"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/enrich.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "two enrichment DTOs carrying version_range as a ceiling"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "hylla_submit_concepts DTO carrying version_range"
+    },
+    {
+      "ref": "TR-FILTER-ANALYTICS",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "last consumption droplet the class test asserts over"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 35,
+    "test_loc": 140,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "LANE (exclusive on hylla-mcp; this droplet exercises tools across the whole crate so it takes the crate command, not a filter): cargo nextest run -p hylla-mcp",
+    "MECHANICAL DERIVATION IS MANDATORY, NOT A HAND LIST. Use HyllaServer::combined_tool_router().list_all() and read 'version_range' out of each Tool::input_schema properties map -- the pattern already in crates/hylla-mcp/src/lib.rs:1655-1668. A hard-coded twelve-name array cannot settle a universally quantified 'no surface' claim and is REFUSED here. The twelve range-bearing DTO fields today are analytics.rs:37/:54/:118/:172, read.rs:39, search.rs:347, concepts.rs:504, enrich.rs:236/:435, link.rs:79/:126, skill.rs:571 -- re-derive rather than trusting these line numbers.",
+    "REQUIRED RED FALSIFIER, run it and record the output: delete the hylla_node_full version_range refusal in crates/hylla-mcp/src/tools/read.rs so the tool accepts and discards the window again. The parity+behaviour assertion MUST go RED naming hylla_node_full as classified REFUSES but returning a result. Restore, re-run, GREEN. The falsifier mutates PRODUCTION code; the assertion is untouched and compile-stable.",
+    "DERIVATION BITE CHECK (run it, record it -- this is not a second oracle, it exercises the SAME assertion the required red covers): add a throwaway Option<String> version_range field to one already-routed request DTO and do NOT classify it. The assertion MUST go RED naming that tool as derived-but-unclassified. Remove the field, re-run, GREEN. Without this, a derivation that silently returns an empty set reports green (the silent-skip class).",
+    "Tier: real embedded libsql through the production tool handlers; real ChangeSet apply for fixture rows. No port double.",
+    "Cases: (1) derived-set-vs-table parity plus the two-bucket behaviour over every entry -- the oracle; (2) five individual refusals asserted with no storage touch; (3) every derived tool unranged, unchanged.",
+    "clippy: cargo clippy -p hylla-mcp --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T02:00:03Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT (plan repair; acceptance + validation_plan already amended in place).\n\n(1) objective -- THE TOOL NAME IS WRONG AT TWO SITES. Byte-verified this session: crates/hylla-mcp/src/tools/concepts.rs:504 'pub version_range' belongs to ConceptExtractReadyParams (struct opens :491, docstring :483 'Wire params for hylla_concept_extract_ready', wire name declared :583). SubmitConceptsParams is :336-348 and carries NO version_range -- artifact_id, branch, edge_version, concepts only. So the plan named a tool that CANNOT be called with a range and OMITTED the one that can.\n  (a) In the five-DTO list, the entry 'crates/hylla-mcp/src/tools/concepts.rs:504' is correct; leave the line number, it resolves.\n  (b) REPLACE 'hylla_submit_concepts' with 'hylla_concept_extract_ready' in the twelve-name enumeration sentence.\n  (c) REPLACE the whole final paragraph beginning 'THEN CLOSE THE CLASS with one test over every wire name' and ending '...state that in the test docstring as the reason it must be extended, not as history.' with EXACTLY:\nTHEN CLOSE THE CLASS. The set of range-bearing tools is DERIVED MECHANICALLY from the live routed surface -- HyllaServer::combined_tool_router().list_all(), keeping each wire name whose input_schema declares a version_range property, the same pattern crates/hylla-mcp/src/lib.rs:1655-1668 already uses to read schemas off the router. That derived set is asserted at EXACT PARITY against a declared classification table naming each tool CONSUMES or REFUSES; a derived tool with no table entry fails, and a table entry not in the derived set fails. For each entry a call carrying a version_range must EITHER return a result set differing from the identical unranged call, OR return RangeUnsupported -- never the same result set with no refusal. A HAND-MAINTAINED list is REFUSED here: an enumerated observation cannot settle a universally quantified 'no surface' claim, because a thirteenth DTO can reintroduce the defect while a twelve-name array stays green.\n  (d) The concept refusal must land BEFORE crates/hylla-mcp/src/tools/concepts.rs:818, where run_concept_extract_ready calls resolve_authority; the window is discarded at :829 where only bounded.at reaches hylla_concept::handlers::extract_ready.\n\n(2) context_blocks -- the block ref 'crates/hylla-mcp/src/tools/concepts.rs' label 'hylla_submit_concepts DTO carrying version_range' is FALSE. REPLACE the label with EXACTLY:\nhylla_concept_extract_ready: ConceptExtractReadyParams carries version_range; run_concept_extract_ready discards it at bounded.at\n  ADD one context block: ref 'crates/hylla-mcp/src/lib.rs', kind 'file', anchor_state 'existing', label 'combined_tool_router().list_all() input_schema read -- the mechanical derivation pattern to reuse'.\n\n(3) paths[] -- ADD crates/hylla-mcp/src/lib.rs is NOT required (the derivation is read-only against it); no path change owed. crates[] unchanged.\n\n(4) validation_plan's former SECOND RED targeted 'the hylla_graph_stats consumption' -- that consumption NO LONGER EXISTS: TR-FILTER-ANALYTICS now rules graph_stats into the REFUSE bucket. The replacement red targets the derivation itself instead."
+    }
+  ],
+  "outcome": null
+}

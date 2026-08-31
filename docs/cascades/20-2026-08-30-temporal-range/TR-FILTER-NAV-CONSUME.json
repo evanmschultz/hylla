@@ -1,0 +1,82 @@
+{
+  "id": "TR-FILTER-NAV-CONSUME",
+  "cascade": "TR",
+  "parent": "TR-FILTER",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "imports_find narrows its reverse lookup on the resolved window instead of the pin.",
+  "objective": "THE SECOND HALF OF THE CONCEDED TR-FILTER-NAV SPLIT, and the opposite treatment from TR-FILTER-NAV-REFUSE for a reason in the shape of the tool. run_imports_find (crates/hylla-mcp/src/tools/link.rs:253) accepts version_range on the wire (ImportsFindParams field at crates/hylla-mcp/src/tools/link.rs:126), resolves it through resolve_authority at crates/hylla-mcp/src/tools/link.rs:257-264, and then passes Some(bounded.at) into hylla_search::imports_find at crates/hylla-mcp/src/tools/link.rs:266-272. The window is DISCARDED.\\n\\nUNLIKE graph_nav this is a FLAT reverse lookup returning a hit PAGE -- exactly the shape a window narrows, with no per-hop point resolution that a window could silently break. It therefore CONSUMES the window: crates/hylla-mcp/src/tools/link.rs:270 becomes Some(bounded.temporal()).\\n\\nARITY IS LOAD-BEARING, NOT DECORATION, and the shorthand pass bounded.temporal() would not compile: hylla_search::imports_find takes snapshot: Option<SnapshotPredicate> (crates/hylla-search/src/imports.rs:68-73) while BoundedRead::temporal(), supplied by TR-FILTER-SEARCH, returns a BARE SnapshotPredicate. The Some stays.\\n\\nSINGLE-LINE CHANGE, SINGLE OBSERVABLE, AND NOT A TEST-ONLY SPLIT: this is a distinct PRODUCTION behaviour at a distinct handler from TR-FILTER-NAV-REFUSE. Each is a REASON its droplet is done, so under DL-242 each is its own oracle. They share crates/hylla-mcp/src/tools/link.rs, which makes the ordering edge MANDATORY rather than conservative.\\n\\nR41 TWIN OBLIGATION: TR-FILTER-SEARCH must be complete with its twins returned before dispatch -- BoundedRead::temporal() must exist and the open-above clamp to the pin must already be inside it, because acceptance clause 4 below rests on that clamp rather than re-implementing it here. TR-FILTER-NAV-REFUSE must also be complete: same file, same crate, same lane. This droplet carries its own proof and falsification twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-FILTER-NAV-REFUSE"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/link.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE: against real embedded libsql, node A imports X and was opened at committed(1) and is still open; node B imports X and was opened at committed(5). hylla_imports_find pinned at committed(5) with NO version_range returns A and B. The SAME call with a version_range spanning committed(2)..committed(3) returns A ONLY. Today both calls return the identical set because the window is discarded, so an INERT change fails this clause. The excluded hit B is named concretely -- an empty page is not the assertion.",
+    "GUARD: hylla_imports_find with no version_range returns the identical hit set, in the identical order, to the pre-change behaviour.",
+    "GUARD: the scope binding and visibility filter (crates/hylla-mcp/src/tools/link.rs:274-278) are unchanged -- a hit excluded by the window is excluded by the window, not by a scope-filter regression.",
+    "GUARD: an open-above range on imports_find is clamped to the pin -- no hit born after the resolved pin is returned. The clamp itself is BoundedRead::temporal()s and is proved by TR-FILTER-SEARCH; this clause only asserts that imports_find inherits it and does not re-implement it.",
+    "GUARD: hylla_graph_nav is NOT touched -- it still returns ToolError::RangeUnsupported for a version_range and still walks unchanged without one, exactly as TR-FILTER-NAV-REFUSE left it."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/link.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "run_imports_find 253; ImportsFindParams version_range 126; resolve_authority 257-264; the discarded window at the imports_find call 266-272, Some(bounded.at) on 270; visibility filter 274-278"
+    },
+    {
+      "ref": "crates/hylla-search/src/imports.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "imports_find signature 68-73 takes snapshot: Option<SnapshotPredicate> -- the Some is load-bearing"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/authority_gate.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "BoundedRead 52, at 59, window 66 with zero production readers today; temporal() is added by TR-FILTER-SEARCH"
+    },
+    {
+      "ref": "TR-FILTER-NAV-REFUSE",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "predecessor; SAME FILE link.rs and same lane, edge mandatory"
+    },
+    {
+      "ref": "TR-FILTER-SEARCH",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "supplies BoundedRead::temporal() and owns the open-above clamp this droplet inherits"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 3,
+    "test_loc": 75,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE (hylla-mcp -- EXCLUSIVE): cargo nextest run -p hylla-mcp -E \"test(link)\". IDENTICAL file and IDENTICAL filter to TR-FILTER-NAV-REFUSE, which is why the blocked_by edge is mandatory and not conservative. No concurrent sibling in this crate.",
+    "cargo clippy -p hylla-mcp --all-targets -- -D warnings (the droplet must build and lint clean ALONE).",
+    "NO workspace check owed by this droplet: it adds no enum variant and changes no pub signature. It is a one-argument change at crates/hylla-mcp/src/tools/link.rs:270.",
+    "ARITY, re-derive before wiring: hylla_search::imports_find takes snapshot: Option<SnapshotPredicate> (crates/hylla-search/src/imports.rs:68-73); BoundedRead::temporal() returns a bare SnapshotPredicate. The call site becomes Some(bounded.temporal()), NOT bounded.temporal(). Line numbers are hints; re-derive.",
+    "REQUIRED RED FALSIFIER, RUN IT AND RECORD THE OUTPUT, mutating PRODUCTION with assertions FIXED and compile-stable: revert the imports_find call at crates/hylla-mcp/src/tools/link.rs:270 to pass Some(bounded.at). The oracle MUST go RED, because the ranged and unranged hit sets collapse to the same set and the named excluded hit B reappears. Restore, re-run, GREEN. This falsifier mutates production code only; no assertion is touched.",
+    "Tier: real embedded libsql through the production run_imports_find handler; real ChangeSet apply for the two imports edges and their source nodes. No double.",
+    "Cases: (1) the ranged-versus-unranged hit-set contrast -- the oracle, asserting the concrete excluded hit B; (2) unranged call identical to pre-change; (3) open-above range clamped to the pin, asserting a concrete excluded hit rather than an empty page; (4) graph_nav still refuses, proving this droplet did not reach into the other handler."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

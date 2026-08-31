@@ -6,13 +6,14 @@
   "kind": "plan",
   "lens": null,
   "title": "Topological detection core over the versioned graph in hylla-search",
-  "objective": "Sub-plan. Own the COMPUTATION half: project a graph out of the versioned corpus at a caller-supplied snapshot, run the declared algorithm over it, and return a partition plus the bounds that were actually applied. The file name community.rs is deliberate - SPEC INV-123 at SPEC.md:422 RESERVES that name for genuine topological detection and the 2026-08-09 rename vacated it, so crates/hylla-search/src/analytics/community.rs is anchor_state new and genuinely absent. Existing anchors to re-derive: crates/hylla-search/src/analytics/mod.rs module list and pub use block, crates/hylla-search/src/analytics/concept_group.rs get_concept_group_bounded whose signature takes storage, an Option Scope and an Option SnapshotPredicate and whose loop skips working-band edges, and crates/hylla-search/Cargo.toml which today carries hylla-model, hylla-storage, tokio, futures, serde, serde_json, thiserror and tracing and NO graph-algorithm dependency. The imports edge that DES-140 names as the edge set is minted at crates/hylla-ingest/src/builder/code.rs with relation_kind imports - re-derive the line. TEMPORAL POSTURE: unlike vector top_k, the storage node and edge streams DO push snapshot predicates into SQL, so this surface can and therefore MUST compute AT the pin. The VectorModeUnsupported refusal at crates/hylla-mcp/src/tools/search.rs is precedent for how to refuse, not licence to answer from HEAD - a refusal here would be a design failure, not compliance. TWO FORKS FOR THE SUB-PLANNER TO SURFACE, NOT DECIDE: whether hylla-search takes a dependency on hylla-config for the resolved type or receives a caller-supplied parameter struct, which changes whether a CD-3 change lands under the hylla-search test selection. And whether the partition is recomputed per query or cached, which DES-140 at SPEC.md:449 leaves deliberately open. ORCH ACTION: adding the detection crate to crates/hylla-search/Cargo.toml is a manifest change and builders never edit manifests. Expected shape is a projection builder, a detection entry point, a partition result type and an applied-bounds report across at least two production files, which exceeds DL-143 budget and is why this is a sub-plan.",
+  "objective": "Sub-plan. Own the COMPUTATION half: project a graph out of the versioned corpus at a caller-supplied snapshot, run the declared algorithm over it, and return a partition plus the bounds actually applied. The file name community.rs is deliberate - SPEC INV-123 at SPEC.md:422 RESERVES that name for genuine topological detection and the rename vacated it, so crates/hylla-search/src/analytics/community.rs is anchor_state new and genuinely absent. Existing anchors to re-derive: crates/hylla-search/src/analytics/mod.rs module list and pub use block, crates/hylla-search/src/analytics/concept_group.rs get_concept_group_bounded whose signature takes storage, an Option Scope and an Option SnapshotPredicate and whose loop skips working-band edges, and crates/hylla-search/Cargo.toml which today carries hylla-model, hylla-storage, tokio, futures, serde, serde_json, thiserror and tracing and NO graph-algorithm dependency. TEMPORAL POSTURE, SETTLED: unlike vector top_k, EdgeQuery at crates/hylla-model/src/query.rs:103-118 carries kinds plus an Option SnapshotPredicate and the streams push it into SQL, so this surface CAN compute at the pin and therefore MUST. A refusal here would be a design failure, not compliance. BOUNDEDNESS, SETTLED AND STATED PLAINLY: the map equation is a whole-graph objective, so the projection is materialised in memory - it holds node IDENTIFIERS and the declared edge set ONLY, never node bodies, summaries or embeddings, it is CURSOR-DRAINED, and its maximum size is a DECLARED budget whose exhaustion is a typed refusal or a marked truncation carrying the count reached. NO SILENT CAP, and no pretence that a whole-graph algorithm streams. NO WRITES: this half computes and returns; nothing is persisted, which is what makes the CD root query-time ruling observable here. INPUTS THIS NODE MUST NOT INVENT: the algorithm is RULED Infomap and the map equation per DL-173 R2 at docs/MVP_DECISIONS_LOG.md:5983-5988 - CD-1 supplies the implementation route and the resolution-role parameter, CD-8 supplies the edge-weight derivation and the unresolved code.ImportTarget decision, and neither is settled inside this leg. ONE FORK FOR THE SUB-PLANNER TO SURFACE, NOT DECIDE: whether hylla-search takes a dependency on hylla-config for the resolved type or receives a caller-supplied parameter struct, which changes whether a CD-3 change lands under the hylla-search test selection. ORCH ACTION: adding the detection crate to crates/hylla-search/Cargo.toml is a manifest change and builders never edit manifests. Expected shape is a projection builder, a detection entry point, a partition result type and an applied-bounds report across at least two production files, which is why this is a sub-plan; counts are telemetry, and the reviewability argument is that each of those four is a separately observable seam.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "CD-1",
     "CD-3",
-    "CD-SEAL"
+    "CD-SEAL",
+    "CD-8"
   ],
   "paths": [
     "crates/hylla-search/src/analytics/community.rs",
@@ -23,15 +24,48 @@
     "hylla-search"
   ],
   "acceptance": [
-    "A partition computed at a pin of snapshot N does not contain any node or edge first opened at N plus 1, discriminated against a fixture where the later band genuinely changes the grouping and not merely the node count.",
-    "Working-band rows never enter the projection, so another GDD session in flight cannot alter another caller's partition. Discriminated by advancing a working row that would merge two communities and observing the committed partition unchanged.",
-    "The result reports which edge set was projected, which algorithm ran, the resolution it ran at, and every bound that was reached, distinguishing a bound that was reached from one that was merely configured. A result that reports a configured bound as applied fails this clause, since a caller cannot then tell a complete partition from a truncated one.",
-    "The partition is a genuine topological grouping and is falsifiably different from concept-group membership, discriminated on a fixture containing a concept whose expressing members sit in provably different communities and a community whose members express no shared concept. A test asserting only that the two surfaces return different types grades a spelling, not a semantic, and fails this clause.",
+    "A partition computed at a pin of snapshot N does not contain any node or edge first opened at N plus 1, discriminated against a fixture where the later band genuinely changes the GROUPING and not merely the node count.",
+    "Working-band rows never enter the projection, so another GDD session in flight cannot alter another caller partition. Discriminated by advancing a working row that would merge two communities and observing the committed partition unchanged.",
+    "The result reports which edge set was projected, WHICH ORIENTATION WAS APPLIED - preserved directed flow, or the named symmetrization - which weight derivation was applied, which algorithm ran, the resolution-role value it ran at, and every bound that was REACHED, distinguishing a bound reached from one merely configured. A result reporting a configured bound as applied fails this clause, since a caller then cannot tell a complete partition from a truncated one. A result SILENT ON ORIENTATION fails it equally: an Edge is directed at crates/hylla-model/src/edge.rs:192 and the two orientations are different objectives, so without that field two callers comparing partitions cannot tell whether they ran the same computation at all.",
+    "The partition is a genuine topological grouping and is falsifiably different from concept-group membership, discriminated on a fixture containing a concept whose expressing members sit in provably different communities AND a community whose members express no shared concept. A test asserting only that the two surfaces return different types grades a spelling, not a semantic, and fails this clause.",
+    "The partition is CORRECT, not merely present, discriminated against a planted-partition fixture whose ground-truth grouping is known independently of the implementation - disjoint dense imports blocks joined by a small declared number of bridge edges - so an implementation that returns one community, or singletons, or any grouping that disagrees with the planted one, FAILS. Asserting only that some grouping came back is satisfied by a stub and is not an oracle. THE FIXTURE IS ASYMMETRIC BY CONSTRUCTION AND THAT IS PART OF THE ORACLE, NOT A PROPERTY ASSUMED OF IT. Its bridge edges are directed so that the DECLARED orientation and the OTHER orientation imply DIFFERENT ground-truth groupings, and the test asserts the grouping the DECLARED orientation implies. The fixture PROVES that non-equivalence rather than asserting it - the same fixture is also run under the other orientation, or under its transpose, and the two groupings are asserted DIFFERENT - so a symmetric fixture, or one whose transpose yields the same partition, FAILS this clause. A symmetric planted graph cannot go red on the wrong orientation, which is the precise blindness this clause closes.",
     "Re-running detection twice over an unchanged pinned graph returns the identical grouping, or the surface reports that the configured algorithm is non-deterministic and names the seed it was given. Silent run-to-run drift fails this clause.",
-    "THE SEAM IS DECIDED: detection TAKES the resolved parameter type as a required argument, so a missing declaration cannot reach this boundary at all. Missing-declaration behaviour is tested in the CALLER WIRING, where resolution happens. Propagating a resolution error from inside a function that already received resolved values has no placeable site.",
-    "THIS BOUNDARY TAKES RESOLVED PARAMETERS AS A REQUIRED ARGUMENT, so a missing declaration cannot reach it. Missing-declaration behaviour is CD-5's, where the caller exists - it is not assigned to caller wiring from here, because a node cannot test a file it does not own."
+    "THE PROJECTION READS IDENTIFIERS AND THE DECLARED EDGE SET ONLY, CURSOR-DRAINED. Discriminated by an observing storage recorder under the shared contract suite: a projection over a corpus of K nodes must not fetch node bodies, summaries or embeddings, and must not substitute an unbounded fetch for a drained cursor. Real-adapter semantics stay locked by the libsql-backed clauses above; this clause is about WHAT WAS ASKED FOR, which only a recorder can see.",
+    "THE PROJECTION SIZE BUDGET IS ENFORCED AND ITS EXHAUSTION IS REPORTED. Discriminated by a fixture graph larger than a deliberately small declared budget: the call either refuses with a typed error naming the budget and the count REACHED, or returns a partition explicitly marked truncated carrying the same counts. A run that silently partitions whatever fitted fails this clause, and so does one that reports the configured budget without the count reached.",
+    "DETECTION WRITES NOTHING TO THE CORPUS. Discriminated by running detection against a real libsql corpus and asserting that the committed-band node and edge rows, including their snapshot windows, are identical before and after. Reading the source for absent apply calls is not the oracle."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-search/src/analytics/community.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "detection module this leg creates"
+    },
+    {
+      "ref": "crates/hylla-search/src/analytics/concept_group.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "get_concept_group_bounded, the pinned-read pattern to mirror"
+    },
+    {
+      "ref": "crates/hylla-search/src/analytics/mod.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "module list and pub use block"
+    },
+    {
+      "ref": "crates/hylla-model/src/query.rs:103-118",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EdgeQuery carries the snapshot predicate"
+    },
+    {
+      "ref": "SPEC.md:422",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "INV-123 reserves the community name"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -46,7 +80,18 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "TWO CLAUSES SAID THE SAME THING AND CONTRADICTED EACH OTHER ON WHERE THE TEST GOES. The old sixth clause said missing-declaration behaviour is tested in the CALLER WIRING; the old seventh said it is NOT assigned to caller wiring from here. Both were design NOTES, inert-satisfied, and neither could fail. The seam decision stands and now lives here instead of in acceptance: this boundary takes RESOLVED parameters as a required argument, so a missing declaration cannot reach it and there is no placeable site for a missing-declaration test in this crate. CD-5 owns that assertion because CD-5 owns the callers that resolve. THREE ORACLES ADDED that the tree had nowhere. The planted-partition clause is the important one: returns some grouping is inert-satisfied and worthless for a clustering algorithm, so correctness needs a fixture whose partition is known INDEPENDENTLY of the implementation. The budget and recorder clauses discharge CD root clause 8, and the writes-nothing clause discharges CD root clause 7 at the computation half. NOT DECIDED HERE, deliberately: the weight derivation, which is CD-8 and a developer ruling."
+    },
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "ORIENTATION LANDED IN TWO CLAUSES AND NOTHING ELSE MOVED. Clause 3 now requires the applied orientation in the report, because without it two callers comparing partitions cannot tell whether they ran the same objective. Clause 5 is the load-bearing half: a SYMMETRIC planted fixture cannot go red on the wrong orientation, so the fixture is directed such that the declared orientation and the other one imply DIFFERENT ground truth, and the non-equivalence is PROVEN inside the test - the same fixture is also run transposed and the two groupings asserted different - rather than assumed of the fixture by its author. That distinction is the whole repair: a fixture asserted asymmetric and not shown asymmetric fails silently the day someone edits it. Clauses 1, 2, 4, 6, 7, 8 and 9 are re-emitted VERBATIM; the planted oracle, the recorder clause, the budget clause and the writes-nothing clause the r4 verdict recorded as repaired are unchanged, and clause 5 is only strengthened. SCOPE UNCHANGED: no new file. Orientation arrives as a resolved parameter from CD-3, whose arms CD-8 evidences and whose per-arm implementability CD-1 reports; this leg only applies and reports it."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

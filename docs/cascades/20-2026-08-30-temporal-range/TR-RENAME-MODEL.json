@@ -1,0 +1,154 @@
+{
+  "id": "TR-RENAME-MODEL",
+  "cascade": "TR",
+  "parent": "TR-RENAME",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "SnapshotWindow.snapshot_start/snapshot_end: the model field rename, its serde wire, every consumer, and the FE type.",
+  "objective": "THE ONE SEAM: SnapshotWindow's two fields (crates/hylla-model/src/snapshot.rs:203-209, re-derive) and the SERDE WIRE they generate. THE ONE ORACLE: the JSON shape of SnapshotWindow. The struct derives Serialize and Deserialize (snapshot.rs:202) and is exposed to the front end -- app/src/lib/hylla/types.ts:61-64 declares the mirror interface and cites hylla_model::SnapshotWindow, and it is reached from two payload types at types.ts:112 and :166 -- so the field names ARE the wire and a renamed field with an unchanged TS mirror is a SILENT runtime break the Rust compiler cannot see. That is why the TS declaration is in this droplet's scope and not a follow-up. WHY THIS DROPLET IS LARGE AND WHY IT CANNOT BE SPLIT, the reviewability argument DL-242 requires: renaming a public struct field breaks every reader in the same compilation, and DL-219 is a CLEAN BREAK ruling with no deprecated alias, so there is no legal intermediate state in which some crates read version_start and others read snapshot_start. The measured blast radius is 56 files across 17 crates and app/src, roughly 2076 token occurrences of which about 1723 sit outside test directories. Every one of those edits beyond hylla-model is COMPILE-FORCED and carries no independent falsifier -- reverting any of them is a build error, not a silent wrong answer -- so they are guards on a single oracle rather than oracles of their own. There is no smaller unit that builds and lints alone, which is the DL-241 bar the split rule actually tests. ALSO IN SCOPE, and it is a correctness edit rather than a cosmetic one: crates/hylla-model/src/snapshot.rs:23-24 asserts that DB column names stay version_start/version_end with a byte-identical schema. TR-RENAME-SQL and TR-RENAME-MIGRATE make that sentence FALSE; leaving it standing hands the next reader a lie about the persisted schema. Delete it, and do not replace it with a changelog note -- HYLLA \u00a78 bans decision history in source. The sentence at snapshot.rs:40-41 about the Snapshot NEWTYPE being a bare i64 on the wire STAYS: it is still true and it is about VALUES, not column names. WHAT MUST NOT BE SWEPT: the legacy spellings inside TR-RENAME-MIGRATE's ALTER TABLE statements are the literal names of the OLD columns and MUST survive verbatim; a blind global replace destroys the upgrade path. R41 TWIN OBLIGATION: proof and falsification twins are owed on this droplet; the orchestrator wires the edge at twin-mint time.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TR-RENAME-ERR"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/retraction.rs",
+    "crates/hylla-cli/src/cmd/skill.rs",
+    "crates/hylla-concept/src/handlers/submit.rs",
+    "crates/hylla-concept/src/mint.rs",
+    "crates/hylla-concept/tests/extract_ready_libsql.rs",
+    "crates/hylla-concept/tests/handlers_libsql.rs",
+    "crates/hylla-enrich/src/handlers/context.rs",
+    "crates/hylla-enrich/src/handlers/ready.rs",
+    "crates/hylla-enrich/src/handlers/submit.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-gdd/src/reingest.rs",
+    "crates/hylla-gdd/src/rename.rs",
+    "crates/hylla-gdd/tests/reingest_falsification.rs",
+    "crates/hylla-gdd/tests/reingest.rs",
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_digest.rs",
+    "crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs",
+    "crates/hylla-ingest/src/retraction/apply.rs",
+    "crates/hylla-ingest/tests/builder_code.rs",
+    "crates/hylla-mcp/src/tools/concepts.rs",
+    "crates/hylla-mcp/src/tools/enrich.rs",
+    "crates/hylla-mcp/src/tools/gdd.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/tools/read.rs",
+    "crates/hylla-mcp/src/tools/resolve.rs",
+    "crates/hylla-mcp/src/tools/search.rs",
+    "crates/hylla-mcp/src/tools/shadow.rs",
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-model/src/edge.rs",
+    "crates/hylla-model/src/lib.rs",
+    "crates/hylla-model/src/node.rs",
+    "crates/hylla-model/src/query.rs",
+    "crates/hylla-model/src/snapshot.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs",
+    "crates/hylla-search/src/imports.rs",
+    "crates/hylla-search/src/vector.rs",
+    "crates/hylla-skill/src/lib.rs",
+    "crates/hylla-storage-libsql/src/advance.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/artifact_mutation.rs",
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs",
+    "crates/hylla-storage-libsql/src/lib.rs",
+    "crates/hylla-storage-libsql/src/mapping.rs",
+    "crates/hylla-storage-libsql/src/promote.rs",
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/reconcile.rs",
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/search.rs",
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/tests/working_edge_lifecycle.rs",
+    "crates/hylla-storage/src/error.rs",
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs",
+    "app/src/lib/hylla/types.ts"
+  ],
+  "crates": [
+    "hylla-model",
+    "hylla-storage",
+    "hylla-storage-libsql",
+    "hylla-ingest",
+    "hylla-enrich",
+    "hylla-concept",
+    "hylla-gdd",
+    "hylla-mcp",
+    "hylla-search",
+    "hylla-skill",
+    "hylla-cli",
+    "hylla-fe-api",
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "ORACLE, ONE OBSERVABLE, and it is the ONLY oracle on this droplet -- the JSON shape of SnapshotWindow: serde_json::to_value of an OPEN SnapshotWindow produces exactly the keys snapshot_start and snapshot_end with snapshot_end null, and deserializing the OLD JSON shape carrying keys version_start and version_end FAILS with a missing-field error naming snapshot_start. Both halves read the SAME observable, the struct JSON field names, and an inert change fails both. THE FE MIRROR IS NO LONGER IN SCOPE: it was a SECOND oracle with its own production falsifier and is now TR-RENAME-FE, which runs after this and in a disjoint lane.",
+    "GUARD, source text, no falsifier of its own: the stale persisted-schema sentence at crates/hylla-model/src/snapshot.rs:23-24 (RE-DERIVE) asserting DB column names stay version_start/version_end is DELETED, no replacement narrative is added (HYLLA section 8 bans decision history in source), and the bare-i64 wire-format sentence at snapshot.rs:40-41 is left INTACT -- it is still true and it is about VALUES, not column names. TR-RENAME-SQL and TR-RENAME-MIGRATE make the first sentence FALSE; leaving it standing hands the next reader a lie about the persisted schema.",
+    "GUARD, SCOPED, and the exemption list is EXHAUSTIVE and MEASURED -- an unscoped form of this guard is permanently falsified by fixtures this cascade deliberately creates: rg -n \"version_start|version_end\" over crates/ returns hits ONLY in (1) the ALTER TABLE statements of the upgrade helper TR-RENAME-MIGRATE added to crates/hylla-storage-libsql/src/schema.rs, where they name the pre-rename columns, (2) the legacy-shaped CREATE TABLE seed fixtures inside crates/hylla-storage-libsql/src/schema.rs own upgrade tests (RE-DERIVE; they seed pre-upgrade nodes and edges tables verbatim), (3) TR-RENAME-MIGRATE legacy-corpus test seed, (4) TR-RENAME-P1 probe file if it was kept, and (5) doc comments in crates/hylla-storage/src/error.rs describing the PERSISTED COLUMN. app/src is EXCLUDED from this guard until TR-RENAME-FE lands. Every other occurrence in workspace Rust is gone. This is DL-219 own falsifier, executed with the scope the cascade actually requires.",
+    "GUARD: cargo check --workspace --all-targets --all-features is clean and cargo clippy --all-targets --all-features --workspace -- -D warnings is clean, covering the devserver-gated hylla-fe-api targets a per-crate command does not build."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-model/src/snapshot.rs:200-245",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "SnapshotWindow struct, derives, open/is_open/close -- the seam"
+    },
+    {
+      "ref": "crates/hylla-model/src/snapshot.rs:15-27",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the scaled-encoding paragraph carrying the now-false DB-column-names sentence"
+    },
+    {
+      "ref": "app/src/lib/hylla/types.ts:57-64",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the FE mirror interface -- renaming Rust without this is a silent wire break"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:860-864",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "fe-api reading window bounds off the model"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:7506-7530",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-219 ruling and falsifier"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 900,
+    "test_loc": 820,
+    "prod_files": 44
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-model for the serde oracle; then cargo check --workspace --all-targets --all-features; then cargo nextest run --workspace --all-features. EXCLUSIVE ACROSS THE ENTIRE REPOSITORY: this droplet edits THIRTEEN crates -- hylla-model, hylla-storage, hylla-storage-libsql, hylla-ingest, hylla-enrich, hylla-concept, hylla-gdd, hylla-mcp, hylla-search, hylla-skill, hylla-cli, hylla-fe-api, hylla-test-support, which is exactly the crates[] this record already carries -- and its guard is a workspace run, so NO other droplet in any cascade may run a cargo command while it is in flight. The former \"17 crates\" figure was WRONG at three sites and is corrected here; app/src is no longer in scope at all, it is TR-RENAME-FE.",
+    "REQUIRED RED, ONE, run and recorded before green: add serde(rename = \"version_start\") to the renamed field in crates/hylla-model/src/snapshot.rs (PRODUCTION mutation, assertions untouched, compile-stable, and it restores exactly the OLD wire) and re-run -- BOTH halves of the serde oracle MUST fail, the serialize half on the key set and the deserialize half by now ACCEPTING the old shape. Restore, re-run green. This mutation is chosen because it changes the WIRE without changing any Rust identifier, so a green after it would prove the oracle was reading the identifier rather than the wire. The former SECOND REQUIRED RED covering the TS mirror IS DELETED -- it was the falsifier of a second oracle and moves with that oracle to TR-RENAME-FE."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T00:02:00Z",
+      "author": "planner-opus",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- BLOCKING, node.py exposes no writer for paths after creation and refuses a same-id create, so ONLY the orchestrator can apply this. check_nodes.py currently FAILS this node on 12 DIRECTORY paths entries. REPLACE the paths[] array wholesale with these 56 FILE entries, measured by rg -l over crates/ app/src-tauri/src/ xtask/ app/src/ (app/src-tauri and xtask returned ZERO): crates/hylla-cli/src/cmd/retraction.rs, crates/hylla-cli/src/cmd/skill.rs, crates/hylla-concept/src/handlers/submit.rs, crates/hylla-concept/src/mint.rs, crates/hylla-concept/tests/extract_ready_libsql.rs, crates/hylla-concept/tests/handlers_libsql.rs, crates/hylla-enrich/src/handlers/context.rs, crates/hylla-enrich/src/handlers/ready.rs, crates/hylla-enrich/src/handlers/submit.rs, crates/hylla-fe-api/src/api.rs, crates/hylla-gdd/src/reingest.rs, crates/hylla-gdd/src/rename.rs, crates/hylla-gdd/tests/reingest_falsification.rs, crates/hylla-gdd/tests/reingest.rs, crates/hylla-ingest/src/embedding.rs, crates/hylla-ingest/src/pipeline.rs, crates/hylla-ingest/src/pipeline/checkpoint_digest.rs, crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs, crates/hylla-ingest/src/retraction/apply.rs, crates/hylla-ingest/tests/builder_code.rs, crates/hylla-mcp/src/tools/concepts.rs, crates/hylla-mcp/src/tools/enrich.rs, crates/hylla-mcp/src/tools/gdd.rs, crates/hylla-mcp/src/tools/ingest.rs, crates/hylla-mcp/src/tools/read.rs, crates/hylla-mcp/src/tools/resolve.rs, crates/hylla-mcp/src/tools/search.rs, crates/hylla-mcp/src/tools/shadow.rs, crates/hylla-mcp/src/tools/skill.rs, crates/hylla-model/src/edge.rs, crates/hylla-model/src/lib.rs, crates/hylla-model/src/node.rs, crates/hylla-model/src/query.rs, crates/hylla-model/src/snapshot.rs, crates/hylla-search/src/analytics/concept_group.rs, crates/hylla-search/src/imports.rs, crates/hylla-search/src/vector.rs, crates/hylla-skill/src/lib.rs, crates/hylla-storage-libsql/src/advance.rs, crates/hylla-storage-libsql/src/apply.rs, crates/hylla-storage-libsql/src/artifact_mutation.rs, crates/hylla-storage-libsql/src/ingest_checkpoint.rs, crates/hylla-storage-libsql/src/lib.rs, crates/hylla-storage-libsql/src/mapping.rs, crates/hylla-storage-libsql/src/promote.rs, crates/hylla-storage-libsql/src/reads.rs, crates/hylla-storage-libsql/src/reconcile.rs, crates/hylla-storage-libsql/src/schema.rs, crates/hylla-storage-libsql/src/search.rs, crates/hylla-storage-libsql/src/vector.rs, crates/hylla-storage-libsql/tests/working_edge_lifecycle.rs, crates/hylla-storage/src/error.rs, crates/hylla-storage/src/traits.rs, crates/hylla-test-support/src/contract.rs, crates/hylla-test-support/tests/self_test.rs, app/src/lib/hylla/types.ts.\n\nAPPLIED BY ORCHESTRATOR 2026-08-31T00:47:02Z: every field edit above written to this record verbatim, extracted programmatically from this comment rather than retyped. paths and crates were verified to resolve against real bytes before the write. The out-of-segment doc work in item (3) is NOT done here and stays open as orchestrator-owned work."
+    },
+    {
+      "ts": "2026-08-30T12:01:00Z",
+      "author": "planner-opus",
+      "body": "OWED NON-WRITABLE FIELD EDIT. The FE mirror SPLIT OUT to the new droplet TR-RENAME-FE (DL-241: it carried its own assertion set AND its own production falsifier, which makes it a second oracle, not a guard). acceptance and validation_plan are already rewritten here. THREE fields remain non-writable.\n(1) paths[]: REMOVE the single entry app/src/lib/hylla/types.ts. The remaining 55 Rust entries stand and were byte-verified. crates[] is UNCHANGED and already correct at THIRTEEN entries.\n(2) sizing: REPLACE with prod_symbols 3, prod_loc 897, test_loc 820, prod_files 43 -- three TS lines and one file move to TR-RENAME-FE. Counts are telemetry, never a veto (DL-241/DL-242); build-QA re-derives.\n(3) OBJECTIVE CORRECTIONS, three of them, all byte-measured.\n   (a) THE CRATE COUNT IS WRONG. Replace every occurrence of \"56 files across 17 crates and app/src\" with \"56 files across THIRTEEN crates plus app/src\". The distinct-crate count over the declared paths is 13 and it is exactly what this record crates[] already lists. The same error appears in TR-RENAME.json comment 1 and appeared in this record validation_plan, which is now corrected.\n   (b) THE SILENT-RUNTIME-BREAK CLAIM IS OVERSTATED. Delete the sentence asserting that a renamed field with an unchanged TS mirror is a SILENT runtime break, and the clause making the TS declaration this droplet scope. MEASURED: rg over app/src returns exactly THREE lines, all in app/src/lib/hylla/types.ts (:59, :62, :63), and rg SnapshotWindow over app/src finds only the declaration plus the two payload types embedding it at types.ts:112 and :166 -- NO app/src file reads the fields, so nothing breaks at runtime today. Replace with a pointer to TR-RENAME-FE, which states the honest observable.\n   (c) THE CANNOT-BE-SPLIT ARGUMENT IS NOW FALSIFIED IN PART and must say so. The paragraph claims there is no smaller unit that builds and lints alone. That is TRUE of the Rust rename and FALSE of the TS mirror, which is not a cargo target at all. Rewrite the reviewability argument to scope the claim to the Rust compilation unit and to name TR-RENAME-FE as the split that was available."
+    }
+  ],
+  "outcome": null
+}

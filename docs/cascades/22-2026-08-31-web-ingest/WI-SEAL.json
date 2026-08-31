@@ -1,0 +1,42 @@
+{
+  "id": "WI-SEAL",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: no WI builder descends until both plan-QA lenses have run and the dependency ledger exists",
+  "objective": "The planning-to-building barrier for cascade WI, per DL-236. BLOCKED_BY IS INCOMPLETE AS WRITTEN AND THE ORCHESTRATOR MUST COMPLETE IT: a planner does not author its own plan-QA twins, so WI-plan-qa-proof and WI-plan-qa-falsification do not exist yet and node.py block refuses a dangling blocker. After authoring both twins the orchestrator runs node.py block on this dir twice, once per twin id. A seal that opens while a lens is still outstanding is not a seal. It currently blocks on WI-R1 because every hylla-web and hylla-readability droplet compiles against a workspace dependency table the orchestrator has not yet edited, and dispatching a builder into a manifest that cannot resolve dom_smoothie or ipnet by workspace reference produces a compile failure that reads as a builder defect rather than a sequencing one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-R1",
+    "WI-plan-qa-proof",
+    "WI-plan-qa-falsification",
+    "WI-INGEST-plan-qa-proof",
+    "WI-INGEST-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every plan-QA twin authored against WI has run and none refutes. A SPLIT VERDICT is a refusal: one lens refuting IS the verdict, and the agreeing half is not a pass.",
+    "WI-R1 is complete and the orchestrator has landed the two workspace dependency table edits it names, so every WI crate can reference dom_smoothie and ipnet with workspace = true rather than inventing its own pin."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/22-2026-08-31-web-ingest"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

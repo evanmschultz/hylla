@@ -1109,3 +1109,26 @@ belong in the default project run at all.
 **Why deferred:** needs a developer ruling on fixture authority before any droplet can be specced.
 
 **Falsifiable:** a clean checkout running `pnpm test:e2e` green with no developer-local database.
+
+## AF56 — scope-triple interning on the temporal tables
+
+Every row of `nodes` and `edges` repeats its scope identity columns, and further temporal tables
+repeat them again. Interning that triple behind a surrogate key would shrink the corpus
+materially.
+
+**It is deferred on a developer ruling about the trade, not on difficulty:** *"look up speed is
+more important than db size. we want to be able to filter massive corpuses very fast. if the db
+grows as a consequence, that is a good trade!"* Interning buys bytes and costs a join on the exact
+path that ruling protects. Cascade 20 therefore takes the ruling's side — it adds indexes and
+promotes the version stamp, and does not intern.
+
+The repetition is real and worth revisiting once the range query is indexed and measured, because
+the argument changes if the join proves free. **The column counts are not stated here** — two
+independent counts of them were wrong, and `TR-SCOPE-1` is the read-only probe that owns the
+measurement.
+
+**Why deferred:** it optimizes the resource the developer ruled least important, against the one
+they ruled most important, with no measurement yet showing the join is free.
+
+**Falsifiable:** a measured range query over an interned schema matching or beating the
+non-interned one at corpus scale, after `ANALYZE`.

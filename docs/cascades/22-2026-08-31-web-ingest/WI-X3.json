@@ -1,0 +1,57 @@
+{
+  "id": "WI-X3",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A page that yields only chrome is REFUSED with its measured yield, never published as a thin node",
+  "objective": "THE HONEST RESIDUAL OF NOT RUNNING JAVASCRIPT. The measurement recorded in the cascade root shows the residual is narrow - arXiv, docs.rs and react.dev all returned full content with no JS, and every academic failure observed was an anti-bot challenge rather than a rendering gap - but a genuinely client-rendered documentation site that ships an empty root element and fetches its content over XHR is a real class we cannot read. HOW LARGE THAT CLASS IS ON OUR CORPUS IS UNVERIFIED and no percentage may be claimed anywhere. THE CORRECT DESIGN IS NOT TO GUESS BUT TO FAIL LOUD. When the extracted yield falls below the declared threshold, Hylla REFUSES the ingest with a typed error naming the url, the measured yield and the declared threshold, rather than publishing a node containing a cookie banner. A refusal the user can see and act on - by supplying the pdf, by using the DOI path, by lowering the threshold - is strictly better than a silently thin node that then poisons a summary and an embedding downstream. This is the same fail-loud posture the rest of Hylla takes, applied at the point where a fetch is technically successful and semantically empty.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-X2"
+  ],
+  "paths": [
+    "crates/hylla-readability/src/extract.rs",
+    "crates/hylla-readability/tests/fixtures/chrome_only.html"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE, ACCEPT VERSUS CONTROL: a checked-in chrome-only fixture - navigation, a cookie banner, a footer and no article - is REFUSED with a typed error carrying the measured yield and the declared threshold, both as numbers a caller can read; the article-bearing fixture from WI-X1 is ACCEPTED under the same declared threshold. An extractor that refuses nothing passes the control and fails the accept arm.",
+    "GUARD: the threshold comes from the declaration - the article-bearing fixture is refused when driven under a threshold raised above its measured yield, so the decision provably tracks the declared number rather than a compiled one.",
+    "GUARD: the refusal is an Err. No thin article value is constructible on the refusal path, so a caller cannot ignore the error and proceed with a chrome-only document.",
+    "GUARD: the typed error carries the MEASURED yield, not merely the fact of refusal. An error saying only that a page was unreadable gives the user nothing to decide with."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/web.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the declared minimum score and minimum content length"
+    },
+    {
+      "ref": "crates/hylla-readability/src/extract.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the extraction seam that gains the yield gate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 75,
+    "test_loc": 100,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-readability -E 'test(low_yield)'",
+    "FALSIFIER, RUN IT AND RECORD BOTH: raise the comparison so it never trips, re-run the SAME command with assertions untouched - it must go RED on the chrome-only fixture while the control stays green; revert and both must be GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

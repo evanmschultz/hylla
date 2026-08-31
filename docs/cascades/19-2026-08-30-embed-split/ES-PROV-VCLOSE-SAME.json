@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "The SAME-START committed close closes its embedding window without deleting it",
+  "title": "WITHDRAWN - RULING R27 RETIRED: the version-close-closes-embedding-window SAME-START arm is not built in this cascade",
   "objective": "ONE SEAM: the RETIREMENT PLAN fed from the SAME-START committed close arm. ORCHESTRATOR RULING R27 - R9(b) is stated UNIVERSALLY and close_open_node_window (crates/hylla-storage-libsql/src/apply.rs:3183, RE-DERIVE) has TWO close shapes, so an observation of one arm cannot grade the other and TELEMETRY IS NOT A SUBSTITUTE FOR AN OBSERVABLE. THE SECOND SHAPE, RE-DERIVED: when the open row and the incoming row share a version_start the function performs NO UPDATE and returns a COUNTED close of 1 exactly when the incoming row carries a version_end (:3212-3219) - the open-to-closed transition the caller's ON CONFLICT upsert performs in place. THE HAZARD THIS OBSERVABLE EXISTS TO CATCH IS SPECIFIC AND SILENT: keying the retirement close_at on new_start for this arm makes close_at EQUAL the embedding row's own version_start, and close_retired_embedding_windows then takes its DELETE branch (crates/hylla-storage-libsql/src/vector.rs:690, the open_start equals close_at arm, RE-DERIVE) - durable vector HISTORY IS DESTROYED while every ES-PROV-VCLOSE-FWD assertion stays GREEN. INDEPENDENT OF THE FORWARD ARM IN BOTH DIRECTIONS: a build handling only the differing-start arm leaves this RED, and a build keying this arm on new_start deletes the row while leaving the forward arm GREEN - two falsifiers, two droplets. SAME BOUND AS THE FORWARD ARM: COMMITTED band only, never a GDD working-band close, evict_file_paths never the mechanism. SHARED LANE -p hylla-storage-libsql AND BOTH FILES SHARED with ES-PROV-VCLOSE-FWD, which this droplet is blocked_by.",
   "status": "pending",
   "risky": false,
@@ -84,6 +84,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T09:01:00Z",
+      "author": "planner",
+      "body": "WITHDRAWN. DO NOT BUILD THIS DROPLET. RULING R27 minted this same-start arm as the second observable of the R9(b) universal capability. R9(b) is withdrawn with R9(a), so there is no capability for a second arm to complete. The full re-derivation is in the ES-PROV-VCLOSE-FWD withdrawal comment and in the ES-PROV acceptance guard that replaced both oracles; the short form is that the split origin closes through the EVICTION route (crates/hylla-storage-libsql/src/apply.rs:1698-1713 and the retired-embedding-window insert at :1714), which is the only route that already collects retired embedding windows, so the closure is free from shipped code and no new storage capability is owed. R27 REASONING REMAINS SOUND IN GENERAL - a universal capability owes an observable for every close shape and telemetry is not a substitute for an observable - and it applies to whoever takes the OWED FOLLOW-ON unit for the ordinary-successor and GDD-promotion doors. THE RECORD FILE CANNOT BE DELETED BY A PLANNER; DELETION IS OWED FROM THE ORCHESTRATOR, together with removal of any blocked_by edge naming this id."
+    }
+  ],
   "outcome": null
 }

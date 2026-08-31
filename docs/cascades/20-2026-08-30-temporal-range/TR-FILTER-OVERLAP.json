@@ -1,0 +1,96 @@
+{
+  "id": "TR-FILTER-OVERLAP",
+  "cascade": "TR",
+  "parent": "TR-FILTER",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "SnapshotPredicate::Overlaps: a two-sided window that returns rows ALIVE during it.",
+  "objective": "THE SEAM: the storage temporal predicate cannot express a two-sided window. NodeQuery/EdgeQuery carry ONE SnapshotPredicate (crates/hylla-model/src/query.rs:94, crates/hylla-model/src/query.rs:117) and crates/hylla-mcp/src/tools/resolve.rs:76-81 admits verbatim that a closed range \"needs BOTH predicates (storage takes one comparator per query)\" and expects a caller-side intersection NO production caller performs. Add ONE variant, Overlaps { lo: Option<Snapshot>, hi: Option<Snapshot> }, to the SnapshotPredicate enum in crates/hylla-model/src/query.rs, and lower it in BOTH SQL builders.\\n\\nWHY THE VARIANT AND NOT A NEW QUERY FIELD (planner ruling, do not re-open): a second temporal field on NodeQuery/EdgeQuery would need a runtime mutual-exclusion reject and a new StorageError variant, and StorageError is NOT #[non_exhaustive] (crates/hylla-storage/src/error.rs:83-84). One field, one variant makes exclusivity STRUCTURAL and adds no error surface. The enum docstring at crates/hylla-model/src/query.rs:42-44 already declares the exhaustive match the extension point: \"a new comparator cannot be added without every match arm being revisited\".\\n\\nBLAST RADIUS, byte-verified: EXACTLY TWO exhaustive matches over SnapshotPredicate exist -- crates/hylla-storage-libsql/src/reads.rs:643 and crates/hylla-storage-libsql/src/search.rs:272, the n.-qualified FTS twin. Both MUST land in this droplet or it does not compile. crates/hylla-fe-api/src/api.rs:470-477 and crates/hylla-mcp/src/tools/search.rs:449-452 both carry catch-all arms and do NOT break. Every other SnapshotPredicate site constructs, never matches.\\n\\nRULED SQL, both builders, committed band only:\\n  version_start <= ?hi  AND  (version_end IS NULL OR version_end > ?lo)  AND  version_start % ?SCALE = 0\\nlo=None drops the version_end clause; hi=None drops the version_start clause; both None lowers to the committed-band restriction alone -- the honest meaning of an unbounded range, NOT a silent cap. Windows are half-open [start,end) (crates/hylla-model/src/query.rs:31) so inclusive-[lo,hi] overlap is exactly start<=hi AND end>lo. Bind every value as Value::Integer, never interpolated, matching both modules zero-string-interpolation posture. The FTS twin qualifies every column n. and reuses the push_committed_only helper in crates/hylla-storage-libsql/src/search.rs:345.\\n\\nWORKING-BAND RULING (planner, do not re-open): Overlaps KEEPS the committed-band restriction unchanged -- reuse push_committed_only at crates/hylla-storage-libsql/src/reads.rs:723 and crates/hylla-storage-libsql/src/search.rs:345. GDD working rows stay INVISIBLE to a range read, exactly as the four inequalities already are. crates/hylla-storage-libsql/src/reads.rs:715-722 states why: a range is a release-lineage question and in-flight keystrokes must not leak into it nor across a lagom snapshot-bound authority pin. Overlap changes WHICH committed rows qualify (interval intersection instead of the birth axis), never WHICH BAND is visible. Including working rows would be a correctness AND authority regression.\\n\\nDO NOT add the successor-guarded working-end-stamp disjunct the At arm carries at crates/hylla-storage-libsql/src/reads.rs:672-683. Overlaps takes the plain (version_end IS NULL OR version_end > ?) form. Stranded first-edit-close residue is TR-CLOSE-owned.\\n\\nTHE SEMANTIC CHANGE IS THE POINT: the four existing inequalities filter on the BIRTH axis (version_start). A node created BEFORE lo and still alive through the window is NOT returned by AtOrAfter(lo) today and MUST be returned by Overlaps. That contrast is the oracle.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TR-CLOSE",
+    "TR-MONO",
+    "TR-RENAME"
+  ],
+  "paths": [
+    "crates/hylla-model/src/query.rs",
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/search.rs"
+  ],
+  "crates": [
+    "hylla-model",
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE ORACLE (one observable, both read paths): seed real on-disk libsql with node A opened at committed snapshot 1 and still open (version_end IS NULL), node B opened at committed 5. Query with snapshot: Some(SnapshotPredicate::Overlaps{lo:Some(committed 2), hi:Some(committed 3)}). Storage::nodes returns A and NOT B; LibsqlStorage::search over the same predicate returns the same row set. The SAME query with SnapshotPredicate::AtOrAfter(committed 2) returns B and NOT A -- the birth-axis-vs-overlap contrast in one assertion pair. An inert change cannot satisfy this: today the variant does not exist and A is unreachable by any single predicate.",
+    "GUARD, closure: a node opened at committed 1 and CLOSED at committed 2 (version_end = 2*SCALE) is NOT returned by Overlaps{lo:Some(committed 2), hi:Some(committed 3)} -- the half-open window [1,2) does not intersect [2,3].",
+    "GUARD, working band: a GDD working-band row (version_start % SCALE != 0) is never returned by Overlaps under any lo/hi, identically to the four existing inequalities.",
+    "GUARD, open sides: Overlaps{lo:None,hi:Some(h)} drops the version_end clause and Overlaps{lo:Some(l),hi:None} drops the version_start clause; Overlaps{lo:None,hi:None} returns every committed-band row of the scope and reports no truncation -- no silent cap.",
+    "GUARD, injection posture: every bound in the new arms is a Value::Integer parameter; the rendered SQL string contains no interpolated snapshot or SCALE literal.",
+    "GUARD, PORT-DOUBLE PARITY (HYLLA.md section 10, DL-43 M4: the InMemoryStorage double stays a FAITHFUL port mirror through the SHARED contract suite). The Overlaps case is added to crates/hylla-test-support/src/contract.rs so the ONE suite body runs against BOTH adapters -- LibsqlStorage via crates/hylla-storage-libsql/tests/contract.rs and InMemoryStorage via crates/hylla-test-support/tests/self_test.rs -- and over identical fixture rows both return the SAME row set for Overlaps{lo,hi}. A catch-all '_ => false' arm added to the double's matching_rows/matching_edges satisfies rustc and FAILS this clause; that silent desynchronisation is exactly what this guard exists to disqualify."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-model/src/query.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "SnapshotPredicate enum + NodeQuery/EdgeQuery snapshot field"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "push_snapshot_predicate + push_committed_only (node/edge stream lowering)"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "push_snapshot_predicate FTS twin, n.-qualified"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/resolve.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "SnapshotBounds + the needs-BOTH-predicates admission"
+    },
+    {
+      "ref": "crates/hylla-storage/src/error.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "StorageError is not non_exhaustive -- why no new error variant"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 55,
+    "test_loc": 150,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "LANE (this droplet owns it exclusively; no sibling may run a hylla-storage-libsql, hylla-model or hylla-test-support command concurrently): cargo nextest run -p hylla-storage-libsql -p hylla-model -p hylla-test-support",
+    "EXHAUSTIVE-MATCH INVENTORY -- RE-DERIVE BEFORE EDITING, and note the objective's 'EXACTLY TWO' sentence is FALSE. FOUR exhaustive matches over SnapshotPredicate exist with NO catch-all: crates/hylla-storage-libsql/src/reads.rs push_snapshot_predicate; crates/hylla-storage-libsql/src/search.rs the n.-qualified FTS twin; and the InMemoryStorage port double at crates/hylla-test-support/tests/self_test.rs:823 (matching_rows) and :876 (matching_edges), five arms each. ALL FOUR must gain the arm or the workspace does not compile (E0004). crates/hylla-fe-api/src/api.rs and crates/hylla-mcp/src/tools/search.rs carry catch-alls and do NOT break.",
+    "ENUM-VARIANT HAZARD, mandatory before reporting green (HYLLA.md 2.1: a per-crate command is blind to the devserver bin and to any exhaustive match outside the crate): cargo check --workspace --all-targets --all-features",
+    "REQUIRED RED FALSIFIER, run it and record the output: in crates/hylla-storage-libsql/src/reads.rs, change the Overlaps arm to emit the AtOrAfter lowering (version_start >= ?lo plus push_committed_only, dropping the version_end clause). The oracle test MUST go RED because the alive-through row disappears. Revert, re-run, GREEN. The falsifier mutates PRODUCTION SQL; the assertion is untouched and compile-stable.",
+    "NO SECOND MANDATED RED (DL-242 ORACLE-vs-GUARD). The working-band, open-sides, injection and port-parity clauses are NO-clauses over the SAME new arm the oracle falsifier already mutates; mandating a distinct mutation for one of them would declare it a second observable, and no split of that arm exists that is not test-only (DL-242's TP-2-A-8f-2 case). They are proved by the named cases below. TR-FILTER-BIRTH already carries exactly this single-red shape. FLAGGED TO ORCH: the two plan lenses disagreed here -- confirm this reading before dispatch.",
+    "Tier: real embedded libsql via LibsqlStorage::open_in_memory plus a real on-disk store for the node-stream case; real ChangeSet apply through the production write path. The port double is NEVER sole evidence -- it appears only as the parity counterpart inside the shared contract suite.",
+    "Cases: (1) alive-through row returned by Overlaps and NOT by AtOrAfter -- the oracle, asserted on Storage::nodes AND on LibsqlStorage::search; (2) closed-before-window row excluded; (3) born-after-window row excluded; (4) working-band row excluded; (5) lo=None / hi=None / both-None open sides; (6) edge stream twin of case (1) via Storage::edges; (7) serde round-trip of the new variant; (8) the shared-contract Overlaps case executed against LibsqlStorage AND against InMemoryStorage, asserting an identical row set.",
+    "ANALYZE TRAP (TR cascade context): any timing observation in this droplet must run ANALYZE first. This droplet makes NO speed claim -- speed is TR-INDEX. Do not report a plan shape as evidence here.",
+    "clippy: cargo clippy -p hylla-model -p hylla-storage-libsql -p hylla-test-support --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T02:00:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT (plan repair; acceptance + validation_plan already amended in place).\n\n(1) paths[] -- REPLACE the array with:\ncrates/hylla-model/src/query.rs\ncrates/hylla-storage-libsql/src/reads.rs\ncrates/hylla-storage-libsql/src/search.rs\ncrates/hylla-test-support/src/contract.rs\ncrates/hylla-test-support/tests/self_test.rs\n\n(2) crates[] -- REPLACE the array with:\nhylla-model\nhylla-storage-libsql\nhylla-test-support\n\n(3) objective -- REPLACE the sentence beginning 'BLAST RADIUS, byte-verified: EXACTLY TWO exhaustive matches' and running to 'Every other SnapshotPredicate site constructs, never matches.' with EXACTLY:\nBLAST RADIUS, byte-verified: FOUR exhaustive matches over SnapshotPredicate exist, none with a catch-all -- crates/hylla-storage-libsql/src/reads.rs:643 push_snapshot_predicate, crates/hylla-storage-libsql/src/search.rs:272 the n.-qualified FTS twin, and the InMemoryStorage port double at crates/hylla-test-support/tests/self_test.rs:823 matching_rows and :876 matching_edges, five arms each. All four MUST land in this droplet or the workspace does not compile. The double is not merely a compile obligation: HYLLA.md section 10 and DL-43 M4 require it to stay a FAITHFUL port mirror through the shared contract suite, so its Overlaps lowering must return the same row set as the libsql arm and is guarded as such. crates/hylla-fe-api/src/api.rs:470-477 and crates/hylla-mcp/src/tools/search.rs:449-452 both carry catch-all arms and do NOT break. Every other SnapshotPredicate site constructs, never matches.\n\n(4) sizing -- prod_files 3 -> 5. prod_symbols/prod_loc/test_loc are plan-QA's to re-derive against the widened scope.\n\nWHY: crates/hylla-test-support/tests/self_test.rs:823 and :876 are exhaustive 'match q.snapshot' blocks with five Some(...) arms and no wildcard (re-derived this session against real bytes). Adding a variant lands E0004 there, and a builder could silence it with '_ => false' while silently desynchronising the port double from the real adapter -- worse than the compile break, because it passes."
+    }
+  ],
+  "outcome": null
+}

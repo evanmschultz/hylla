@@ -1,0 +1,37 @@
+{
+  "id": "WI-R2",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Resolve the arXiv Atom XML fork: which parser, or no parser at all",
+  "objective": "The arXiv API is Atom XML and there is NO JSON alternative, so WI-S3 cannot resolve an arXiv id without an XML reader. NO XML CRATE IS IN THE LOCKFILE: the only xml rows are tree-sitter grammars, which are source-code grammars and not document parsers. This is a GENUINE FORK the design under review flagged and did not decide, and its candidates quick-xml and roxmltree were NEVER SURVEYED for version, license or advisories. A fork must not be resolved by smuggling in an unvetted dependency inside a build droplet, which is why it is a node. The node surveys the candidates on the same evidence bar as WI-R1 and additionally asks the question that could make the fork disappear: whether the needed facts, namely the paper title and abstract and the VERSIONED pdf link, can be extracted from the Atom response without a general XML parser, and whether doing so would be a fragile string hack rather than a parse. A fragile hack on an UNTRUSTED network response is the wrong trade and the node should say so if that is what it finds. THE OUTPUT IS A RULING REQUEST TO THE ORCHESTRATOR, NOT A DECISION. Escalate; never silently pick.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each surveyed candidate carries pin, release date, yanked flag, license, advisory result with a named positive control, dependency tree size, and whether it does entity expansion or external-entity resolution, because the input is untrusted network bytes and an XML parser is a classic billion-laughs and XXE surface.",
+    "The node states whether any surveyed candidate enforces a size or depth or entity-expansion bound that Hylla can DECLARE rather than inherit, since NO SILENT CAPS applies to the parser we adopt exactly as it applies to the extractor.",
+    "The node returns a ruling request naming the recommended option and the rejected ones with reasons, and does NOT edit Cargo.toml or any crate manifest."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. No cargo. Evidence is the recorded registry and advisory responses plus the arXiv Atom response shape, each claim naming the call that produced it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

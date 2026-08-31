@@ -35,10 +35,11 @@
     "A caller selecting only one grouping does not pay for the other, discriminated by observing that the unselected computation does not run rather than by observing that its field is absent from the response.",
     "There is no default grouping. A request that omits the selection is a typed error naming the missing selection, not a silently chosen concept group and not a silently chosen community. This is the CD root caller-selects clause and a compiled preference violates it even when its value is the one we want.",
     "The temporal contract is honoured on the topological surface exactly as the concept-group surface honours it: a pin at snapshot N cannot see membership first opened at N plus 1, and a branch-bound call cannot see another branch. Discriminated against a two-branch two-snapshot fixture, not against a single-pin call.",
-    "Every truncation the surface applies is reported to the caller as applied, including any limit on the number of communities returned and any limit on members per community. A response that silently omits members fails this clause, and a response that reports a configured limit it never reached also fails it.",
-    "The registry and the router agree bidirectionally on every wire name this unit adds or changes, and registry and router stay in bidirectional parity, and the researcher policy carries an EXPLICIT keep-or-drop entry for the new tool. The researcher subset is a deliberately SEALED subset, not a mirror of the registry - requiring them equal would destroy the narrowing it exists for. A tool routed but unregistered, or registered but unrouted, fails this clause.",
-    "EVERY CALLER OBTAINS ITS PARTITION PARAMETERS FROM THE RESOLVER - no caller constructs them. A resolver nothing is forced to use leaves a compiled value one call site away, which is the first rule violated at the edge instead of the centre.",
-    "ABSENCE PREVENTS COMPUTATION, asserted at the caller: with no declaration, detection is never invoked and the surface fails loud."
+    "Every truncation the surface applies is reported to the caller as applied, including any limit on the number of communities returned, any limit on members per community, and the projection size budget CD-4 reports upward. A response that silently omits members fails this clause, and a response reporting a configured limit it never reached also fails it.",
+    "The registry and the router agree bidirectionally on every wire name this unit adds or changes, and the researcher policy carries an EXPLICIT keep-or-drop entry for the new tool. The researcher subset is a deliberately SEALED subset, not a mirror of the registry - requiring them equal would destroy the narrowing it exists for. A tool routed but unregistered, or registered but unrouted, fails this clause.",
+    "EVERY CALLER OBTAINS ITS PARTITION PARAMETERS FROM THE RESOLVER - no caller constructs them. A resolver nothing is forced to use leaves a compiled value one call site away, which is the first rule violated at the edge instead of the centre. The four hosts are the MCP server, the CLI serve path, the devserver bin and the Tauri host, and each is in paths for exactly this reason.",
+    "ABSENCE PREVENTS COMPUTATION, asserted at the caller: with no declaration, detection is never invoked and the surface fails loud.",
+    "THE GENERATED TOOL DOCUMENTATION AND THE TYPESCRIPT CLIENT TYPES distinguish the topological surface from the semantic one in their own text, so a caller reading only generated docs cannot mistake one for the other. SPEC INV-123 at SPEC.md:422 binds the PRESENTATION and not only the computation: docs or types that describe both groupings under one community heading fail this clause even where the runtime keeps them separate."
   ],
   "context_blocks": [],
   "sizing": {
@@ -70,6 +71,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE CLAUSE REQUIRING EVERY CALLER TO GO THROUGH THE RESOLVER COULD NOT REACH THE CALLERS. The hosts that build a declaration cascade are the MCP server, the CLI serve path, the devserver bin and the Tauri host, and not one was in paths - so the requirement was unenforceable at exactly the four sites where a compiled value would enter. Added. This node is now large enough that its decomposition has to price four hosts honestly rather than treat them as one edit, and it shares three of those files with cascade 14's TP-2-A-8d children."
+    },
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "DL-143 IS SUPERSEDED. This objective still argues sub-plan status from the DL-143 four-file cap; DL-241 and DL-242 repealed the numeric stop and made counts telemetry. The sub-plan status is nevertheless correct on the rule that DID survive: four hosts resolve declarations, two wire surfaces present results, and one TypeScript client carries the shape - that is several independent oracles, not one seam with one oracle, so it decomposes. NINTH CLAUSE ADDED for SPEC INV-123 presentation: the runtime can keep the two groupings separate while the GENERATED DOCS describe both as communities, and a caller reads the docs. CD-7 audits the same property independently; that overlap is deliberate, since CD-5 owns making it true and CD-7 owns catching it if it silently stops being true."
     }
   ],
   "outcome": null,

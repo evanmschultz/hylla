@@ -8833,3 +8833,63 @@ content node exiting ingest with no vector and no report (DL-161); a split that 
 producing fragments that cannot serve retrieval. And for the DL-193 half restated above: a spawned
 summary or concept agent whose profile carries `auth_mode = ApiKey`, or whose environment resolves
 `ANTHROPIC_API_KEY`.*
+
+
+## DL-247
+
+**ORCHESTRATOR RULINGS R43-R54, ratified 2026-08-31.** Recorded here because the cascade records that
+carried them are working state, and a ruling that lives only in a node comment is lost to the next
+session. Evidence for each is in `docs/cascades/20-2026-08-30-temporal-range/` node records and
+`docs/evidence/`.
+
+- **R43** the DES-100 version-range uuid lands in the embed-split cascade, not deferred. SPEC.md
+  mandates two ids on EVERY node AND EVERY edge, so deferring it skips a mandated requirement.
+- **R44 (DEVELOPER)** verbatim: *"look up speed is more important than db size. we want to be able to
+  filter massive corpuses very fast. if the db grows as a consequence, that is a good trade!"* Never
+  narrow an index to save space.
+- **R45** a temporal range means WINDOW OVERLAP — rows that EXISTED during `[lo,hi]` — not
+  birth-in-window. Birth stays available as an explicit option.
+- **R46** scope-triple INTERNING is DEFERRED; recorded as `docs/DEFERRED.md` AF56.
+- **R47** promote the corpus version stamp early.
+- **R48** the eviction/declaration work belongs to cascade 01, not cascade 20. `resolve_file_root_kinds`
+  has ZERO production callers, so the cascade-20 droplets would have landed INERT — passing their own
+  oracles while changing nothing observable. DL-228 arm (d) is the shape one of them had rebuilt.
+- **R49** the scope triple leads the sort on the RANGE branch ONLY; the HEAD branch is untouched
+  because extending it would change the output order of every existing unscoped HEAD read. The
+  residual unscoped-HEAD paging skip is a LATENT UNENFORCED-UNIQUENESS HOLE AT A PORT BOUNDARY —
+  ids are namespaced by construction so ingest never mints the colliding pair, but `NodeId` derives
+  `Deserialize`, so a wire-parsed id is not bound by that convention. It is NOT a live wrong answer;
+  do not restore the stronger wording without new evidence.
+- **R50** an arbitrary silent pick between two distinct commits sharing a version value is REFUSED.
+  Membership equivalence is not sufficient when the ANSWER'S IDENTITY differs; that is the
+  silent-precedence class `SPEC.md` INV-002 and HYLLA §3 both ban.
+- **R51** a currently-green test that ENCODES the bug is REWRITTEN, never deleted — deleting it
+  destroys the coverage it also carries.
+- **R52** the git-ordinal check is scoped to DEMONSTRATED CONTRADICTION. A blanket refusal where a
+  mapping set carries no ordinal stamps would reject legitimate corpora and DELETE A CAPABILITY.
+- **R53** the temporal-field rename sweep is ORCHESTRATOR-OWNED and is NOT a find-and-replace. Three
+  classes must be distinguished by hand: an identifier or column is re-spelled; a record QUOTING
+  pre-rename bytes as evidence KEEPS its spelling, because rewriting a quotation falsifies the
+  evidence it exists to carry; and `docs/MVP_DECISIONS_LOG.md` is never swept.
+- **R54** our own default workflows ship as DEFINITION ASSETS, not compiled Rust. Building one in
+  Rust would be the violation. This authorizes ONE definition plus its loader; converting the
+  existing compiled `Judge`/`Fusion` variants is the separate owed DL-196 work.
+
+**ZERO-PYTHON IN THE SHIPPED PRODUCT (developer-ratified 2026-08-31).** Verified: exactly ONE
+production subprocess spawn exists in the workspace — `crates/hylla-harness/src/spawn.rs`,
+`Command::new(&req.argv[0])`, the user-declared harness argv. Zero Python across 92 dependency build
+scripts in the 548-crate closure; the FE and CI toolchains are clean. Our cascade tooling is Python
+but lives under `.claude/`, outside every crate root, so `cargo package` cannot reach it.
+
+**The invariant:** no shipped artifact of Hylla — binary, MCP server, or desktop app — may require a
+Python interpreter at runtime or at build time, whether through a subprocess, a dependency's build
+script, **or an ENABLED FEATURE SET**. That last clause is the load-bearing one: `pdfium-render`'s
+`static` and `core_graphics` features build pdfium from Chromium source and DO require Python, and
+flipping either is one line that a green `cargo check` will not catch.
+
+*Falsifiable: a process spawn in `crates/*/src` outside `#[cfg(test)]` naming an interpreter; a
+`python`/`python3` invocation in any build script of the resolved dependency closure; an enabled
+feature that builds a vendored C project through a Python-driven build system; a `node-gyp` or
+native-addon entry in `app/pnpm-lock.yaml`; a `.py` invocation on a merge-gating CI path; a `.py`
+file inside any crate root or embedded via `include_str!`/`include_bytes!`; or a shipped feature whose
+only implementation is a Python subprocess.*

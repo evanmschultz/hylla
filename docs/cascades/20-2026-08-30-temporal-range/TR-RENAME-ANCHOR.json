@@ -1,0 +1,79 @@
+{
+  "id": "TR-RENAME-ANCHOR",
+  "cascade": "TR",
+  "parent": "TR-RENAME",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Rename expected_version_start to expected_snapshot_start on the five Snapshot-typed CAS anchor structs and every compile-forced consumer.",
+  "objective": "SPLIT OUT OF TR-RENAME-ERR, which welded TWO seams together: the CAS ANCHOR FIELD NAME and the StorageError DISPLAY TEXT. They are independent -- renaming the anchor fields changes no rendered message, and rewording a message renames no field -- so under DL-241 they are two oracles and split. THIS DROPLET OWNS THE ANCHOR FIELD ONLY. DL-219 falsifier is a FIELD or column named version_* whose type is Snapshot (docs/MVP_DECISIONS_LOG.md:7529, RE-DERIVE), and expected_version_start: Snapshot on the anchor/expectation structs in crates/hylla-storage/src/traits.rs is exactly that. THE SCOPE TR-RENAME-ERR DECLARED WAS UNSATISFIABLE AND THIS IS WHY THE SPLIT ALSO FIXES IT: it is a pub struct field, so every use is COMPILE-FORCED, and rg -l expected_version_start returns FOURTEEN files across EIGHT crates while TR-RENAME-ERR declared eight files and five crates -- NINE files in THREE undeclared crates (hylla-concept, hylla-enrich, hylla-ingest) were missing, so that droplet could not build or lint alone and its own guards were unreachable from its declared scope. All fourteen paths and eight crates are declared here and are HINTS TO RE-DERIVE. Rust field names on SnapshotWindow itself stay spelled version_* through this droplet; TR-RENAME-MODEL follows. R41 TWIN OBLIGATION: proof and falsification twins are owed on this droplet; the orchestrator wires the edge at twin-mint time.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TR-RENAME-MIGRATE",
+    "TR-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs",
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-search/src/vector.rs",
+    "crates/hylla-gdd/src/reingest.rs",
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs",
+    "crates/hylla-concept/src/handlers/submit.rs",
+    "crates/hylla-concept/tests/handlers_libsql.rs",
+    "crates/hylla-enrich/src/handlers/submit.rs",
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_digest.rs",
+    "crates/hylla-ingest/src/retraction/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage",
+    "hylla-storage-libsql",
+    "hylla-search",
+    "hylla-gdd",
+    "hylla-test-support",
+    "hylla-concept",
+    "hylla-enrich",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE, ONE OBSERVABLE -- the identifier across the workspace: the anchor/expectation structs in crates/hylla-storage/src/traits.rs declare expected_snapshot_start: Snapshot (type UNCHANGED, still Snapshot), and rg -n \"expected_version_start\" over crates/ and app/ returns ZERO. An INERT change fails it: at HEAD rg -l returns FOURTEEN files across EIGHT crates -- crates/hylla-concept/src/handlers/submit.rs, crates/hylla-concept/tests/handlers_libsql.rs, crates/hylla-enrich/src/handlers/submit.rs, crates/hylla-gdd/src/reingest.rs, crates/hylla-ingest/src/embedding.rs, crates/hylla-ingest/src/pipeline/checkpoint_digest.rs, crates/hylla-ingest/src/retraction/apply.rs, crates/hylla-search/src/vector.rs, crates/hylla-storage-libsql/src/apply.rs, crates/hylla-storage-libsql/src/ingest_checkpoint.rs, crates/hylla-storage-libsql/src/vector.rs, crates/hylla-storage/src/traits.rs, crates/hylla-test-support/src/contract.rs, crates/hylla-test-support/tests/self_test.rs. RE-DERIVE the set before editing; a count that does not match is a finding, not a licence to proceed.",
+    "GUARD: cargo check --workspace --all-targets --all-features is clean and cargo clippy --all-targets --all-features --workspace -- -D warnings is clean, so no consumer of the renamed anchor fields was missed -- including hylla-fe-api devserver-gated targets, which a per-crate command does not build.",
+    "GUARD: the rename is NAME-ONLY. No field type widens, no field is added or removed, and the CAS semantics of the anchor structs are untouched -- cargo nextest run --workspace --all-features stays green with no assertion edited except the identifier."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage/src/traits.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the anchor/expectation structs declaring expected_version_start: Snapshot"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:7529",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-219 falsifier -- a FIELD or column named version_* whose type is Snapshot"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 45,
+    "test_loc": 15,
+    "prod_files": 12
+  },
+  "validation_plan": [
+    "cargo check --workspace --all-targets --all-features ; then cargo nextest run --workspace --all-features. EXCLUSIVE ACROSS THE TR CASCADE: this droplet edits EIGHT crates and its guard is workspace-wide, so NO sibling droplet may run any cargo command while it is in flight. blocked_by TR-RENAME-MIGRATE because crates/hylla-storage-libsql/src/apply.rs and vector.rs sit in the SQL/MIGRATE lane.",
+    "BASELINE, recorded BEFORE the edit and part of the evidence: rg -l \"expected_version_start\" crates/ app/ returns exactly the fourteen files named in the oracle; after the edit it returns zero. Both captures are kept.",
+    "REQUIRED RED. FALSIFIER, run and recorded before green: revert the field DECLARATION on ONE anchor struct in crates/hylla-storage/src/traits.rs (PRODUCTION mutation, assertions untouched) and re-run cargo check --workspace --all-targets --all-features; it MUST fail naming that struct, and the builder records the exact rustc error and code. Restore, re-run green. THIS FALSIFIER IS NOT COMPILE-STABLE AND CANNOT BE: a pure identifier rename admits no compile-stable production mutation, which is a property of the change rather than a gap in the plan. The recorded compiler failure plus the before/after rg captures are the discriminating evidence, and a builder that cannot produce both reports BLOCKED rather than green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,86 @@
+{
+  "id": "TR-FILTER-BIRTH",
+  "cascade": "TR",
+  "parent": "TR-FILTER",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "SnapshotPredicate::BornWithin: the explicit two-sided BIRTH window R45 keeps available.",
+  "objective": "R45 makes overlap the DEFAULT and keeps birth-in-window available as an EXPLICIT option. Today a two-sided birth window is unexpressible for the same reason a two-sided overlap window is: crates/hylla-model/src/query.rs carries ONE comparator per query and the four inequalities are each ONE-SIDED. crates/hylla-mcp/src/tools/resolve.rs:76-81 says a closed range needs BOTH and no production caller intersects.\\n\\nAdd ONE variant, BornWithin { lo: Option<Snapshot>, hi: Option<Snapshot> }, next to Overlaps, and lower it in the same two exhaustive matches -- crates/hylla-storage-libsql/src/reads.rs push_snapshot_predicate and the n.-qualified FTS twin in crates/hylla-storage-libsql/src/search.rs. Both arms or it does not compile.\\n\\nRULED SQL, both builders:\\n  version_start >= ?lo  AND  version_start <= ?hi  AND  version_start % ?SCALE = 0\\nEach side is dropped when its bound is None. version_end is NOT consulted at all -- that is precisely what distinguishes this variant from Overlaps, and it is the whole reason both exist. Reuse push_committed_only; a birth range is a release-lineage question and GDD working rows stay invisible, identically to the four inequalities and to Overlaps.\\n\\nR41 TWIN OBLIGATION: TR-FILTER-OVERLAP lands the Overlaps variant, both lowerings and its own proof/falsification twins BEFORE this droplet starts. This droplet edits the SAME THREE FILES; it must be dispatched only after that pair has returned and the tree is quiet on hylla-model and hylla-storage-libsql. It carries its own proof and falsification twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-FILTER-OVERLAP"
+  ],
+  "paths": [
+    "crates/hylla-model/src/query.rs",
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/search.rs"
+  ],
+  "crates": [
+    "hylla-model",
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE ORACLE: seed real libsql with node A opened at committed 1 and still open, node C opened at committed 3 and still open. BornWithin{lo:Some(committed 2), hi:Some(committed 4)} returns C and NOT A; Overlaps{lo:Some(committed 2), hi:Some(committed 4)} over the same rows returns BOTH. One assertion pair separates the two variants; an inert change cannot produce it because BornWithin does not exist and no existing single predicate excludes A while including C on a two-sided window.",
+    "GUARD, version_end is irrelevant: a node opened at committed 3 and CLOSED at committed 4 is still returned by BornWithin{lo:Some(committed 2),hi:Some(committed 4)} -- birth is the only axis consulted.",
+    "GUARD, working band: a working-band row (version_start % SCALE != 0) is never returned by BornWithin.",
+    "GUARD, open sides: lo=None and hi=None each drop only their own comparator; both-None returns every committed-band row of the scope with no truncation reported.",
+    "GUARD, injection posture: all bounds are Value::Integer parameters in both builders.",
+    "GUARD, PORT-DOUBLE PARITY (HYLLA.md section 10, DL-43 M4): the BornWithin case is added to crates/hylla-test-support/src/contract.rs so the ONE suite body runs against BOTH adapters -- LibsqlStorage via crates/hylla-storage-libsql/tests/contract.rs and InMemoryStorage via crates/hylla-test-support/tests/self_test.rs -- and over identical fixture rows both return the SAME row set. A catch-all '_ => false' arm in the double's matching_rows/matching_edges satisfies rustc and FAILS this clause."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-model/src/query.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "SnapshotPredicate enum, gains BornWithin beside Overlaps"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "push_snapshot_predicate + push_committed_only"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "push_snapshot_predicate FTS twin"
+    },
+    {
+      "ref": "TR-FILTER-OVERLAP",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "predecessor that introduces Overlaps and both lowering arms"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 40,
+    "test_loc": 110,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "LANE (exclusive; TR-FILTER-OVERLAP must be complete and quiet first): cargo nextest run -p hylla-storage-libsql -p hylla-model -p hylla-test-support",
+    "EXHAUSTIVE-MATCH INVENTORY -- RE-DERIVE BEFORE EDITING. The objective's 'the same two exhaustive matches' is FALSE: there are FOUR, none with a catch-all -- crates/hylla-storage-libsql/src/reads.rs push_snapshot_predicate, crates/hylla-storage-libsql/src/search.rs the FTS twin, and the InMemoryStorage port double at crates/hylla-test-support/tests/self_test.rs:823 matching_rows and :876 matching_edges. All four must gain the BornWithin arm or the workspace does not compile (E0004).",
+    "ENUM-VARIANT HAZARD, mandatory before green: cargo check --workspace --all-targets --all-features",
+    "REQUIRED RED FALSIFIER, run it and record the output: in crates/hylla-storage-libsql/src/reads.rs, change the BornWithin arm to emit the Overlaps lowering (add the version_end IS NULL OR version_end > ?lo clause and swap the lower comparator). The oracle test MUST go RED because node A, born before lo and still open, starts being returned. Revert, re-run, GREEN. The falsifier mutates PRODUCTION SQL; the assertion is untouched and compile-stable.",
+    "Tier: real embedded libsql, real ChangeSet apply. The port double is NEVER sole evidence -- it appears only as the parity counterpart inside the shared contract suite.",
+    "Cases: (1) the BornWithin-vs-Overlaps contrast on identical rows -- the oracle, on Storage::nodes and on LibsqlStorage::search; (2) closed-inside-window row still returned; (3) working-band exclusion; (4) open sides; (5) edge stream twin; (6) serde round-trip; (7) the shared-contract BornWithin case executed against LibsqlStorage AND against InMemoryStorage, asserting an identical row set.",
+    "clippy: cargo clippy -p hylla-model -p hylla-storage-libsql -p hylla-test-support --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T02:00:01Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT (plan repair; acceptance + validation_plan already amended in place).\n\n(1) paths[] -- REPLACE the array with:\ncrates/hylla-model/src/query.rs\ncrates/hylla-storage-libsql/src/reads.rs\ncrates/hylla-storage-libsql/src/search.rs\ncrates/hylla-test-support/src/contract.rs\ncrates/hylla-test-support/tests/self_test.rs\n\n(2) crates[] -- REPLACE the array with:\nhylla-model\nhylla-storage-libsql\nhylla-test-support\n\n(3) objective -- REPLACE the sentence 'Add ONE variant, BornWithin { lo: Option<Snapshot>, hi: Option<Snapshot> }, next to Overlaps, and lower it in the same two exhaustive matches -- crates/hylla-storage-libsql/src/reads.rs push_snapshot_predicate and the n.-qualified FTS twin in crates/hylla-storage-libsql/src/search.rs. Both arms or it does not compile.' with EXACTLY:\nAdd ONE variant, BornWithin { lo: Option<Snapshot>, hi: Option<Snapshot> }, next to Overlaps, and lower it in ALL FOUR exhaustive matches over SnapshotPredicate -- crates/hylla-storage-libsql/src/reads.rs push_snapshot_predicate, the n.-qualified FTS twin in crates/hylla-storage-libsql/src/search.rs, and the InMemoryStorage port double at crates/hylla-test-support/tests/self_test.rs:823 matching_rows and :876 matching_edges. All four arms or it does not compile; and per HYLLA.md section 10 / DL-43 M4 the double must stay a FAITHFUL mirror, so its lowering is guarded against the libsql one through the shared contract suite rather than merely compiling.\n\n(4) sizing -- prod_files 3 -> 5; the rest is plan-QA's to re-derive.\n\nWHY: identical to TR-FILTER-OVERLAP -- this droplet inherited the same false two-match blast-radius sentence."
+    }
+  ],
+  "outcome": null
+}

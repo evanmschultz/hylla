@@ -1,0 +1,31 @@
+{
+  "id": "WI-plan-qa-falsification",
+  "cascade": "WI",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "WI plan-QA falsification",
+  "objective": "Can the claim be false? Attack it to REFUTE. TARGET WI.\n\nGRADE THE TARGET'S OWN RECORD. RE-DERIVE every cited path, symbol and line from real bytes \u2014 a citation that does not resolve is itself a finding.\n\nSUBJECT: local-first web/URL ingest. Hylla has NO web-ingest surface today; this cascade adds single-URL fetch and DOI/arXiv resolution, deliberately NOT crawling. ONE new dependency is proposed (`dom_smoothie` 0.18.0, MIT) \u2014 verify against Cargo.lock that nothing else is new and that no second HTTP client is introduced.\n\nATTACK THESE:\n- **THE TRUST BOUNDARY.** Fetched content is UNTRUSTED (HYLLA \u00a71 / DL-1): it must be fenced \u27eaHYLLA_DATA\u27eb, NEVER executed, and size-capped with the cap REPORTED, never silent. Verify each is an actual clause with an oracle, not prose.\n- **SSRF.** A user-supplied URL can point at localhost or a cloud metadata endpoint. Verify the refusal is explicit and TESTED, and that the test would fail if the guard were removed.\n- **NOTHING HARDCODED.** Endpoints, contact identity, timeouts and caps are DECLARED through hylla-config. A compiled constant a user cannot override violates the first rule even when its value is the one we want.\n- **TIMEOUTS.** Outbound HTTP ALWAYS sets timeout AND connect_timeout (\u00a78).\n- **THE UNDECLARED-CONTACT FORK is UNRULED.** Crossref gives 10 req/s to an identified caller and 5 to an anonymous one. Silently taking the public pool is today's behaviour and is the silent degradation \u00a71 bans. Verify the record ESCALATES this rather than quietly picking. Note the real severity is MINOR \u2014 retraction lookups are batch/background per the module's own docstring, and the PRIMARY source is a bulk CSV, not this REST leg. A record inflating it is also a finding.\n- **DO NOT let a default scrape the user's git email.** Sending a personal address to a third party without being asked is a privacy decision disguised as a convenience default.\n\nDL-241: an ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. A required RED mutates PRODUCTION with assertions FIXED and must be compile-stable. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Counts are telemetry, never a veto. Say UNVERIFIED where you cannot settle something.\n\nKNOWN TOOLING DEFECT, not a plan defect \u2014 do NOT report it as one: check_nodes.py cannot validate a cascade that CREATES a crate, because `_crate_deps` reads the manifest from disk. `crates: []` on those nodes is the deliberate workaround; each carries its exact `-p` lane in validation_plan.\n\nOUTPUT: first line EXACTLY `VERDICT: PASS` or `VERDICT: REFUTED`, then a half-line why. Then numbered findings with SEVERITY (BLOCKING|MAJOR|MINOR), exact file:line, verbatim quote, and what must change. Hyper-technical, no filler.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "WI",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

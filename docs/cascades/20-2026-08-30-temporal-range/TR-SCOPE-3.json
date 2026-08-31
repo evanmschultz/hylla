@@ -1,0 +1,68 @@
+{
+  "id": "TR-SCOPE-3",
+  "cascade": "TR",
+  "parent": "TR-SCOPE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Refuse a corpus database stamped newer than this binary, with zero DDL executed.",
+  "objective": "SPLIT OUT OF TR-SCOPE-2 UNDER DL-241. TR-SCOPE-2's acceptance carried three independently falsifiable observables -- too-new refusal, fresh/idempotent stamping, and legacy adoption -- while its required REDs exercised only the refusal. Two of those are the SAME observable (user_version reads back CORPUS_SCHEMA_VERSION after ensure_schema, over three inputs) and stayed in TR-SCOPE-2. The refusal is a DIFFERENT observable with its OWN production falsifier and its own assertion set, so it splits here. WHY THE DIRECTION MATTERS AND ONLY ONE DIRECTION IS SAFE: an OLDER binary running its additive ensure-column helpers over a database a NEWER binary rebuilt is exactly how a downgrade silently corrupts a corpus. So a database stamped HIGHER than CORPUS_SCHEMA_VERSION MUST be refused with ZERO DDL executed. The opposite direction needs no refusal at all -- a database stamped ZERO is the truthful legacy value that every corpus in existence reads today, and TR-SCOPE-2 adopts it at the current version without touching a row. ZERO DDL IS THE WHOLE POINT, not a side clause: ensure_schema today runs SCHEMA_SQL and then five additive ensure-column helpers on every open (crates/hylla-storage-libsql/src/schema.rs:367-372, helpers at :401, :435, :483, :532, :580, ending :618), and every one of those ALTER calls sits OUTSIDE any explicit transaction. A check that returns the right error AFTER the batch has already run has changed the database it was supposed to protect. The observable therefore asserts the error AND the byte-unchangedness together, because the byte-unchangedness assertion strictly subsumes the error assertion -- you cannot observe zero-DDL-plus-error without the error -- so this is ONE oracle, not two. NOTE FOR THE BUILDER, and HYLLA section 2.1 warns about exactly this class: a new LibsqlError variant is invisible to a per-crate command. crates/hylla-fe-api's devserver bin is feature-gated and holds the workspace's only exhaustive matches of that shape, so run cargo check --workspace --all-targets --all-features before reporting green. R41: this droplet gets an independent proof lens and an independent cross-family falsification lens, authored by the orchestrator, not by this planner.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-INDEX-D2",
+    "TR-INDEX-D3",
+    "TR-INDEX-D4",
+    "TR-RENAME-MIGRATE",
+    "TR-RENAME-SQL",
+    "TR-SCOPE-2",
+    "TR-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, one observable carrying both halves: opening a real on-disk libsql database whose PRAGMA user_version was set to CORPUS_SCHEMA_VERSION plus one and calling ensure_schema returns a typed LibsqlError variant naming BOTH the found and the expected version, AND leaves the database byte-unchanged -- a table present in SCHEMA_SQL but absent from that database before the call is STILL ABSENT after it, proving zero DDL ran rather than merely that an error came back. An INERT change returns Ok and creates the tables, failing both halves.",
+    "GUARD: the refusal is strictly one-directional -- a database at CORPUS_SCHEMA_VERSION opens normally and a database at 0 is adopted by TR-SCOPE-2's path, neither refused. An implementation that refuses on any mismatch fails this clause.",
+    "GUARD: the error is a typed LibsqlError variant branched on by type, never a string match (HYLLA section 8), and it is not the catch-all Backend variant.",
+    "GUARD: the input database is real and on-disk, opened, closed and reopened -- an in-memory database cannot distinguish a persisted header field from a per-connection one."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "ensure_schema:365-377 takes lock_write then runs SCHEMA_SQL and the five additive helpers (:401-618); the refusal belongs above the batch at :367"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/lib.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "LibsqlError thiserror enum -- the too-new-schema variant lands here alongside ArtifactNotFound and ScopeMismatch"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 22,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E 'test(/schema::tests::corpus_schema_version_refuses_newer/)' -- the oracle lane, and the narrowest command covering this droplet's change",
+    "FALSIFIER, REQUIRED RED: move the version check so it runs AFTER the SCHEMA_SQL execute_batch (crates/hylla-storage-libsql/src/schema.rs:367) instead of before it. The crate still compiles and the error is still returned, but the zero-DDL half of the oracle MUST go RED -- which is exactly what proves the two halves are served by one observable and that an error string alone would not have caught it. Restore before reporting.",
+    "FALSIFIER two, REQUIRED RED: widen the comparison from strictly-greater to not-equal, then re-run the oracle lane plus TR-SCOPE-2's lane. The one-directional guard MUST go RED on the legacy-zero input. Restore before reporting.",
+    "cargo nextest run -p hylla-storage-libsql -- full-crate regression; ensure_schema is called by every test in this crate and a refusal placed wrong fails all of them",
+    "cargo check --workspace --all-targets --all-features -- a new LibsqlError variant is the class HYLLA section 2.1 warns a per-crate command is blind to; the feature-gated hylla-fe-api devserver bin holds the exhaustive matches"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

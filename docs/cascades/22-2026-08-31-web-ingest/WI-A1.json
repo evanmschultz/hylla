@@ -1,0 +1,58 @@
+{
+  "id": "WI-A1",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "audit",
+  "lens": null,
+  "title": "Audit: the whole WI surface against DL-1 never-execute, the fence, one client, zero compiled policy",
+  "objective": "The invariants this cascade rests on are cross-cutting, and a per-droplet guard can only see its own droplet. Four of them can be checked once, at the end, across every byte WI added, and each has a specific way of being violated that no single droplet notices. ONE, NEVER EXECUTE: DL-1 permits untrusted ingestion under static analysis only. dom_smoothie parses and scores a DOM without executing it, but a transitive dependency could carry a JS engine and no droplet enumerates the whole tree. TWO, ALWAYS FENCE: WI-X4 seals hylla-readability, but the seal covers ONE type in ONE crate - the audit asks whether any string derived from fetched bytes reaches a prompt-shaped surface anywhere in WI without passing the hylla-llm fence. THREE, ONE HTTP CLIENT: each droplet guards its own manifest; the audit reads the resolved lockfile. FOUR, ZERO COMPILED POLICY: each config droplet guards its own crate, but the consumers are where a literal actually creeps in - a timeout, a cap, a base url, a CIDR, or a contact address written into hylla-web or hylla-readability rather than read from the declaration. THE AUDIT REPORTS. It does not fix. A violation becomes a named finding with an exact file and line, routed to the orchestrator as its own unit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-X4",
+    "WI-S3"
+  ],
+  "paths": [],
+  "crates": [
+    "hylla-web",
+    "hylla-readability",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "The audit enumerates the FULL resolved dependency tree of hylla-web and hylla-readability from the lockfile and reports, per crate, whether any is a JS engine, a browser driver, or an HTTP client other than the workspace reqwest. Naming the direct dependencies only would miss the case the audit exists for.",
+    "The audit reports every production site in WI-added code where a value that WI-C1 through WI-C4 declare appears instead as a literal, with an exact file and line per site, and reports zero sites explicitly rather than reporting nothing.",
+    "The audit reports every production path by which a string derived from fetched bytes could reach a prompt, and whether each passes the hylla-llm fence. A path that cannot be traced is reported as UNTRACED, never as clean - an unresolvable question fails closed.",
+    "Findings carry a severity and an exact location. A finding with no location is not actionable and does not count."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:33",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "fence_untrusted - the single fence every untrusted string must pass"
+    },
+    {
+      "ref": "Cargo.lock:4245-4246",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "reqwest 0.13.4 - the only HTTP client permitted in the resolved tree"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. No cargo build. Evidence is the enumerated lockfile subtree and the recorded search output, each claim naming the command that produced it, preserved under docs/evidence/."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,75 @@
+{
+  "id": "TR-FILTER-ANALYTICS",
+  "cascade": "TR",
+  "parent": "TR-FILTER",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "graph_stats counts over the window; the three traversal analytics refuse a range.",
+  "objective": "All four analytics tools accept version_range on the wire (crates/hylla-mcp/src/tools/analytics.rs:37, :54, :118, :172), resolve it, and then read at bounded.at only -- analytics.rs:302 god_nodes, :353 shortest_path, :379 graph_stats, :424 concept_group. Four discarded windows.\\n\\nONE consumes, THREE refuse, and the split is structural, not stylistic.\\n\\nCONSUMES -- graph_stats (analytics.rs:363-387). hylla_search::analytics::graph_stats returns COUNTS over a row set. Counting rows alive during [lo,hi] is a well-posed question with one answer, and it is the cheapest honest demonstration that a range narrows real reads. Pass bounded.temporal() at analytics.rs:379.\\n\\nREFUSE -- god_nodes (degree ranking, analytics.rs:299-307), shortest_path (per-frontier BFS, :350-357) and concept_group (bounded membership, :421-425). Each resolves a single identity per node across its walk or ranking; over a window one identity has MANY rows, so a rank, a hop or a membership set is not defined without a rule nobody has ruled. Discarding the window is the current silent wrong answer; inventing a collapse rule here would be a second silent wrong answer. Refuse with the typed ToolError::RangeUnsupported that TR-FILTER-NAV adds, BEFORE resolve_authority touches storage.\\n\\nR41 TWIN OBLIGATION: TR-FILTER-NAV must be complete with its proof and falsification twins returned before this droplet is dispatched -- it supplies ToolError::RangeUnsupported, and it shares the hylla-mcp crate and test lane, so the two can never run concurrently. TR-FILTER-SEARCH supplies BoundedRead::temporal() further upstream. This droplet carries its own proof and falsification twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-FILTER-NAV-CONSUME"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/analytics.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "THE ORACLE (one observable, one seam -- the analytics tool boundary's handling of version_range): against a real libsql corpus, each of hylla_god_nodes, hylla_shortest_path, hylla_graph_stats and hylla_concept_group is called with a version_range. Every one returns the typed ToolError::RangeUnsupported naming its own tool. Today every one returns a successful result computed at bounded.at with the window silently discarded, so an inert change fails this clause on all four. This is ONE claim -- an analytics surface that cannot answer a window question must FAIL LOUD rather than answer a different question -- asserted at its four instances.",
+    "GUARD: each refusal precedes resolve_authority, so ZERO storage reads are performed on the refusing path.",
+    "GUARD: all four tools called with NO version_range return exactly what they returned before -- counts, ranking, path and membership unchanged, still pinned at bounded.at.",
+    "GUARD: the refusal carries a machine-branchable typed variant, never a Display string a caller must match on (HYLLA.md section 8 error policy)."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/analytics.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "run_god_nodes / run_shortest_path / run_graph_stats / run_concept_group -- four discarded windows"
+    },
+    {
+      "ref": "TR-FILTER-NAV",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "supplies ToolError::RangeUnsupported"
+    },
+    {
+      "ref": "TR-FILTER-SEARCH",
+      "anchor_state": "new",
+      "kind": "node",
+      "label": "supplies BoundedRead::temporal()"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 30,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE (exclusive on hylla-mcp): cargo nextest run -p hylla-mcp -E \"test(analytics)\"",
+    "RULING IN FORCE (see this node's planner comment): graph_stats REFUSES; it does NOT consume the window. Do not wire bounded.temporal() into crates/hylla-mcp/src/tools/analytics.rs, and do not touch crates/hylla-search/src/analytics/stats.rs.",
+    "REQUIRED RED FALSIFIER, run it and record the output: in crates/hylla-mcp/src/tools/analytics.rs, delete the hylla_graph_stats version_range refusal so the tool resolves the range and reads at bounded.at again. The oracle test MUST go RED naming hylla_graph_stats as returning a result rather than RangeUnsupported. Restore, re-run, GREEN. The falsifier mutates PRODUCTION code; the assertion is untouched and compile-stable.",
+    "NO SECOND MANDATED RED (DL-242 ORACLE-vs-GUARD). The remaining clauses are NO-clauses over the same four refusal sites the oracle already covers; mandating a distinct mutation for one would declare it a second observable.",
+    "Tier: real embedded libsql through the production run_graph_stats / run_god_nodes / run_shortest_path / run_concept_group handlers; real ChangeSet apply for fixture rows.",
+    "Cases: (1) four ranged calls, four typed RangeUnsupported -- the oracle; (2) each refusal asserted with no storage touch; (3) four unranged calls byte-identical to pre-change behaviour.",
+    "clippy: cargo clippy -p hylla-mcp --all-targets -- -D warnings"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T02:00:02Z",
+      "author": "planner",
+      "body": "RULING, graph_stats UNDER A RANGE: MOVE IT TO THE REFUSE BUCKET. All four analytics tools refuse; NONE consumes the window.\n\nEVIDENCE, byte-verified this session. crates/hylla-search/src/analytics/stats.rs:68 is 'stats.node_count += 1;' executed once per STREAMED ROW, with the same shape at :82 for edges and :69-72/:83-90 for the three breakdown maps. The field contract at :30 is 'Total node count across every kind' and the fn docstring at :46-50 says counts are AS OF one resolved pin. Under At(_) one identity yields at most one row, so row-count and identity-count agree and the docstring is true. Under a two-sided window an identity edited twice inside it yields TWO rows and node_count over-counts -- and the AS-OF docstring becomes false.\n\nWHY REFUSE RATHER THAN WIRE. This node's own refusal argument for god_nodes/shortest_path/concept_group -- over a window one identity has MANY rows, so the answer is undefined without a collapse rule nobody has ruled -- applies IDENTICALLY to a count. Worse, a count is not one number: nodes_by_kind, edges_by_kind and edges_by_confidence_tier would each need their OWN collapse rule (which version's kind? which version's tier?) the moment identities are deduplicated. Inventing three unruled collapse rules to keep one tool in the consume bucket is exactly the second silent wrong answer this node already refused to invent. Row-counting is the other option and is worse: node_count would silently become a churn metric whose meaning changes with window width, falsifying its own field docstring.\n\nTHE TRADE, stated plainly. COST: the cheapest honest demonstration that a range narrows real reads leaves this droplet. That demonstration is NOT lost -- TR-FILTER-SEARCH (hylla_search hit set) and TR-FILTER-NAV (hylla_imports_find hit set) both carry it, and both are flat hit-page shapes where a window is well-posed. BENEFIT: this droplet stops at the hylla-mcp boundary, needs no hylla-search path, no lane widening onto -p hylla-search, no ruling on version-vs-identity counting, and no correction of the stats.rs docstring. A real identity-counting graph_stats over a window is a genuine future capability and belongs in its own unit with its own collapse ruling -- record it as owed, not as a wiring change here.\n\nOWED NON-WRITABLE FIELD EDIT (acceptance + validation_plan already amended in place).\n\n(1) objective -- REPLACE the block running from 'ONE consumes, THREE refuse, and the split is structural, not stylistic.' through '...Refuse with the typed ToolError::RangeUnsupported that TR-FILTER-NAV adds, BEFORE resolve_authority touches storage.' with EXACTLY:\nALL FOUR REFUSE. Each resolves a single identity per node across its walk, its ranking, its membership set, or its count; over a window one identity has MANY rows, so none of those four answers is defined without a collapse rule nobody has ruled. Discarding the window is the current silent wrong answer; inventing a collapse rule here would be a second silent wrong answer. graph_stats looks like the exception and is not: hylla_search::analytics::graph_stats counts STREAMED ROWS (crates/hylla-search/src/analytics/stats.rs:68), so a window would over-count an identity edited inside it, and deduplicating to identities would demand a separate unruled collapse rule for each of nodes_by_kind, edges_by_kind and edges_by_confidence_tier. All four refuse with the typed ToolError::RangeUnsupported that TR-FILTER-NAV adds, BEFORE resolve_authority touches storage. Identity-counted aggregates over a window are a real future capability and are OWED as their own unit with their own ruling.\n\n(2) title -- REPLACE with EXACTLY:\nAll four analytics tools refuse a range instead of discarding it.\n\n(3) sizing -- prod_symbols 4 -> 4 unchanged; prod_loc 30 -> plan-QA to re-derive (four refusal guards, no consumption wiring)."
+    }
+  ],
+  "outcome": null
+}

@@ -5,23 +5,22 @@
   "structural_type": "droplet",
   "kind": "research",
   "lens": null,
-  "title": "Algorithm fork and Rust crate admissibility for topological detection",
-  "objective": "SPEC DES-140 at SPEC.md:443-449 names Infomap and the map equation as the objective. Determine whether a Rust implementation is admissible under HYLLA.md section 2, and surface the Infomap-versus-Leiden choice to the developer as an evidenced FORK rather than resolving it. Web search in this planning session found NO dedicated Infomap crate. Only scirs2-graph claims one among many algorithms, and crates.io API calls returned empty output from the sandbox, so version, release date, yank flag, licence and RUSTSEC status are all UNVERIFIED. Leiden has several candidates such as leiden-rs, single-clustering, xgraph and graphrs, and Leiden is ALSO what the parity floor itself runs, so a Leiden choice makes the CD-2 baseline an apples-to-apples comparison while Infomap partitions a flow model and will systematically differ from graphify output. The DES-140 counter-argument is on the record: modularity carries a resolution limit, so a fixed gamma is not a neutral default. Produce a per-candidate ledger and a fork memo. Resolve nothing.",
+  "title": "Implementation route for the RULED Infomap objective",
+  "objective": "THE OBJECTIVE IS RULED AND THIS NODE DOES NOT RE-OPEN IT. SPEC DES-140 at SPEC.md:443-449 names Infomap and the map equation; DL-173 R2 at docs/MVP_DECISIONS_LOG.md:5983-5988 RULED it dev-ruled 2026-08-09, calling the map equation the semantically right objective for imports because imports is a flow, and holding accuracy at 50k-100k nodes where Louvain degrades. Leiden is NOT an arm here: DL-149 at :3996-4003 said the practical choice might still land on Leiden plus CPM, and DL-173 is the LATER dated ruling that closed it, so reversal needs a new dated developer ruling naming what it supersedes - never a memo. What IS open is exactly what DL-173 flagged as a KNOWN COST rather than ruling: Rust availability is bad, the infomap-rs declared repo 404s and graphina is alpha-only, so DL-173 records that this likely means FFI or from-scratch. Deliver the IMPLEMENTATION ROUTE as an evidenced three-arm fork - an admissible pure-Rust crate if an accept-versus-control registry probe finds one, a vendored or FFI binding to the reference C++ Infomap, and a from-scratch two-level map equation in Rust - weighed against HYLLA section 2 dependency policy, HYLLA section 3 hardening and the 38 MiB CLI size goal. RESOLVE NOTHING; the route is a developer ruling. SECOND DELIVERABLE, and CD-3 is blocked on it: the map equation has NO modularity gamma, and DL-173 R4 at :5994-5998 records the gamma ruling as largely moot under Infomap while INV-116 at SPEC.md:397 and DES-140 at SPEC.md:445 still require A resolution parameter to be declared and fail loud when absent. Name which parameter of the ruled objective plays that role.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "CD-SEAL"
-  ],
+  "blocked_by": [],
   "paths": [
     "docs/DEPENDENCIES.md"
   ],
   "crates": [],
   "acceptance": [
-    "For every candidate crate the ledger records exact version, publish date with the older-than-72h test applied, yank flag, licence, RUSTSEC advisory-db result, transitive dep count, and whether the partition is seed-deterministic. A row with any of those unverified is written UNVERIFIED naming the exact command that failed, never omitted and never inferred from a search-result snippet.",
+    "For every candidate implementation of the RULED objective the ledger records exact version, publish date with the older-than-72h test applied, yank flag, licence, RUSTSEC advisory-db result, transitive dep count, and whether the partition is seed-deterministic. A row with any of those unverified is written UNVERIFIED naming the exact command that failed, never omitted and never inferred from a search-result snippet.",
     "The ledger reports whether a dedicated Infomap crate exists, decided by an accept-versus-control registry probe in which a known-present crate resolves and the Infomap query does not, not by absence of a search hit. Capability-absence claims are gated by HYLLA.md section 12.",
-    "The memo states, citing real bytes of the candidate API, whether it can be driven from a caller-declared resolution and a caller-declared iteration bound at all. A crate that fixes its own stopping rule internally cannot satisfy the CD root no-compiled-constant clause regardless of licence.",
-    "The memo gives the binary-size delta the candidate adds measured against the 38 MiB CLI goal, or states UNVERIFIED and names why. HYLLA.md section 3 makes that a measured goal and not a veto, so an unstated number is the defect rather than a large one.",
-    "The fork is delivered UNRESOLVED with both arms argued from evidence. A memo that silently substitutes Leiden for the Infomap SPEC naming, or that recommends Infomap with no admissible implementation, fails this clause."
+    "The memo states, citing real bytes of each candidate API or of the reference implementation, whether the objective can be driven from a caller-declared resolution-role parameter, a caller-declared iteration bound, AND A CALLER-DECLARED ORIENTATION at all. ORIENTATION IS PER-ARM AND LOAD-BEARING: an Edge is DIRECTED at crates/hylla-model/src/edge.rs:192, the map equation is a FLOW objective over a random walk, and an arm that silently symmetrizes its input or refuses a directed graph has decided the orientation the CD root requires the OPERATOR to declare. The memo states, per arm, whether the API accepts a directed graph, whether it symmetrizes internally, and whether that behaviour is caller-selectable. An implementation that fixes its own stopping rule, its own resolution, or its own orientation internally cannot satisfy the CD root no-compiled-constant clause regardless of licence, and that verdict is per-arm.",
+    "The memo NAMES which parameter of the map equation plays the role INV-116 assigns to a resolution parameter, cited from the reference implementation or the primary map-equation paper, because the map equation has no modularity gamma and DL-173 R4 records the gamma ruling as largely moot under Infomap. A memo that leaves CD-3 to invent a resolution key for an algorithm that has none fails this clause.",
+    "The memo gives the binary-size delta each arm adds measured against the 38 MiB CLI goal, and for the vendored or FFI arm additionally states what build-toolchain and hardening surface it adds, or states UNVERIFIED and names why. HYLLA.md section 3 makes size a measured goal and not a veto, so an unstated number is the defect rather than a large one.",
+    "The fork is delivered UNRESOLVED with all three arms argued from evidence. A memo proposing Leiden, Louvain or CPM as an arm fails this clause - DL-173 R2 ruled the objective and a memo is not a dated developer ruling; a memo recommending Infomap with no admissible route and no from-scratch cost estimate also fails it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -38,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "THIS NODE WAS RE-LITIGATING A RATIFIED RULING. It framed Infomap-versus-Leiden as an open fork and instructed the researcher to deliver both arms. DL-173 R2, dev-ruled 2026-08-09 at docs/MVP_DECISIONS_LOG.md:5983-5988, RULED the flow objective; SPEC DES-140 at SPEC.md:445 states it normatively. DL-149 at :3996-4003 is the EARLIER record that left Leiden open, and HYLLA precedence resolves by DL number with the most recent winning. A cascade that reopens a ruled question spends a research pass to arrive where the record already is, and worse, invites a builder to ship the losing arm under cover of a memo. Reframed: the objective is FIXED, and the open question is the IMPLEMENTATION ROUTE that DL-173 itself flagged as a known cost - crate, FFI, or from scratch. SECOND DEFECT FOUND WHILE HERE: CD-3 demanded a fail-loud RESOLUTION key while the ruled objective has no modularity gamma. DL-173 R4 records the gamma ruling as largely moot under Infomap, yet INV-116 still binds whatever parameter plays that role - so naming it is now a deliverable of this node and CD-3 is blocked on it rather than inventing one."
+    }
+  ],
   "outcome": null
 }

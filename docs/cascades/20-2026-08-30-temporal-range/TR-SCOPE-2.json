@@ -1,0 +1,116 @@
+{
+  "id": "TR-SCOPE-2",
+  "cascade": "TR",
+  "parent": "TR-SCOPE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Stamp the corpus database with a schema version and fail loud on a version newer than this binary.",
+  "objective": "THE MIGRATION-EXPRESSIBILITY GAP, and it is the FIRST droplet because nothing else in this segment is expressible without it. BYTE-VERIFIED FINDING: the corpus database has NO schema version marker of any kind. rg over crates/hylla-storage-libsql/src returns ZERO matches for user_version, SCHEMA_VERSION or schema_version -- the four hits are ANALYZE and PRAGMA optimize comments in vector.rs. hylla-settings has a SCHEMA_VERSION in migrate.rs; the CORPUS database has nothing. Every schema change to date has been PURELY ADDITIVE and self-describing: CREATE TABLE IF NOT EXISTS inside SCHEMA_SQL, plus five ensure-column helpers (ensure_enrichment_columns, ensure_snapshot_version_scheme_column, ensure_ingest_checkpoint_publication_columns, ensure_veracity_columns, ensure_embedding_rejected_column, schema.rs:365-618) that each read pragma_table_info and ALTER TABLE ADD COLUMN only when the column is genuinely absent. That precedent has NO answer for a change that rewrites a PRIMARY KEY, which requires a full table rebuild -- create, insert-select, drop, rename -- and therefore has an OBSERVABLE HALF-STATE. Worse, ensure_schema runs on EVERY open (schema.rs:365) and the ALTER calls sit OUTSIDE any explicit transaction, so a crash mid-rebuild leaves a database that the next open cannot distinguish from a pre-migration one and will happily half-migrate again. A version marker is what makes that distinguishable, and it is worth landing whether or not the interning itself ever ships -- TR-RENAME faces the same gap if it renames DB columns rather than only Rust fields, and the orchestrator should be told so. SMALLEST CONCRETE DESIGN: PRAGMA user_version, a 32-bit field already in the SQLite header. It costs zero tables, zero rows and zero pages, and it can be set inside the same execute_batch as SCHEMA_SQL so the stamp is atomic with the DDL it describes. A meta TABLE would add a row, a page and a second source of truth for the same fact. FAIL-LOUD DIRECTION MATTERS AND ONLY ONE DIRECTION IS SAFE: a database stamped NEWER than this binary understands MUST be refused with zero DDL, because an older binary running its additive helpers over a rebuilt table is exactly how a downgrade silently corrupts a corpus. A database stamped ZERO is the truthful legacy value -- every corpus in existence today reads zero -- and is ADOPTED at the current version without touching a single row, mirroring how ensure_veracity_columns and ensure_embedding_rejected_column treat their legacy shapes as truthful rather than backfilling a fabricated value. R41: this droplet gets an independent proof lens and an independent cross-family falsification lens, authored by the orchestrator, not by this planner. NOTE FOR THE BUILDER: adding a LibsqlError variant is the class HYLLA section 2.1 warns about -- a per-crate command is blind to the devserver bin, so run the workspace all-features check before reporting green.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-INDEX-D2",
+    "TR-INDEX-D3",
+    "TR-RENAME-MIGRATE",
+    "TR-RENAME-SQL",
+    "TR-SCOPE-1",
+    "TR-SEAL",
+    "TR-INDEX-D4"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, one observable over three inputs: after ensure_schema returns Ok, PRAGMA user_version reads back CORPUS_SCHEMA_VERSION -- on a freshly created real on-disk libsql database; on that SAME database after a SECOND ensure_schema call; and on a database opened with PRAGMA user_version left at 0 and a populated legacy nodes table. An INERT change leaves all three reading 0 and fails every input.",
+    "GUARD: on the legacy input, the pre-existing nodes rows hydrate through the real nodes_page read path with identical field values after the stamp -- no row is rewritten to earn it, mirroring how ensure_veracity_columns (crates/hylla-storage-libsql/src/schema.rs:483) and ensure_embedding_rejected_column (schema.rs:532) treat a legacy shape as truthful rather than backfilling a fabricated value.",
+    "GUARD: every input is a real on-disk libsql database opened, closed and reopened -- an in-memory database cannot distinguish a persisted header field from a per-connection one, so it is not evidence for this seam.",
+    "GUARD: the stamp is written inside the same lock_write guard ensure_schema already takes (schema.rs:366) and in the same execute_batch as SCHEMA_SQL (schema.rs:367), so a database can never be observed carrying the DDL without the version that describes it. A meta TABLE is REJECTED: it would add a row, a page and a second source of truth for one fact that the SQLite header already has a field for."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "ensure_schema runs SCHEMA_SQL then five additive ensure-column helpers on every open; the version check and stamp belong at the top of that method"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/lib.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "LibsqlError thiserror enum -- the new too-new-schema variant lands here alongside ArtifactNotFound and ScopeMismatch"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "the settings db SCHEMA_VERSION precedent; the corpus db deliberately does NOT copy its table-based shape"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 55,
+    "test_loc": 120,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E 'test(/schema::tests::corpus_schema_version_stamp/)' -- the oracle lane, and the narrowest command covering this droplet's change",
+    "FALSIFIER one, REQUIRED RED: delete the PRAGMA user_version write from ensure_schema in crates/hylla-storage-libsql/src/schema.rs, leaving pub const CORPUS_SCHEMA_VERSION in place so the crate still compiles and clippy -D warnings still passes, then re-run the oracle lane. ALL THREE inputs MUST go RED. Restore before reporting.",
+    "FALSIFIER two, REQUIRED RED, proving the legacy input is not vacuous: gate the stamp write on the database being empty (write it only when nodes has no rows), then re-run the oracle lane. The legacy-populated input MUST go RED while the fresh input stays green. Restore before reporting.",
+    "cargo nextest run -p hylla-storage-libsql -- full-crate regression; ensure_schema is called by every test in this crate, so a stamp that breaks an existing open surfaces here",
+    "NO cargo check --workspace --all-features is owed by THIS droplet: it adds a const and a PRAGMA write, no enum variant. That command belongs to TR-SCOPE-3, which adds the LibsqlError variant."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- field: title. Replace the ENTIRE title field with this verbatim text: Stamp the corpus database with a schema version that survives a reopen and adopts a legacy zero without rewriting a row.\n\nThe refusal half of the old title moved to TR-SCOPE-3 under DL-241."
+    },
+    {
+      "ts": "2026-08-30",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- fields: paths, context_blocks, objective.\n\n(a) paths: DROP crates/hylla-storage-libsql/src/lib.rs. This droplet adds no LibsqlError variant -- that moved to TR-SCOPE-3 -- so it touches schema.rs alone. Resulting paths, exactly one element: crates/hylla-storage-libsql/src/schema.rs\n\n(b) context_blocks: DROP the block whose ref is crates/hylla-storage-libsql/src/lib.rs (label 'LibsqlError thiserror enum ...'); it belongs to TR-SCOPE-3 and is already carried there. REPLACE the label of the crates/hylla-storage-libsql/src/schema.rs block with this verbatim text: ensure_schema:365-377 takes lock_write:366 then execute_batch(SCHEMA_SQL):367 then five additive ensure-column helpers whose bodies run :401-618; the stamp belongs inside that same batch. KEEP the crates/hylla-settings/src/migrate.rs block as-is.\n\n(c) objective: replace the ENTIRE objective field with this verbatim text, from 'THE MIGRATION-EXPRESSIBILITY' to the final 'not by this planner.':\n\nTHE MIGRATION-EXPRESSIBILITY GAP, and this droplet is the half of it that WRITES the marker. BYTE-VERIFIED FINDING: the corpus database has NO schema version marker of any kind. rg over crates/hylla-storage-libsql/src returns ZERO matches for user_version, SCHEMA_VERSION or schema_version -- the only nearby hits are ANALYZE and PRAGMA optimize in vector.rs comments and tests. hylla-settings has a SCHEMA_VERSION in migrate.rs; the CORPUS database has nothing. Every schema change to date has been PURELY ADDITIVE and self-describing: CREATE TABLE IF NOT EXISTS inside SCHEMA_SQL, plus five ensure-column helpers -- ensure_enrichment_columns, ensure_snapshot_version_scheme_column, ensure_ingest_checkpoint_publication_columns, ensure_veracity_columns, ensure_embedding_rejected_column -- called from ensure_schema at crates/hylla-storage-libsql/src/schema.rs:368-372, with their bodies at :401, :435, :483, :532 and :580, the last ending at :618. Each reads pragma_table_info and ALTER TABLE ADD COLUMN only when the column is genuinely absent. That precedent has NO answer for a change that rewrites a PRIMARY KEY, which needs a full table rebuild and therefore has an OBSERVABLE HALF-STATE. ensure_schema runs on EVERY open (:365) and the ALTER calls sit OUTSIDE any explicit transaction, so a crash mid-rebuild leaves a database the next open cannot distinguish from a pre-migration one and will happily half-migrate again. A version marker is what makes that distinguishable, and it is worth landing whether or not any rebuild ever happens -- TR-RENAME faces the same gap if it renames DB COLUMNS rather than only Rust fields.\n\nSMALLEST CONCRETE DESIGN: PRAGMA user_version, a 32-bit field already in the SQLite header. It costs zero tables, zero rows and zero pages, and it is written inside the same execute_batch as SCHEMA_SQL (:367) under the lock_write guard ensure_schema already takes (:366), so the stamp is atomic with the DDL it describes and a database can never be observed carrying one without the other. A meta TABLE is REJECTED: a row, a page, and a second source of truth for one fact.\n\nONE OBSERVABLE, THREE INPUTS. A fresh database reads back CORPUS_SCHEMA_VERSION; a second ensure_schema on that same database still reads back the same value; and a database at user_version 0 with a populated legacy nodes table is ADOPTED -- stamped without touching a row. Zero is the TRUTHFUL legacy value: every corpus in existence today reads zero, and adopting it mirrors how ensure_veracity_columns (:483) and ensure_embedding_rejected_column (:532) treat their legacy shapes as truthful rather than backfilling a fabricated value. All three inputs fail identically under an INERT change, which is what makes them one oracle rather than three.\n\nSPLIT UNDER DL-241: refusing a database stamped NEWER than this binary is a DIFFERENT observable with its own production falsifier and its own assertion set, so it is TR-SCOPE-3, which is blocked_by this droplet -- both edit schema.rs and both validate on cargo nextest run -p hylla-storage-libsql, so they are strictly serial. This droplet adds NO LibsqlError variant, so it owes no workspace all-features check; TR-SCOPE-3 owes that one.\n\nR41: this droplet gets an independent proof lens and an independent cross-family falsification lens, authored by the orchestrator, not by this planner."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-30",
+      "by": "planner",
+      "basis": "resized after the DL-241 split: the too-new refusal and its LibsqlError variant moved to TR-SCOPE-3, so this droplet is pub const CORPUS_SCHEMA_VERSION plus the PRAGMA user_version write inside ensure_schema, in schema.rs alone",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 18,
+        "test_loc": 95,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 18
+        },
+        "test_loc": {
+          "recorded": 120,
+          "measured": 95
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}

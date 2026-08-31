@@ -1,0 +1,57 @@
+{
+  "id": "RA-X",
+  "cascade": "RA",
+  "parent": "RA",
+  "structural_type": "droplet",
+  "kind": "audit",
+  "lens": null,
+  "title": "The D25 overlap ledger, and the external gate blocked_by cannot express",
+  "objective": "Two cascades on one file is the defect this project keeps paying for, and blocked_by resolves only WITHIN a cascade dir - check_nodes.py validates one directory, so an RA node can carry no edge to a D25 node. The ordering therefore has to live somewhere a dispatcher will read. This node produces that record: a per-file and per-lane ledger derived from the real D25 records (jq over docs/cascades/18-2026-08-29-d25/*.json), naming every path any D25 node claims and every -p crate any D25 validation_plan names, set against RA's own claims. It also records the STATE of D25 as measured, not as reported: check_nodes.py on that dir returns RED with 17 problems, three of them D25-SEAL blocking on FAILED plan-QA records (D25-plan-qa-falsification-r6, D25-R-..., D25-S-...) which are terminal, so D25 cannot currently dispatch a single builder. RA's own droplets do not depend on D25 landing - they are chosen precisely so they do not - but the developer's end-to-end goal does, and that dependency has to be visible rather than inferred. Read-only: this node writes nothing outside its own record.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE: the ledger names, file by file, that the intersection of RA's paths[] with the union of every D25 node's paths[] is EMPTY, and that the intersection of RA's -p crates with D25's five named lanes (hylla-runtime, hylla-cli, hylla-settings, hylla-mcp, hylla-harness) is EMPTY - each side quoted from the real records, so a later RA node that drifts into a D25 file is caught by re-running the same derivation.",
+    "GUARD: the ledger states that D25 currently cannot dispatch, quoting the three FAILED plan-QA ids D25-SEAL blocks on, and does NOT propose a repair to any D25 record - RA has no authority over another cascade's nodes.",
+    "GUARD: the ledger states, as the external gate, that the developer-visible end-to-end outcome (a real hylla workflow run producing board rows) is NOT delivered by RA and requires D25-W2 plus D25-N2f; a ledger that implies RA alone closes the developer's goal is refuted by this clause."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/18-2026-08-29-d25",
+      "anchor_state": "existing",
+      "kind": "cascade",
+      "label": "the live plan of record for run assembly - 100 nodes, seal RED"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py",
+      "anchor_state": "existing",
+      "kind": "tool",
+      "label": "validates ONE dir, which is why cross-cascade edges do not exist"
+    },
+    {
+      "ref": "docs/CASCADE_METHODOLOGY.md",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "method"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/21-2026-08-31-run-assembly",
+    "jq -r '(.paths|tostring)' docs/cascades/18-2026-08-29-d25/*.json  # re-derive the D25 path union; read-only, no cargo"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -23,11 +23,12 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "Every value that changes the partition is traced from its use site back to a resolved configuration layer, and any that terminates in a literal is reported as a named finding with its file and line. A sweep that reports only the absence of obvious constants, without tracing each parameter to its origin, proves nothing and fails this clause.",
-    "Every bound the implementation can hit is checked to have a corresponding reported field that distinguishes reached from configured, and any bound with no reporting path is a named finding. Confirming that a reporting field EXISTS without confirming a code path sets it fails this clause.",
-    "The audit independently re-derives every file and line this cascade cites, including the anchors carried in CD-3, CD-4 and CD-5, and reports any that no longer resolve. Line numbers from a plan record are hints and a stale citation surviving into a delivered leg is itself the finding.",
+    "Every value that changes the partition is traced from its use site back to a resolved configuration layer, and any that terminates in a literal is reported as a named finding with its file and line. A sweep reporting only the absence of obvious constants, without tracing each parameter to its origin, proves nothing and fails this clause.",
+    "Every bound the implementation can hit is checked to have a corresponding reported field that distinguishes REACHED from CONFIGURED, and any bound with no reporting path is a named finding. Confirming that a reporting field EXISTS without confirming a code path sets it fails this clause.",
+    "The audit independently re-derives every file and line this cascade cites, including the anchors carried in CD-1, CD-3, CD-4, CD-5 and CD-8, and reports any that no longer resolve. Line numbers from a plan record are hints and a stale citation surviving into a delivered leg is itself the finding.",
     "The audit states whether a caller can distinguish a topological community from a concept group at every surface the leg exposes, including generated tool documentation and the TypeScript client types, since SPEC INV-123 binds the presentation and not only the computation.",
-    "Findings are reported with severity and evidence and NO verdict on whether the leg ships. This is provider-not-decider and an audit that returns a ship or no-ship judgement fails this clause."
+    "THE QUERY-TIME RULING IS AUDITED AGAINST BYTES, NOT ASSUMED: the sweep traces every ingest and apply path for any community-valued node or edge field and reports any persisted partition as a named finding. CD root clause 7 closes SPEC.md:449 as recompute-on-demand, and a materialised partition arriving quietly through an ingest surface is the exact way that ruling gets reversed without a ruling.",
+    "Findings are reported with severity and evidence and NO verdict on whether the leg ships. This is provider-not-decider and an audit returning a ship or no-ship judgement fails this clause."
   ],
   "context_blocks": [],
   "sizing": {

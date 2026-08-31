@@ -1,0 +1,71 @@
+{
+  "id": "WI-S1",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A DOI yields canonical metadata through doi.org content negotiation, no scraping and no key",
+  "objective": "THE DOI PATH IS BETTER THAN SCRAPING AND IT IS NEARLY FREE. doi.org answers content negotiation directly: a GET on the DOI with an Accept header requesting the citationstyles CSL JSON media type returned CSL-JSON for 10.1038/nature14539 on 2026-08-30, carrying title, DOI, type, issued date-parts, container-title and an author list. No API key, no scraping, no HTML. serde_json is already a workspace dependency and reqwest is already the client, so this droplet adds NO dependency at all. It also inherits every guard already built: the SSRF verdict, the redirect re-check, the streamed body cap and the per-host limiter, because it goes through the same WI-W4 client rather than constructing its own. THE DOI NORMALIZATION ALREADY EXISTS in the retraction path, which lowercases and strips https doi.org prefixes so a paper keys identically across resolvers, and this droplet must NOT grow a second normalizer - a rival normalization is how the same paper acquires two identities in one corpus. Where that helper is not reachable from hylla-web without an unwanted dependency edge, the builder reports it as a finding rather than copying the logic.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-W4",
+    "WI-C4"
+  ],
+  "paths": [
+    "crates/hylla-web/src/doi.rs",
+    "crates/hylla-web/src/lib.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE: a deterministic loopback fixture server answering with a recorded CSL-JSON body yields a typed record whose title, publication year and author family names equal the fixture values, and a fixture answering with a non-JSON body or an HTTP error yields a TYPED error naming the DOI and the status rather than a panic or a silently empty record. Both arms from the same call.",
+    "GUARD: an env-gated live tier, using the same ignore-plus-env-assert convention as the shipped live retraction tests, resolves a real DOI against doi.org and asserts the title. It reports SKIPPED on a bare run and fails LOUD when the variable is set but the assert is unmet. A SKIP is not a pass and the droplet is not green until this tier has been executed and its output recorded.",
+    "GUARD: the request goes through the WI-W4 client, asserted by driving it against a fixture host under a declared per-host interval and observing the spacing at the server. A path that builds its own client bypasses every SSRF and cap guard in this cascade.",
+    "GUARD: no second DOI normalizer is introduced. The droplet either reuses the shipped one or reports why it cannot."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/retraction/mod.rs:200-208",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the shipped DOI normalization - reuse it or report why not"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/crossref.rs:229-236",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "the ignore-plus-env-assert live tier convention to copy"
+    },
+    {
+      "ref": "crates/hylla-web/src/client.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the guarded client every request must go through"
+    },
+    {
+      "ref": "crates/hylla-web/src/doi.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the DOI metadata resolver"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 110,
+    "test_loc": 130,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-web -E 'test(doi_csl)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_WEB_LIVE=1 cargo nextest run -p hylla-web -E 'test(doi_csl_live)' --run-ignored all",
+    "FALSIFIER, RUN IT AND RECORD BOTH: drop the Accept header so doi.org answers with the landing page instead of CSL-JSON, re-run the SAME deterministic command with assertions untouched - it must go RED on the decode arm; restore and it must go GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

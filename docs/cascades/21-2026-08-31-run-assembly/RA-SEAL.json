@@ -1,0 +1,38 @@
+{
+  "id": "RA-SEAL",
+  "cascade": "RA",
+  "parent": "RA",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: no RA builder descends until both plan-QA lenses have run",
+  "objective": "The planning-to-building barrier for cascade RA. BLOCKED_BY IS INCOMPLETE AS WRITTEN AND MUST BE COMPLETED BY THE ORCHESTRATOR: the planner does not author its own plan-QA twins (FORMAT.md 4.6), so the twin ids do not exist yet and cannot be referenced here. It currently blocks on RA-X only, which is the ledger every RA droplet's file scope depends on. The orchestrator adds one block edge per authored twin - node.py block <dir> --id RA-SEAL --on <twin-id> - before dispatching RA-D1. A seal that opens while a lens is still outstanding is not a seal.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RA-X"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every plan-QA twin authored against RA has run and none refutes. A SPLIT VERDICT is a refusal: one lens refuting IS the verdict, and the agreeing half is not a pass.",
+    "RA-X is complete, so every RA droplet's file scope has been checked against the real D25 records rather than against this planner's claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/21-2026-08-31-run-assembly"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

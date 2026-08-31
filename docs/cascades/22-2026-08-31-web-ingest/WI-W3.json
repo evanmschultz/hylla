@@ -1,0 +1,62 @@
+{
+  "id": "WI-W3",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The response body cap is enforced on STREAMED bytes and REPORTED when it trips",
+  "objective": "NO SILENT CAPS is one of the seven invariants, and a fetch is the surface where a cap is easiest to get wrong in two distinct ways at once. FIRST WRONG WAY: trusting Content-Length. The header is supplied by the remote host, which is untrusted by definition under DL-1, so a hostile or merely broken server can advertise a small body and send an unbounded one. The cap must therefore be enforced by STREAMING the body and aborting once the declared byte budget is exceeded, with the header used at most as an early cheap rejection and never as the only check. SECOND WRONG WAY: truncating quietly. A body cut off at the cap and returned as a successful fetch produces a document node containing half a paper, which then gets chunked, summarized and embedded, and nothing anywhere says it was short. The cap must produce a TYPED REFUSAL naming the url, the declared cap, and the number of bytes observed before the abort. This droplet extends the WI-W2 client with the streaming read; it introduces no new dependency, since reqwest already streams.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-P1"
+  ],
+  "paths": [
+    "crates/hylla-web/src/client.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE, ACCEPT VERSUS CONTROL WITH A LYING HEADER: a loopback fixture server serves a body LARGER than the declared cap while advertising a Content-Length SMALLER than the cap. The fetch must still refuse, with a typed error naming the declared cap and a byte count that is at least the cap - proving the refusal came from counting streamed bytes and not from reading the header. The control serves a body under the cap with an honest header and must return the full body byte-for-byte. An implementation that trusts Content-Length passes the control and fails the accept arm, which is precisely the discrimination required.",
+    "GUARD: the refusal is an Err, never an Ok carrying a truncated body. A test asserts that no success value is produced on the over-cap path at all, so a partial read cannot be mistaken for a short document.",
+    "GUARD: the cap value comes from the resolved declaration - a test drives the same fixture twice under two different declared caps and shows the abort point moves with the declaration."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-web/src/client.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the WI-W2 client this droplet gives a streaming body reader"
+    },
+    {
+      "ref": "crates/hylla-config/src/web.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the declared max response bytes"
+    },
+    {
+      "ref": "crates/hylla-doc/src/gate.rs:186",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "GateReport - the shipped precedent for a cap that reports rather than truncates"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 85,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-web -E 'test(body_cap)'",
+    "FALSIFIER, RUN IT AND RECORD BOTH: make the cap check read Content-Length instead of counting streamed bytes, re-run the SAME command with assertions untouched - it must go RED on the lying-header case while the control stays green; revert and both must be GREEN.",
+    "SANDBOX NOTE: loopback bind is denied under sandbox per HYLLA.md section 2.1. A bind failure is not a product result."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

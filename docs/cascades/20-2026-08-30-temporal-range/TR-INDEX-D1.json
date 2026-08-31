@@ -1,0 +1,80 @@
+{
+  "id": "TR-INDEX-D1",
+  "cascade": "TR",
+  "parent": "TR-INDEX",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Version the page-cursor format, widen both resume keys, and REFUSE every legacy token.",
+  "objective": "THE HARDENING CENTREPIECE OF THIS SEGMENT, and it lands FIRST because the ordering change that follows would silently reinterpret an in-flight token. Today crates/hylla-storage-libsql/src/cursor.rs encodes a node cursor as 'n<US><node_id>' and an edge cursor as 'e<US><from><US><to><US><family><US><relation>'. TR-INDEX-D2/D3 change the ORDER BY, so a token minted under the OLD ordering and replayed under the NEW one resumes from the wrong position: it SKIPS or REPEATS rows and returns a WRONG PAGE, not an error. WORK: (a) give the encoding an explicit FORMAT TAG that changes with this widening, (b) widen ResumeKey::Node to carry snapshot_start alongside node_id and ResumeKey::Edge from its four-tuple to a five-tuple leading with snapshot_start, (c) make node_id_from / edge_key_from REFUSE any token that does not carry the current tag. REUSE LibsqlError::CorruptRow -- do NOT add a LibsqlError variant: the workspace holds exhaustive matches over error enums behind feature-gated targets (HYLLA.md 2.1) and a new variant would land E0004 on a surface this droplet does not validate. THE ORDER BY IS NOT TOUCHED HERE: the resume PREDICATE in nodes_sql/edges_sql stays exactly as it is (node_id > ? for nodes, the four-column row-value for edges), because it must keep matching the ordering that is still in force. The widened snapshot_start field is CARRIED by the token and CONSUMED by D2/D3 when the ordering flips; it is used by into_cursor here, so no allow(dead_code) is needed and the droplet builds and lints clean alone. FIELD SPELLING: this droplet assumes the post-TR-RENAME spelling snapshot_start. RE-DERIVE IT: at HEAD crates/hylla-model/src/snapshot.rs:205-208 still spells the SnapshotWindow fields version_start/version_end and crates/hylla-storage-libsql/src/schema.rs:79-80 still spells the COLUMNS version_start/version_end. TR-RENAME lands before this segment; read the real bytes and use whatever the Rust field is actually called -- do not fabricate a name. OWED UNKNOWN, no writer for the unknowns field: whether TR-RENAME renames the SQL COLUMNS as well as the Rust fields is unresolved, and D2/D3 depend on the column spelling. R41 TWIN OBLIGATION: this droplet gets a proof twin and a falsification twin; the falsifier MUST mutate PRODUCTION (e.g. accept the legacy tag) rather than loosen an assertion.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TR-SEAL",
+    "TR-FILTER-BIRTH",
+    "TR-FILTER-OVERLAP",
+    "TR-RENAME-SQL",
+    "TR-RENAME-MIGRATE",
+    "TR-FILTER"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/cursor.rs",
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/page.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE: a cursor string carrying the PRE-widening format (n plus one field for nodes, e plus four for edges) is REFUSED by LibsqlStorage::nodes_page and by edges_page with LibsqlError::CorruptRow naming the offending token, and NO rows are returned -- an old token is never decoded into a resume position. ONE observable, two decoders: the claim is refuse-the-legacy-token, and each decoder is a parameterization of it, not a second claim, so each gets its own compile-stable production falsifier in the validation plan. An INERT change fails this clause because the current decoder accepts exactly those strings (crates/hylla-storage-libsql/src/cursor.rs node_id_from and edge_key_from).",
+    "GUARD, round trip over the FULL widened payload: a node token minted by the new encoding round-trips back to the scope triple (scope_kind, artifact_id, branch), the snapshot_start, AND the node_id it was minted from; an edge token round-trips back to the scope triple, the snapshot_start, and (from_id, to_id, edge_family, relation_kind), with relation_kind still permitted to be the empty-string sentinel. The scope triple is CARRIED HERE because TR-INDEX-D2 and TR-INDEX-D3 feed it into a scope-triple-leading resume row value; a token without it cannot page an unscoped range read correctly.",
+    "GUARD: cross-shape rejection survives the widening -- a node token handed to the edge decoder and an edge token handed to the node decoder both yield LibsqlError::CorruptRow.",
+    "GUARD, and it is deliberately SCOPE-PINNED: HEAD paging (NodeQuery/EdgeQuery snapshot None) with scope Some(_) over real on-disk libsql stays EQUAL_TO_UNPAGED at page sizes 1, 7 and 100 -- the same row multiset in the same order as a single unpaged drain, no row skipped and none repeated. UNSCOPED HEAD paging is NOT graded here and MUST NOT be claimed: the HEAD branch keeps ORDER BY node_id ASC and the node_id > ? resume, which are non-unique across scopes because the nodes primary key leads with the scope triple, so a page boundary inside a cross-scope duplicate group skips rows. That defect PRE-EXISTS this segment, is NOT introduced by it, and is NOT fixed by it -- it is a NAMED follow-up droplet the orchestrator owes, distinct from the range branch that TR-INDEX-D2 and D3 do fix.",
+    "GUARD: the format tag introduced here guards the PRE-SEGMENT format only. A token minted after this droplet and replayed after TR-INDEX-D2 or D3 carries the NEW tag under the OLD ordering, because this droplet deliberately does not touch the ORDER BY. Either D2 and D3 bump the tag again when they flip the ordering, or the segment lands as one wave with no token surviving between droplets -- state which, and test the one chosen."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/cursor.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "ResumeKey codec: into_cursor 45, node_id_from 62, edge_key_from 82, SEP 26"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "nodes_page 323 and edges_page 358 mint the keys; nodes_sql 760 and edges_sql 783 build the resume predicate"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/page.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "build_page plus its own tests construct ResumeKey::Node directly"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 60,
+    "test_loc": 95,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E \"test(cursor) + test(page)\". EXCLUSIVE LANE on hylla-storage-libsql; first in the D1-D2-D3-D4 chain, no concurrent sibling in this crate.",
+    "FALSIFIER 1, NODE decoder, must be RUN and go RED before green: in crates/hylla-storage-libsql/src/cursor.rs::node_id_from, RESTORE THE LEGACY DECODE BRANCH -- accept a token carrying the old tag and the single node_id field, synthesizing the missing scope triple and snapshot_start from placeholder values so the widened ResumeKey::Node still constructs. DELETING THE TAG CHECK ALONE IS NOT SUFFICIENT AND MUST NOT BE USED: the widening also changes ARITY, so a tag-check deletion compiles while the legacy token is still rejected on field count, and the required RED never goes RED. The node refusal oracle FAILS; the EDGE refusal assertion stays GREEN, proving the two decoders are independently graded. Restore, re-run, GREEN.",
+    "FALSIFIER 2, EDGE decoder, run SEPARATELY: the same restoration in crates/hylla-storage-libsql/src/cursor.rs::edge_key_from -- accept the old tag plus the four identity fields, synthesizing scope triple and snapshot_start. The edge refusal oracle FAILS; the NODE refusal assertion stays GREEN. Both falsifiers are compile-stable and mutate PRODUCTION only; no assertion is loosened. Restore, re-run, GREEN.",
+    "FALSIFIER 3, round-trip payload: drop the scope triple from the minted token while leaving the tag in place. The full-payload round-trip guard goes RED; the refusal oracle stays GREEN. This proves the round-trip clause grades the widening rather than the tag."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30",
+      "author": "planner-repair",
+      "body": "OWED NON-WRITABLE FIELD EDIT -- field: objective. REPLACE THE WHOLE VALUE WITH EXACTLY:\n\nTHE HARDENING CENTREPIECE OF THIS SEGMENT, and it lands FIRST because the ordering change that follows would silently reinterpret an in-flight token. Every line number here is a HINT to RE-DERIVE. Today crates/hylla-storage-libsql/src/cursor.rs encodes a node cursor as n<US><node_id> and an edge cursor as e<US><from><US><to><US><family><US><relation>. TR-INDEX-D2/D3 change the ORDER BY, so a token minted under the OLD ordering and replayed under the NEW one resumes from the wrong position: it SKIPS or REPEATS rows and returns a WRONG PAGE, not an error. WORK: (a) give the encoding an explicit FORMAT TAG that changes with this widening, (b) widen ResumeKey::Node to carry the scope triple (scope_kind, artifact_id, branch) and snapshot_start alongside node_id, and ResumeKey::Edge from its four-tuple to the eight-tuple (scope_kind, artifact_id, branch, snapshot_start, from_id, to_id, edge_family, relation_kind), (c) make node_id_from / edge_key_from REFUSE any token that does not carry the current tag.\n\nWHY THE SCOPE TRIPLE IS IN THE PAYLOAD: NodeQuery::scope and EdgeQuery::scope are Option<Scope> and scope None is a SUPPORTED read (crates/hylla-model/src/query.rs:81 and :105). D2 and D3 emit a scope-triple-leading resume row value precisely so unscoped range paging cannot skip a cross-scope duplicate; that row value cannot be built from a token that does not carry the triple. It is used by into_cursor here, so no allow(dead_code) is needed and the droplet builds and lints clean alone.\n\nREUSE LibsqlError::CorruptRow -- do NOT add a LibsqlError variant: the workspace holds exhaustive matches over error enums behind feature-gated targets (HYLLA.md 2.1) and a new variant would land E0004 on a surface this droplet does not validate.\n\nTHE ORDER BY IS NOT TOUCHED HERE: the resume PREDICATE in nodes_sql/edges_sql stays exactly as it is (node_id > ? for nodes, the four-column row-value for edges), because it must keep matching the ordering still in force. CONSEQUENCE, and it is stated rather than glossed: the format tag introduced here guards the PRE-SEGMENT format only. A token minted after this droplet and replayed after D2/D3 carries the NEW tag under the OLD ordering. Either D2 and D3 bump the tag again when they flip the ordering, or the segment lands as ONE wave with no token surviving between droplets. The orchestrator picks one and the chosen one is tested.\n\nFIELD AND COLUMN SPELLING, RESOLVED -- THIS IS NOT AN UNKNOWN: this droplet is blocked_by TR-RENAME-SQL, whose title is Rename the three PERSISTED COLUMNS to snapshot_start/snapshot_end and whose oracle asserts pragma_table_info reports snapshot_start and snapshot_end and NEITHER old name, under DL-219. The Rust field spelling follows from TR-RENAME-MODEL in the same segment. RE-DERIVE both from real bytes before writing code -- at HEAD crates/hylla-model/src/snapshot.rs and crates/hylla-storage-libsql/src/schema.rs still spell them version_start/version_end -- but do NOT record the spelling as an open unknown; its own blocker determines it.\n\nR41 TWIN OBLIGATION: this droplet gets a proof twin and a falsification twin. The falsifier MUST mutate PRODUCTION and never loosen an assertion, AND it must be ARITY-AWARE: deleting the tag check alone is insufficient, because the widening also changes field count, so a legacy token stays rejected and the required RED never goes RED. Each decoder gets its own compile-stable falsifier that RESTORES a legacy decode branch, synthesizing the missing fields.\n\nALSO OWED, field: title. REPLACE WITH EXACTLY: Version the page-cursor format, widen both resume keys with scope triple plus snapshot_start, and REFUSE every legacy token."
+    }
+  ],
+  "outcome": null
+}
