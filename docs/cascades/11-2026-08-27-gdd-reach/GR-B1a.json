@@ -58,6 +58,11 @@
       "ts": "2026-08-30T15:00:00Z",
       "author": "orchestrator",
       "body": "THE REFUTATION DOES NOT STAND, because it turns on a COUNT. DL-241 and DL-242 repeal the numeric stop outright: measured sizing is REPORTED TELEMETRY and is never a veto, and the planner owes a written reviewability argument rather than a number. A lens that refutes because it re-derived 11 symbols and 186 LOC against a recorded 3 and 90 has found a TELEMETRY DEFECT, not a defect in the work. THE TELEMETRY DEFECT IS REAL AND WORTH RECORDING: three sources produced three different numbers for the same diff -- the record's 3 and 90, the proof lens's 7 and 109, the falsification lens's 11 and 186. That spread is exactly why DL-152 took authorship of the measurement away from the builder, and it says the re-derivation rule is not being applied consistently. Worth fixing in the method; not grounds to reject shipped code. BEHAVIOUR WAS SUPPORTED BY THE PROOF LENS on every clause, with five tests green and the existing settings API consumed unreshaped. GR-B1a stands. If a lens finds a BEHAVIOURAL defect here, that is a different verdict and this comment does not pre-empt it."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "Round-2 falsification MAJOR-1 is a PRODUCTION defect and is re-homed to GR-B2: the universal wording this record's outcome carries is also shipped at crates/hylla-cli/src/cmd/lsp.rs:4-5, and an outcome is write-once so the wording here stands as history rather than as a live claim. MINOR-2 CARRIED: this record's objective cites hylla-mcp/src/tools/gdd.rs, which does not resolve from the repository root; the real path is crates/hylla-mcp/src/tools/gdd.rs and the privacy claim it supports holds. MINOR-3 CARRIED as a real oracle weakness: --command, --arg and --root-marker are required, but the refusal tests cover only omitted --arg and --root-marker, so a compiled command default could be introduced without reddening any of the five. Sol's ten hylla-cli test failures are NOT a regression - all ten die at crates/hylla-test-support/src/fixture_server.rs:168 because that sandbox denies loopback binding, and the five LSP tests it was grading all passed."
     }
   ],
   "outcome": {

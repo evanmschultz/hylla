@@ -1,0 +1,41 @@
+{
+  "id": "GR-B2",
+  "cascade": "gdd-reach",
+  "parent": "GR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the lsp module doc names the legs the gate actually covers",
+  "objective": "The LSP gate's universal over-claim is retracted in the PLAN but still SHIPPED in Rustdoc. crates/hylla-cli/src/cmd/lsp.rs:4-5 states that without this surface 'every code-language GDD edit stays refused by the MCP lsp-unavailable gate'. That is false: the gate covers CONTENT-LANDING legs only - edit_region and the create_file/move_file DESTINATION - while delete_file and a move's SOURCE are explicitly UNAFFECTED, stated in the tool's own description at crates/hylla-mcp/src/tools/gdd.rs:1729. A module doc that overstates a gate teaches every future reader, and every summary Hylla generates from these bytes, that a refusal covers cases it does not. Correct the doc to what the gate does; change no behaviour. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/lsp.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "crates/hylla-cli/src/cmd/lsp.rs's module doc names the gated legs EXPLICITLY - edit_region and the create_file/move_file destination - and states that delete_file and a move's source are not gated. No sentence in that file asserts the gate covers every code-language GDD edit. The wording is a DOC change only: no function signature, no control flow and no test expectation moves, and `cargo nextest run -p hylla-cli -E 'test(lsp)'` reports the same pass count before and after."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(lsp)'. Record the pass count BEFORE the edit and after; they must match, because a doc change that moves a test count is not a doc change.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-cli --no-deps must build clean, and cargo fmt --all -- --check must exit 0.",
+    "THE DOC IS THE DELIVERABLE, SO THE FALSIFIER IS A READING, NOT A MUTATION: quote crates/hylla-mcp/src/tools/gdd.rs:1729 verbatim beside the new wording and show each gated and each exempt leg named in the description appears on the correct side. A doc claim with no cited production line behind it is the defect being repaired."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
