@@ -7,14 +7,14 @@
   "lens": null,
   "title": "Five disjoint MVP streams, built concurrently",
   "objective": "Byte-verified product gaps from the MVP inventory, chosen because their file scopes do not intersect and they can therefore run at full concurrency. Community detection is MVP per developer ruling 2026-08-27 but is sequenced LAST, as a caller-selected query option with a comparison against our embeddings-plus-verdict grouping.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each stream lands independently with its own executed proof.",
-    "No two streams touch the same file."
+    "EVERY PAIR OF STREAMS SHARING A FILE IS SERIALIZED BY A blocked_by EDGE. The former clause asserted the streams touch no file in common, and the commits falsify that three times: MP-SEARCH and MP-RANK both write crates/hylla-fe-api/src/api.rs, MP-ENRICH and MP-SCC both write crates/hylla-enrich/src/ready.rs, and MP-READ and MP-READ-FIX both write crates/hylla-mcp/src/tools/gdd.rs. Disjointness is not the property this cascade has; ordering is, and each of those three pairs carries an edge in one direction.",
+    "EVERY STREAM THAT LANDED CARRIES ITS OWN EXECUTED PROOF, AND THE ONES THAT DID NOT ARE NAMED RATHER THAN COUNTED AS LANDED. MP-ENV is failed/blocked: FORK-3 is a MISSING-CALLER defect owned by the unbuilt hylla-runtime route resolution, re-homed by DL-206 and DL-229, and nothing here may report it shipped. MP-RANK-2, MP-READ-FIX and MP-SEAL are pending. This cascade's outcome is therefore PARTIAL, and a clause reading as universal over the streams would be satisfied only by ignoring the four that are not complete."
   ],
   "context_blocks": [],
   "sizing": {
