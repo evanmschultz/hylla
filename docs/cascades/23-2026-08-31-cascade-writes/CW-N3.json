@@ -12,7 +12,7 @@
   "blocked_by": [
     "CW-N2",
     "CW-N2-build-qa-proof",
-    "CW-N2-build-qa-falsification"
+    "CW-N2-build-qa-falsification-r2"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",

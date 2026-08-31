@@ -7,11 +7,10 @@
   "lens": null,
   "title": "The seal",
   "objective": "DL-236 whole-tree barrier. Minted RETROSPECTIVELY: this cascade built and completed two droplets with no barrier in the tree at all, which is precisely the pdfcaps failure DL-236 exists to prevent. Recording it now does not make the builds sealed - it makes the omission visible instead of invisible.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
-    "GR-plan-qa-proof-r2",
-    "GR-plan-qa-falsification-r2"
+    "GR-plan-qa-proof-r2"
   ],
   "paths": [],
   "crates": [],
@@ -34,6 +33,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "R62. GR plan-QA closes at round 2 under DL-237's cap. Round 2 split: proof SUPPORTED, falsification REFUTED on one BLOCKING and one MAJOR, both repaired here and both mechanically verifiable without a further lens, which is why no round 3 is minted. THE BLOCKING WAS A RECORD DEFECT, NOT AN INVALID GRADING. Both r2 twins were dispatched with GR's live two-clause acceptance embedded verbatim in their prompts, so each lens graded the current contract; what was stale was the twins' own acceptance field, copied at mint time and never re-synced, which left the retracted GDD-READ clause sitting in the instrument of record. Both twins are now synced to the target. THE MAJOR WAS A REAL OVER-CLAIM: the objective asserted the LSP gate covers every code-language GDD edit, and crates/hylla-mcp/src/tools/gdd.rs:1729 states in the tool's own description that delete_file and a move's SOURCE are unaffected while edit_region and the create_file/move_file DESTINATION refuse. The objective and clause 1 now scope to content-landing legs, which is what the single create_file oracle can actually settle."
+    }
+  ],
   "outcome": null
 }

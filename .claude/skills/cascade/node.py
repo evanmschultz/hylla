@@ -85,7 +85,6 @@ CB_KEYS = {"ref", "anchor_state", "kind", "label", "importance", "anchor_text"}
 
 
 def _parse_blocks(specs) -> list:
-    """`ref=<path-or-symbol>,anchor_state=existing|new` plus any of kind/label/importance/anchor_text."""
     out = []
     for spec in specs or []:
         block, last = {}, None

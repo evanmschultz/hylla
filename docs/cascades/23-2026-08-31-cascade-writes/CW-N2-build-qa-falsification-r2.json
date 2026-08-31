@@ -1,0 +1,34 @@
+{
+  "id": "CW-N2-build-qa-falsification-r2",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification on CW-N2 \u2014 attack the closed set and the comma path",
+  "objective": "ROUND 2 build-QA on CW-N2, the droplet that widened node.py's context_block key set from four keys to six so `label` and `anchor_text` become writable through the only sanctioned write path. Round 1 REFUTED. Its verdict sits verbatim in CW-N2-build-qa-falsification's outcome.evidence in this directory - READ IT FIRST and RE-TEST its findings rather than rediscovering them.\n\nWHAT ROUND 1 FOUND AND WHAT WAS DONE ABOUT IT. Two MAJORs, both repaired, and BOTH ARE YOURS TO VERIFY rather than take on trust.\n\nMAJOR-1, stale anchor labels: four of CW-N2's own context_blocks carried labels describing lines they do not sit on - `node.py:74-101` was labelled as holding a FOUR-key allowlist when the six-key CB_KEYS is a single line, and the single-line refs :92, :79 and :97 named a parser definition none of them contains. All four labels were rewritten in place through `node.py anchor`, which replaces by REF EQUALITY, each new label asserted against that ref's real bytes before the write. RE-DERIVE ALL FOUR. A label repair that is itself unverified is the same defect again, and containment in a RANGE is not evidence for a SINGLE-LINE ref.\n\nMAJOR-2, two comments narrating HOW instead of WHY, which HYLLA.md section 8 makes a hard rule because Hylla ingests this repo and a narrating comment poisons the summary generated from it: a `_parse_blocks` docstring listing accepted syntax, and a `block()` helper docstring in node_test.py restating its return. Both DELETED. Confirm they are gone and that nothing equivalent was introduced elsewhere in the diff.\n\nMINOR-3 was an acceptance clause asserting `node.py:74` is the `def` line. It is blank; the def is :87, inside the cited range. The clause now says so. Verify.\n\nWHAT IS KNOWN-OPEN AND IS NOT YOURS TO RE-RAISE AS NEW: round 1's UNVERIFIED-5 said the historical 58/62 and 61/62 falsifier runs have no retained output beyond the self-report. That remains true and a read-only lens cannot settle it. Report it as carried, not as a new defect.\n\nHIGHEST-YIELD ATTACKS, RANKED: a context_block whose anchor_text no longer matches the bytes at its ref; a key accepted by the parser that the checker never reads, or vice versa; a comma-bearing label that does NOT round-trip through the continuation branch; a seventh key that is silently ACCEPTED rather than refused; an acceptance clause an INERT change satisfies. VERIFY THAT PROPERTIES STILL HOLD rather than enumerating attacks on our own tooling - this is internal build-process tooling, not a security product.\n\nEXECUTE, do not derive: `python3 -B .claude/skills/cascade/node_test.py` and `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes`. Report both verbatim. The orchestrator measured 62/62 after the repairs; that is a claim to confirm or refute.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N2",
+    "CW-N2-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

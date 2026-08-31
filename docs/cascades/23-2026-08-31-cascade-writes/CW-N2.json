@@ -19,23 +19,11 @@
   ],
   "crates": [],
   "acceptance": [
-    "node.py anchor --id X --context-block ref=.claude/skills/cascade/node.py:74-101,anchor_state=existing,anchor_text=def _parse_blocks,importance=primary writes a block whose anchor_text is exactly def _parse_blocks and whose importance is primary. Today the same call exits 2 with the unknown-key refusal, so an inert change cannot satisfy this clause. The ref is REAL and its lines really contain that text - node.py:74 is the def line - which is what makes the next clause reachable.",
+    "node.py anchor --id X --context-block ref=.claude/skills/cascade/node.py:74-101,anchor_state=existing,anchor_text=def _parse_blocks,importance=primary writes a block whose anchor_text is exactly def _parse_blocks and whose importance is primary. Today the same call exits 2 with the unknown-key refusal, so an inert change cannot satisfy this clause. The ref is REAL and its lines really contain that text - the def line is node.py:87, inside that range - which is what makes the next clause reachable.",
     "The same call carrying an unrecognised key still exits 2 naming that key, and a block with no anchor_state or an anchor_state outside existing or new is still REFUSED.",
     "Running the validator over the directory holding that record, NO problem line names that block: the ref resolves at check_nodes.py:911-965, the range is in file, and the anchor_text comparison at check_nodes.py:959-965 FINDS the text instead of reporting that the lines say something else. That is the check that the stored shape is the one FORMAT describes rather than one node.py invented, and it can only pass because the cited path exists."
   ],
   "context_blocks": [
-    {
-      "ref": ".claude/skills/cascade/node.py:74-101",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "_parse_blocks and its four-key allowlist"
-    },
-    {
-      "ref": ".claude/skills/cascade/node.py:92",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "the exact allowlist line being widened"
-    },
     {
       "ref": ".claude/skills/cascade/check_nodes.py:892-965",
       "anchor_state": "existing",
@@ -55,16 +43,28 @@
       "label": "the context_blocks field set, and the only place importance appears in FORMAT.md"
     },
     {
+      "ref": ".claude/skills/cascade/node.py:74-101",
+      "anchor_state": "existing",
+      "label": "CB_KEYS and _parse_blocks - the closed key set and the parser that enforces it",
+      "kind": "code"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:92",
+      "anchor_state": "existing",
+      "label": "why a fragment carrying no = continues the previous value instead of being refused",
+      "kind": "code"
+    },
+    {
       "ref": ".claude/skills/cascade/node.py:79",
       "anchor_state": "existing",
-      "kind": "code",
-      "label": "_parse_blocks, the single place a context_block's shape is defined"
+      "label": "why the key set is CLOSED - an open set turns a typo into a field the checker never reads",
+      "kind": "code"
     },
     {
       "ref": ".claude/skills/cascade/node.py:97",
       "anchor_state": "existing",
-      "kind": "code",
-      "label": "the four-key allowlist this droplet widens"
+      "label": "the refusal for a leading fragment with no previous value to continue",
+      "kind": "code"
     }
   ],
   "sizing": {

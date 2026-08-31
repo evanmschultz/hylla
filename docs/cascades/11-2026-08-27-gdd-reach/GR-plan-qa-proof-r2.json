@@ -13,9 +13,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A production surface registers an LSP server, and a code-language GDD edit that refuses today succeeds after registration - proven end to end against a real corpus.",
-    "An agent can READ a region and a whole file through Hylla MCP, so the edit loop never requires a builtin file tool.",
-    "Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade must stay independent of it."
+    "A production surface registers an LSP server through the shipped hylla binary, and a code-language create_file that refuses with the typed lsp-unavailable tag BEFORE registration SUCCEEDS after it - a CONTENT-LANDING leg, the only kind the gate covers - proven end to end over a real hylla serve stdio session. THE CORPUS IS IN-MEMORY and the node is asserted through the tool result, never read back from a persisted row; saying 'against a real corpus' would claim an oracle this test does not bear.",
+    "Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade stays independent of it."
   ],
   "context_blocks": [],
   "sizing": {

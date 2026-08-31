@@ -114,7 +114,6 @@ def node(dst, nid):
 
 
 def block(dst, nid, ref):
-    """The one context_block on <nid> carrying <ref>, or {} when none does."""
     for b in node(dst, nid).get("context_blocks") or []:
         if b.get("ref") == ref:
             return b
