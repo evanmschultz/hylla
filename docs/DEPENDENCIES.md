@@ -314,6 +314,29 @@ decision, not a shortage of effort.
   positive control passed. Permitted only as a **user-declared option** for URL/DOI ingest against a
   service the USER operates — never bundled, never spawned by us, never a local document parser.
   Superseded in preference by the local-first design.
+- **Browser-driving crates — NONE ADOPTED; evaluated so DL-251 rests on manifests, not on reputation.**
+  All three were read from the published `.crate`, all non-yanked, all **zero OSV advisories**
+  (positive control passed: `time 0.1.44` and `smallvec 1.6.0` each returned 2), accessed 2026-08-31.
+  **`chromiumoxide` 0.9.1** (2026-02-25, MIT OR Apache-2.0) — `build = false`, `default = ["bytes"]`,
+  `fetcher` OPTIONAL, so default features ship **zero browser bytes and no build-time download**;
+  `src/detection.rs` locates an installed Chrome/Chromium and errors when absent. It LAUNCHES a
+  discovered browser as well as attaching to a running one.
+  **`fantoccini` 0.22.1** (2026-02-28, MIT OR Apache-2.0) — no build script, no manager, no fetcher;
+  strict connect-only to a WebDriver the user already runs. **The cleanest fit for DL-251.**
+  **`thirtyfour` 0.37.5** (2026-08-12, MIT OR Apache-2.0) — **THE TRAP, and it is enabled by default.**
+  No build script and it never downloads a BROWSER, but `manager` is in the DEFAULT feature set and
+  runtime-downloads chromedriver/geckodriver/msedgedriver from googlechromelabs.github.io and
+  github.com/mozilla/geckodriver on the managed constructor. **Requires `default-features = false`
+  under DL-251**, which forbids unattended executable downloads.
+- **Pure-Rust static web path — the DEFAULT route under DL-251, no browser at any point.**
+  Verified 2026-08-31, all non-yanked, all zero OSV, none younger than 72h so §2's window does not
+  bite: **`html5ever` 0.39.0** (2026-03-13, MIT OR Apache-2.0) · **`scraper` 0.27.0** (2026-05-11,
+  ISC) · **`htmd` 0.5.5** (2026-07-27, **Apache-2.0**) for HTML→Markdown.
+  **`html2md` 0.2.17 is REJECTED — GPL-3.0+**, disqualifying for a shipped binary, and it is the
+  obvious search hit, which is why the rejection is recorded rather than left implicit.
+  ⚠ **UNMEASURED:** `htmd` 0.5.5 pins html5ever **0.38** while `scraper` 0.27.0 is on **0.39**, so
+  taking both may duplicate html5ever in the build. Flagged from manifests, not from a resolved
+  lockfile — settle with `cargo tree -d` before adopting both.
 - **The `epub` crate** — **REJECTED, GPL-3.0.** `rbook` (Apache-2.0) is the permissive alternative and
   is the one to use for the pure-Rust epub path. Recorded because `epub` is the obvious search hit and
   the licence is easy to miss.

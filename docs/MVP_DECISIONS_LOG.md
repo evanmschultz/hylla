@@ -9045,3 +9045,44 @@ comment and no call. Wiring LSP into ingest edge resolution is NEW MVP WORK.
 *Falsifiable: an MVP plan treating LSP-assisted ingest as roadmap; a doc asserting MVP ingestion
 never executes code; an ingest tool definition with no untrusted-code warning; a claim the static
 resolver emits false edges.*
+
+## DL-251 · Hylla ships NO browser and DOWNLOADS none; web ingest is static-first and a browser is a user-supplied optional capability (dev-ruled 2026-08-31)
+
+**THE RULING, in the developer's words: "I DO NOT want chromium in our app!"** No browser engine,
+no browser binary, and no driver binary is bundled in the Hylla binary, vendored in the repo,
+downloaded at build time, or downloaded at run time. Users who need dynamic rendering install a
+browser and its driver THEMSELVES and declare it; that follows the first rule — Hylla enforces the
+declaration and does not supply the capability.
+
+**STATIC-FIRST, AND THIS IS DELIBERATELY THE OPPOSITE OF FIRECRAWL.** Research verified against
+firecrawl at `162e6604` (2026-08-31) that its default self-hosted stack tries the BROWSER FIRST —
+`playwright` quality 20 versus `fetch` quality 5 — and treats plain HTTP as the DOWNGRADE, in a
+separate 2 CPU / 4 GB container reached over HTTP. Hylla inverts that ordering: the pure-Rust static
+path is the default and the only path that always exists.
+
+**THERE IS NO JAVASCRIPT DETECTOR TO COPY, and assuming one exists is the trap.** Firecrawl performs
+no client-rendered-versus-static detection at all; its only content signal is the post-hoc
+`isLongEnough = checkMarkdown.trim().length > 0`, and its real escalation trigger is anti-bot status
+codes, not JavaScript. **So Hylla does not classify a page as dynamic. It extracts, and when
+extraction yields nothing it REPORTS that** — an empty extraction from a client-rendered page is a
+NO SILENT CAPS violation if it is passed off as a result.
+
+**WHEN A BROWSER IS ABSENT, FAIL LOUD.** A declared browser route that cannot be reached is a typed
+reported error naming what is missing, never a silent fallback to an empty static result.
+
+**THE RUST SIDE MAKES THIS CHEAP, verified crate-by-crate against published manifests.**
+`chromiumoxide` 0.9.1 sets `build = false` and its `fetcher` is NOT a default feature, so with
+default features it ships zero browser bytes and only DETECTS an installed browser; `fantoccini`
+0.22.1 is the strictest connect-only option, with no manager, no fetcher and no build script.
+**`thirtyfour` 0.37.5 IS THE HAZARD and needs `default-features = false` if it is ever used:** its
+`manager` feature is ON BY DEFAULT and runtime-downloads chromedriver/geckodriver/msedgedriver from
+googlechromelabs.github.io and github.com. That is not a browser, but it is an unattended network
+fetch of an executable and this ruling forbids it.
+
+**LICENCE TRAP ON THE STATIC PATH: `html2md` is GPL-3.0+ and is REJECTED for a shipped binary.**
+`htmd` (Apache-2.0) is the converter to use. Note `htmd` 0.5.5 pins html5ever 0.38 while `scraper`
+0.27.0 is on 0.39 — a possible duplicate build, flagged and unmeasured.
+
+*Falsifiable: a browser, browser engine, or driver binary bundled, vendored, or downloaded by Hylla
+at any time; a dependency enabling `chromiumoxide/fetcher` or `thirtyfour/manager`; a web ingest
+that returns an empty extraction as success; a GPL-licensed converter on the shipped path.*
