@@ -1,0 +1,36 @@
+{
+  "id": "DD-DOC-FIX-build-qa-falsification",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of DD-DOC-FIX",
+  "objective": "Grade DD-DOC-FIX, which re-scoped the affirmative half of a two-sided doc-lock in crates/hylla-doc/src/gate.rs after THREE prior rounds each refuted the previous narrowing. THE THREE HOLES IT CLAIMS TO CLOSE: a rustdoc line inside the TEST MODULE satisfying a requirement about API documentation; a FOUR-SLASH comment satisfying a three-slash rustdoc prefix test while being an ordinary comment in Rust; and a sentence that names the guarantee and then DENIES it, which passed because the negation scan read only the text BEFORE the phrase. THE DEVIATION IS THE MOST INTERESTING PART AND YOU SHOULD ATTACK IT FIRST. The brief specified scanning the WHOLE trailing sentence for negators. The builder executed that literal rule and found it REDS ON THE UNMUTATED TREE, because loader.rs uses REINFORCING negation - the guarantee is stated and the following clause restates it with another never. It implemented instead: negators over the phrase's own trailing CLAUSE, plus a bounded RETRACTOR word set over the whole trailing sentence. Judge whether that split is principled or whether it is tuned to pass this one tree - the sharpest question available here is whether a DIFFERENT true sentence, or a different FALSE one, falls on the wrong side of that line. WHAT MUST NOT HAVE REGRESSED: the DENIAL half keeps its WIDE scope, so a false ordering claim in an ORDINARY comment inside the test module must still RED. The truncation rests on a precondition - exactly one column-zero cfg-test attribute per file, opening the last item - and there is a test asserting it; judge whether that assertion actually holds the precondition or merely restates it. WHETHER THE STATED BOUND IS HONEST: the lock is meant to admit that it decides an unnegated claim and a sentence-local denial and NOT arbitrary natural language. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Say UNVERIFIED where you cannot settle something. EXECUTE, do not derive: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects. Report both verbatim. YOUR LENS IS FALSIFICATION: can it be FALSE? Consider, none pre-confirmed: a true sentence the retractor set reds; a false sentence it admits; a rustdoc form the predicate misses or a non-doc form it accepts; a file where the truncation precondition does not hold; a behavioural change smuggled into a test-only diff. VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks - this is a local-first developer tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-doc/src/loader.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
