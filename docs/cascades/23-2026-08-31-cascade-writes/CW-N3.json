@@ -25,46 +25,46 @@
   ],
   "context_blocks": [
     {
-      "ref": ".claude/skills/cascade/node.py:56",
+      "ref": ".claude/skills/cascade/node.py:71",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "AMENDABLE, the set replace consults",
-      "anchor_text": "AMENDABLE = {"
+      "anchor_text": "AMENDABLE = {",
+      "label": "AMENDABLE, the set replace consults"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:248",
+      "ref": ".claude/skills/cascade/node.py:335",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the context_blocks branch this droplet added to replace",
-      "anchor_text": "elif a.field == \"context_blocks\":"
+      "anchor_text": "elif a.field == \"context_blocks\":",
+      "label": "the context_blocks branch this droplet added to replace"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:180",
+      "ref": ".claude/skills/cascade/node.py:204",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "cmd_anchor, which replaces by REF EQUALITY and can never DROP a block",
-      "anchor_text": "def cmd_anchor("
+      "anchor_text": "def cmd_anchor(",
+      "label": "cmd_anchor, which replaces by REF EQUALITY and can never DROP a block"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:214",
+      "ref": ".claude/skills/cascade/node.py:284",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "cmd_replace, the whole-list rewrite",
-      "anchor_text": "def cmd_replace("
+      "anchor_text": "def cmd_replace(",
+      "label": "cmd_replace, the whole-list rewrite"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:114",
+      "ref": ".claude/skills/cascade/node.py:138",
       "anchor_state": "existing",
       "kind": "code",
       "label": "the anchor_state refusal that runs before the record is loaded",
       "anchor_text": "needs anchor_state=existing|new,"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:240",
+      "ref": ".claude/skills/cascade/node.py:321",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the backtick guard on a replace value",
-      "anchor_text": "--value contains a backtick pair"
+      "anchor_text": "--value contains a backtick pair",
+      "label": "the backtick guard on a replace value"
     }
   ],
   "sizing": {

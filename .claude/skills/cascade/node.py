@@ -8,6 +8,7 @@ both this and its hook exemption once Hylla writes its own nodes (RM25).
 
     node.py create  <dir> --id X --cascade C --parent P --kind plan --title T --objective O [...]
     node.py set     <dir> --id X --field status --value complete
+    node.py set     <dir> --id X --field parent --value P   (or --null for none)
     node.py replace <dir> --id X --field acceptance --value "..." [--value "..."]
     node.py comment <dir> --id X --author orchestrator --body "..."
     node.py outcome <dir> --id X --verdict supported --status complete [--evidence E ...]
@@ -38,7 +39,21 @@ LEGAL_NEXT = {
 # transition-checked subcommand, comments is append-only, blocked_by has
 # `block`/`unblock` — an ordering edge is the one thing a whole-list write can
 # silently drop, so each edge moves one at a time under its own verb.
-SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"}
+# `parent` is here because a field that can be WRONG and cannot be CORRECTED makes
+# destroying real records the routine repair, which is a worse operation than the
+# fault: a QA twin's parent is its TARGET'S parent, since a twin is its target's
+# SIBLING, and a twin minted pointing at its target is REDded by the validator with
+# no sanctioned way back. It is the only settable field whose bad value corrupts the
+# SHAPE of the tree rather than the contents of one node, so it alone carries the
+# guards below. seams/unknowns/sizing stay create-only — nothing has shown the same
+# need, and sizing already has an append-beside verb.
+SETTABLE = {"status", "title", "objective", "risky", "require_children_complete",
+            "parent"}
+# Fields a repair may set to JSON null. A cascade root, and a twin whose target IS the
+# root, both legitimately carry none — so a repair path that cannot express ABSENCE
+# cannot fix the case that motivated making the field repairable at all. Spelled as its
+# own flag rather than a sentinel string, because every sentinel is also a legal node id.
+NULLABLE = {"parent"}
 # List fields `replace` may rewrite WHOLE. They are what grades a droplet, so a
 # create refused mid-draft leaves a record that asserts nothing until they can be
 # repaired — and repair means correcting a wrong clause, which appending cannot do.
@@ -69,6 +84,15 @@ def _split(vals) -> list:
     for v in vals or []:
         out.extend(p.strip() for p in v.split(",") if p.strip())
     return out
+
+
+def _pieces(vals) -> int:
+    """Comma pieces AS TYPED, blanks counted — the number `_split` must return.
+
+    The count `_split` cannot report: it drops blank pieces to build the list, so only a
+    caller holding both numbers can tell a flattened list from a shortened one.
+    """
+    return sum(len(v.split(",")) for v in vals)
 
 
 def die(msg: str) -> NoReturn:
@@ -188,12 +212,58 @@ def cmd_anchor(a):
     save(f, n)
 
 
+def _check_parent(d: pathlib.Path, nid: str, new: str) -> None:
+    """Refuse a re-parent that leaves a tree no reader can walk.
+
+    An unresolvable parent points the record at nothing: the walk from the root never
+    reaches it and it is silently absent from the very structure it claims a place in.
+
+    A node made its OWN parent is the degenerate cycle, named separately because the
+    message a caller sees should be the mistake they made.
+
+    A CYCLE AT ANY DEPTH is the guard that carries the weight. A self-check is
+    completely inert against a two-node cycle: every node on one names a parent that
+    exists and is not itself, so each record passes inspection alone while the
+    component they form hangs off no root at all. The ancestry is therefore walked to
+    its end, on the PROSPECTIVE tree this call would write.
+    """
+    recs = _records(d)
+    if new == nid:
+        die(f"{nid} cannot be its own parent — a node is not its own ancestor")
+    if new not in recs:
+        die(f"parent {new!r} resolves to no node in {d} — a record parented to nothing "
+            f"is unreachable from the root and belongs to no tree")
+    chain, seen, cur = [nid], {nid}, new
+    while cur is not None:
+        chain.append(cur)
+        if cur in seen:
+            die(f"parent {new!r} closes a cycle {' -> '.join(chain)} — an ancestry that "
+                f"returns to its start describes no tree, at any depth")
+        seen.add(cur)
+        nxt = recs.get(cur, (None, {}))[1].get("parent")
+        # A parent already dangling ABOVE this node predates the call and is not what
+        # this call is being judged on; the walk stops rather than blaming the caller.
+        cur = nxt if nxt in recs else None
+
+
 def cmd_set(a):
     if a.field not in SETTABLE:
         die(f"field {a.field!r} is not settable here (settable: {sorted(SETTABLE)}). "
             "sizing/outcome/comments/blocked_by have their own rules")
-    f, n = load(pathlib.Path(a.dir), a.id)
-    if a.field == "status":
+    if a.value is None and not a.null:
+        die(f"`set --field {a.field}` needs --value"
+            + (" or --null" if a.field in NULLABLE else ""))
+    if a.value is not None and a.null:
+        die("--value and --null are mutually exclusive")
+    if a.null and a.field not in NULLABLE:
+        die(f"--null is only legal for {sorted(NULLABLE)}, not {a.field!r}")
+    d = pathlib.Path(a.dir)
+    f, n = load(d, a.id)
+    if a.field == "parent":
+        if not a.null:
+            _check_parent(d, a.id, a.value)
+        n["parent"] = None if a.null else a.value
+    elif a.field == "status":
         if a.value not in STATUSES:
             die(f"status {a.value!r} not in {sorted(STATUSES)}")
         cur = n.get("status")
@@ -236,6 +306,10 @@ def cmd_replace(a):
     exists to catch, and storing the survivors writes a NARROWER scope than the
     author typed while reporting OK. The counts are named so the caller can see
     which element went missing.
+
+    A blank comma PIECE inside a PATH_SHAPED element refuses on the same ground,
+    counted after the split so a separator-only element — non-blank as a string,
+    contributing nothing as a scope — cannot pass as one.
     """
     if a.field not in AMENDABLE:
         die(f"field {a.field!r} is not replaceable here (replaceable: {sorted(AMENDABLE)}). "
@@ -256,12 +330,29 @@ def cmd_replace(a):
             f"{len(vals)} usable — the rest are blank. Storing the usable ones would write "
             "a narrower scope than was typed; nothing was written. Re-issue the whole list")
     if a.field in PATH_SHAPED:
+        pieces = _pieces(vals)
         vals = _split(vals)
     elif a.field == "context_blocks":
         vals = _parse_blocks(vals)
+        pieces = len(vals)
+    else:
+        pieces = len(vals)
     if not vals:
         die(f"`replace --field {a.field}` needs at least one non-empty value — "
             "an empty list is the state this verb repairs, never one it may write")
+    # EVERY comma piece must survive, THE TRAILING ONE INCLUDED. A trailing comma may be
+    # a deliberate habit, but at this boundary it is indistinguishable from `--value "$a,$b"`
+    # with $b eaten, and an unset LAST variable is the commonest shape of that accident — so
+    # exempting it would exempt the very case the guard exists for. A rule the caller cannot
+    # state in one sentence is a rule nobody applies. Refusing a deliberate trailing comma
+    # costs one re-issue; accepting it costs a scope narrower than the author typed, reported
+    # OK. Only PATH_SHAPED counts pieces: a comma in a clause or a validation step is PROSE
+    # and stays one element, so counting there would shred the sentence it was measuring.
+    if len(vals) != pieces:
+        die(f"`replace --field {a.field}` was handed {pieces} comma piece(s), "
+            f"{len(vals)} usable — the rest are blank. A blank piece is a value a shell ate "
+            "between two separators. Storing the survivors would write a narrower scope than "
+            "was typed; nothing was written. Re-issue the whole list with no empty piece")
     f, n = load(pathlib.Path(a.dir), a.id)
     n[a.field] = vals
     save(f, n)
@@ -570,7 +661,11 @@ k.set_defaults(fn=cmd_anchor)
 
 s = common(sub.add_parser("set"))
 s.add_argument("--field", required=True)
-s.add_argument("--value", required=True)
+s.add_argument("--value")
+s.add_argument("--null", action="store_true",
+               help=f"write JSON null; only {sorted(NULLABLE)} may carry none. A flag "
+                    "and not a sentinel value, because every sentinel string is also a "
+                    "legal node id")
 s.set_defaults(fn=cmd_set)
 
 r = common(sub.add_parser("replace"))

@@ -1,0 +1,48 @@
+{
+  "id": "CW-N13",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a stored context_block can be rewritten, or is refused when it cannot",
+  "objective": "A CONTEXT_BLOCK THAT WAS SUCCESSFULLY STORED CANNOT ALWAYS BE REWRITTEN. The writer accepts shapes on the way IN that it cannot express on the way BACK OUT, so a field the contract calls amendable is amendable only for values that avoid two undocumented characters. REPRODUCED BY THE ORCHESTRATOR WHILE DOING REAL WORK, not by hunting: re-pointing six drifted anchors on a sibling record took four failed attempts against the format before landing. TWO DISTINCT SHAPES, and they fail differently, so decide about each. ONE, A NEWLINE IN PROSE. The spec parser reads comma-separated key=value pairs, and a stored label carrying a newline cannot be handed back through either input route - the parser reads the newline as more content and reports unknown keys that are fragments of the previous value welded to the next key. TWO, A COMMA IN BOTH PROSE FIELDS. A fragment with no equals sign is deliberately treated as a continuation of the previous value, which is CORRECT and must be preserved because a label is prose and prose contains commas - but it only reconstructs the LAST field, so if both label and anchor_text carry a comma, no ordering round-trips them. THE BUG IS THE ASYMMETRY, NOT THE PARSER. The continuation rule is right. What is wrong is that storage accepts values the rewrite path cannot express, and NOTHING SAYS SO - not the help text, not the contract document, not an error at write time. The orchestrator normalised whitespace in the affected labels to land the repair, which preserved their meaning but was a content change made to satisfy a format rather than a decision anyone took. DECIDE DELIBERATELY AND RECORD THE CHOICE: either make the round trip total, or REFUSE the unexpressible shape AT WRITE TIME so it never enters a record. Both are defensible. What is not defensible is accepting a value that can never be corrected, because that is how a stale anchor becomes permanent. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N11-build-qa-proof",
+    "CW-N11-build-qa-falsification",
+    "CW-N12-build-qa-proof",
+    "CW-N12-build-qa-falsification"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EVERY CONTEXT_BLOCK THE WRITER ACCEPTS CAN BE READ BACK AND REWRITTEN UNCHANGED, or the shape is REFUSED AT WRITE TIME with a message naming the offending field and character. Proven round-trip, not asserted: store a block whose label contains a newline and whose label and anchor_text BOTH contain commas, read the record, rewrite it through replace, and assert the stored block is byte-identical to what the first write produced. Under the refuse-instead option, the same input is rejected by create AND by replace and no record is written. The existing continuation behaviour for a single comma-bearing prose field must still work - that control is what stops a fix buying the clause by refusing every comma."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py. Run it BEFORE any edit to re-derive the baseline; the total has moved repeatedly as siblings landed.",
+    "COVER BOTH INPUT ROUTES. A context_block reaches the writer through --context-block on create and through --value and --value-file on replace, and --value-file is action=append, ONE FILE PER ELEMENT rather than one file of many lines. Whichever route the decision governs, all of them must agree - a shape refused by one and accepted by another is the same asymmetry one level along.",
+    "THE CONTINUATION RULE IS LOAD-BEARING AND MUST NOT REGRESS: a label containing a comma, as the only comma-bearing prose field, still stores whole. Assert it explicitly.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore the asymmetry - accept the shape on write while leaving the rewrite path unable to express it - and confirm the round-trip case REDS while the single-comma control stays GREEN. Restore and confirm the raised total.",
+    "UPDATE docs/cascades/FORMAT.md IN THE SAME CHANGE if the decision changes what a caller may write. A writer whose contract document does not describe its refusals is the defect class this cascade keeps repairing."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

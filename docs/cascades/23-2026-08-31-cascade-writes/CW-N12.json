@@ -7,9 +7,19 @@
   "lens": null,
   "title": "a mis-parented record can be repaired in place, and a cycle still cannot be made",
   "objective": "MAKE `parent` REPAIRABLE IN PLACE. DEV-RULED 2026-08-31, choosing this over deleting and re-minting four mis-parented records. WHY IT IS NEEDED, from the case that forced it: a QA twin's parent must be its TARGET'S parent, because a twin is its target's SIBLING and never its child. Four twins were minted pointing at their target instead, check_nodes REDs every one, and `parent` is create-only - so the only repair available was deleting real records to re-create them, which is a worse operation than the one being fixed. A field that can be wrong and cannot be corrected forces destruction as a maintenance step. THIS IS A DELIBERATE NARROWING OF THE CREATE-ONLY CONTRACT, NOT A WORKAROUND, and the droplet is judged on the GUARDS, not on the one-line set membership. Widening the set alone would be a defect: `parent` is structural, and unlike every field already in the set a bad value corrupts the SHAPE of the tree rather than the contents of a node. WHAT MUST BE REFUSED, and decide each deliberately rather than by omission: a parent id that does not resolve to a real node in the same cascade directory; a node made its OWN parent; and a CYCLE reached through any number of hops, which is the one a single-hop self-check misses entirely. Null must remain expressible, because a cascade root and a root-targeting twin both legitimately carry no parent - a repair path that cannot set null cannot fix the case that motivated it. FORMAT.md DOCUMENTS `parent` AS CREATE-ONLY AND MUST BE UPDATED IN THE SAME DROPLET. A tool whose behaviour and whose contract document disagree is the exact defect class this cascade has been repairing all session; leaving the doc stale would be shipping a new instance of it. THE OTHER CREATE-ONLY FIELDS ARE NOT IN SCOPE. seams, unknowns and sizing stay create-only - sizing already has its own append-beside verb, and nothing has shown a need for the other two. Widening those too would be scope the ruling did not grant. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-N1",
+    "CW-N1-build-qa-proof",
+    "CW-N2",
+    "CW-N2-build-qa-proof",
+    "CW-N3",
+    "CW-N3-build-qa-proof",
+    "CW-N10",
+    "CW-N10-build-qa-proof",
+    "CW-N11"
+  ],
   "paths": [
     ".claude/skills/cascade/node.py",
     ".claude/skills/cascade/node_test.py",
@@ -46,5 +56,16 @@
       "body": "DEV-RULED 2026-08-31, and the alternative is worth recording because it explains the shape of the acceptance. The immediate need was four QA twins minted with `parent` pointing at their target rather than at the target's parent; the options were to DELETE and re-mint them, or to make the field repairable. The developer chose repairable.\n\nSO THE DROPLET IS JUDGED ON ITS GUARDS. Adding `parent` to the settable set is one line and is not the work: `parent` is the only settable field whose bad value corrupts the SHAPE of the tree rather than the contents of one node, and the multi-hop cycle is the case a self-check misses. The null case is equally load-bearing and easy to drop by accident \u2014 a repair path that cannot express NO parent cannot fix a root-targeting twin, which is precisely what motivated the ruling.\n\nTHE BACKTICK GUARD REFUSED THIS COMMENT ON ITS FIRST WRITE, which is the guard working as designed and is worth one line here: the orchestrator's own comment carried backticks and had to come through `--body-file`. The same class of protection is what CW-N10 and CW-N11 extended to blank elements and eaten comma pieces."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "node.py SETTABLE gains parent + NULLABLE={parent}; guards in _check_parent: unresolvable id, self-parent, cycle at any depth via prospective-ancestry walk; null spelled --null (flag, not sentinel, since every sentinel string is a legal node id)",
+      "node_test.py: baseline re-derived 80/80 pre-edit -> 92/92 post-edit; 12 new cases incl. two-node and three-node cycles, --null, --null-on-non-nullable, --value+--null, unresolvable, self-parent, ordinary sibling re-parent, and seams/unknowns/sizing still refused by set",
+      "every refusal case asserts the record byte-identical against pristine_text(), not merely nonzero exit",
+      "FALSIFIER: cycle-guard loop deleted from _check_parent in node.py (production, not the test) -> 90/92, RED exactly on 'a TWO-NODE cycle is REFUSED' and 'a THREE-NODE cycle is REFUSED' while --null and sibling re-parent stayed GREEN; restored -> 92/92",
+      "FORMAT.md: parent removed from the CREATE-ONLY sentence, new writer-contract table row naming all three guards + --null, parent field bullet says repaired in place",
+      "node_test.py ANCHOR_REF re-derived .claude/skills/cascade/node.py:74-101 -> :115-141 after the production edit shifted _parse_blocks"
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

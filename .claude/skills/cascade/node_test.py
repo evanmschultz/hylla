@@ -189,7 +189,7 @@ METACHAR_STEP = ("python3 -B .claude/skills/cascade/node_test.py; "
 # A REAL span of a REAL file, so the checker's anchor_text comparison actually runs against
 # bytes. `def` pins the line the way FORMAT.md asks: a declaration cannot drift out of its own
 # range while the function still exists.
-ANCHOR_REF = ".claude/skills/cascade/node.py:74-101"
+ANCHOR_REF = ".claude/skills/cascade/node.py:115-141"
 ANCHOR_TEXT = "def _parse_blocks"
 
 # The set a refuted lens disowns, and the two blocks that replace it. Both replacement refs are
@@ -562,6 +562,49 @@ R = [
          "replace", "--id", "PC-B1", "--field", "paths", "--value", "  ",
          after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
 
+    # --- A blank comma PIECE is the same eaten value one level down: the element it sits
+    # in is non-blank, so the element count cannot see it, and the split drops it. Every
+    # shape refuses, the trailing one included — an unset LAST variable is the commonest
+    # spelling of the accident, so exempting it would exempt the case worth guarding. Each
+    # refusal is paired with a control that stores every piece, or a guard refusing all
+    # commas would satisfy the refusals alone. A separator-only element ALONE flattens to
+    # nothing and is refused by the emptying guard above; PAIRED with a real path it does
+    # not, which is the shape that escaped. ---
+    case("replace --field paths refuses an eaten MIDDLE piece, naming the piece counts, "
+         "and the record is byte-identical", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths", "--value", "a/x.rs,,b/y.rs",
+         out_has="3 comma piece(s), 2 usable",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("replace --field paths refuses an eaten TRAILING piece, record byte-identical",
+         "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths", "--value", "a/x.rs,",
+         out_has="2 comma piece(s), 1 usable",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("replace --field paths refuses an eaten LEADING piece, record byte-identical",
+         "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths", "--value", ",a/x.rs",
+         out_has="2 comma piece(s), 1 usable",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("replace --field paths refuses a separator-only element BESIDE a real path — "
+         "non-blank as a string, nothing as a scope — and the prior scope SURVIVES",
+         "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths", "--value", "a/z.rs", "--value", ",",
+         pre=("replace", "--id", "PC-B1", "--field", "paths", "--value", "a/x.rs,a/y.rs"),
+         out_has="3 comma piece(s), 1 usable",
+         after=lambda d: node(d, "PC-B1")["paths"] == ["a/x.rs", "a/y.rs"]),
+    case("replace --field paths stores every piece when none was eaten", "OK",
+         "replace", "--id", "PC-B1", "--field", "paths",
+         "--value", "a/x.rs,b/y.rs", "--value", "c/z.rs",
+         after=lambda d: node(d, "PC-B1")["paths"] == ["a/x.rs", "b/y.rs", "c/z.rs"]),
+    # The property a piece-counting fix applied to every field would destroy: a doubled
+    # comma in PROSE is punctuation, not an eaten value, and the clause stays one element.
+    case("a DOUBLED comma in an acceptance clause is punctuation and the clause stays "
+         "whole", "OK",
+         "replace", "--id", "PC-B1", "--field", "acceptance",
+         "--value", "exits 0, and,, oddly, stores nothing",
+         after=lambda d: node(d, "PC-B1")["acceptance"] ==
+         ["exits 0, and,, oddly, stores nothing"]),
+
     # --- comments are append-only BY CONSTRUCTION ---
     case("comment appends and preserves prior entries", "OK",
          "comment", "--id", "PC-B1", "--author", "orchestrator",
@@ -746,6 +789,69 @@ R = [
          "replace", "--id", "PC-B1", "--field", "context_blocks",
          "--value", CB_EXISTING, "--value", CB_NEW,
          after=lambda d: unaccused(d, "PC-B1")),
+
+    # --- `parent` is REPAIRABLE, and the repair carries guards no other settable field
+    # needs: a bad value here corrupts the SHAPE of the tree rather than the contents of one
+    # node. The motivating shape is a QA twin parented at its TARGET instead of at the
+    # TARGET'S parent — a twin is its target's SIBLING — which the validator REDs and which
+    # was otherwise repairable only by destroying the record. ---
+    case("a twin parented at its target is re-parented onto the target's parent", "OK",
+         "set", "--id", "PC-B1-build-qa-proof", "--field", "parent", "--value", "PC",
+         pre=("create", "--id", "PC-B1-build-qa-proof", "--cascade", "fx",
+              "--structural-type", "droplet", "--kind", "qa-proof", "--title", "t",
+              "--objective", "o", "--target-id", "PC-B1", "--qa-phase", "build",
+              "--parent", "PC-B1"),
+         after=lambda d: node(d, "PC-B1-build-qa-proof")["parent"] == "PC"),
+    # NULL IS THE CASE THE RULING EXISTS FOR: a twin whose target is the cascade root has no
+    # parent at all, so a repair path that cannot express absence cannot fix it.
+    case("a node can be set to NO parent, spelled --null", "OK",
+         "set", "--id", "PC-B1", "--field", "parent", "--null",
+         after=lambda d: node(d, "PC-B1")["parent"] is None),
+    case("--null is refused on a field that may never carry none", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "status", "--null",
+         out_has="only legal for",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("--value and --null together are refused — the intent is unreadable", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "parent", "--value", "PC", "--null",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("a parent naming no node in the directory is REFUSED and the record is "
+         "byte-identical", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "parent", "--value", "PC-NOPE",
+         out_has="resolves to no node",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("a node made its OWN parent is REFUSED and the record is byte-identical", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "parent", "--value", "PC-B1",
+         out_has="cannot be its own parent",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    # THE CASE A SELF-CHECK CANNOT SEE. Both records name a parent that exists and is not
+    # themselves, so each passes inspection alone while the pair hangs off no root.
+    case("a TWO-NODE cycle is REFUSED and the record is byte-identical", "REFUSE",
+         "set", "--id", "PC-B2", "--field", "parent", "--value", "PC-B1",
+         pre=("set", "--id", "PC-B1", "--field", "parent", "--value", "PC-B2"),
+         out_has="closes a cycle",
+         after=lambda d: (d / "PC-B2.json").read_text() == pristine_text("PC-B2")),
+    case("a THREE-NODE cycle is REFUSED and the record is byte-identical", "REFUSE",
+         "set", "--id", "PC-P0", "--field", "parent", "--value", "PC-B1",
+         pre=[("set", "--id", "PC-B1", "--field", "parent", "--value", "PC-B2"),
+              ("set", "--id", "PC-B2", "--field", "parent", "--value", "PC-P0")],
+         out_has="closes a cycle",
+         after=lambda d: (d / "PC-P0.json").read_text() == pristine_text("PC-P0")),
+    # A guard refusing every re-parent would satisfy all five refusals above, so the
+    # ordinary move up the tree is asserted beside them.
+    case("re-parenting onto a real sibling is accepted", "OK",
+         "set", "--id", "PC-B2", "--field", "parent", "--value", "PC-B1",
+         after=lambda d: node(d, "PC-B2")["parent"] == "PC-B1"),
+
+    # --- THE CONTRACT WAS NARROWED, NOT OPENED. These three stay create-only. ---
+    case("seams is still not settable", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "seams", "--value", "[]",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("unknowns is still not settable", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "unknowns", "--value", "[]",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("sizing is still not settable — it has an append-beside verb", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "sizing", "--value", "{}",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
 
     metachar_prose_survives_amendment(),
     create_and_replace_agree_on_paths(),

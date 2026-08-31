@@ -1,0 +1,36 @@
+{
+  "id": "CW-N12-build-qa-proof",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof of CW-N12",
+  "objective": "Grade CW-N12, which changed .claude/skills/cascade/node.py - the ONLY write path for cascade records. It made the `parent` field repairable in place, a dev-ruled and deliberate narrowing of the create-only contract, chosen over deleting and re-minting four mis-parented records. The one-line set membership is NOT the work - the guards are. Judge the refusal of an unresolvable parent, of self-parenting, and of a CYCLE AT ANY DEPTH, which is the case a single-hop self-check misses entirely. Judge also that null stays expressible, since a cascade root and a root-targeting twin both legitimately have no parent, and that seams, unknowns and sizing remain create-only - that last one is what proves the contract was narrowed rather than opened. FORMAT.md had to move in the same change; check that it actually matches the new behaviour. WHAT TO SETTLE YOURSELF, none of it pre-confirmed: whether the guard sits where the record claims; whether a refusal really leaves the record BYTE-IDENTICAL rather than merely exiting nonzero; whether the paired control still succeeds, so the change did not buy its clause by refusing everything; and whether any pre-existing guard was shadowed or had its message silently changed. RE-DERIVE every path, symbol and line - sibling droplets have shifted this file repeatedly this session, so any number you are given is a hint. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Counts are telemetry. Say UNVERIFIED where you cannot settle something and assign your own severities. EXECUTE, do not derive: python3 -B .claude/skills/cascade/node_test.py and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Report both verbatim. The checker is RED for reasons that PREDATE this droplet - split verdicts and owed reruns across the cascade - so judge whether anything in its output is attributable to THIS change rather than treating the colour as a verdict on it. YOUR LENS IS PROOF: is the claim SUPPORTED? Re-run the suite, read the diff, and confirm each acceptance clause holds against real bytes.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N12"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -11,8 +11,7 @@
   "risky": false,
   "blocked_by": [
     "CW-N10",
-    "CW-N10-build-qa-proof",
-    "CW-N10-build-qa-falsification"
+    "CW-N10-build-qa-proof"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",

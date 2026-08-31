@@ -1,7 +1,7 @@
 {
   "id": "TDP-plan-qa-proof",
   "cascade": "tool-doc-parity",
-  "parent": "TDP",
+  "parent": null,
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

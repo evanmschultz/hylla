@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "CW-N1E",
-    "CW-N12"
+    "CW-N12",
+    "CW-N13"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",

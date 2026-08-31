@@ -145,7 +145,8 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
 - **`parent`** — tree shape ONLY, never ordering and never verification. **On a `qa-*` node the
   parent is the TARGET'S parent — the twin is its target's SIBLING** (`null` when the target is a
   cascade root). **A `qa-*` node's `parent` must NEVER appear in its own `blocked_by`**: that pairing
-  makes §7 and §8 close into a cycle no twin can escape (§5.3).
+  makes §7 and §8 close into a cycle no twin can escape (§5.3). A wrong one is REPAIRED in place
+  with `set --field parent` (guards below), never by destroying and re-minting the record.
 - **`target_id`** — the id of the node this one verifies. **REQUIRED and enforced on `qa-*` kinds.**
   On `probe` nodes it is OPTIONAL and unenforced: a probe that tests one node should set it, but a
   cascade-level probe answering a question no single node owns legitimately leaves it `null`
@@ -166,6 +167,7 @@ unreachable rather than merely forbidden. What it can reach:
 | field(s) | subcommand |
 |---|---|
 | `status` `title` `objective` `risky` `require_children_complete` | `set` |
+| `parent` | `set` — REPAIRABLE IN PLACE, and the only settable field whose bad value corrupts the SHAPE of the tree rather than the contents of one node, so it alone is GUARDED: a parent naming no node in that cascade directory, a node made its own parent, and a CYCLE AT ANY DEPTH are each REFUSED, leaving the record byte-identical. NULL is `--null`, a flag and not a sentinel value, because every sentinel string is also a legal node id |
 | `acceptance` `validation_plan` `paths` `crates` `context_blocks` | `replace` — whole list, one verbatim `--value` per element. Refuses an EMPTY result: blanking a list is the defect this verb repairs, not a use of it |
 | `context_blocks` | ALSO `anchor` — re-anchoring the same `ref` REPLACES that block by REF EQUALITY, so `anchor` can add or re-point but can NEVER DROP one. `replace` is what retracts a whole set |
 | `blocked_by` | `block` / `unblock`, ONE edge per call |
@@ -173,7 +175,7 @@ unreachable rather than merely forbidden. What it can reach:
 | `comments` | `comment`, append-only |
 | `outcome` + terminal `status` | `outcome`, written ONCE |
 
-**`parent`, `seams`, `unknowns` and `sizing` are CREATE-ONLY.** A record that got
+**`seams`, `unknowns` and `sizing` are CREATE-ONLY.** A record that got
 one wrong cannot be repaired through the sanctioned path — and `create` refuses a duplicate id, so
 there is no second chance. Record the correction as a `comment` whose body carries the literal string
 `OWED NON-WRITABLE FIELD EDIT` plus the EXACT replacement text; `check_nodes.py` raises an ADVISORY
