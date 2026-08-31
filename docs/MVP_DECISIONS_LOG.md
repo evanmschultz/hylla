@@ -8893,3 +8893,48 @@ feature that builds a vendored C project through a Python-driven build system; a
 native-addon entry in `app/pnpm-lock.yaml`; a `.py` invocation on a merge-gating CI path; a `.py`
 file inside any crate root or embedded via `include_str!`/`include_bytes!`; or a shipped feature whose
 only implementation is a Python subprocess.*
+
+## DL-248 · The Sol QA sandbox gets NETWORK ACCESS, always (dev-ruled 2026-08-31)
+
+**RULED: every headless Sol dispatch carries `-c sandbox_workspace_write.network_access=true`.** It
+joins the standard command in `.claude/skills/cascade/SKILL.md`; it is not a per-dispatch decision and
+not an exception to be justified each time.
+
+**WHY — a measured false RED, and it cost three wrong attributions in one session.** A Sol lens ran
+`cargo nextest run --workspace --all-features` and reported `2935 tests run: 2904 passed, 31 failed`.
+The orchestrator recorded that as a measured workspace RED, first attributing it to an uncommitted
+`EB-B4` changeset (there was none — `git status --porcelain | grep -v 'docs/'` was empty) and then to
+a possible regression at HEAD. **The authoritative run on the same tree, same command, outside the
+sandbox: `2935 tests run: 2935 PASSED, 17 skipped`.** All 31 were sandbox artifacts. The failing
+clusters — `openai_compat`, `analogy::prefilter`, `cli ingest` — every one stands up a local fixture
+HTTP server or needs a provider route.
+
+**CAUSE, established by an EXECUTED accept-vs-control probe rather than inferred.** Same prompt, same
+flags, one arm with the override and one without:
+- ARM A (the previously documented flags): a `socket.bind(('127.0.0.1', 0))` returns
+  `PermissionError: [Errno 1] Operation not permitted`.
+- ARM B (`+ -c sandbox_workspace_write.network_access=true`): `BOUND_OK ('127.0.0.1', 59322)`.
+`--strict-config` ACCEPTED the key in arm B, which is what proves it is a real config key rather than
+one silently ignored. Note the key is `network_access`, not a loopback-only knob — it is understood to
+grant general egress, and the ruling is made with that understood.
+
+**WHAT THIS COSTS, stated plainly rather than buried.** Sol already runs `-s workspace-write` on the
+real tree, and `.claude/hooks/subagent_gate.py` does not apply to `codex` — so Sol's shell commands
+now hold workspace write AND network egress on a repo containing our source. That is an exfiltration
+surface enabled by default. It was accepted deliberately: the alternative is a standing stream of
+false REDs from the lens that owns falsification, and a false RED from the independent lens is the
+most expensive kind of wrong answer this process produces.
+
+**HYLLA.md §2.1 ALREADY CARRIED THE DIAGNOSIS** — *"loopback-bind tests fail under sandbox solely
+because local port binding is denied — rerun that partition outside the sandbox for the authoritative
+result"* — and it was not applied, because nothing connected that note to the Sol dispatch path. The
+note stays true; this ruling removes the condition it describes for Sol specifically.
+
+**THE SEPARATE DEFECT THIS EXPOSED, and it is ours, not the sandbox's:** those tests FAILED where
+HYLLA.md §3 requires an env-gated tier to report SKIP. 17 cases DO skip correctly in the authoritative
+run, so the mechanism exists and these are not wired into it. A tier that cannot reach its dependency
+must skip — never false-PASS, and by the same argument never false-FAIL. Owed as its own droplet.
+
+*Falsifiable: a Sol dispatch in `.claude/skills/cascade/SKILL.md` without the flag; a Sol-reported test
+RED on a port-binding suite that reproduces outside the sandbox; a claim that the flag grants
+loopback only.*

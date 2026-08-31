@@ -41,8 +41,20 @@ holds the bytes but not the shape — a reader auditing a decision needs the rec
 decision was made, not reconstructed from sixteen separate deleting commits.
 
 When a record stops being live, **move it to `<cascade>/superseded/`**. The checker globs `*.json`
-NON-RECURSIVELY, so a subdirectory removes a record from validation while leaving it in place for
-audit. Same mechanism serves `deferred/` for work ruled out of scope.
+NON-RECURSIVELY (`check_nodes.py:33`), so a subdirectory removes a record from validation while
+leaving it in place for audit. Same mechanism serves `deferred/` for work ruled out of scope.
+
+**THIS IS A BYPASS OF EVERY STRUCTURAL RULE AND IT IS BOUNDED BY DISCIPLINE ALONE.** A record that
+cannot pass a check is one `mv` from never being checked again, and nothing counts what is down
+there. Measured: **11 subdirectories holding 76 records outside all validation**, including an entire
+cascade ROOT (`04-2026-08-24-doc-consol/superseded/cascade.json`) and a BARRIER
+(`.../superseded/DC-SEAL.json`). Two rules, both on the mover:
+1. **Move only a record a RULING retired** — superseded by a scanned replacement, or ruled out of
+   scope. NEVER one that is merely RED. A red record is fixed in place or left red; `failed` is a
+   first-class visible state (§8) and is the correct home for dead work that stays in validation.
+   A record withdrawn by ruling with NO replacement stays IN PLACE (ruling R55-a).
+2. **A move is a NODE OPERATION, not a file operation.** Every live record naming the moved id in
+   `blocked_by` is repointed onto its replacement FIRST, or the cascade reports DANGLING.
 
 **Never re-kind a record to dodge a rule.** Changing `kind` so a checker stops seeing it is the
 mis-kinding bypass inventoried in `docs/DEFERRED.md` AF38(c), and it destroys the audit value the
@@ -146,6 +158,29 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   `BLOCKED-by-sibling-WIP` land. **Append; never rewrite a prior entry.**
 - **`outcome`** — set at close: `{verdict, evidence[], ts}`. Null while open.
 
+### Which fields a writer can still reach after `create`
+
+`node.py` is the ONLY write path and it is FIELD-LEVEL — a field no subcommand exposes is
+unreachable rather than merely forbidden. What it can reach:
+
+| field(s) | subcommand |
+|---|---|
+| `status` `title` `objective` `risky` `require_children_complete` | `set` |
+| `acceptance` `validation_plan` | `replace` — whole list, one verbatim `--value` per element |
+| `context_blocks` | `anchor` — re-anchoring the same `ref` REPLACES that block |
+| `blocked_by` | `block` / `unblock`, ONE edge per call |
+| `sizing_rederived` | `sizing`, append-only BESIDE `sizing` — the disagreement is the signal |
+| `comments` | `comment`, append-only |
+| `outcome` + terminal `status` | `outcome`, written ONCE |
+
+**`paths`, `crates`, `parent`, `seams`, `unknowns` and `sizing` are CREATE-ONLY.** A record that got
+one wrong cannot be repaired through the sanctioned path — and `create` refuses a duplicate id, so
+there is no second chance. Record the correction as a `comment` whose body carries the literal string
+`OWED NON-WRITABLE FIELD EDIT` plus the EXACT replacement text; `check_nodes.py` raises an ADVISORY
+for every such comment still unstruck, and the orchestrator appends `APPLIED BY ORCHESTRATOR` once
+applied. **The literal spelling matters** — the advisory matches on those exact words, so a lowercase
+paraphrase is invisible to the check meant to surface it.
+
 ## Who writes what
 
 | actor | may write |
@@ -206,9 +241,25 @@ is the cascade root's) · no duplicate id · **unknown keys REJECTED** · requir
 field set (a `research`/`audit` droplet is NOT checked for it) · every `seams[]` entry carries all
 three of `producer_ref`/`consumer_ref`/`wire_ref` ·
 QA nodes carry `target_id` + a valid `qa_phase` · **every `kind: plan` node has BOTH plan-QA twins,
-correctly targeted and blocked** · **no `kind: plan` or `kind: build` node is `complete` without
-BOTH build-QA twins** (DL-213) · `anchor_state` present and valid on every context block ·
-every `blocked_by` resolves · **acyclic**, by Kahn.
+correctly targeted, correctly KINDED, and carrying NO `blocked_by`** (DL-236 — the seal blocks on
+every plan-QA twin, so a twin blocking on its own target makes the seal's pair a 2-cycle) ·
+**no `kind: plan` or `kind: build` node is `complete` without BOTH build-QA twins, each `blocked_by`
+its target and each carrying a recorded `outcome.verdict`** (DL-213) · **exactly ONE `kind: seal`
+node per cascade**, `structural_type: "confluence"`, `blocked_by` every plan-QA twin, with every
+`kind: build` droplet transitively `blocked_by` it · `anchor_state` present and valid on every
+context block · every `blocked_by` resolves · **acyclic**, by Kahn.
+
+**That list is the SHAPE of what is checked, not an inventory.** `check_nodes.py` is the authority
+and has grown well past it — file-overlap without a blocker, crate reachability against
+`Cargo.toml`, split verdicts, unstarted blockers under a complete node, seal coverage, and prose
+`file:line` bounds are all hard FAILs and none is named above. Read the FAIL message; it names its
+own rule and cites the section it enforces.
+
+**ADVISORIES are reported and NEVER gate.** The checker prints `advisories=N` beside `problems=N`.
+They flag judgements a checker cannot decide — a `validation_plan` naming no falsifier, a
+duty-shaped acceptance clause, an unstruck `OWED NON-WRITABLE FIELD EDIT` comment. `advisories=0` is
+not required for GREEN, and a non-zero count is not licence to ignore them: a QA lens reads every one
+and says which it accepted.
 
 **Why build-QA is checked at `complete` and plan-QA at existence.** Plan-QA gates DESCENT, so a plan
 without it may not spawn children at all — it must exist immediately. Build-QA happens later in the

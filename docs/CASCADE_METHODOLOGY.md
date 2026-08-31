@@ -350,7 +350,13 @@ Closed *within* a domain (so plan-QA can attack misclassification), extensible *
 Our code domain:
 
 `plan` · `build` · `probe` · `research` · `qa-proof` · `qa-falsification` · `audit` · `retro` ·
-`closeout` · `human-verify`
+`closeout` · `human-verify` · `seal`
+
+- **`seal`** is the DL-212 planning→building barrier as a RECORD, not prose. **Exactly one per
+  cascade**, `structural_type: "confluence"`, `blocked_by` EVERY plan-QA twin in the cascade, and
+  every `kind: build` droplet transitively `blocked_by` it. `check_nodes.py` REDs a cascade holding
+  zero or two, a seal missing a twin edge, a seal `complete` over a non-complete blocker, and any
+  build droplet outside its downstream set. A cascade with no seal node has no barrier.
 
 - `probe` and `audit` are kinds **so plan-QA can attack their ABSENCE.** HYLLA.md §5 requires an
   executed probe on every RISKY unit and a full tool-call audit; work that is not a node cannot
@@ -401,7 +407,11 @@ SEMANTICS: who produces each field, who consumes it, and which invariant it feed
   observable each child is graded by — a planner that cannot name its child's oracle has not
   decomposed it. The counts are telemetry; the oracle is the test (DL-241).
 - **`unknowns[]`** — §12. Empty is legal; ABSENT is not.
-- **`require_children_complete`** — a planner node cannot close while a child is open.
+- **`require_children_complete`** — a planner node cannot close while a DIRECT child is open.
+  **DISCIPLINE ONLY: NOTHING ENFORCES IT.** `node.py`'s `set --field status` never enumerates
+  children, and `check_nodes.py` reads the flag at only two sites — suppressing false file-overlap
+  positives, and the child-blocked-on-its-own-parent deadlock rule. Neither gates completion. So a
+  parent CAN be marked complete over an open child and every tool reports GREEN.
 
 ### 4.6 QA NODES ARE AUTHORED INDEPENDENTLY — never by the node they verify
 
@@ -491,11 +501,19 @@ QA-authoring pass does, independently, from the plan's own record.
 
 **A QA TWIN IS A SIBLING OF ITS TARGET, NEVER ITS CHILD. THREE RELATIONS, KEPT SEPARATE:**
 
-| relation | field | value |
-|---|---|---|
-| tree shape | `parent` | the TARGET'S parent — `null` when the target is a cascade root |
-| ordering | `blocked_by` | `[the target]` |
-| verification | `target_id` | the target |
+| relation | field | plan-QA | build-QA |
+|---|---|---|---|
+| tree shape | `parent` | the TARGET'S parent — `null` when the target is a cascade root | same |
+| ordering | `blocked_by` | **EMPTY** (DL-236) | `[the target]` |
+| verification | `target_id` | the target | the target |
+
+**A PLAN-QA TWIN CARRIES NO `blocked_by` AT ALL.** Its target's record is already on disk when the
+twin is authored, so there is nothing to wait for — and the seal blocks on EVERY plan-QA twin, so a
+twin blocking on its own target closes a 2-cycle the moment the seal's pair is wired, which is
+exactly how a whole cascade became unorderable. `check_nodes.py:214-222` REDs any plan-QA twin
+carrying one, and `node.py`'s `rerun` DROPS `blocked_by` when `qa_phase == "plan"`.
+**A BUILD-QA twin is the opposite** — it grades work that does not exist yet, so `blocked_by`
+`[the target]` is what stops it dispatching early, and the checker REQUIRES that edge.
 
 **A QA node's `parent` MUST NEVER appear in its own `blocked_by`.** Collapsing verification onto the
 tree edge builds a cycle out of two otherwise-correct rules: §7 stops the twin starting until its
@@ -1139,6 +1157,9 @@ Stated plainly, per HYLLA.md §1 comms rigor:
   Go-era five-cascade table is **not** evidence for this toolchain.
 - Cross-family lensing rests on ONE incident. `docs/ARTICLES.md` B3 specifies the control arms
   needed before it can be claimed.
-- Token cost, wall-clock, subagent failure/retry rates, and escalation rates per cascade are
-  **unmeasured**.
-- No cascade has yet been run under this document.
+- Wall-clock and subagent failure/retry rates per cascade are **unmeasured**. Plan-QA ROUND counts
+  and one token estimate are not: DL-237 measures nine and eight rounds on two cascades against 338
+  delivered production LOC, at roughly 2.5-3M subagent tokens. That is one datum on two cascades,
+  never a rate.
+- **Cascades HAVE run under this document** — `docs/cascades/` holds them and their node records are
+  the durable evidence. What has NOT been done is a controlled comparison against any other method.

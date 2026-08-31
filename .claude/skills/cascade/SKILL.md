@@ -129,9 +129,25 @@ CARGO_TARGET_DIR=/private/tmp/hylla-gate \
 codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
   --ignore-user-config --ephemeral --strict-config --skip-git-repo-check \
   -c project_doc_max_bytes=0 \
+  -c sandbox_workspace_write.network_access=true \
   -s workspace-write --add-dir /private/tmp/hylla-gate \
   --json "$(cat <prompt-file>)" < /dev/null
 ```
+
+**`-c sandbox_workspace_write.network_access=true` IS MANDATORY ON EVERY SOL DISPATCH (DL-248).**
+Without it the sandbox DENIES binding a local port, so every suite that stands up a fixture HTTP
+server or needs a provider route reports a FALSE RED. **Measured:** a Sol run reported
+`2935 tests run: 2904 passed, 31 failed`; the identical command on the identical tree outside the
+sandbox reported `2935 passed, 17 skipped`. All 31 were artifacts, and the orchestrator recorded two
+wrong causes before re-running it. **Executed accept-vs-control probe:** without the flag a
+`socket.bind(('127.0.0.1', 0))` returns `PermissionError: [Errno 1] Operation not permitted`; with it,
+`BOUND_OK`. `--strict-config` ACCEPTS the key, which is what proves it real rather than ignored.
+The key is `network_access`, NOT loopback-only — it grants general egress to Sol's shell commands,
+which already hold workspace write on the real tree, and `subagent_gate.py` does not apply to codex.
+That cost was accepted deliberately in DL-248: a false RED from the lens that owns falsification is
+the most expensive wrong answer this process produces.
+**A SOL-REPORTED TEST RED IS STILL RE-RUN LOCALLY BEFORE IT IS REPEATED.** The flag removes one
+cause of divergence; it does not make Sol's environment equal to yours.
 
 **`-s workspace-write --add-dir /private/tmp/hylla-gate` IS LOAD-BEARING — without it Sol CANNOT RUN
 CARGO AT ALL.** Sol executes under its own OS sandbox, whose writable root is the workspace; the
