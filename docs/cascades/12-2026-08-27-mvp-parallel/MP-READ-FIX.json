@@ -78,6 +78,11 @@
       "ts": "2026-08-31T00:00:00Z",
       "author": "orchestrator",
       "body": "THE TRUST-GATE FINDING IS WIDER THAN FIRST RECORDED AND IS RE-DERIVED HERE. trust_set takes path, kind and decision and NO artifact_id, so the ordinary trust popup writes an UNBOUND row; artifact_trust_gate accepts any Trusted row whose artifact_id is None. THEREFORE IN THE ORDINARY POST-POPUP STATE, ONE trusted row admits the whole-file GDD read arm for EVERY artifact in the corpus - not an exotic configuration, the normal one. The gate's own rustdoc calls it artifact-granular, which in that state is false. This does NOT refute the droplet: the acceptance licenses a deliberately weaker gate for locator-less nodes, and the gate is strictly stronger than the pre-fix state of no gate at all. TWO SEPARABLE QUESTIONS FOLLOW AND ONLY THE FIRST IS SETTLED: the DOC claim is false and is re-homed to a droplet; whether the gate SHOULD be artifact-granular in fact is a design question for the developer, since HYLLA.md's trust boundary confines GDD to trusted repos and an unbound row lets trust in one repo reach whole-file reads in another. Recorded, not decided."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE TRUST-GATE FINDING IS NOW THREE INDEPENDENT LENSES DEEP AND WIDER AGAIN. Sol raises it BLOCKING against clause 2 and adds the part the earlier two missed: artifact_trust_gate NEVER REFERENCES row.path - re-derived, the closure reads only decision and artifact_id - so it cannot relate a trusted root to the locator-less node's actual source. Consequences, each verified against the closure: one unrelated UNBOUND trusted root admits EVERY artifact; a same-artifact row admits content irrespective of source root or branch; and a root the operator explicitly marked Untrusted does not BLOCK, it is merely not-matched, so it is invisible beside any other trusted row. The oracle cannot catch this: the test contrasts an EMPTY trust table against any-trusted-root success, so every path above sits between its two cases. THE DOC HALF IS RE-HOMED to MP-TRUSTDOC. THE BEHAVIOURAL HALF IS A DESIGN FORK FOR THE DEVELOPER and is deliberately NOT decided here: tightening a trust check with no ruling would start refusing whole-file reads that are legitimate today."
     }
   ],
   "outcome": null
