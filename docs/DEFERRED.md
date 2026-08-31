@@ -105,7 +105,7 @@ CI1 (re-block coverage) RESOLVED 2026-07-13 by DL-31: coverage is now NIGHTLY-BL
 workflow_dispatch, continue-on-error deleted) rather than advisory-on-push. Root cause was a
 cache-starvation loop (push cadence + cancel-in-progress + rust-cache save-on-success), fixed
 structurally: main runs complete, cache-on-failure on all jobs, coverage off the push path. Per-push
-= lint + nextest (blocking, warm 8-19min). The 70% floor is enforced by cargo xtask ci ONLY when cargo-llvm-cov is installed; absent it degrades to a REPORTED SKIP (xtask/src/main.rs:132-141). Nightly .github/workflows/coverage.yml is blocking where it runs.
+= lint + nextest (blocking, warm 8-19min). The 70% floor is enforced by cargo xtask ci ONLY when cargo-llvm-cov is installed; absent it degrades to a REPORTED SKIP (xtask/src/main.rs:149-157). Nightly .github/workflows/coverage.yml is blocking where it runs.
 
 ```toon
 ci_watch[1]{id,what,why,unblocked_by}:

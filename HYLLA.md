@@ -138,7 +138,7 @@ Decided, load-bearing every wave:
   abandon = delete working rows + git restore; an unmapped git HEAD MUST fail loud with ZERO
   mutation (`GddToolError::UnmappedGitHead`), subject to documented orphan/external-HEAD residuals;
   PROACTIVE external-commit detection is roadmap RM16. **Contained-arm ambiguity MUST return a
-  typed fail-loud error, never a silent close** (SPEC INV-077). Ingest REFUSES on stranded working rows
+  typed fail-loud error, never a silent close** (SPEC INV-179). Ingest REFUSES on stranded working rows
   (fail-loud report, NO auto-clean — DL-234 repealed it); cleanup only under an explicit recorded
   override, committing inside the candidate-apply transaction.
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
@@ -268,11 +268,12 @@ CodeMirror 6, Tailwind v4, shadcn, Zustand)** · Playwright e2e · rquickjs work
 ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-tracked cascade).
 
 ```bash
-cargo xtask ci      # merge gate: fmt + clippy -D warnings + nextest + 70% coverage floor
-                    #   (NOT hard — degrades to a REPORTED SKIP when cargo-llvm-cov is absent,
-                    #    xtask/src/main.rs:150-157; the former "(hard)" was false. Nightly
-                    #    .github/workflows/coverage.yml IS blocking where it runs.)
-                    #   + storage contract suite + measured size regression tripwire
+cargo xtask ci      # merge gate, in the order xtask/src/main.rs:71-92 runs them:
+                    #   env-guard · doc-counts · fmt --check · clippy -D warnings ·
+                    #   test + coverage (70% floor) · doctests · size regression tripwire
+                    #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
+                    #   cargo-llvm-cov is absent, xtask/src/main.rs:150-157. Nightly
+                    #   .github/workflows/coverage.yml IS blocking where it runs.
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
@@ -305,8 +306,8 @@ REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicit
 **⚠ THE GATE MUST FAIL LOUD. `GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never end a step
 `|| echo`, and never pipe the gate to `tail` — both swallow the failure and report a false green.
 
-**`cargo xtask --help` DOES NOT WORK** — `xtask/src/main.rs:36` is a hand-rolled
-`std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`,
+**`cargo xtask --help` DOES NOT WORK** — `xtask/src/main.rs:38` is a hand-rolled
+`std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`, `doctests`, `doc-counts`,
 `size`, `env-guard`, `reclaim`.
 
 ```bash
@@ -662,7 +663,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   **TWO carve-outs, both narrow:** `docs/MVP_DECISIONS_LOG.md` is append-only BY DESIGN and
   deliberately retains superseded claims — that IS its function; and a single line may name a past
   error where it is genuinely load-bearing to stop an agent re-introducing it. Everything else goes.
-  **`HYLLA.md` itself currently violates this at 11 sites** — that is a defect here, not a licence.
+  **`HYLLA.md` itself currently violates this at 21+ sites** — that is a defect here, not a licence.
   Sweep of the existing tree, code AND prose = roadmap RM24; new and touched material conforms NOW.
 - Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.
   Verbose narrative = QA finding.
@@ -718,7 +719,7 @@ crates[27]{crate,role,invariants_gotchas}:
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}. PER-NODE DURABLE COMPLETION IS SHIPPED, via a persisted node field rather than a side store: `handlers/ready.rs:98` reads `node.enrichment.is_some()` off the committed band and `EnrichState` is rebuilt per call (`:84`), never cached — so a restart re-offers only unsummarized nodes, executed-proof-locked by `ready::durable_completion_survives_restart` against real on-disk libsql with the connection dropped and reopened. **`rg 'durable|resume|recover'` over this crate returns ZERO and that absence proves NOTHING** — the mechanism uses different vocabulary, and a second store would duplicate the indexed `nodes.enrichment_status` column and create a rival source of truth. ⚠ R5 is HALF-DELIVERED: the frontier WAITS on `imports` deps (handlers/ready.rs:125) but EnrichmentContext (context.rs:332-344) then hands the agent containment children ONLY — pure cost, no benefit"
   hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","exact-sense identity + CAS lane per §1 concept mapping (CS1 · E7b-1 · E7b-2A landed; E7b-2B typed atomic multi-scope txn precedes E7c MCP; E8 owns slug-reconstructing analogy/link conversion); corpus sentinel single-sourced (U2)"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
-  hylla-search,"FTS/vector/CONCEPT-GROUP projections, batched-BFS shortest_path, rerank","RENAME LANDED 2026-08-09 (DL-173, dev-ratified): analytics/concept_group.rs ships ConceptGroup/get_concept_group/get_concept_group_bounded, MCP wire hylla_concept_group — clean break, ZERO aliases, all four wire sites converged (tools/analytics.rs name+check_tool, registry.rs wire_name, packaging/lagom/researcher.toml). It was a MISNOMER (SPEC §4.20): membership is a concept plus its expresses-members, decided by embeddings prefilter + LLM verdict, and members may share NO edges — the opposite of a topology-only community. Name 'community' stays RESERVED for genuine topological detection, which STILL DOES NOT EXIST — zero Louvain/Leiden/modularity/Infomap/SBM code anywhere (re-verified docs/evidence/CGRENAME_BASELINE.txt). Unit B (Infomap, DL-173 R2) is the parity work; the rename alone does NOT satisfy graphify parity. SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here. Activation: this crate owns the DECAY/BLEND SEMANTICS only (activation.rs ships one item, `decayed()` :75) — the TABLE and its reads/writes live in hylla-storage-libsql/src/activation.rs behind Storage::record_activation:1722 / activations:1749, and never via apply(). BOTH production search paths rank through `search_weighted`: MCP (hylla-mcp/src/tools/search.rs) and fe-api/Tauri/devserver (hylla-fe-api/src/api.rs:477), the latter on host-injected `BlendWeights` resolved from the operator's cascade at `bin/devserver.rs` and `app/src-tauri/src/hylla.rs`. A retracted node (veracity 0.0) is therefore suppressed on both surfaces, which is what SPEC INV-006 requires. The FE leg still does NOT record activation — reinforcement remains MCP-only. ⚠ apply_token_budget (rank.rs:272), documented as the NO-SILENT-CAPS enforcer, has zero production callers"
+  hylla-search,"FTS/vector/CONCEPT-GROUP projections, batched-BFS shortest_path, rerank","RENAME LANDED 2026-08-09 (DL-173, dev-ratified): analytics/concept_group.rs ships ConceptGroup/get_concept_group/get_concept_group_bounded, MCP wire hylla_concept_group — clean break, ZERO aliases, all four wire sites converged (tools/analytics.rs name+check_tool, registry.rs wire_name, packaging/lagom/researcher.toml). It was a MISNOMER (SPEC §4.20): membership is a concept plus its expresses-members, decided by embeddings prefilter + LLM verdict, and members may share NO edges — the opposite of a topology-only community. Name 'community' stays RESERVED for genuine topological detection, which STILL DOES NOT EXIST — zero Louvain/Leiden/modularity/Infomap/SBM code anywhere (re-verified docs/evidence/CGRENAME_BASELINE.txt). Unit B (Infomap, DL-173 R2) is the parity work; the rename alone does NOT satisfy graphify parity. SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here. Activation: this crate owns the DECAY/BLEND SEMANTICS only (activation.rs ships one item, `decayed()` :75) — the TABLE and its reads/writes live in hylla-storage-libsql/src/activation.rs behind Storage::record_activation:1192 / activations:1202, and never via apply(). BOTH production search paths rank through `search_weighted`: MCP (hylla-mcp/src/tools/search.rs) and fe-api/Tauri/devserver (hylla-fe-api/src/api.rs:478), the latter on host-injected `BlendWeights` resolved from the operator's cascade at `bin/devserver.rs` and `app/src-tauri/src/hylla.rs`. BOTH surfaces rank through the SAME blend — that, and not suppression, is what SPEC INV-006 requires. A retracted node stays IN the result set and is suppressed BY RANK (DL-245). ⚠ SUPPRESSION IS NOT COMPLETE: rank.rs:233 adds the UCB bonus UNGATED by the veracity factor, and a never-served node draws the largest finite bonus, so a retracted node can out-rank a live one. Gating UCB by veracity is OWED (DL-245). The FE leg still does NOT record activation — reinforcement remains MCP-only. ⚠ apply_token_budget (rank.rs:272), documented as the NO-SILENT-CAPS enforcer, has zero production callers"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign = future evidence"
   hylla-checks,"graph checks (zizmor fixture = real 1.26.1 capture) + tier-2 pairing checks (S3a)","GraphCheck impls: resource acquire/release pairing, lock balance, spawn hygiene — containment-presence only (CFG = AF9), findings-never-verdicts, RAII FP honesty in reasons[]"
   hylla-deps,"dependency graph surfaces","cross-surface JOIN posture"

@@ -72,6 +72,10 @@ durable `audit.db`.
   surface (git commit runs THROUGH Hylla, hash→ordinal recorded). Optional
   `hylla gdd install-hooks` pre-commit guard = roadmap defense-in-depth. Dirty-git-tree ingest =
   typed reject + explicit `allow_dirty` override. Enforced, not advisory.
+  [SUPERSEDED by DL-156/DL-157/DL-160/DL-197: this is the shipped DEFAULT declaration, not mandatory
+  policy — users MAY declare other file/git surfaces and Hylla enforces and audits exactly what was
+  declared. The floor is an ALLOWLIST, not a denylist, and deny-by-name buys context minimality
+  rather than a capability boundary; the boundary is the lagom seal plus pinned-argument policy.]
 
 ## 6. Weighted graph — "brain" dynamics
 
@@ -233,7 +237,8 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   roadmap; ingest REFUSES on stranded working rows (fail-loud report only, no auto-clean —
   DL-234). Path change = new id + close old; old id persists ONLY if
   it reached a committed snapshot.
-- **R-C**: gdd.rs per-edit integer minting (`next_version = head.max(node_max)+1`) = BUG,
+- **R-C**: the per-edit integer minting in `crates/hylla-mcp/src/tools/gdd.rs`
+  (`next_version = head.max(node_max)+1`) = BUG,
   superseded. Interim Phase A (until G6/G9): edit leg live-graph; contained-arm ambiguity =
   typed fail-loud; PROBE4 fixed now; PROBE5 un-ignored per F2.
 - **R-D Query semantics**: `as_of_version` → typed comparison predicates (snapshot
@@ -247,6 +252,8 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
 - **R-G Enforcement**: profiles deny built-in Read/Edit/Write + raw git; GDD MCP = only file
   surface; `hylla_gdd_commit` = only commit surface; install-hooks guard = roadmap; dirty-tree
   ingest = typed reject + `allow_dirty`.
+  [SUPERSEDED by DL-156/DL-157/DL-160/DL-197: the shipped DEFAULT declaration, not mandatory policy;
+  the floor is an ALLOWLIST, and deny-by-name is not the capability boundary.]
 - **R-H Crash recovery universal**: GDD = WAL + stale-seq detect → resume/abandon; structural
   ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion →
   ready feed re-emits ONLY incomplete nodes (never re-spend tokens) + crash-recovery test locks
