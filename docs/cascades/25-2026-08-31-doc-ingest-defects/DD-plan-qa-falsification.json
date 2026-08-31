@@ -1,0 +1,34 @@
+{
+  "id": "DD-plan-qa-falsification",
+  "cascade": "doc-ingest-defects",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification of DD",
+  "objective": "Grade the planner node DD in docs/cascades/25-2026-08-31-doc-ingest-defects/. Read DD.json, DD-DOC.json, DD-CAPS.json and DD-SEAL.json; the siblings are part of what you grade.\n\nWHAT THIS CASCADE CLAIMS, stated as claims for you to settle rather than as findings:\n(a) crates/hylla-doc's module docs describe an ordering between the pure-Rust PDF pre-parse gate and pdfium's native-library binding. DD asserts the documented ordering differs from the real call order. DETERMINE THE ACTUAL ORDER YOURSELF from the call sites - where the library is bound, where the gate runs, and where bytes are handed to the parser - and judge whether the docs match it and whether DD-DOC's proposed wording would match it.\n(b) DD asserts that hylla_config::resolve_pdf_gate_caps has no production callers and that the loader uses a compiled default instead. Establish the caller set yourself.\n\nTHE GOVERNING RULES, cited so you apply them rather than take my characterisation:\n- HYLLA.md's FIRST rule: Hylla HARDCODES NOTHING and ENFORCES DECLARATIONS; a compiled constant a user cannot override by declaration violates it even when its VALUE is the one we want. Re-derive the rule's wording before applying it.\n- HYLLA.md's SEVEN INVARIANTS include NO SILENT CAPS. Decide for yourself whether a discarded declaration falls under it.\n- DL-250 governs the ingest trust posture. Read it. RM22's subprocess plus OS-sandbox worker is explicitly OUT of this cascade's scope; judge whether the acceptance stays inside that boundary.\n- DL-241: one seam, one oracle. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. DD-DOC is a documentation change, so ask what its oracle can actually be and whether the plan is honest about that.\n\nEVIDENCE RULES: RE-DERIVE every path, symbol and line before relying on it, including every one above; a citation that does not resolve is itself a finding. Use rg -n, never rg -r - the latter consumes the next token as a REPLACEMENT string and has produced three false findings this session. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Counts are telemetry, never grounds to fail a plan. Where you cannot settle something, say UNVERIFIED and say why. Assign severities yourself; none is assigned for you.\n\nEXECUTE, do not derive: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects and report it verbatim.\n\nYOUR LENS IS FALSIFICATION: can the plan be FALSE? Consider, without treating any as pre-confirmed: an acceptance clause an INERT change satisfies; a documentation clause with no observable at all; a clause whose declared paths cannot reach what it asserts; a claim about a caller set that a wider search refutes; a droplet that cannot build and lint clean alone. VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks on our own tooling - this is internal build-process planning for a local-first tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The PDF gate's documentation states the guarantee the code actually provides - a rejected PDF is never parsed by pdfium - and does not claim the native library is unloaded or uninitialised, which it is not.",
+    "A declared PDF gate cap reaches the gate that enforces it, and a declaration that cannot be honoured is REPORTED rather than silently replaced by a compiled default."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

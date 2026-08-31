@@ -9,7 +9,10 @@
   "objective": "Whole-tree seal per DL-212. No builder dispatches until both plan-QA lenses pass.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "DD-plan-qa-proof",
+    "DD-plan-qa-falsification"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [],

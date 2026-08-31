@@ -9,7 +9,9 @@
   "objective": "crates/hylla-doc's module docs claim the pre-parse gate runs BEFORE pdfium binds its native library, and that the process-global OnceCell never initialises on a rejected input. Both are false: bind_to_library runs at loader construction, before any PDF byte is read, so the library is bound regardless of what any later gate decides. WHAT IS TRUE AND IS WORTH STATING PRECISELY: the gate runs on raw bytes before the document is handed to pdfium, so a hostile PDF is never PARSED - which is the property that matters, because the parser is the attack surface. Correct the docs to claim exactly that. DOCUMENTATION ONLY: change no ordering, no control flow and no signature. A reader must come away knowing the library is loaded but the bytes are not parsed. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "DD-SEAL"
+  ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",
     "crates/hylla-doc/src/gate.rs"
