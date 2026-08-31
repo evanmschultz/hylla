@@ -57,6 +57,19 @@ Read those there. What you must ACT on here:
   target's own record. **Ids are PHASE-SCOPED**: `<target>-plan-qa-{proof,falsification}` and
   `<target>-build-qa-{proof,falsification}`. A planner node gets FOUR over its lifetime; an
   unphased id silently collides the two pairs and loses one.
+- **A BRIEF MUST NOT ASSERT WHAT THE LENS IS THERE TO DETERMINE. Give it the RULE and the BYTES,
+  never the CONCLUSION.** Measured 2026-08-31: three lenses across two cascades independently
+  "confirmed" a trust-boundary hole because every brief told them *"TRUST BOUNDARY, and it is the
+  one substantive risk in this cascade … any path by which a read reaches an untrusted repo is
+  BLOCKING."* `HYLLA.md` already ruled the opposite — falsifiers do NOT hunt untrusted-repo exec
+  vulns on GDD paths, trusted by definition — so the convergence was one seeded premise reported
+  three times, and it read as three independent corroborations. **Cross-family independence buys
+  nothing when both families are handed the same conclusion.**
+  Practically: name the governing rule and CITE it rather than characterising the risk; say "verify
+  whether X holds" instead of "X is the substantive risk"; never pre-assign a severity — `BLOCKING`
+  in a brief is the orchestrator grading, not the lens. If a brief contains a sentence the lens
+  could only agree with, delete it. And check the brief against the constitution BEFORE dispatch:
+  this defect was not a lens failure and no amount of lens quality would have caught it.
 - **TEST SCOPE IS A SCHEDULING CONSTRAINT (§2.3).** Every droplet's `validation_plan` names the
   NARROWEST command that covers its own change. Before the seal passes, check that no two droplets
   able to run concurrently share one — same crate, same suite file, same port, same fixture DB. If

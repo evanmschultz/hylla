@@ -1,0 +1,42 @@
+{
+  "id": "LI",
+  "cascade": "lsp-ingest",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "LSP-assisted ingest: cross-file edges the static resolver cannot bind",
+  "objective": "Wire LANGUAGE SERVERS into ingest edge resolution. DL-250 rules this MVP-REQUIRED, not roadmap: language servers are how cross-file EDGE CORRECTNESS is achieved, because when a function calls a function in another file the LSP is what identifies the target and gets the ids right. WHAT SHIPS TODAY, AND IT IS NOT BROKEN - re-derive before assuming otherwise. Ingest emits file-to-file `imports` edges from a static module-path resolver, and decl-to-decl `references` edges from a deny-by-default declaration index. The resolver is one hop and never guesses: crates/hylla-ingest/src/resolve/mod.rs returns Resolved, External, or Ambiguous(AmbiguityReason) and NEVER a fabricated path. crates/hylla-ingest/src/builder/code.rs emits a `references` edge ONLY when bage vouched an ImportedName AND exactly one in-corpus origin decl bound; an undecidable use emits NOTHING. THE FAILURE MODE IS A MISSING OR COARSER EDGE, NEVER A FALSE ONE - code.rs records 'the coarse attribution is a MISS on precision, never a false edge' and DEFERRED.md AF10 records 'NONE constructs a false decl bind'. PRESERVING THAT PROPERTY IS THE FIRST CONSTRAINT ON THIS WORK. An LSP raises RECALL; it must not buy recall by emitting an edge the server did not actually resolve. A wrong edge in a graph that grounds agent answers is worse than a missing one, and every clause here must be gradeable against that. WHAT IS ACTUALLY MISSING, and the first is the largest: a CALL whose callee never arrived through a named import - foo.bar() where foo's type is inferred - produces no edge at all, and no `calls` relation_kind is emitted by ingest anywhere today. Then: re-export chains, where the resolver binds the module a path literally NAMES rather than the final symbol home; trait and &dyn dispatch; dynamic import(); and cfg-gated imports, which AF11 records as emitted Extracted without a conditional flag. THE SEAM IS DESIGNED AND UNUSED. crates/hylla-ingest/src/resolve/mod.rs already carries an AmbiguityReason taxonomy its own docs call the 'LSP-only ambiguity taxonomy', so the natural shape is an LSP pass that CONSUMES Ambiguous results rather than one that re-resolves what static resolution already settled. WHAT EXISTS AND MUST BE REUSED RATHER THAN REBUILT: the registry and operator surface already ship. crates/hylla-settings/src/lsp.rs has lsp_set/lsp_list/lsp_get; crates/hylla-cli/src/cmd/lsp.rs ships `hylla lsp`; the GDD edit gate already refuses code-language legs with no registration. INGEST HAS ZERO LSP WIRING - rg -ni lsp over crates/hylla-ingest/src returns one comment and no call. HARDCODES NOTHING (HYLLA.md first rule): the server, its argv and its root markers are USER DECLARATIONS read from the registry. No language server may be compiled in, and a language with no registration must FAIL LOUD or be reported as skipped - never silently produce a lower-recall graph that looks complete. LSP SERVERS EXECUTE CODE - build.rs, proc-macros, tsconfig plugins, gopls toolchain paths. That is ACCEPTED at MVP under DL-250, which assumes ingested code is trusted and carries a warning on every ingest surface. Do NOT design a trust gate here; per-artifact trust and sandboxing are roadmap RM20/RM19/RM23. EVERY PATH, SYMBOL AND LINE IN THIS OBJECTIVE IS A CLAIM TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-ingest",
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A cross-file CALL whose callee did not arrive through a named import produces a correct decl-to-decl edge that ingest does not emit today, demonstrated on a real fixture repo through the production ingest path with a real registered language server - accept-vs-control, where the control is the same fixture with no server registered and the edge legitimately absent.",
+    "NO EDGE IS EMITTED THAT THE LANGUAGE SERVER DID NOT RESOLVE. A server that returns no definition, times out, crashes, or is not registered yields a REPORTED absence or a typed Ambiguous, never a guessed target and never a silent downgrade to a lower-recall graph presented as complete.",
+    "The server, its argv and its root markers come from the user declaration in the settings registry; no language server, path or flag is compiled in, and a language with no registration is reported rather than skipped in silence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND per droplet; the crate lanes in scope are hylla-ingest and hylla-settings. Always pin CARGO_TARGET_DIR=/private/tmp/hylla-gate.",
+    "Acceptance semantics run against a REAL registered language server and a REAL fixture repo, per HYLLA.md section 3: a mocked LSP response cannot be sole evidence for resolution semantics. An env-gated tier that cannot reach a server MUST report SKIP, never a false PASS and never a false FAIL.",
+    "EVERY droplet names a falsifier that MUST be run and MUST go RED by mutating PRODUCTION code, never by loosening an assertion."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
