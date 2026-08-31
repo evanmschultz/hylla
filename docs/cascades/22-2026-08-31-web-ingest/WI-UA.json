@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "WI-SEAL",
-    "WI-C2"
+    "WI-C2",
+    "WI-C4"
   ],
   "paths": [
     "crates/hylla-ingest/src/retraction/mod.rs",

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: CM-7-1",
   "objective": "Attack CM-7-1 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. SCHEMA_VERSION becomes 4 and the step is keyed on the pre-step version, matching the documented step-wise contract in the module doc.\n  2. workflow_admissions gains artifact_id, branch and snapshot, ALL NOT NULL. FALSIFIER: an INSERT omitting any one of them succeeding.\n  3. PRE-EXISTING ROWS ARE HANDLED EXPLICITLY . A row minted before this migration has no scope, and INVENTING one - defaulting branch to 'main', say - would fabricate authority that was never granted. Refusing to migrate a non-empty table, or migrating to a sentinel a test can assert is NOT a valid artifact id or branch value - 'rejectable by the future verifier' is not gradeable today, because that verifier is d2-5's A4b and does not exist, are both defensible; silently defaulting is not. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.\n  4. REOPENING A MIGRATED DB IS A NO-OP, and a db stamped ABOVE 4 still fails loud with the existing unsupported-version error rather than being silently downgraded.\n  5. THE UNIQUE INDEX ON capability_hash IS NOT ADDED HERE. It is d2-5's, it belongs to v5, and it would make AdmissionLineage::Ambiguous unreachable - TS-A1's collision test drives the production writer twice on one hash and would go red. Adding it here would silently break another cascade's shipped contract.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -47,5 +47,13 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CM_7_1_SOL_FALSIFICATION.txt",
+      "VERDICT: REFUTED",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/CM-7-1-plan-qa-falsification.jsonl"
+    ],
+    "ts": "2026-08-31T15:34:38Z"
+  }
 }

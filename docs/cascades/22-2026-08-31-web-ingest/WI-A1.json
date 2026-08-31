@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "WI-X4",
-    "WI-S3"
+    "WI-S3",
+    "WI-INGEST"
   ],
   "paths": [],
   "crates": [

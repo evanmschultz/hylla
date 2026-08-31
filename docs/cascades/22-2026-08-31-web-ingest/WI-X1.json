@@ -12,7 +12,8 @@
   "blocked_by": [
     "WI-SEAL",
     "WI-R1",
-    "WI-C3"
+    "WI-C3",
+    "WI-C4"
   ],
   "paths": [
     "crates/hylla-readability/Cargo.toml",

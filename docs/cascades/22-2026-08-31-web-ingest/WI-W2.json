@@ -19,11 +19,13 @@
   ],
   "crates": [],
   "acceptance": [
-    "THE ORACLE, ACCEPT VERSUS CONTROL THROUGH A REAL REDIRECT: a loopback fixture server serves two paths. The refuse path answers 302 with a Location pointing at http on 169.254.169.254; fetching it through the production client must return the typed SSRF refusal naming the link-local range AND naming the hop that triggered it, and the metadata host must never be connected to. The allow path answers 302 to a second fixture path that returns 200 with a known body, and fetching it must return that body. An inert change fails both arms because no client exists; a guard that only checks the first url fails the refuse arm while passing the allow arm, which is exactly the discrimination this oracle exists to make.",
-    "GUARD: the client sets both a request timeout and a connect timeout from the resolved declaration, asserted by constructing it from a cascade whose two timeout values differ from each other and from any value appearing elsewhere in the crate.",
+    "THE ORACLE, ONE DECISION OVER FOUR ADDRESS PATHS: hylla-web installs a reqwest dns_resolver that runs the WI-W1 verdict over every RESOLVED ADDRESS and refuses before a connection exists. A loopback fixture server plus a test-declared name table drive four arms from one call shape. ALLOW: a name resolving to the fixture address returns the fixture body. REFUSE, DIRECT LITERAL: a url whose host is 169.254.169.254 returns the typed SSRF refusal naming the link-local range. REFUSE, DIRECT NAME: a url whose host is a NAME resolving to 169.254.169.254 returns the same typed refusal naming the range AND the resolved address. REFUSE, REDIRECT NAME: the fixture answers 302 with a Location whose host is a NAME resolving to 169.254.169.254, and the fetch returns the typed refusal naming the range, the resolved address and the hop index. The metadata address is connected to on NO arm. An inert change fails every arm; a guard living only in the redirect policy passes the allow and direct-literal arms and FAILS the two name arms.",
+    "WHY THE RESOLVER AND NOT THE REDIRECT POLICY, byte-verified against the pinned crate: in reqwest 0.13.4, src/redirect.rs defines struct Attempt at line 35 exposing exactly three accessors - status at line 169, url at line 174, previous at line 179. A redirect policy therefore sees a URL and NEVER a resolved address, so a hostname Location is structurally unjudgeable there. The load-bearing hook is ClientBuilder::dns_resolver in src/async_impl/client.rs at line 2310, over the Resolve trait in src/dns/resolve.rs at line 21, which is consulted PER CONNECTION and therefore on EVERY hop.",
+    "GUARD, THE PIN: the address the verdict approved is the address connected to. The resolver records every answer it returns, and the test asserts the recorded answer set for the connected host is exactly the approved address, so no second resolution can substitute another between check and connect.",
     "GUARD: the client sets no_proxy, asserted by a test that sets an HTTP_PROXY-style environment value pointing at an unroutable address and shows the fetch still reaches the fixture server rather than the proxy.",
     "GUARD: exceeding the DECLARED redirect hop limit is a typed error naming the limit and the hop count, never a silent stop at a partial result. NO SILENT CAPS applies to hop counts as much as to byte counts.",
-    "GUARD: Cargo.lock gains no second HTTP client row as a result of this droplet, and hylla-web references reqwest with workspace = true."
+    "GUARD: Cargo.lock gains no second HTTP client row as a result of this droplet, and hylla-web references reqwest with workspace = true.",
+    "GUARD: https_only comes from the resolved declaration, and no CIDR, address or host literal appears in crates/hylla-web/src outside the test module."
   ],
   "context_blocks": [
     {
@@ -65,8 +67,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-web -E 'test(redirect)'",
-    "FALSIFIER, RUN IT AND RECORD BOTH: move the address check so it runs only on the originally supplied url and not inside the redirect policy, re-run the SAME command with assertions untouched - it must go RED on the refuse arm while the allow arm stays green; revert and both must be GREEN.",
-    "SANDBOX NOTE, RECORD IT RATHER THAN WORKING AROUND IT: HYLLA.md section 2.1 states that loopback-bind tests fail under sandbox solely because local port binding is denied. If this lane fails to bind, rerun it outside the sandbox - a bind failure is NOT a product result and must never be recorded as one."
+    "FALSIFIER, RUN IT AND RECORD BOTH ARMS: delete the address check from the dns_resolver and leave it ONLY in the redirect policy, then re-run the SAME command with assertions untouched. It MUST go RED on the direct-name and redirect-name arms while the allow and direct-literal arms stay green - that asymmetry is the whole finding. Revert and all four must be GREEN.",
+    "SANDBOX NOTE, RECORD IT RATHER THAN WORKING AROUND IT: HYLLA.md section 2.1 states loopback-bind tests fail under sandbox solely because local port binding is denied. If this lane fails to bind, rerun it OUTSIDE the sandbox - a bind failure is NOT a product result and must never be recorded as one."
   ],
   "unknowns": [],
   "seams": [],

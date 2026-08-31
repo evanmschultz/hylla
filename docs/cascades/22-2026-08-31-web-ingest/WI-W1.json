@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "WI-SEAL",
-    "WI-C1"
+    "WI-C1",
+    "WI-C4"
   ],
   "paths": [
     "crates/hylla-web/Cargo.toml",

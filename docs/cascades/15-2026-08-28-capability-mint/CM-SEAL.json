@@ -10,11 +10,11 @@
   "status": "in_progress",
   "risky": false,
   "blocked_by": [
-    "CM-7-1-plan-qa-falsification",
+    "CM-7-1-plan-qa-falsification-r2",
     "CM-7-1-plan-qa-proof",
-    "CM-7-2-plan-qa-falsification",
+    "CM-7-2-plan-qa-falsification-r2",
     "CM-7-2-plan-qa-proof",
-    "CM-7-3-plan-qa-falsification",
+    "CM-7-3-plan-qa-falsification-r2",
     "CM-7-3-plan-qa-proof",
     "CM-7-plan-qa-falsification-r5",
     "CM-7-plan-qa-proof-r2",
@@ -50,6 +50,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "REOPENED. I sealed this cascade and THEN minted CM-7's three children, which added six plan-QA twins behind a barrier already marked complete. The wiring check passed - the seal was blocked_by all of them - so nothing flagged that the barrier had been lifted over lenses that had never run, and every builder behind it was released. That is precisely the failure DL-236 exists to prevent, arriving by a route the check did not cover: not a MISSING edge, but a SATISFIED-looking seal over pending ones. The checker now refuses a complete seal with any incomplete blocker, and the seal is in_progress until the six run."
+    },
+    {
+      "ts": "2026-08-31T19:42:01Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING R60 - CASCADE 15's PLAN-QA IS EXHAUSTED, ITS CODE IS SHIPPED AND GREEN, AND THE ROUND-2 LENSES FOUND REAL DEFECTS THAT ARE NOT PLAN DEFECTS. The two halves are separated deliberately, because collapsing them is how a genuine finding gets closed as a record-shape quibble.\n\nWHERE THE ROUNDS STAND. CM-7-1, CM-7-2 and CM-7-3 each took a refuting falsification in round 1 and again in round 2. DL-237 caps plan-QA at TWO rounds and forbids a third, so no further lens round is available and the choice is SPLIT or BUILD THE STABLE HALF.\n\nWHY A RETROACTIVE SPLIT IS NOT AVAILABLE, and this is the part that matters. All three targets are already `complete` and their code is SHIPPED and EXECUTED GREEN - 20/20 on the admission filter, 13/13 on the capability filter, re-derived this session. A plan-time split cannot be applied backwards: `parent` and `paths` are create-only, so minting the sibling droplets DL-242 would require means creating NEW nodes for work that is already merged, and the split would describe a decomposition nobody performed. Reopening working, green code to satisfy a record's shape trades software for tidiness. The acceptance rewrites applied before round 2 make each oracle SEPARATELY GRADEABLE, which is the reachable half; the residual one-oracle violation is CARRIED as a standing finding rather than closed, and it is carried on all three nodes, not quietly on one.\n\nWHAT IS RULED FOR THE PLAN. Cascade 15's plan-QA closes UNSEALED on the one-seam-one-oracle finding, which stands unresolved and is recorded as such. No builder dispatches against these three records again; their work is done.\n\nTHE PART THAT IS NOT A SHAPE COMPLAINT, AND IS BEING FIXED. Round 2 also produced TWO defects in SHIPPED CODE, both of the same class: a guard that cannot detect the violation it exists to prevent. Neither is a record problem and neither is waived by this ruling.\n\n  ONE, VERIFIED BY THE ORCHESTRATOR AGAINST REAL BYTES. `capability_mint_token_is_admitted_and_feeds_workflow_run_verbatim` supplies `branch: \"main\"` in its fixture and then asserts the stored branch equals `\"main\"`. If production replaced the operator's declared branch with a hardcoded `\"main\"`, THE TEST WOULD STILL PASS. The invariant it guards is HYLLA's FIRST RULE - Hylla hardcodes nothing, it enforces the declaration and fails loud - and the guard is inert against exactly that. A fixture value that coincides with the plausible default can never discriminate a default from a declaration.\n\n  TWO. The secret-leak lock iterates `all_eleven_columns`, a hand-written list maintained in parallel with the hand-written INSERT column list. A twelfth persisted field added to the INSERT and forgotten in the helper is invisible to the lock and the suite stays green. The lock cannot detect its own falsifier.\n\nBOTH ARE DISPATCHED as a build unit against the two crates, each with a MANDATORY executed falsifier: hardcode the branch and watch the test go RED; add a twelfth persisted column without touching the helper and watch the lock catch it. A fix without those two REDs is not accepted, because an inert guard replaced by another inert guard is indistinguishable from a fix.\n\nWHY THIS RULING IS SHAPED THIS WAY. The temptation at an exhausted cap is to declare the whole verdict a process artifact and move on. Two of these findings are process artifacts and are recorded as unresolved. Two are live defects in merged code, and one of them undermines the project's first rule. Separating them is the whole content of this ruling.\n\nRE-DERIVE BEFORE ACTING ON ANY LINE NUMBER. Every anchor here was read this session and both crates are under active repair."
     }
   ]
 }

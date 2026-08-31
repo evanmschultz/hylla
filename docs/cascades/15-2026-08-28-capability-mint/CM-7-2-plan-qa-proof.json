@@ -14,9 +14,10 @@
   "crates": [],
   "acceptance": [
     "AdmissionRecord carries artifact_id, branch and snapshot, and record_admission persists all three. Round-trip by capability hash returns them unchanged.",
-    "THE SECRET LOCK GROWS WITH THE TABLE: the enumeration asserts ELEVEN columns contain no token, not the original eight. A lock that enumerates a stale column list is the exact shape of check that passes while the thing it guards changed underneath it.",
-    "EMPTY IS REFUSED. An empty artifact_id, branch or snapshot is a typed error at the write boundary, never stored - HYLLA section 1 makes ArtifactRef's branch mandatory non-empty and a scope column that can hold an empty string is not a scope.",
-    "Comparison at admit is STILL out of scope. Nothing here reads these columns back for an authority decision, and the rustdoc says so plainly rather than leaving a reader to assume otherwise."
+    "THE SECRET LOCK ENUMERATES THE COLUMNS THE INSERT WRITES, and asserts none holds the token. FALSIFIER: a column reachable by the INSERT that the enumeration does not scan. Today all_eleven_columns (crates/hylla-runtime/src/admission.rs:135) is a literal eleven-element vec consumed at :225, so a twelfth column is invisible to it.",
+    "EMPTY IS REFUSED. An empty artifact_id or branch is AuditError::EmptyAdmissionScope at the write boundary, never stored - HYLLA section 1 makes ArtifactRef's branch mandatory non-empty. snapshot is i64, so emptiness is unrepresentable and NO snapshot arm exists.",
+    "mint_root_admission and mint_and_record_root take the three scope parameters, and every caller in the workspace is updated in this droplet. FALSIFIER: cargo check --workspace --all-targets --all-features red at the end of this droplet.",
+    "ONE typed error variant carries the empty-column refusal with a column field. FALSIFIER: a caller forced to string-match to learn which column was blank."
   ],
   "context_blocks": [],
   "sizing": {

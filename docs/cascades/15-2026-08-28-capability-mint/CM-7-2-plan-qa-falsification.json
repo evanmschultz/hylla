@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: CM-7-2",
   "objective": "Attack CM-7-2 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AdmissionRecord carries artifact_id, branch and snapshot, and record_admission persists all three. Round-trip by capability hash returns them unchanged.\n  2. THE SECRET LOCK GROWS WITH THE TABLE: the enumeration asserts ELEVEN columns contain no token, not the original eight. A lock that enumerates a stale column list is the exact shape of check that passes while the thing it guards changed underneath it.\n  3. EMPTY IS REFUSED. An empty artifact_id, branch or snapshot is a typed error at the write boundary, never stored - HYLLA section 1 makes ArtifactRef's branch mandatory non-empty and a scope column that can hold an empty string is not a scope.\n  4. THE WORKSPACE COMPILES AT EVERY POINT. mint_root_admission gains three parameters and its only production caller is the mint CLI, so this droplet updates that call site rather than leaving a red hylla-cli for its successor. FALSIFIER, and it is the one that actually bit this cascade already: cargo check --workspace --all-targets --all-features red at the end of this droplet.\n  5. ONE typed error variant carries the empty-column refusal with a `column` field, NOT three variants. Three would cross DL-143's symbol bar on a node already at four production files.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -47,5 +47,13 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CM_7_2_SOL_FALSIFICATION.txt",
+      "VERDICT: REFUTED",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/CM-7-2-plan-qa-falsification.jsonl"
+    ],
+    "ts": "2026-08-31T15:34:38Z"
+  }
 }

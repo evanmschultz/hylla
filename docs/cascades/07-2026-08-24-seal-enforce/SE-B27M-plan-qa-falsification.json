@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan falsification for SE-B27M",
   "objective": "Attack SE-B27M to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Every dispatchable unanchored ref is owned by exactly one droplet, each sized to a reviewable number of judgements, with the per-directory count as its mechanical oracle.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -48,5 +48,13 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/SE_B27M_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/SE-B27M-plan-qa-falsification.jsonl",
+      "VERDICT: REFUTED\n\n1. BLOCKING \u2014 Zero decomposition. `SE-B27M.json:5-18` is a segment requiring exact droplet ownership, but a full-tree scan found zero records with `parent: \"SE-B27M\"`. The sibling proof is already failed on this defect at `SE-B27M-plan-qa-proof.json:10,51-55`.\n\n2. BLOCKING \u2014 The universal inventory is stale and incomplete, not merely oversized. `SE-B27M.json:9` claims 339 refs in 101 files across 9 directories. Reapplying the stated dispatchability predicate produced 852 refs in 208 files across 15 directories. Omitted directories 16, 19, 20, 21, 22, and 23 contribute 481 refs; e.g. pending `ES-ACC.json:10,46-76` alone carries five. This count establishes missing coverage, not a sizing veto.\n\n3. BLOCKING \u2014 The nominated oracle cannot prove exact ownership or semantic verification. A per-directory zero count cannot detect duplicate droplet ownership. Moreover, `_anchor_miss` accepts any substring copied from the cited range (`check_nodes.py:876-890,959-965`), directly contradicting `SE-B27M.json:9`\u2019s claim that transcription \u201cfails loudly.\u201d A transcribed migration can satisfy the oracle while erasing the intended discriminator.\n\n4. MAJOR \u2014 \u201cReviewable number of judgements\u201d in `SE-B27M.json:18` has no falsifiable criterion. The methodology explicitly makes counts telemetry rather than a veto (`docs/CASCADE_METHODOLOGY.md:256-260`); no child scopes, oracle boundaries, or alternative reviewability test exist.\n\n5. UNVERIFIED \u2014 The claimed mechanical count has no runnable instrument in the target plan. `SE-B27M.json:27-28` names only Plan-QA, while the current checker treats absent `anchor_text` as no claim (`check_nodes.py:892-899`) and emits no per-directory backlog. No target-authorized suite, case count, or traceback differential exists to execute."
+    ],
+    "ts": "2026-08-31T19:25:54Z"
+  }
 }

@@ -13,10 +13,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "`capability mint` REQUIRES artifact-id, branch and snapshot. Absent is a typed missing-argument error and empty is a typed invalid-value error - two distinct outcomes, as the existing workflow-id handling already does.",
-    "HYLLA CHOOSES NO DEFAULT. No fallback to 'main', no inference from git HEAD, no compiled constant. FALSIFIER: a mint that succeeds with any of the three unsupplied.",
-    "The printed line still feeds `workflow run --capability` VERBATIM, and the scope the operator passed to mint is the scope stored. FALSIFIER: mint accepting one branch and storing another.",
-    "The token still enters no Report path and no tracing call, and no rendering of any error carries it. The existing error-chain oracle must be EXTENDED to the new failure modes rather than left grading only the duplicate-mint path."
+    "capability mint REQUIRES artifact-id, branch and snapshot, and each absent flag in turn is clap MissingRequiredArgument. An empty artifact-id or branch is InvalidValue; a non-numeric snapshot is ValueValidation, never coerced to zero. FALSIFIER: a mint that parses with any of the three unsupplied.",
+    "No compiled default reaches the scope: no 'main' fallback, no git-HEAD inference, no default_value. FALSIFIER: adding a default_value to any one scope flag leaving the suite green.",
+    "The printed line feeds workflow run --capability VERBATIM, and the scope typed at mint is the scope read back out of the real on-disk audit db. FALSIFIER: mint accepting one branch and storing another.",
+    "Every rendering of a mint failure - Display, alternate Display, Debug and alternate Debug of the anyhow chain main.rs prints - carries neither the token nor any uuid-shaped substring, with the real cause still present so the scan is non-vacuous. SCOPED to the failures reachable from cmd/capability.rs, which is what this droplet's declared paths can observe. FALSIFIER: a failure mode reachable from cmd/capability.rs whose rendering is unscanned.",
+    "capability_subcommand_parses_through_the_real_tree and capability_subcommand_rejects_an_empty_workflow_id are present in cmd/mod.rs AND assert the three scope values reach the handler unaltered. FALSIFIER: either test absent, or either passing with the scope assertions removed."
   ],
   "context_blocks": [],
   "sizing": {

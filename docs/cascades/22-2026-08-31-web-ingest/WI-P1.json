@@ -19,9 +19,9 @@
     "hylla-web"
   ],
   "acceptance": [
-    "The probe REPORTS, with recorded output, whether a hostname resolving to a denied address is refused by the shipped client, and whether the address the guard approved is provably the address connected to - naming the mechanism it observed rather than the mechanism it expected.",
+    "The probe REPORTS, with recorded output, that a hostname resolving to a denied address is refused by the SHIPPED client, and that the address the guard approved is provably the address connected to - naming the mechanism it OBSERVED rather than the mechanism it expected.",
     "Both arms executed and both outputs recorded. A refuse-only run is not evidence.",
-    "If the resolve-then-pin window is open, the probe returns a FINDING naming the exact file and line where the second resolution happens, and does NOT modify production source."
+    "The probe modifies NO production source. A window it finds OPEN is a RED result on WI-W2's acceptance, routed to the orchestrator as a WI-W2 regression - never a new droplet, and never a fix smuggled into a probe."
   ],
   "context_blocks": [
     {

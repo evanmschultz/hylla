@@ -11,10 +11,10 @@
   "risky": false,
   "blocked_by": [
     "WI-R1",
-    "WI-plan-qa-proof",
-    "WI-plan-qa-falsification",
+    "WI-plan-qa-proof-r2",
+    "WI-plan-qa-falsification-r2",
     "WI-INGEST-plan-qa-proof",
-    "WI-INGEST-plan-qa-falsification"
+    "WI-INGEST-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],

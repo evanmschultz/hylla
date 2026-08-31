@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Audit schema v4 rebuilds the admission table with a scope",
-  "objective": "The migration only. SCHEMA_VERSION is 3 today (crates/hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
+  "objective": "The migration only. SCHEMA_VERSION is 4 (crates/hylla-audit/src/migrate.rs:22) and every step is keyed on the pre-step version, so the v3-to-4 arm (migrate.rs:260-262) is one step. SQLite cannot add a NOT NULL column without a default, so DDL_V4 REBUILDS the table rather than altering it - the shape the v11 settings migration already uses.",
   "status": "complete",
   "risky": true,
   "blocked_by": [
@@ -19,11 +19,13 @@
     "hylla-audit"
   ],
   "acceptance": [
-    "SCHEMA_VERSION becomes 4 and the step is keyed on the pre-step version, matching the documented step-wise contract in the module doc.",
-    "workflow_admissions gains artifact_id, branch and snapshot, ALL NOT NULL. FALSIFIER: an INSERT omitting any one of them succeeding.",
-    "PRE-EXISTING ROWS ARE HANDLED EXPLICITLY . A row minted before this migration has no scope, and INVENTING one - defaulting branch to 'main', say - would fabricate authority that was never granted. Refusing to migrate a non-empty table, or migrating to a sentinel a test can assert is NOT a valid artifact id or branch value - 'rejectable by the future verifier' is not gradeable today, because that verifier is d2-5's A4b and does not exist, are both defensible; silently defaulting is not. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.",
-    "REOPENING A MIGRATED DB IS A NO-OP, and a db stamped ABOVE 4 still fails loud with the existing unsupported-version error rather than being silently downgraded.",
-    "THE UNIQUE INDEX ON capability_hash IS NOT ADDED HERE. It is d2-5's, it belongs to v5, and it would make AdmissionLineage::Ambiguous unreachable - TS-A1's collision test drives the production writer twice on one hash and would go red. Adding it here would silently break another cascade's shipped contract."
+    "SCHEMA_VERSION is 4 and the v3-to-4 step is keyed on the pre-step version, matching the step-wise contract in the module doc.",
+    "workflow_admissions declares artifact_id, branch and snapshot NOT NULL. ORACLE: schema introspection reads notnull=1 on all three.",
+    "An INSERT omitting any one of artifact_id, branch or snapshot is refused by the database. FALSIFIER: such an INSERT succeeding.",
+    "A NON-EMPTY pre-v4 workflow_admissions table REFUSES to migrate and survives intact at v3. A row minted before this migration has no scope, and inventing one - defaulting branch to 'main', say - fabricates authority nobody granted. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.",
+    "An EMPTY v3 workflow_admissions table upgrades to 4 and the file stamps user_version 4. FALSIFIER: the empty case failing, which would make the non-empty refusal indistinguishable from a broken step.",
+    "A migrated db REOPENED through AuditDb::open preserves its rows, and a db stamped ABOVE 4 fails loud with AuditError::UnsupportedSchemaVersion rather than being silently downgraded. ORACLE: hylla-audit lib.rs migration_idempotent_and_future_version_rejected, which the validation filter must reach.",
+    "No UNIQUE index on capability_hash: two record_admission calls sharing one hash both commit and admission_by_capability_hash returns AdmissionLineage::Ambiguous. FALSIFIER: the second write failing, or the read returning a single row. ORACLE: hylla-audit lib.rs colliding_capability_hash_is_typed_refusal_not_first_row."
   ],
   "context_blocks": [],
   "sizing": {
@@ -33,7 +35,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-audit -E 'test(migrate)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-audit -E 'test(migrate) + test(migration_idempotent) + test(colliding_capability_hash)'. The bare test(migrate) filter lists 10 tests and reaches NEITHER oracle named in acceptance 6 and 7; this filter lists 12 and reaches both. FALSIFIER: narrow the filter back to test(migrate) and the two oracles stop being graded while the run still reports green - a green that proves less than it appears to."
   ],
   "unknowns": [],
   "seams": [],

@@ -1,0 +1,36 @@
+{
+  "id": "D25-S-plan-qa-falsification-r7",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-S plan-QA falsification, round 6",
+  "objective": "RERUN replacing D25-S-plan-qa-falsification-r5, which is FAILED and therefore terminal and can never start -- D25-SEAL blocked on it and was wedged. Round 5 returned 3 REFUTED / 0 SUPPORTED across all three planners, a FULL SPLIT against a proof lens that returned SUPPORTED on all three. Re-grade the CURRENT records. For every round-5 finding, decide REPAIRED or STILL LIVE against real bytes; a repair landing in PROSE while the executable half (paths, crates, validation_plan) stays unchanged is NOT repaired -- that exact defect was itself a round-5 finding (D25-S F2) and it occurred INSIDE the repair pass. Hunt for repairs of that shape first.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every round-5 finding for this planner is individually graded REPAIRED or STILL LIVE, citing the record field and the real bytes that decide it.",
+    "Any clause repaired only in prose while its executable half (paths, crates, validation_plan, blocked_by) was left unchanged is reported STILL LIVE."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path, symbol and line; round-5 explicitly re-derived its baselines rather than inheriting them and that is the standard. State a production-caller inventory, never a bare absence claim (HYLLA.md \u00a712)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-S",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
