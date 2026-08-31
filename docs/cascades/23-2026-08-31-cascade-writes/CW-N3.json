@@ -6,13 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "replace rewrites context_blocks whole, and anchor_state survives it",
-  "objective": "context_blocks is unreachable from cmd_replace, and cmd_anchor at node.py:164-172 can only ADD or re-point one ref - it can never DROP a block, so a lens that refutes a whole context set has no way to retract it. Add context_blocks to AMENDABLE and give cmd_replace a branch for it. DECIDED REPRESENTATION, and this is the question CW.json required be settled rather than deferred: an element is supplied as one --value carrying the SAME key=value spec string that --context-block already takes at create and anchor, parsed by _parse_blocks. Nothing new is invented, the parser is the single place the shape is defined, and anchor_state is preserved BY CONSTRUCTION because _parse_blocks at node.py:97-99 die()s when it is missing or outside existing|new. That is what stops a repair disarming the FORMAT.md:291-294 fabrication check the field feeds. A JSON blob per --value was rejected: it would be a second spelling of the same object, it silently accepts a block with no anchor_state, and shell-quoted JSON is the exact surface the backtick guard at node.py:216-219 exists for. --value-file stays available and holds one spec string. The emptying refusal stays in force.",
-  "status": "pending",
+  "objective": "context_blocks is unreachable from cmd_replace, and cmd_anchor at node.py:176 can only ADD or re-point one ref - it can never DROP a block, so a lens that refutes a whole context set has no way to retract it. Add context_blocks to AMENDABLE and give cmd_replace a branch for it. DECIDED REPRESENTATION, and this is the question CW.json required be settled rather than deferred: an element is supplied as one --value carrying the SAME key=value spec string that --context-block already takes at create and anchor, parsed by _parse_blocks. Nothing new is invented, the parser is the single place the shape is defined, and anchor_state is preserved BY CONSTRUCTION because _parse_blocks at node.py:109-111 die()s when it is missing or outside existing|new. That is what stops a repair disarming the FORMAT.md:291-294 fabrication check the field feeds. A JSON blob per --value was rejected: it would be a second spelling of the same object, it silently accepts a block with no anchor_state, and shell-quoted JSON is the exact surface the backtick guard at node.py:229-232 exists for. --value-file stays available and holds one spec string. The emptying refusal stays in force. EVERY LINE NUMBER IN THIS RECORD AND IN ITS context_blocks IS A HINT TO RE-DERIVE, NEVER A FACT. CW-N1 and CW-N2 both inserted lines into node.py above these anchors, and no writer in the current tool set can re-point a context_block - that is the gap this droplet closes, and it is why the record you are handed cites positions that have already moved. The prose above was re-derived against real bytes; the context_blocks below it were NOT and are known stale. Locate cmd_replace, cmd_anchor, AMENDABLE and the anchor_state refusal yourself before touching any of them.",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N2",
-    "CW-N2-build-qa-proof",
-    "CW-N2-build-qa-falsification-r2"
+    "CW-N2-build-qa-proof"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",
