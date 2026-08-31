@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MP-READ"
+    "MP-READ",
+    "MP-READ-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

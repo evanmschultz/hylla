@@ -10,10 +10,13 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "MP-SEAL"
+    "MP-SEAL",
+    "MP-ENRICH",
+    "MP-ENRICH-build-qa-falsification"
   ],
   "paths": [
-    "crates/hylla-enrich/src/ready.rs,crates/hylla-enrich/src/handlers/ready.rs"
+    "crates/hylla-enrich/src/ready.rs",
+    "crates/hylla-enrich/src/handlers/ready.rs"
   ],
   "crates": [
     "hylla-enrich"

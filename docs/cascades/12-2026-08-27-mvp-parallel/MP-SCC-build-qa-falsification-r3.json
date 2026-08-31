@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MP-SCC"
+    "MP-SCC",
+    "MP-SCC-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

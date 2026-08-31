@@ -10,7 +10,8 @@
   "status": "failed",
   "risky": false,
   "blocked_by": [
-    "MP-RANK"
+    "MP-RANK",
+    "MP-RANK-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

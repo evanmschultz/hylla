@@ -11,7 +11,9 @@
   "risky": true,
   "blocked_by": [
     "MP-SEARCH",
-    "MP-SEAL"
+    "MP-SEAL",
+    "MP-SEARCH-build-qa-falsification",
+    "MP-SEARCH-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs"

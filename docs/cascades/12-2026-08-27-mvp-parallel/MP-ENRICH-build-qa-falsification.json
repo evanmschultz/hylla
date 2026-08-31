@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MP-ENRICH"
+    "MP-ENRICH",
+    "MP-ENRICH-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

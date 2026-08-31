@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MP-RANK-2"
+    "MP-RANK-2",
+    "MP-RANK-2-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

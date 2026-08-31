@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "TS-A1"
+    "TS-A1",
+    "TS-A1-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

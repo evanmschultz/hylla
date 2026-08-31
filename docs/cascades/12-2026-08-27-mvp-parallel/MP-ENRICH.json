@@ -6,14 +6,14 @@
   "kind": "build",
   "lens": null,
   "title": "Enrichment does not re-spend tokens on summaries already written",
-  "objective": "THE ONE UNMET CRASH-RECOVERY LEG of the three HYLLA.md section 1 requires. GDD-WAL is real and ingest checkpointing is real; enrichment is not. Byte-verified: rg over hylla-enrich for durable, resume and recover each return ZERO across the whole crate. The contract is that the ready feed re-emits ONLY incomplete nodes on restart and NEVER re-spends tokens on summaries already done. INVESTIGATE BEFORE BUILDING - the first question is whether completion is ALREADY durable by virtue of the summary being persisted on the node, in which case the ready predicate may simply need to consult it and no new store is needed. Answer that first and report it; a new durable store that duplicates state the graph already holds would be a worse design than the gap.",
+  "objective": "Per-node enrichment completion is DURABLE on the committed band: crates/hylla-enrich/src/handlers/ready.rs reads node.enrichment.is_some() and rebuilds EnrichState per call, so a restart re-offers only unsummarized nodes. THE GAP IS EVIDENCE, NOT MECHANISM: the store tests ran in-memory and could not cross a process boundary. Lock it with real on-disk libsql, connection dropped and reopened, carrying an in-test control at the same pin before the durable write. NO VOCABULARY GREP IS AN ORACLE HERE: rg over hylla-enrich for durable, resume or recover returns SIX hits, not zero, and a keyword census could never have settled the property either way.",
   "status": "complete",
   "risky": true,
   "blocked_by": [
     "MP-SEAL"
   ],
   "paths": [
-    "crates/hylla-enrich/src/ready.rs,crates/hylla-enrich/src/lib.rs"
+    "crates/hylla-enrich/src/ready.rs"
   ],
   "crates": [
     "hylla-enrich"

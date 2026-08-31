@@ -13,7 +13,9 @@
     "MP-SEAL"
   ],
   "paths": [
-    "app/src"
+    "app/src/features/graph/useArtifacts.ts",
+    "app/src/modules/theme/ThemeProvider.tsx",
+    "app/src/modules/theme/customThemes.ts"
   ],
   "crates": [
     "none"

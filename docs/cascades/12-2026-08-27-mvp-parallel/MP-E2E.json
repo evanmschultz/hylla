@@ -13,7 +13,8 @@
     "MP-SEAL"
   ],
   "paths": [
-    "app/playwright.config.ts,app/tests/global-setup.ts"
+    "app/playwright.config.ts",
+    "app/tests/global-setup.ts"
   ],
   "crates": [
     "none"

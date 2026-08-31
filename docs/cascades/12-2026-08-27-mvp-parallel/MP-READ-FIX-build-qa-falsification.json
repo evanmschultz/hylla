@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MP-READ-FIX"
+    "MP-READ-FIX",
+    "MP-READ-FIX-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

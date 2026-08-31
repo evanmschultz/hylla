@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "A harness profile carries env var NAMES so api-key spawns can resolve a key",
-  "objective": "FORK-3, dev-ruled 2026-08-27: the prohibition is on VALUES, never on NAMES. HYLLA.md section 1 already states the rule - key NAMES persist in settings.db, values are supplied at spawn time from the environment - so this implements the stated rule rather than choosing a new one. The defect: PROFILE_COLUMNS omits the env column and row_to_profile synthesizes an empty map at harness.rs:364, so every settings-sourced profile has an EMPTY env and an api-key spawn cannot resolve its key, failing MissingApiKeyEnv. A profile cannot even record WHICH variable to read.",
+  "objective": "FORK-3 is a MISSING-CALLER defect, not a storage defect. crates/hylla-settings/src/harness.rs declares api_key_env_var and crates/hylla-settings/src/migrate.rs persists it, so the NAME is already recordable - the claim that a profile cannot record WHICH variable to read is false. row_to_profile reconstructs env as an empty map BY DESIGN, for secret safety, and the resolved value is re-injected after load by the caller. Nothing performs that injection because hylla-runtime route resolution is unbuilt, which is where this belongs.",
   "status": "failed",
   "risky": true,
   "blocked_by": [

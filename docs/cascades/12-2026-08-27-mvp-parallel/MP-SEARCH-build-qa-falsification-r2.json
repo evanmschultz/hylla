@@ -10,7 +10,8 @@
   "status": "failed",
   "risky": false,
   "blocked_by": [
-    "MP-SEARCH"
+    "MP-SEARCH",
+    "MP-SEARCH-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

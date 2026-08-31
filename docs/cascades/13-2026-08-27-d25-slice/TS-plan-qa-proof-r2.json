@@ -1,0 +1,35 @@
+{
+  "id": "TS-plan-qa-proof-r2",
+  "cascade": "d25-slice",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof: D2.5 thin slice: spawn ONE agent end to end and prove it ran",
+  "objective": "Grade TS against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. One real agent spawns through the production path and its audit row is READ BACK, never inferred.\n  2. An unbound capability refuses with ZERO audit run-row delta - admission precedes assembly and the ordering IS the invariant.\n  3. The slice does not claim authority pinning: it keeps zero tools by declaration, so it pins nothing. Named residual.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "One real agent spawns through the production path and its audit row is READ BACK, never inferred.",
+    "An unbound capability refuses with ZERO audit run-row delta - admission precedes assembly and the ordering IS the invariant.",
+    "The slice does not claim authority pinning: it keeps zero tools by declaration, so it pins nothing. Named residual."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TS",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

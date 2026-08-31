@@ -1,0 +1,34 @@
+{
+  "id": "MP-plan-qa-proof-r2",
+  "cascade": "mvp-parallel",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof: Five disjoint MVP streams, built concurrently",
+  "objective": "Grade MP against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Each stream lands independently with its own executed proof.\n  2. No two streams touch the same file.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each stream lands independently with its own executed proof.",
+    "No two streams touch the same file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -13,7 +13,8 @@
     "TS-SEAL"
   ],
   "paths": [
-    "crates/hylla-audit/src/model.rs,crates/hylla-audit/src/lib.rs"
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/src/lib.rs"
   ],
   "crates": [
     "hylla-audit"

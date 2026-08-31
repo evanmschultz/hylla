@@ -10,8 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MP-plan-qa-falsification",
-    "MP-plan-qa-proof"
+    "MP-plan-qa-falsification-r2",
+    "MP-plan-qa-proof-r2"
   ],
   "paths": [],
   "crates": [],
@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T20:22:04Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RECORD OF CASCADE 12's REPAIRED STATE, AND OF ONE CHECKER LIMITATION FOUND BY WALKING INTO IT.\n\nWHAT WAS REPAIRED, measured before and after on this directory: 38 problems and 1 advisory, down to 18 and 0.\n  PATHS SHAPE, five records, now ZERO of that class. MP-ENRICH, MP-SCC, MP-READ and MP-E2E each held SEVERAL paths crammed into ONE comma-joined string, and MP-FEBUG named a DIRECTORY, app/src, rather than files. The overlap check compares entries as exact strings, so a crammed entry matches no sibling and THE FILE-COLLISION RULE SILENTLY NEVER FIRES. These were split through `replace --field paths`, which is the writer cascade 23's CW-N1 shipped and this is its first use on a foreign cascade. SPLITTING THEM RAISED THE PROBLEM COUNT BEFORE IT LOWERED IT, and that is the correct direction: the collisions were always there and the crammed strings were hiding them.\n  TERMINAL BLOCKERS, now ZERO. MP-SEAL blocked on two FAILED plan twins and could never start; `rerun` minted the -r2 pair and repointed the seal.\n  TWO FALSE ABSENCE CLAIMS RETRACTED, neither caught by either lens. MP-ENRICH's objective asserted that rg over hylla-enrich for durable, resume and recover returns ZERO across the crate; it returns SIX. MP-ENV's asserted that a profile cannot record WHICH variable to read; api_key_env_var is declared and persisted, so the name IS recordable and the defect is a MISSING CALLER, not missing storage. Both are the class HYLLA.md section 12 blocks: a bare grep is not an accept-vs-control probe.\n  ORDERING, 19 edges added and 5 withdrawn. Direction was taken from the TARGETS' existing order and never invented; where two writers had no derivable order the pair was REPORTED rather than guessed.\n\nTHE CHECKER LIMITATION, and the reason five of those edges were withdrawn rather than kept. The shared-file rule is satisfied by ANY blocked_by edge between the pair, IN EITHER DIRECTION and REGARDLESS OF STATUS. So ordering a node that is already `complete` behind a `pending` twin CLEARS a collision line and MANUFACTURES a DL-212 barrier line in its place - and the arithmetic favours the wrong answer: keeping those five bogus edges reads 16 problems, withdrawing them reads 18. THE 18 IS THE HONEST NUMBER and is what stands. A count lowered by an edge that orders finished work against unfinished work is not evidence of anything.\n\nWHAT THE 18 ARE, none of them repairable through node.py today:\n  7 collisions in which ONE SIDE IS ALREADY `complete`. A finished node cannot run concurrently with anything, so these are false positives of a rule that does not model completion. Ordering them is what produced the five withdrawn edges.\n  7 DL-212 barrier lines, pre-existing, recording that every builder here ran before the seal existed. They clear when the seal actually passes and cannot be cleared by any field edit: `complete` is terminal.\n  4 SPLIT VERDICT lines. They discharge when each r2 PROOF twin records a sealing verdict, which is a lens run and not a repair.\n\nA CORRECTION THIS PASS OWES TO BOTH LENSES. Both round-1 twins reported that the shipped verdicts rest on a superseded or weaker agreeing round. Re-derived: the r1 falsification records are `complete` with verdict `supported` - genuinely agreeing lenses - and ONLY the r2 rounds refute. The BLOCKING conclusion survives untouched, because an outstanding refuting lens still means the agreeing half is not a pass. The attribution of WHICH record refuted does not survive, and round 2 must not inherit it."
+    }
+  ],
   "outcome": null
 }

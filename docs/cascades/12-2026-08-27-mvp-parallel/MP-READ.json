@@ -13,7 +13,8 @@
     "MP-SEAL"
   ],
   "paths": [
-    "crates/hylla-mcp/src/tools/gdd.rs,crates/hylla-mcp/src/registry.rs"
+    "crates/hylla-mcp/src/tools/gdd.rs",
+    "crates/hylla-mcp/src/registry.rs"
   ],
   "crates": [
     "hylla-mcp"

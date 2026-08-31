@@ -10,7 +10,8 @@
   "status": "failed",
   "risky": false,
   "blocked_by": [
-    "MP-ENV"
+    "MP-ENV",
+    "MP-ENV-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

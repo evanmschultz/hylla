@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "TS-S3a"
+    "TS-S3a",
+    "TS-S3a-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MP-FEBUG"
+    "MP-FEBUG",
+    "MP-FEBUG-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

@@ -13,7 +13,8 @@
     "TS-SEAL"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/workflow.rs,crates/hylla-cli/src/cmd/mod.rs"
+    "crates/hylla-cli/src/cmd/workflow.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
   ],
   "crates": [
     "hylla-cli"

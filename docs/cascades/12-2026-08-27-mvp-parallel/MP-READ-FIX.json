@@ -11,7 +11,9 @@
   "risky": true,
   "blocked_by": [
     "MP-READ",
-    "MP-SEAL"
+    "MP-SEAL",
+    "MP-READ-build-qa-falsification",
+    "MP-READ-build-qa-proof-r2"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/gdd.rs"
@@ -33,7 +35,9 @@
     "test_loc": 90,
     "prod_files": 1
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. FALSIFIER, MUST BE RUN AND GO RED TWICE: delete the enforce_write_session call in run_gdd_read and confirm the two-identity test reds; restore it, delete the artifact_trust_gate call on the locator-less arm and confirm the whole-file trust test reds."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
