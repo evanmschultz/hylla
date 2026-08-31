@@ -8938,3 +8938,57 @@ must skip — never false-PASS, and by the same argument never false-FAIL. Owed 
 *Falsifiable: a Sol dispatch in `.claude/skills/cascade/SKILL.md` without the flag; a Sol-reported test
 RED on a port-binding suite that reproduces outside the sandbox; a claim that the flag grants
 loopback only.*
+
+## DL-249 · MVP builds NO trust machinery for ingestion; the invariant is NEVER EXECUTE INGESTED CODE (dev-ruled 2026-08-31)
+
+**RULED, and the shape matters more than the scope.** At MVP we **build nothing about trust on the
+ingestion path**. We **assume any code going in for MVP is trusted**, and the single enforced
+invariant is that **ingestion NEVER EXECUTES CODE**. Per-artifact trust state — each artifact
+carrying its own trusted/untrusted flag, so a decision about one source does not speak for another —
+is **ROADMAP**, not MVP.
+
+This SUPERSEDES the ingestion arm of DL-1 (`:28-34`), which framed the question as *which sources
+ingestion MAY target*. That was the wrong axis. **DL-1's GDD/editing arm is UNCHANGED**, including
+its QA-discipline clause exempting GDD paths.
+
+**WHY THE AXIS IS EXECUTION, NOT VISIBILITY.** A trust gate exists to stop untrusted code being RUN.
+Reading bytes does not run them, so **file visibility is not the hazard; code EXECUTION is**. GDD and
+editing assume an already-trusted repo BY CONSTRUCTION — you have the code, and it is either already
+ingested or being built from scratch. The gate is therefore not a confidentiality control over what
+an agent may VIEW, and any finding framed that way is mis-framed.
+
+**WHY NOW AND NOT LATER.** DL-40 (`:767-785`) concedes high-value LSPs execute repo code as part of
+analysis — rust-analyzer `build.rs` and proc-macros, tsserver tsconfig plugins, gopls
+toolchain-directive exec paths. RM19/RM23 hold open a sandboxed environment that will deliberately
+RUN code for dynamic analysis. **Per-artifact trust becomes REQUIRED the moment either lands, and is
+unnecessary until then** — which is exactly why it is roadmap rather than absent by oversight.
+
+**WHAT THIS MEANS FOR WORK IN FLIGHT — no new gate is owed.** An ingest-side trust gate is NOT to be
+built at MVP. Measured at ruling time and stated so nobody reads a gap as a defect: ingestion gates
+on trust nowhere — `rg -ni trust crates/hylla-cli/src/cmd/ingest.rs` returns ZERO,
+`crates/hylla-mcp/src/tools/ingest.rs` carries one unrelated comment, the Tauri path through
+`crates/hylla-fe-api/src/api.rs` `ingest_start` has no check, and `ensure_trusted` has ZERO callers
+outside `crates/hylla-cli/src/cmd/trust.rs`, scoped by its own docstring to GDD/edit entries.
+**That absence is now CORRECT and conforms to this ruling.**
+
+**THE INVARIANT THAT IS ENFORCED, and it HOLDS TODAY — positively demonstrated, not assumed.**
+Nothing on the ingest path executes code or spawns a subprocess: `hylla-ingest`, `hylla-doc` and
+`hylla-blob-fs` carry zero `process::Command`, and `cargo tree -p hylla-ingest` puts neither
+`hylla-workflow` nor `hylla-harness` on the graph. The ingest git reader is pure-Rust `gix` with
+`Options::isolated()` plus `filter_config_section` denying repo-local config, so the filter-driver
+execution route is structurally dead rather than merely unused. Untrusted content is fenced before
+the one production path reaching a chat model.
+
+**CONSEQUENCES OWED:**
+- `HYLLA.md:241` and `SPEC.md` INV-190 state the superseded *"MAY target untrusted sources"* framing
+  and must state this invariant instead.
+- `docs/DEFERRED.md` RM20 must carry per-artifact trust state as the roadmap item it now is.
+- `SPEC.md` INV-191 says untrusted ingest is static-only *"permanently"*. **`permanently` is wrong**
+  and forecloses RM19/RM23.
+- `docs/cascades/22-2026-08-31-web-ingest/` SURVIVES: its own nodes already assert the correct
+  invariant — no JS engine on the path, parse without executing, fetched content fenced — which is
+  precisely what this ruling requires. It needs no re-planning.
+
+*Falsifiable: an MVP ingest path that executes ingested code or spawns a subprocess; a doc asserting
+ingestion may target untrusted sources; a doc asserting a per-artifact trust flag exists at MVP; new
+MVP work building an ingest trust gate; a claim this ruling changes DL-1's GDD/editing arm.*

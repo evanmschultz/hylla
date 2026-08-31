@@ -237,11 +237,20 @@ Decided, load-bearing every wave:
   seeded into every spawned RunDir + user onboarding skill, tool docs from generated registry
   (§6.14). Contributors BYO embeddings (no bundled default, fail-loud unset); the dev/test route we
   actually use is recorded in `docs/HANDOFF.md`, not here.
-- **Trust boundary (DL-1, amended)**: TWO surfaces, distinct rules.
-  (1) **Ingestion** — MAY target untrusted sources (deps, third-party repos, arbitrary PDFs):
-  git clone + STATIC ANALYSIS ONLY, NEVER runs code and NEVER runs code-executing git ops (no
-  `git status`-class ops on untrusted; ingest git reader = pure-Rust gix `Options::isolated()`,
-  no subprocess; untrusted content always fenced ⟪HYLLA_DATA⟫). (2) **GDD/editing**
+- **Trust boundary (DL-1, ingestion arm superseded by DL-249)**: TWO surfaces, distinct rules.
+  (1) **Ingestion** — **MVP BUILDS NO TRUST MACHINERY HERE. The invariant is NEVER EXECUTE INGESTED
+  CODE, and MVP ASSUMES what goes in is trusted (DL-249).** The axis is EXECUTION, never visibility:
+  reading bytes does not run them, so **file visibility is not the hazard; code EXECUTION is.**
+  Enforced today: STATIC ANALYSIS ONLY, NEVER runs code, NEVER runs code-executing git ops (no
+  `git status`-class ops; ingest git reader = pure-Rust gix `Options::isolated()` +
+  `filter_config_section` denying repo-local config, so filter drivers are structurally dead, not
+  merely unused; no subprocess); untrusted content always fenced ⟪HYLLA_DATA⟫.
+  **PER-ARTIFACT TRUST STATE — each artifact carrying its own trusted flag — IS ROADMAP (RM20), NOT
+  MVP.** It becomes REQUIRED when something actually RUNS ingested code: DL-40's LSP-assisted ingest
+  (rust-analyzer `build.rs`/proc-macros, tsserver plugins, gopls toolchain paths) or RM19/RM23's
+  sandboxed dynamic analysis. **No ingest-side trust gate is built at MVP, and its absence is
+  CORRECT rather than a defect** — `crates/hylla-cli/src/cmd/ingest.rs` holds no trust check, and
+  `ensure_trusted` is scoped to GDD/edit entries. (2) **GDD/editing**
   — TRUSTED (dev-owned/actively-worked) repos ONLY, NEVER untrusted; gated by the MVP **trust
   popup** (VS Code/Claude Code-style "do you trust this?"; dirs+repos persisted in settings.db;
   GDD/edit tools refuse on untrusted). On trusted repos git status/LSP/format (bage GDD-IDE tools) =

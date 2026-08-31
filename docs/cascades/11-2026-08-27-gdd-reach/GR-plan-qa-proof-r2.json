@@ -29,7 +29,13 @@
   "require_children_complete": false,
   "target_id": "GR",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "DL-249 RETRACTS THE TRUST FRAMING THIS RECORD WAS GRADED UNDER. MVP builds NO trust machinery on the ingestion path and ASSUMES its input is trusted; the one enforced invariant is that ingestion NEVER EXECUTES INGESTED CODE. The axis is EXECUTION, never visibility - reading bytes does not run them - and GDD assumes an already-trusted repo by construction. PER-ARTIFACT TRUST STATE, meaning each artifact carrying its own trusted flag, IS ROADMAP (RM20) and is not an MVP property this record could have violated. THE BRIEF WAS THE DEFECT, NOT THE LENS. The orchestrator's objective told this lens the GDD trust boundary was a substantive risk and that a read reaching an untrusted repo was BLOCKING; HYLLA.md already said the opposite, that falsifiers do NOT hunt untrusted-repo exec vulns on GDD paths because those are trusted by definition. Any trust finding recorded here is DEMOTED to a documentation defect and must not be read as a live security finding. The objective and outcome are left verbatim because they are history and the record of a wrong brief is worth keeping."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

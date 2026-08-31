@@ -637,10 +637,10 @@ A content-landing write leg proves a reachable commit boundary BEFORE mutating b
 
 ## L. Trust boundary, checks, findings
 
-**INV-190 — Two trust surfaces, two rules.** Ingestion may target untrusted sources: git clone plus STATIC ANALYSIS ONLY, never running code and never running code-executing git operations; the ingest git reader is pure-Rust and isolated with no subprocess; untrusted content is always fenced (INV-102). GDD and editing target TRUSTED repos only, gated by an explicit trust decision persisted in settings.db; edit tools refuse on untrusted paths.
+**INV-190 — Two trust surfaces, two rules.** Ingestion builds NO trust machinery at MVP and ASSUMES its input is trusted; the enforced invariant is that it NEVER EXECUTES INGESTED CODE (DL-249). The axis is execution, never visibility — reading bytes does not run them. Ingest is STATIC ANALYSIS ONLY, never running code and never running code-executing git operations; the ingest git reader is pure-Rust and isolated with no subprocess; untrusted content is always fenced (INV-102). Per-artifact trust state is ROADMAP, required only once something runs ingested code. GDD and editing target TRUSTED repos only, gated by an explicit trust decision persisted in settings.db; edit tools refuse on untrusted paths.
 *F:* a code-executing git operation on an untrusted source; a GDD tool accepting an untrusted path. *G:* `crates/hylla-settings/src/trust.rs` + `crates/hylla-ingest/src/git.rs` isolation tests.
 
-**INV-191 — Untrusted ingest never runs a language server.** Servers execute code-adjacent tooling; untrusted is static-only, permanently.
+**INV-191 — MVP ingest never runs a language server.** Servers execute code-adjacent tooling, and MVP ingest executes nothing. This is not permanent: DL-40's LSP-assisted ingest and RM19/RM23's sandboxed dynamic analysis both deliberately run code, and both require per-artifact trust state (RM20) before they may land.
 *F:* a language server spawned on an untrusted corpus. *G:* GATE-OWED `no_lsp_on_untrusted_corpus`.
 
 **INV-192 — Hylla never reimplements a scanner.** It ingests commodity tools' SARIF onto graph nodes. **The value is the cross-surface JOIN** — vulnerabilities span dependencies, CI workflows, container and IaC surfaces, and config drift, landed on ONE graph and queryable together, not a single-surface scan.

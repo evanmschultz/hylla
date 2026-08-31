@@ -48,6 +48,11 @@
       "ts": "2026-08-30T12:40:00Z",
       "author": "orchestrator",
       "body": "TEMPORAL-ATTRIBUTION DEFECT, and it is a RECORD defect rather than a code one -- the behaviour is correct in the tree today. This node was graded against the CURRENT tree instead of against its OWN diff: at this node's own SHA the clause was not yet true, and the change that makes it true arrived in a LATER commit. Both lenses independently reported this shape on MP-READ, and it is the second instance in one day. WHY IT IS WORTH A CORRECTION RATHER THAN A SHRUG: a cascade record is read later as a claim about what a specific change delivered. If a node can be marked shipped because something else fixed it afterwards, the record stops being evidence of anything and the cascade becomes a diary of the tree's mood. The credit belongs to the commit that did the work. THE STANDING CORRECTION for every future build-QA pass: grade the node's OWN DIFF at its OWN SHA. git show <sha> is the instrument. A clause true only because of a later commit is NOT delivered by this node, however green the current tree looks."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "DL-249 RETRACTS THE TRUST FRAMING THIS RECORD WAS GRADED UNDER. MVP builds NO trust machinery on the ingestion path and ASSUMES its input is trusted; the one enforced invariant is that ingestion NEVER EXECUTES INGESTED CODE. The axis is EXECUTION, never visibility - reading bytes does not run them - and GDD assumes an already-trusted repo by construction. PER-ARTIFACT TRUST STATE, meaning each artifact carrying its own trusted flag, IS ROADMAP (RM20) and is not an MVP property this record could have violated. THE BRIEF WAS THE DEFECT, NOT THE LENS. The orchestrator's objective told this lens the GDD trust boundary was a substantive risk and that a read reaching an untrusted repo was BLOCKING; HYLLA.md already said the opposite, that falsifiers do NOT hunt untrusted-repo exec vulns on GDD paths because those are trusted by definition. Any trust finding recorded here is DEMOTED to a documentation defect and must not be read as a live security finding. The objective and outcome are left verbatim because they are history and the record of a wrong brief is worth keeping."
     }
   ],
   "outcome": {
