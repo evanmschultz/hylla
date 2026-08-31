@@ -648,15 +648,16 @@ mod tests {
     /// the guarantee unwritten and a denial-only lock would still pass.
     const PARSER_GUARANTEE: &str = "rejected bytes are never parsed";
 
-    /// Comment prose as one whitespace-normalised run. The lock reads its own
-    /// file, so scanning whole sources would match the literals above and be
-    /// unsatisfiable; markers and line breaks are dropped so that a phrase
-    /// wrapped across two comment lines is still one phrase.
-    fn comment_prose(source: &str) -> String {
+    /// Comment prose as one whitespace-normalised run, over the comment lines
+    /// `keep` admits. The lock reads its own file, so scanning whole sources
+    /// would match the literals above and be unsatisfiable; markers and line
+    /// breaks are dropped so that a phrase wrapped across two comment lines is
+    /// still one phrase.
+    fn prose(source: &str, keep: impl Fn(&str) -> bool) -> String {
         source
             .lines()
             .map(str::trim_start)
-            .filter(|line| line.starts_with("//"))
+            .filter(|line| line.starts_with("//") && keep(line))
             .flat_map(|line| {
                 line.trim_start_matches('/')
                     .trim_start_matches('!')
@@ -667,38 +668,180 @@ mod tests {
             .to_lowercase()
     }
 
-    /// Words that invert the claim when they govern it. A bare substring test
-    /// is also satisfied by a sentence DENYING the very property it names, so
-    /// the affirmative half has to read the clause leading in.
-    const GUARANTEE_NEGATORS: [&str; 5] = ["not", "never", "no", "cannot", "without"];
+    /// Every comment, ordinary `//` included.
+    fn all_comment_prose(source: &str) -> String {
+        prose(source, |_| true)
+    }
 
-    /// Whether `prose` states the claim affirmatively: some occurrence whose
-    /// clause — text back to the previous sentence end — carries no negator.
-    fn states_guarantee(prose: &str) -> bool {
-        prose.match_indices(PARSER_GUARANTEE).any(|(at, _)| {
-            let lead = &prose[..at];
-            let clause = lead.rsplit_once('.').map_or(lead, |(_, tail)| tail);
-            !clause
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| GUARANTEE_NEGATORS.contains(&word))
+    /// Rustdoc only — exactly three slashes, or `//!`. Four slashes is an
+    /// ordinary comment in Rust, so it must not qualify even though it carries
+    /// the three-slash prefix.
+    ///
+    /// The two scopes differ DELIBERATELY, do not merge them. A false claim is
+    /// wrong wherever it sits, so the denial takes the wider scope. The
+    /// affirmative half is a claim about the DOCUMENTATION an API reader sees,
+    /// so a `//` note must not be able to satisfy it.
+    fn doc_comment_prose(source: &str) -> String {
+        prose(source, |line| {
+            (line.starts_with("///") && !line.starts_with("////")) || line.starts_with("//!")
         })
     }
 
+    /// The source an API reader's documentation can live in, cut ahead of the
+    /// test module.
+    ///
+    /// `prose` is line-based and knows nothing about items, so without this cut
+    /// a rustdoc line on a test helper answers a question about the public
+    /// surface. Cutting at the first attribute is sound only while it is the
+    /// sole one and opens the file's last item, so both are asserted here
+    /// rather than assumed: a file that grows a second test module needs a
+    /// different rule, and must say so loudly instead of being silently
+    /// half-read.
+    fn api_surface<'a>(path: &str, source: &'a str) -> &'a str {
+        let mut cuts = source
+            .match_indices("#[cfg(test)]")
+            .filter(|(at, _)| *at == 0 || source.as_bytes()[at - 1] == b'\n')
+            .map(|(at, _)| at);
+        let cut = cuts
+            .next()
+            .unwrap_or_else(|| panic!("{path}: no top-level test attribute to cut at"));
+        assert!(
+            cuts.next().is_none(),
+            "{path}: a second top-level test attribute makes a cut at the first wrong"
+        );
+        let top_level: Vec<&str> = source[cut..]
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with(char::is_whitespace))
+            .collect();
+        assert!(
+            matches!(top_level.as_slice(), ["#[cfg(test)]", opens, "}"] if opens.starts_with("mod ")),
+            "{path}: the test module must be the file's last item, found {top_level:?}"
+        );
+        &source[..cut]
+    }
+
+    /// Words that invert the claim when they lead into it, or sit in its own
+    /// clause. A bare substring test is also satisfied by a sentence DENYING
+    /// the very property it names.
+    const GUARANTEE_NEGATORS: [&str; 5] = ["not", "never", "no", "cannot", "without"];
+
+    /// Words that withdraw the claim from later in the same sentence, kept
+    /// apart from the negators because REINFORCING negation is ordinary in this
+    /// prose: a trailing clause restating that hostile input reaches no parser
+    /// supports the guarantee rather than retracting it, and treating its
+    /// `never` as a negator would refuse honest documentation.
+    const GUARANTEE_RETRACTORS: [&str; 5] =
+        ["false", "untrue", "wrong", "misleading", "overstates"];
+
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !c.is_alphanumeric())
+    }
+
+    /// Whether `prose` states the claim affirmatively.
+    ///
+    /// WHAT THIS DECIDES, and it is deliberately narrower than "the docs are
+    /// honest": an occurrence counts when nothing leading into it in the same
+    /// sentence negates it, nothing in its own trailing clause negates it, and
+    /// nothing later in that sentence retracts it. WHAT IT DOES NOT DECIDE:
+    /// arbitrary natural language. A denial spread across two sentences, or
+    /// phrased outside these two word sets, passes. Read this as a tripwire on
+    /// the shapes it names, never as proof the documentation means what it
+    /// says — chasing general negation detection is how a lock like this grows
+    /// a new hole per attempt.
+    fn states_guarantee(prose: &str) -> bool {
+        prose.match_indices(PARSER_GUARANTEE).any(|(at, phrase)| {
+            let lead = &prose[..at];
+            let sentence_lead = lead.rsplit_once('.').map_or(lead, |(_, tail)| tail);
+            let rest = &prose[at + phrase.len()..];
+            let sentence_tail = rest.split_once('.').map_or(rest, |(head, _)| head);
+            let clause_tail = sentence_tail
+                .split_once([',', ';', ':', '—', '–'])
+                .map_or(sentence_tail, |(head, _)| head);
+            !words(sentence_lead)
+                .chain(words(clause_tail))
+                .any(|word| GUARANTEE_NEGATORS.contains(&word))
+                && !words(sentence_tail).any(|word| GUARANTEE_RETRACTORS.contains(&word))
+        })
+    }
+
+    /// WHAT THIS LOCK DECIDES: no denied ordering phrase appears in any comment
+    /// in the three sites, and each site's API-surface rustdoc carries the
+    /// guarantee free of the negating and retracting shapes `states_guarantee`
+    /// names. WHAT IT DOES NOT DECIDE: whether the prose is honest — arbitrary
+    /// natural language is outside its reach, so a green here is the tripwire
+    /// it is and not a proof.
     #[test]
     fn gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee() {
         for (path, source) in GATE_DOC_SITES {
-            let lowered = comment_prose(source);
+            let every_comment = all_comment_prose(source);
             for claim in FALSE_ORDERING_CLAIMS {
                 assert!(
-                    !lowered.contains(claim),
+                    !every_comment.contains(claim),
                     "{path} claims {claim:?}; pdfium is bound and its process-global \
                      initialised at loader construction, before any PDF byte is read"
                 );
             }
             assert!(
-                states_guarantee(&lowered),
-                "{path} must state, unnegated, the guarantee it has: {PARSER_GUARANTEE:?}"
+                states_guarantee(&doc_comment_prose(api_surface(path, source))),
+                "{path} must state, unnegated, in a DOC comment on its API surface, \
+                 the guarantee it has: {PARSER_GUARANTEE:?}"
             );
         }
+    }
+
+    /// A synthetic file in the shape of the real sites, so the accept case and
+    /// the three refuse cases are decided in one run: a rule that bought the
+    /// clause by refusing everything would fail the accept case here.
+    fn synthetic_site(api_doc: &str, test_comment: &str) -> String {
+        format!(
+            "{api_doc}\npub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {test_comment}\n    fn h() {{}}\n}}\n"
+        )
+    }
+
+    #[test]
+    fn affirmative_half_refuses_test_module_four_slash_and_in_sentence_denial() {
+        let states =
+            |source: &str| states_guarantee(&doc_comment_prose(api_surface("synthetic", source)));
+        let stated = format!("//! The guarantee is that {PARSER_GUARANTEE}.");
+
+        assert!(
+            states(&synthetic_site(&stated, "// note")),
+            "documentation on the API surface must satisfy the affirmative half"
+        );
+        assert!(
+            !states(&synthetic_site(
+                "//! Caps only.",
+                &format!("/// {PARSER_GUARANTEE}.")
+            )),
+            "a doc line inside the test module is not documentation a reader sees"
+        );
+        assert!(
+            !states(&synthetic_site(&stated.replace("//!", "////"), "// note")),
+            "four slashes is an ordinary comment, not rustdoc"
+        );
+        assert!(
+            !states(&synthetic_site(
+                &format!("//! The claim that {PARSER_GUARANTEE} is false."),
+                "// note"
+            )),
+            "a sentence that names the guarantee and then retracts it is not a statement of it"
+        );
+    }
+
+    #[test]
+    fn denial_half_reaches_an_ordinary_comment_inside_the_test_module() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        let source = synthetic_site(
+            &format!("//! The guarantee is that {PARSER_GUARANTEE}."),
+            &format!("// {claim}"),
+        );
+        assert!(
+            all_comment_prose(&source).contains(claim),
+            "a false claim is wrong wherever it sits, so the denial half stays wide"
+        );
+        assert!(
+            !all_comment_prose(api_surface("synthetic", &source)).contains(claim),
+            "the cut the affirmative half needs must not be applied to the denial half"
+        );
     }
 }
