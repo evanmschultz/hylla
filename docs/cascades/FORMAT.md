@@ -166,14 +166,14 @@ unreachable rather than merely forbidden. What it can reach:
 | field(s) | subcommand |
 |---|---|
 | `status` `title` `objective` `risky` `require_children_complete` | `set` |
-| `acceptance` `validation_plan` | `replace` — whole list, one verbatim `--value` per element |
-| `context_blocks` | `anchor` — re-anchoring the same `ref` REPLACES that block |
+| `acceptance` `validation_plan` `paths` `crates` `context_blocks` | `replace` — whole list, one verbatim `--value` per element. Refuses an EMPTY result: blanking a list is the defect this verb repairs, not a use of it |
+| `context_blocks` | ALSO `anchor` — re-anchoring the same `ref` REPLACES that block by REF EQUALITY, so `anchor` can add or re-point but can NEVER DROP one. `replace` is what retracts a whole set |
 | `blocked_by` | `block` / `unblock`, ONE edge per call |
 | `sizing_rederived` | `sizing`, append-only BESIDE `sizing` — the disagreement is the signal |
 | `comments` | `comment`, append-only |
 | `outcome` + terminal `status` | `outcome`, written ONCE |
 
-**`paths`, `crates`, `parent`, `seams`, `unknowns` and `sizing` are CREATE-ONLY.** A record that got
+**`parent`, `seams`, `unknowns` and `sizing` are CREATE-ONLY.** A record that got
 one wrong cannot be repaired through the sanctioned path — and `create` refuses a duplicate id, so
 there is no second chance. Record the correction as a `comment` whose body carries the literal string
 `OWED NON-WRITABLE FIELD EDIT` plus the EXACT replacement text; `check_nodes.py` raises an ADVISORY

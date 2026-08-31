@@ -25,40 +25,46 @@
   ],
   "context_blocks": [
     {
-      "ref": ".claude/skills/cascade/node.py:164-172",
+      "ref": ".claude/skills/cascade/node.py:56",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "cmd_anchor, which can add but never drop a block"
+      "label": "AMENDABLE, the set replace consults",
+      "anchor_text": "AMENDABLE = {"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:97-99",
+      "ref": ".claude/skills/cascade/node.py:248",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the anchor_state refusal that preservation rests on"
+      "label": "the context_blocks branch this droplet added to replace",
+      "anchor_text": "elif a.field == \"context_blocks\":"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:216-219",
+      "ref": ".claude/skills/cascade/node.py:180",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the backtick guard that argues against a JSON-per-value spelling"
+      "label": "cmd_anchor, which replaces by REF EQUALITY and can never DROP a block",
+      "anchor_text": "def cmd_anchor("
     },
     {
-      "ref": ".claude/skills/cascade/check_nodes.py:77-80",
+      "ref": ".claude/skills/cascade/node.py:214",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the validator rule a dropped anchor_state would disarm"
+      "label": "cmd_replace, the whole-list rewrite",
+      "anchor_text": "def cmd_replace("
     },
     {
-      "ref": ".claude/skills/cascade/node.py:102-104",
+      "ref": ".claude/skills/cascade/node.py:114",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the anchor_state refusal that preserves the field by construction"
+      "label": "the anchor_state refusal that runs before the record is loaded",
+      "anchor_text": "needs anchor_state=existing|new,"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:222-225",
+      "ref": ".claude/skills/cascade/node.py:240",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the backtick guard, untouched by this droplet"
+      "label": "the backtick guard on a replace value",
+      "anchor_text": "--value contains a backtick pair"
     }
   ],
   "sizing": {
@@ -82,6 +88,11 @@
       "ts": "2026-08-31T00:00:00Z",
       "author": "orchestrator",
       "body": "SOL'S BLOCKING-1 IS REAL, REPRODUCED BY EXECUTION, AND WIDER THAN IT WAS SCOPED. A blank --value alongside a valid one is dropped and the write succeeds: one block stored of two supplied, exit 0. The wholly-empty control still refuses byte-identically, so the guard is unreachable rather than absent. The SAME shape on --field paths stores one of two, and paths predates this droplet, so the defect is inherited from cmd_replace and is NOT CW-N3's to answer. It is re-homed to CW-N10. BLOCKING-2 is real and repaired: CW-N6 and CW-N1E had empty paths hiding that they write node.py, and were ordered only behind a COMPLETE CW-N3, so nothing in the records prevented them running while CW-N3's twins run node.py's suite. Both now declare their files and are blocked_by both twins. MAJOR-3 and MAJOR-4 are carried: FORMAT.md still describes context_blocks as reachable only through anchor, and five of this record's own six anchors point at pre-shift lines while carrying no anchor_text, which is precisely why the validator cannot see them."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "R67. CW-N3 closes. Round-2 build-QA falsification REFUTED, and every finding was about the RECORD and the SCHEDULING AROUND the droplet rather than about the shipped behaviour \u2014 the same lens states the source behaviour itself holds: AMENDABLE carries context_blocks, the parser validates before the record is loaded so a missing or out-of-domain anchor_state leaves disk untouched, and comma continuations survive.\n\nTHE SHARPEST FINDING IS ONE THE ORCHESTRATOR HAD ALREADY REASONED OUT AND FAILED TO WRITE DOWN, and it is recorded that way deliberately. CW-N6, CW-N1E, CW-N10 and CW-N8 all write node.py or check_nodes.py. They were ordered against CW-N3's twins but NEVER AGAINST EACH OTHER, and CW-N8 was pending, unblocked, and free to rewrite check_nodes.py while a lens was running it as its own validator. The orchestrator was scheduling around both collisions by hand. A scheduler reading only the records would have run them concurrently. REASONING THAT LIVES ONLY IN THE ORCHESTRATOR'S HEAD IS NOT AN ORDERING PRIMITIVE \u2014 blocked_by is. The chain is now written: CW-N8 behind CW-N1E behind CW-N6 behind CW-N10.\n\nREPAIRED, each verifiable against bytes rather than on the lens's word. The FORMAT.md writer contract was FALSE in two places and is corrected: context_blocks is reachable through replace, not anchor alone, and paths and crates are no longer create-only. That table is the normative contract every planner reads, so a stale row there misleads more than a stale comment. CW-N3's own six anchors pointed at pre-shift lines; all six are re-pointed THROUGH THE CAPABILITY CW-N3 ITSELF SHIPPED, and each now carries an anchor_text \u2014 which is the part that matters, because the previous set was invisible to the validator precisely for lacking one. The next drift is caught by a check rather than by a lens.\n\nNO ROUND 3 IS MINTED. Every finding is repaired and independently re-derived, and the implementation was affirmed rather than questioned; a third round would grade defects that no longer exist. The dependents are unblocked from the terminal record.\n\nCARRIED, NOT CLOSED: DL-241's standalone lint obligation is unmet for the Python tooling \u2014 no Ruff or Pylint configuration or executable is present, so this droplet's suite is its only gate and no lint result can be recorded. That is a real gap in how build-process tooling is graded, it is not CW-N3's to fix, and it is stated here so it is not mistaken for an oversight."
     }
   ],
   "outcome": {

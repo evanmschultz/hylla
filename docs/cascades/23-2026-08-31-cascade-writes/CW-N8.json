@@ -9,7 +9,9 @@
   "objective": "The shared-file collision rule counts pairs that can never collide, because it does not model COMPLETION. A node whose status is complete or failed has already run and will never write again, so requiring a blocked_by edge to it demands an edge that orders nothing - which is the reasoning the checker ALREADY applies on the DL-212 barrier, in its own words, when it says an edge to a node that recorded no outcome 'did not order anything'. MEASURED, and the numbers are telemetry rather than the argument: across every cascade directory the rule emits 2857 collision problems, of which 749 name only terminal nodes; cascade 09 alone emits 1544, of which 210 are complete-versus-complete and 1028 pair a complete node against a pending one. THE DANGER THIS DROPLET MUST NOT CREATE is a rule that goes quiet on a real collision: two PENDING writers of one file must still fail, and a pending writer against a complete one is the case to think hardest about - the complete node will not write again, so there is nothing to serialize, but a reader must be able to tell that from a genuine miss. Suppressing a problem is not the same as proving it cannot happen, and a checker that skips what it cannot resolve is not evidence. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-N1E"
+  ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
     ".claude/skills/cascade/check_nodes_test.py"
