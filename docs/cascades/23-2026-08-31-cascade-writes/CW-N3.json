@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N2"
+    "CW-N2",
+    "CW-N2-build-qa-proof",
+    "CW-N2-build-qa-falsification"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",
