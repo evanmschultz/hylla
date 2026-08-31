@@ -77,13 +77,14 @@ def main():
         die(f"first line does not carry a VERDICT token, so the outcome is undetermined and "
             f"nothing is written. Got: {head[:120]!r}")
 
-    evidence = [head[:400]]
+    # The WHOLE verdict goes in the node, not just its first line. A Sol-landed record and an
+    # Opus-landed one are read by the same downstream rounds, and a brief that says "read the
+    # target's outcome.evidence" must find findings in both. Storing the head alone made those
+    # two lens families produce structurally different records for one field, and a round told to
+    # re-test the prior findings would have re-tested a verdict token.
+    evidence = []
     if a.evidence:
-        dest = pathlib.Path(a.evidence)
-        if not a.dry_run:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(verdict_text)
-        evidence.insert(0, a.evidence)
+        evidence.append(a.evidence)
     evidence.append(f"raw capture retained outside the repo at {a.jsonl}")
 
     cmd = [sys.executable, "-B", str(NODE), "outcome", a.dir, "--id", a.id,
@@ -92,13 +93,35 @@ def main():
     for e in evidence:
         cmd += ["--evidence", e]
 
+    # The verdict rides --evidence-file, NEVER --evidence. node.py refuses any --evidence value
+    # holding a backtick pair, on the assumption a shell already ate its contents — and a Sol
+    # verdict is markdown, so it names files in code spans and trips that guard on essentially
+    # every run. Nothing here traverses a shell (subprocess takes an argv list), so the guard is
+    # protecting against a hazard this path does not have while failing closed on the one payload
+    # it exists to carry. --evidence-file reads the bytes directly and is the escape node.py's own
+    # refusal message points at. Consequence to know: file-sourced entries append AFTER the flag
+    # ones, so the verdict is the LAST evidence element rather than the first.
+    scratch = pathlib.Path(a.jsonl).with_suffix(".verdict.txt")
+    cmd += ["--evidence-file", str(scratch)]
+
     if a.dry_run:
         print("DRY RUN " + " ".join(cmd))
         return
+
+    scratch.write_text(verdict_text, encoding="utf-8")
+
+    # THE NODE WRITE COMES FIRST. node.py refuses a second outcome — correctly, outcomes are
+    # written once — and promoting the evidence file before that refusal left a real artifact
+    # attached to a landing that never happened, which reads as though the node points at it.
     r = subprocess.run(cmd, capture_output=True, text=True)
     print((r.stdout or r.stderr).strip())
     if r.returncode != 0:
         raise SystemExit(r.returncode)
+
+    if a.evidence:
+        dest = pathlib.Path(a.evidence)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(verdict_text)
     print(f"sol_record: {a.id} -> {verdict}/{status}")
 
 
