@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "A harness profile carries env var NAMES so api-key spawns can resolve a key",
-  "objective": "FORK-3 is a MISSING-CALLER defect, not a storage defect. crates/hylla-settings/src/harness.rs declares api_key_env_var and crates/hylla-settings/src/migrate.rs persists it, so the NAME is already recordable - the claim that a profile cannot record WHICH variable to read is false. row_to_profile reconstructs env as an empty map BY DESIGN, for secret safety, and the resolved value is re-injected after load by the caller. Nothing performs that injection because hylla-runtime route resolution is unbuilt, which is where this belongs.",
+  "objective": "FORK-3 is a MISSING-CALLER defect, not a storage defect. crates/hylla-settings/src/harness.rs declares api_key_env_var and crates/hylla-settings/src/migrate.rs persists it, so the NAME is already recordable - the claim that a profile cannot record WHICH variable to read is false. row_to_profile reconstructs env as an empty map BY DESIGN, for secret safety, and the resolved value is re-injected after load by the caller. Nothing performs that injection because hylla-runtime route resolution is unbuilt, which is where this belongs. ROUTE RESOLUTION IS NOT WHOLLY UNBUILT AND MUST NOT BE DESCRIBED SO: crates/hylla-runtime/src/lib.rs exports a real routes module and crates/hylla-runtime/src/routes.rs lowers a stored profile through to_harness_profile. What is unbuilt is ASSEMBLY and INJECTION - lib.rs leaves run empty, routes.rs delegates reinjection to a caller, and no production caller resolves the secret for this route.",
   "status": "failed",
   "risky": true,
   "blocked_by": [
@@ -19,7 +19,7 @@
     "hylla-settings"
   ],
   "acceptance": [
-    "A profile round-trips a set of env var NAMES through settings.db, and a settings-sourced profile no longer has an unconditionally empty env.",
+    "THE DEFECT IS A MISSING CALLER, SO THE ACCEPTANCE IS ABOUT A CALLER AND NOT ABOUT row_to_profile. A settings-sourced profile reconstructing env as EMPTY is DELIBERATE and stays that way - it is the secret-safety property, and an acceptance demanding it stop would trade a security invariant for a convenience. What is owed is the injection step that re-supplies the resolved value at spawn time from the declared api_key_env_var, and it belongs with the unbuilt runtime assembly rather than here. This droplet is FAILED and re-homed by DL-206 and DL-229; nothing in it may be reported as shipped.",
     "A declared VALUE IS REFUSED BEFORE SERIALIZATION, naming the offending VARIABLES only and never echoing the value. This is the permanent never-ignored CI lock HYLLA.md section 1 requires - if such a test already exists, extend it; do not weaken it.",
     "The schema change follows the existing migrate.rs versioning discipline. If a migration is required, STOP AND REPORT rather than writing one - the migration is the orchestrator's call.",
     "No value is ever stored, logged, or rendered in any error. Prove it, do not assert it."
