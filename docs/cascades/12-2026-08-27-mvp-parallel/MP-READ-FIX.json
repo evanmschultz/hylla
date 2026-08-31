@@ -63,6 +63,21 @@
       "ts": "2026-08-31T00:00:00Z",
       "author": "orchestrator",
       "body": "CLAUSE 3 IS NOW SATISFIED BY EXECUTION, discharging the comment above it. The double-RED was run in a lane holding Edit, both mutations deleting PRODUCTION calls rather than loosening a test. (a) Deleting the enforce_write_session call in run_gdd_read reddens tools_gdd_read_rejects_a_rival_session_identity: sess-b, whose WRITE was refused SessionIdentityMismatch, was handed sess-a's live in-flight band bytes - the read-reach-exceeds-write-reach defect itself. (b) Deleting the artifact_trust_gate call on the locator-less arm reddens tools_gdd_read_whole_file_refuses_without_a_usable_trusted_root: an untrusted server served full HEAD content instead of UntrustedRepo. BOTH REDS ARE SEMANTIC, NOT COMPILE FAILURES, which is what makes these oracles rather than build checks. Both restored; the orchestrator verified git status --porcelain -- crates/ is EMPTY and the full -p hylla-mcp suite is 478/478. RECORDED FROM THE SAME RUN: deleting that one line made artifact_trust_gate dead code, so crates/hylla-mcp/src/tools/gdd.rs:2329 is its ONLY caller and the whole-file read arm is its sole consumer - re-derived independently, definition at :1990 and exactly one call site."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "EVIDENCE ARTIFACT PROMOTED, closing the round-2 proof lens's MAJOR-4. The double-RED lived only in a record comment, and a comment is not a retained artifact; it is now at docs/evidence/MP_READ_FIX_RED_GREEN.txt with both semantic REDs, the restoration proof and the 478/478 green, independently re-confirmed by that lens."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "TWO FURTHER COSTS OF THE FIX, found by the round-2 proof lens and NOT covered by the clause-5 answer above, recorded so the accounting is complete rather than convenient. FIRST: a bound READ now transiently binds the pin, so two concurrent bound READERS can race each other to SessionIdentityMismatch - the refusal is no longer only write-versus-read. SECOND: if session_clear_generation fails, a PURE READ can leave a band poisoned, which the code's own warning text states. Neither refutes the droplet; both are consequences a caller must know. CORRECTED IN THE SAME PASS: the clause-5 answer attributed WriteIdentityRequired to this fix, and it is PRE-EXISTING - enforce_write_session already delegated to enforce_write_binding before this change."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE TRUST-GATE FINDING IS WIDER THAN FIRST RECORDED AND IS RE-DERIVED HERE. trust_set takes path, kind and decision and NO artifact_id, so the ordinary trust popup writes an UNBOUND row; artifact_trust_gate accepts any Trusted row whose artifact_id is None. THEREFORE IN THE ORDINARY POST-POPUP STATE, ONE trusted row admits the whole-file GDD read arm for EVERY artifact in the corpus - not an exotic configuration, the normal one. The gate's own rustdoc calls it artifact-granular, which in that state is false. This does NOT refute the droplet: the acceptance licenses a deliberately weaker gate for locator-less nodes, and the gate is strictly stronger than the pre-fix state of no gate at all. TWO SEPARABLE QUESTIONS FOLLOW AND ONLY THE FIRST IS SETTLED: the DOC claim is false and is re-homed to a droplet; whether the gate SHOULD be artifact-granular in fact is a design question for the developer, since HYLLA.md's trust boundary confines GDD to trusted repos and an unbound row lets trust in one repo reach whole-file reads in another. Recorded, not decided."
     }
   ],
   "outcome": null

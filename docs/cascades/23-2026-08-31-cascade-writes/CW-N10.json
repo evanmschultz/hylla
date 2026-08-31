@@ -1,0 +1,43 @@
+{
+  "id": "CW-N10",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "replace refuses a partly-eaten value list instead of shrinking it",
+  "objective": "cmd_replace SILENTLY DROPS a blank element when any other element is non-blank, and a writer that accepts N values and stores fewer without saying so is a SILENT CAP, which HYLLA.md's seven invariants forbid outright. REPRODUCED BY EXECUTION, not inferred: replace --field context_blocks with one valid --value and one empty --value exits 0 and stores ONE block of the two supplied. THE REFUSAL IS NOT MISSING, IT IS UNREACHABLE - the wholly-empty invocation still refuses and leaves the record byte-identical, so the guard only fires when EVERY value is blank. THE DEFECT IS NOT context_blocks-SPECIFIC AND MUST NOT BE FIXED AS IF IT WERE: the same invocation on --field paths also stores one of two, and paths predates CW-N3, so this is a pre-existing cmd_replace defect that the new field inherited rather than one that droplet introduced. WHY IT MATTERS BEYOND TIDINESS: the blank comes from a shell that ate a value, which is the exact hazard the backtick guard already exists to catch. A truncated command line currently SUCCEEDS at writing a smaller scope than the author typed, and the author is told OK. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N3-build-qa-proof",
+    "CW-N3-build-qa-falsification"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "replace --field <any AMENDABLE field> given a mix of blank and non-blank --value elements REFUSES with a nonzero exit that names how many elements were supplied and how many were usable, and the record on disk is byte-identical afterwards. The wholly-blank invocation still refuses as it does today, and a wholly non-blank invocation still succeeds - a fix that refuses everything would satisfy a careless clause and is what the third case exists to catch."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py . The floor is whatever the suite stands at when this starts and the new cases must raise it. No sibling runs this command - CW-N6 and CW-N1E are ordered behind CW-N3's twins for exactly this reason.",
+    "Cover BOTH a PATH_SHAPED field and context_blocks and a prose field, because the elements take three different routes through cmd_replace and a fix on one says nothing about the others.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore the old filter so blanks are dropped again, and confirm the mixed-blank case reds on every field covered. Then confirm the wholly-non-blank case still passes, so the red is about the drop and not about refusing input generally."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -77,7 +77,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SOL'S BLOCKING-1 IS REAL, REPRODUCED BY EXECUTION, AND WIDER THAN IT WAS SCOPED. A blank --value alongside a valid one is dropped and the write succeeds: one block stored of two supplied, exit 0. The wholly-empty control still refuses byte-identically, so the guard is unreachable rather than absent. The SAME shape on --field paths stores one of two, and paths predates this droplet, so the defect is inherited from cmd_replace and is NOT CW-N3's to answer. It is re-homed to CW-N10. BLOCKING-2 is real and repaired: CW-N6 and CW-N1E had empty paths hiding that they write node.py, and were ordered only behind a COMPLETE CW-N3, so nothing in the records prevented them running while CW-N3's twins run node.py's suite. Both now declare their files and are blocked_by both twins. MAJOR-3 and MAJOR-4 are carried: FORMAT.md still describes context_blocks as reachable only through anchor, and five of this record's own six anchors point at pre-shift lines while carrying no anchor_text, which is precisely why the validator cannot see them."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

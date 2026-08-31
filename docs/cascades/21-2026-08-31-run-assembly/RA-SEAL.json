@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RA-X"
+    "RA-X",
+    "RA-plan-qa-proof",
+    "RA-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

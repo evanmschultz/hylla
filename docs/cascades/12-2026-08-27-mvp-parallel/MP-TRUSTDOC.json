@@ -1,0 +1,43 @@
+{
+  "id": "MP-TRUSTDOC",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the locator-less trust gate's doc states what unbound rows really allow",
+  "objective": "artifact_trust_gate's rustdoc calls the gate 'artifact-granular, never path-granular'. In the ORDINARY state that is false. crates/hylla-settings/src/trust.rs's trust_set takes path, kind and decision and NO artifact_id, so the normal trust popup writes an UNBOUND row; the gate accepts any Trusted row whose artifact_id is None. ONE trusted row therefore admits the whole-file GDD read arm for EVERY artifact in the corpus. The doc does disclose UNBOUND as TOFU-eligible a few lines above, which makes this an INTERNAL CONTRADICTION rather than an omission - both sentences cannot be true, and the granularity claim is the false one. THIS DROPLET CHANGES DOCUMENTATION ONLY AND MUST NOT TIGHTEN THE GATE. Whether the gate SHOULD be artifact-granular in fact is a DESIGN QUESTION owned by the developer, and silently narrowing a trust check while claiming to fix a comment would be the worse defect: it would start refusing whole-file reads that are legitimate today, on an internal surface, with no ruling behind it. State what the gate does; leave what it does alone. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MP-READ-FIX"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "artifact_trust_gate's rustdoc states that an UNBOUND Trusted row satisfies the gate for ANY artifact, and no sentence in it claims the gate is artifact-granular in a way that unbound rows contradict. The gate's BEHAVIOUR is byte-identical: the predicate, the refusal type and the call site are unchanged, and `cargo nextest run -p hylla-mcp` reports the same pass count before and after."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Record the pass count BEFORE and after; they must match, because a doc change that moves a test count is not a doc change. Note that MP-READ and MP-READ-FIX also write this file, so this droplet is ordered behind MP-READ-FIX.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-mcp --no-deps builds clean and cargo fmt --all -- --check exits 0.",
+    "THE FALSIFIER IS A READING, because the doc is the deliverable: show the gate's predicate verbatim beside the new wording, and show trust_set's signature carrying no artifact_id, so the sentence is derived from the two production facts rather than asserted. Then show git diff is confined to comment lines - any change to a non-comment line REFUTES this droplet."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -10,9 +10,14 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N3"
+    "CW-N3",
+    "CW-N3-build-qa-proof",
+    "CW-N3-build-qa-falsification"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
   "crates": [
     "none - python tooling"
   ],
