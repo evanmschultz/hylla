@@ -43,6 +43,22 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "CLAUSE 5 IS ANSWERED HERE, which is the field edit the proof lens recorded as OWED. Closing the cross-session gap makes the read BAND-scoped: once one bound identity holds band N of artifact@branch, every other bound identity is refused a read of EVERY node in that band, including files it never touches - a read-only reviewer agent is locked out for the duration. A bound spawn carrying no shadow identity is refused with WriteIdentityRequired even for a pure read; it must use the snapshot-pinned node read. UNBOUND serves are unaffected. That is the cost of the fix and it is stated rather than discovered later."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "CLAUSE 3 IS UNVERIFIED AND STAYS THAT WAY UNTIL A LANE WITH Edit RUNS IT. The proof lens was asked to run the double-RED falsifier and correctly REFUSED to report a reasoned one as executed, holding no Edit tool and being barred from shell-mediated mutation by HYLLA.md 12. The fault is the dispatch, not the lens. Neither the builder nor any lens has produced the required pre-fix RED for the two tests, so this droplet has a LANDED implementation and a green suite but no evidence its tests can fail - which is exactly what an inert change also produces. Do not mark it complete on the green alone."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "TRUST-GATE FINDING, VERIFIED AND NARROWED. artifact_trust_gate accepts any Trusted row whose artifact_id is None, so a single UNBOUND trusted row admits the whole-file arm for every artifact. The lens called the rustdoc silent on this; it is not - the doc names UNBOUND as TOFU-eligible explicitly. The real inconsistency is that the same doc then calls the gate 'artifact-granular', which an unbound row makes effectively global. That is a wording defect in a security-relevant doc, not a behavioural surprise, and it is recorded rather than silently repaired because this droplet's scope is the read gap."
+    }
+  ],
   "outcome": null
 }

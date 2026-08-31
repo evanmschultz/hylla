@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof of CW-N3",
   "objective": "Grade CW-N3, which made context_blocks replaceable whole through node.py. THE POINT OF THE DROPLET is that cmd_anchor replaces by REF EQUALITY and can never DROP a block, so a lens that refutes a whole context set had no way to retract it, and every anchored record rots the moment a line is inserted above it in node.py. THE REPRESENTATION WAS DECIDED AND IS NOT REOPENABLE: an element is one --value carrying the same key=value spec string --context-block already takes, parsed by _parse_blocks, so the parser stays the single place a block's shape is defined and anchor_state is preserved BY CONSTRUCTION. A JSON-blob-per-value form was considered and rejected. RE-DERIVE EVERY PATH, SYMBOL AND LINE; the builder itself reported that its own edit shifted every node.py line at or below the insertion point, so any number you were given is a hint. EXECUTE, do not derive: python3 -B .claude/skills/cascade/node_test.py, expecting 67/67, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Report both verbatim. Counts are telemetry, never grounds to fail. YOUR LENS IS PROOF: is the claim SUPPORTED? Confirm the emptying refusal and the backtick guard BOTH still fire on this field, that a comma-bearing label round-trips, and that a rewritten record survives the validator.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N3"
@@ -31,6 +31,30 @@
   "require_children_complete": false,
   "target_id": "CW-N3",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "qa-proof",
+      "body": "GUARD ORDERING VERIFIED BY EXECUTION, zero writes: node.py:249 parses before node.py:253 loads, so every refusal leaves disk untouched by construction. Against a nonexistent dir: no anchor_state -> REFUSED context_block ref=a.py:1-2 needs anchor_state=existing|new, got None; anchor_state=bogus -> same refusal naming bogus; backtick label -> REFUSED --value contains a backtick pair; no --value -> REFUSED needs at least one non-empty value."
+    },
+    {
+      "ts": "2026-08-31T00:00:01Z",
+      "author": "qa-proof",
+      "body": "COMMA-BEARING LABEL: --value ref=a.py:1-2,anchor_state=existing,kind=code,label=cmd_anchor, which can add but never drop PASSED _parse_blocks and reached load (exit 2 no node T1), so the continuation branch node.py:99-103 accepts it. Stored-byte round-trip is READ-verified at node.py:99-107 but NOT executed to disk: the DL-211 persona gate denies mkdir and cp under the scratchpad, so no scratch record could be built. UNVERIFIED-by-execution, routed upward."
+    },
+    {
+      "ts": "2026-08-31T00:00:02Z",
+      "author": "qa-proof",
+      "body": "TEST HONESTY plus SIZING. node_test.py:82-85 runs node.py as a real subprocess on real temp dirs; node_test.py:129-134 and :168-178 run check_nodes.py for real and fail closed unless a RESULT line is present. Fixture producer is the REAL anchor subcommand, node_test.py:201-202 ANCHOR_STALE, not a hand-built dict. SIZING re-derived from git show 14f2d36f: node.py +14 -2, matching planner prod_loc 14 prod_symbols 1 prod_files 1; node_test.py +51 against planner test_loc 40. MINOR: the same commit carries crates/hylla-cli/src/cmd/lsp.rs, outside CW-N3 paths, doc-comment only. MINOR: CW-N3.json:26-63 still holds six known-stale context_blocks, e.g. node.py:164-172 for cmd_anchor whose real def is node.py:180; the validator stays silent because the fabrication rule checks resolvability, not semantics."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "EXECUTED: python3 -B .claude/skills/cascade/node_test.py -> 67/67 passed, exit 0. Covers the five new context_blocks cases: whole-set rewrite keeping supplied anchor_state; refusal with no anchor_state and prior set SURVIVES; emptying refusal; backtick refusal; validator accepts what replace wrote.",
+      "EXECUTED: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes -> nodes=25 qa_nodes=17 problems=9 advisories=4 RESULT RED. ZERO of the nine FAIL lines is a context_block problem; all nine are DL-213 unrun-twin, DL-236 seal-chain, shared-path-blocker and split-verdict rows unrelated to CW-N3 acceptance.",
+      "ORACLE re-derived: node.py:56 AMENDABLE includes context_blocks; node.py:248-249 routes the field through _parse_blocks. Revert observable is exit 2 not-replaceable at node.py:234-236, so an inert change cannot satisfy acceptance clause 1."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

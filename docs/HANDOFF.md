@@ -158,29 +158,48 @@ is same-family evidence and is recorded as such.**
 GREEN: `00-pdfcaps` 0. EMPTY: `02-demo-flag`, `04-doc-consol`.
 RED, with problem counts: `01-t0-eviction` 56 · `03-emb-batch` 193 · `05-tooling` 18 ·
 `06-gate-fix` 23 · `07-seal-enforce` 300 · `08-seal-migrate` 46 · `09-toolgate` 1587 ·
-`10-mcp-vector` 320 · `11-gdd-reach` 7 · `12-mvp-parallel` 37 · `13-d25-slice` 11 ·
+`10-mcp-vector` 320 · `11-gdd-reach` 5 · `12-mvp-parallel` 19 · `13-d25-slice` 6 ·
 `14-temporal-proof` 381 · `15-capability-mint` 97 · `16-community-detection` 2 · `17-mv-defects` 65 ·
-`18-d25` 14 · `19-embed-split` 10 · `20-temporal-range` 11 · `21-run-assembly` 3 ·
-`22-web-ingest` 1 · `23-cascade-writes` 2.
-**22 cascade directories carry records; 1 GREEN, 21 RED, 3184 problems total.** A count RISES when a
+`18-d25` 14 · `19-embed-split` 10 · `20-temporal-range` 16 · `21-run-assembly` 3 ·
+`22-web-ingest` 1 · `23-cascade-writes` 9.
+**22 cascade directories carry records; 1 GREEN, 21 RED, 3171 problems total.**
+
+**THE TOTAL IS DOMINATED BY ONE RULE THAT DOES NOT MODEL COMPLETION, so read it as telemetry and
+never as a defect inventory.** The shared-file collision rule emits 2857 of those problems, and 749
+of them name only TERMINAL nodes — an ordering edge to a node that has already run orders nothing,
+which is the reasoning the checker itself applies on the DL-212 barrier. `09-toolgate` alone emits
+1544 collision problems, of which 210 are complete-versus-complete and 1028 pair a complete node
+against a pending one; only 306 are two live writers. **Do NOT drive these counts down by adding
+edges to finished work — that manufactures barriers and was reverted once already.** The fix is
+`23-cascade-writes/CW-N8`, which teaches the rule to skip pairs that can no longer write. A count
+RISES when a
 refuting verdict lands, because a failed twin is a terminal blocker until its rerun is minted — so a
 rising number can mean the lenses are working, and only the per-directory BEFORE/AFTER delta around
 a specific edit tells you whether that edit helped.
 
 **SEAL CENSUS, re-derived by enumerating `kind: "seal"` records.** Every non-empty directory carries
-exactly one seal; none is missing. **16 of the 22 are UNPASSED** — 15 `pending` plus `CM-SEAL`
+exactly one seal; none is missing. **15 of the 22 are UNPASSED** — 14 `pending` plus `CM-SEAL`
 `in_progress` — and DL-212 bars every builder behind them however finished the tree looks.
-**SEALED, and only these six: `GF-SEAL` (06), `SE-SEAL` (07), `TG-SEAL` (09), `MV-SEAL` (10),
-`MD-SEAL` (17), `CW-SEAL` (23).**
-**PENDING PLAN-QA TWINS — the predicate is `kind` starting `qa` AND `status == "pending"`, stated so
-the number is re-derivable rather than asserted: 51**, spread `00`=2 · `08`=1 · `11`=1 · `12`=1 ·
-`13`=1 · `14`=10 · `15`=3 · `16`=5 · `17`=2 · `18`=6 · `19`=11 · `20`=5 · `22`=3. Re-derive with
+**SEALED, and only these seven: `GF-SEAL` (06), `SE-SEAL` (07), `TG-SEAL` (09), `MV-SEAL` (10),
+`GR-SEAL` (11), `MD-SEAL` (17), `CW-SEAL` (23).** `GR-SEAL` passed under ruling R62 after round 2
+split proof-SUPPORTED against falsification-REFUTED: the refutation's BLOCKING was a stale twin
+`acceptance` field, not an invalid grading — both r2 twins were dispatched with `GR`'s live
+two-clause contract embedded verbatim in their prompts.
+**PENDING PLAN-QA TWINS — the predicate is `kind` starting `qa` AND `qa_phase == "plan"` AND
+`status == "pending"`, stated so the number is re-derivable rather than asserted: 41**, spread
+`00`=2 · `12`=1 · `13`=1 · `14`=10 · `16`=5 · `17`=2 · `18`=6 · `19`=11 · `22`=3. Re-derive with
 `grep -l '"status": "pending"' docs/cascades/*/*plan-qa*.json`. A twin that is `failed` is NOT in
 that set: it is TERMINAL and needs `node.py rerun <dir> --id <failed-twin>`, which mints the `-rN`
 and REPOINTS dependents. **Cascades `00`, `14`, `16`, `18` and `19` sit PAST DL-237's two-round cap**
 (r4 through r11); they may NOT take another lens round and need a SPLIT or a BUILD-THE-STABLE-HALF
 ruling instead. **The split needs `parent` writable, which is
 `23-cascade-writes/CW-N6`. That is why cascade 23 is the critical path for the other five.**
+`CW-N3` SHIPPED and is the rung below it: `node.py replace --field context_blocks` now rewrites a
+whole block set through `_parse_blocks`, so `anchor_state` survives by construction and a stale
+anchor can finally be RE-POINTED rather than only added to. That matters beyond its own cascade —
+every edit to `node.py` shifts every `context_block` ref aimed at it, and until now nothing could
+drop one. **The anchors already recorded across `docs/cascades/` are stale by exactly that
+mechanism and have not yet been swept.**
 
 **ORCHESTRATOR RULINGS R48-R54, binding on cascade 20 and downstream.**
 - **R48** — eviction work retires to `01-2026-08-09-t0-eviction`. `TR-CLOSE-A` and `TR-CLOSE-B` are
@@ -274,7 +293,17 @@ reads correct in every case; nothing runs it.
   same contract. **No builder may dispatch behind it.** Rerun twins are wired: on `TP` and `TP-2` the
   `-r3` proof twin is `pending` and UNRUN while the `-r3` falsification twin has already refuted; on
   `TP-2-A` both `-r3` twins have run and still split.
-- `13-2026-08-27-d25-slice` — RED: `TS-A1` and `TS-C1` each carry a SPLIT VERDICT at build-QA.
+- `13-2026-08-27-d25-slice` — RED: `TS-A1` and `TS-C1` each carry a SPLIT VERDICT at build-QA, and
+  `TS-A1`/`TS-C1`/`TS-S3a` are `complete` behind a `pending` `TS-SEAL`. Both are TERMINAL: `complete`
+  and `failed` are terminal in `node.py`, so this directory cannot reach checker-green by any repair.
+  **Ruling R64 closed plan-QA at round 2 and records TS as a RETROSPECTIVE record, not a plan that
+  gated work** — the observers for clauses 1-3 resolve at `d0cfd444^`, the parent of the commit that
+  introduced the records, so an inert implementation passes them. The two lenses CONTRADICTED each
+  other here and the orchestrator re-derived it: the proof lens read commit DATES and called them
+  post-plan, Sol read ANCESTRY and was right. Repaired in the same ruling: a title still asserting the
+  retracted spawn-an-agent scope, a clause claiming reuse of a private validator that does not exist
+  (validation is inline in `EnvVarName::parse`), and "the one AgentRoute" where there are two, both
+  in tests.
 - `12-2026-08-27-mvp-parallel` — RED: four SPLIT VERDICTS at build-QA (`MP-ENRICH`, `MP-RANK`,
   `MP-READ`, `MP-SEARCH`). `MP-SCC`'s red-then-green is EXECUTED and preserved at
   `docs/evidence/MP_SCC_RED_GREEN.txt`; `MP-RANK` and `MP-SEARCH` have remediation droplets
