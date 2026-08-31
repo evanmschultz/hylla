@@ -40,7 +40,7 @@ def _rec(**kw):
     r = {"cascade": "fx", "parent": None, "lens": None, "status": "pending",
          "risky": False, "blocked_by": [], "paths": [], "crates": [],
          "context_blocks": [], "comments": [], "outcome": None, "target_id": None,
-         "require_children_complete": False, "unknowns": [],
+         "require_children_complete": False, "unknowns": [], "seams": [],
          "sizing": {"prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0},
          "validation_plan": ["cargo nextest run -p hylla-model"],
          "acceptance": ["The checker reports the verdict this case names."],
@@ -75,8 +75,8 @@ def build_fixture(dst):
             id=f"PC-plan-qa-{lens}", structural_type="droplet", kind=f"qa-{lens}",
             target_id="PC", qa_phase="plan", title=f"Plan-QA {lens} of the fixture")
         recs[f"PC-B1-build-qa-{lens}"] = _rec(
-            id=f"PC-B1-build-qa-{lens}", structural_type="droplet", kind=f"qa-{lens}",
-            target_id="PC-B1", qa_phase="build", blocked_by=["PC-B1"],
+            id=f"PC-B1-build-qa-{lens}", parent="PC", structural_type="droplet",
+            kind=f"qa-{lens}", target_id="PC-B1", qa_phase="build", blocked_by=["PC-B1"],
             title=f"Build-QA {lens} of PC-B1")
     for i in range(1, 7):
         recs[f"PC-B{i}"] = _rec(id=f"PC-B{i}", parent="PC", structural_type="droplet",
@@ -109,7 +109,7 @@ def ensure_seal(dst):
         "kind": "seal", "title": "Seal: planning closed", "status": "pending",
         "objective": "No builder dispatches before every plan-QA lens closes.",
         "blocked_by": twins, "acceptance": ["Both plan-QA lenses passed."],
-        "unknowns": [],
+        "unknowns": [], "seams": [],
     }, indent=2))
 
 
@@ -166,6 +166,26 @@ def complete(name):
     return lambda d: edit(d, name, lambda n: n.__setitem__("status", "complete"))
 
 
+_SEALING = {"verdict": "supported", "ts": "2026-08-28", "evidence": "fixture: lens ran"}
+
+
+def passed(name):
+    """Close a QA node on a sealing verdict; an outcome-less `complete` is itself RED."""
+    return lambda d: edit(d, name, lambda n: (n.__setitem__("status", "complete"),
+                                              n.__setitem__("outcome", dict(_SEALING))))
+
+
+def seal_closed(d):
+    """Lift the barrier: its lenses report, then the seal itself closes.
+
+    A seal closed over pending lenses is a distinct RED, so a case that merely needs
+    builders unblocked would otherwise assert its verdict off the wrong rule.
+    """
+    for lens in ("proof", "falsification"):
+        passed(f"PC-plan-qa-{lens}.json")(d)
+    complete("PC-SEAL.json")(d)
+
+
 def seams(name, value):
     return lambda d: edit(d, name, lambda n: n.__setitem__("seams", value))
 
@@ -173,10 +193,12 @@ def seams(name, value):
 def build_twins(target, blocked):
     """Mint both build-QA twins for <target> by cloning a real twin record."""
     def mutate(d):
+        tgt_parent = json.loads((d / f"{target}.json").read_text()).get("parent")
         for lens in ("proof", "falsification"):
             n = json.loads((d / f"PC-plan-qa-{lens}.json").read_text())
             n["id"] = f"{target}-build-qa-{lens}"
             n["target_id"] = target
+            n["parent"] = tgt_parent
             n["qa_phase"] = "build"
             n["blocked_by"] = [target] if blocked else []
             # The target below is set `complete`, and DL-213 makes an UNRUN twin over a complete
@@ -186,7 +208,10 @@ def build_twins(target, blocked):
             n["outcome"] = {"verdict": "supported", "ts": "2026-08-28",
                             "evidence": "fixture: twin ran"}
             (d / f"{n['id']}.json").write_text(json.dumps(n, indent=2))
-        edit(d, f"{target}.json", lambda n: n.__setitem__("status", "complete"))
+        complete(f"{target}.json")(d)
+        # The target sits behind the seal, so completing it alone trips the barrier —
+        # a rule this fixture is not about.
+        seal_closed(d)
     return mutate
 
 
@@ -197,10 +222,11 @@ def mint_build_twins(dst, target, **overrides):
     not merely that its derived id appears in a blocker list.
     """
     ids = []
+    tgt_parent = json.loads((dst / f"{target}.json").read_text()).get("parent")
     for lens in ("proof", "falsification"):
         n = json.loads((dst / f"PC-plan-qa-{lens}.json").read_text())
         n.update({"id": f"{target}-build-qa-{lens}", "target_id": target,
-                  "qa_phase": "build", "blocked_by": [target]})
+                  "parent": tgt_parent, "qa_phase": "build", "blocked_by": [target]})
         n.update(overrides)
         (dst / f"{n['id']}.json").write_text(json.dumps(n, indent=2))
         ids.append(f"{target}-build-qa-{lens}")
@@ -230,7 +256,7 @@ def closeout(cover=None, skip=(), **overrides):
             "status": "pending",
             "objective": "Close the cascade once every build-QA lens has reported.",
             "blocked_by": named, "acceptance": ["Every build-QA lens reported."],
-            "unknowns": [],
+            "unknowns": [], "seams": [],
         }, indent=2))
     return mutate
 
@@ -776,10 +802,14 @@ RESULTS = [
              ("acceptance", "unknowns", "context_blocks", "seams",
               "comments", "paths", "crates", "validation_plan")] and None),
          absent="not a list"),
-    case("[NEW] absent optional lists are untouched", "GREEN",
-         lambda d: edit(d, "PC-B1.json", lambda n: [n.pop(k, None) for k in
-                                                    ("seams", "sizing_rederived")] and None),
-         absent="not a list"),
+    # `sizing_rederived` is the one list a droplet may simply not have: it is append-only
+    # and minted by a measuring lens, so before any lens measures there is nothing to spell.
+    # `seams` and `unknowns` are NOT optional — absence there means the question was never
+    # asked, which the format distinguishes from an empty array meaning 'none'.
+    case("[NEW] an absent sizing_rederived is untouched", "GREEN",
+         lambda d: edit(d, "PC-B1.json",
+                        lambda n: n.pop("sizing_rederived", None) and None),
+         absent=("not a list", "sizing_rederived")),
     # A non-droplet carries no obligation for the planner lists, so their spelling is moot
     # there — 34 live records across four directories spell an absent plan as null, and a rule
     # firing on them reddens directories over a field no rule reads on those records.
