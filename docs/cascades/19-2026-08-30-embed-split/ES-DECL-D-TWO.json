@@ -1,0 +1,77 @@
+{
+  "id": "ES-DECL-D-TWO",
+  "cascade": "embed-split",
+  "parent": "ES-DECL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD ORACLE D-TWO: packer-exists, a typed fail-loud rejection when minimum plus overlap exceeds effective_limit",
+  "objective": "ONE SEAM: RULING R10 RELATION TWO, resolved ONCE in crates/hylla-ingest/src/content_runtime.rs beside relation one. The resolver REJECTS AT RESOLUTION TIME, typed and fail-loud, a declaration whose declared per-kind MINIMUM PLUS declared overlap EXCEEDS effective_limit - never clamped, never coerced. It guarantees the RULING R6 derived packing maximum is at least the minimum, so a conforming chunk can actually be built. NEITHER RELATION IMPLIES THE OTHER: minimum 900 with overlap 800 under effective_limit 1000 satisfies relation ONE and fails this one - pass one cannot flush below 900 while the emitted bound holds base plus prefix at or under 1000, leaving at most 200 for the base; minimum 100 with overlap 800 under effective_limit 1000 satisfies this one and fails relation ONE. WHY IT IS ITS OWN DROPLET AND NOT A CLAUSE OF D-ONE, by the ES-DECL own DL-241 criterion: deleting this check reddens ONLY the relation-two assertions and cannot touch relation one, so one mutation can never grade both; RULING R10 fixes WHERE the checks live, not HOW MANY droplets carry them. ITS OPERAND SET IS STRICTLY LARGER THAN D-ONE - it additionally reads the KIND-INDEXED effective_limit the ORACLE C child returns - so it is ordered behind ORACLE C and behind ORACLE D-ONE, both of which land in this same file and hold the same -p hylla-ingest lane, and behind the ENUMERATION child whose prefix enumeration computes the check set. THE CHECK SET: the DEFAULT pair, embeddings.kind_minimum.default with the effective_limit derived from embeddings.kind_budget.default, PLUS every kind declared in EITHER per-kind family, a kind declared in only ONE family resolving its partner through the default first. BOTH KIND-BEARING OPERANDS ARE KIND-INDEXED HERE, WHICH MAKES THE OMISSION WORSE THAN AT RELATION ONE: a resolver validating only the default pair satisfies a singular wording verbatim while a per-kind BUDGET override that shrinks effective_limit below the resolved minimum plus overlap sails through unchecked. RULING R37 AND THE FIXTURE ASYMMETRY: here effective_limit is kind-indexed THROUGH THE BUDGET, so a kind declared ONLY at embeddings.kind_budget.by_kind.<kind-segment> with a LOWERED budget genuinely SHRINKS that kind effective_limit and the pair really DIVERGES from the default pair - the budget-only-kind fixture STAYS A REQUIRED RED here while the SAME fixture is a CONTROL at relation one. NOT IN SCOPE: relation one, which the ORACLE D-ONE child owns; any keypath family; any clamping. TWIN OBLIGATION: a successor is blocked_by this droplet AND both of its build-QA twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL-D-ONE",
+    "ES-DECL-C",
+    "ES-DECL-ENUM"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/content_runtime.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE, RELATION TWO REJECTED FOR EVERY MEMBER OF THE CHECK SET, ONE OBSERVABLE - THE RESOLVER RETURN for one cascade: resolution FAILS with a typed fail-loud error naming WHICH relation failed, WHICH KIND, the offending keypaths and the operands, whenever the minimum resolved for ANY member of the check set PLUS the declared overlap EXCEEDS that member effective_limit - the DEFAULT pair plus every kind declared in embeddings.kind_minimum.by_kind.<kind-segment> or embeddings.kind_budget.by_kind.<kind-segment>, each kind declared in only one family resolving its partner through the corresponding default first. NEVER clamped, never coerced, never deferred to a consumer. WITNESS REQUIREMENT: the check set the run grades is asserted NON-EMPTY and to contain the default pair plus at least one per-kind MINIMUM override and one BUDGET-ONLY kind; a run that grades only the default pair is a FAILED run and not a pass. THE CANONICAL INSTANCE IS THE RULING OWN COUNTEREXAMPLE - minimum 900, overlap 800, effective_limit 1000 - and its fixtures are DISJOINT from ORACLE D-ONE by construction, the overlap being STRICTLY BELOW the minimum so relation one is satisfied and cannot be what fires. At HEAD neither operand exists, so an INERT change FAILS this. REFUTING OBSERVATION: a resolver that accepts a declaration whose resolved minimum plus overlap exceeds effective_limit FOR ANY KIND IN THE CHECK SET, INCLUDING one that checks only the default pair while a per-kind BUDGET override lowers that kind effective_limit below its resolved minimum plus overlap; one that lowers the minimum or the overlap until it fits; one that defers the rejection to a consumer; or an error that does not name the relation, the kind and the operands.",
+    "SUBTREE GUARD, can only say NO - THE TWO RELATIONS STAY SEPARATELY FALSIFIABLE: deleting the relation-two check reddens ONLY relation-two assertions and leaves every ORACLE D-ONE assertion GREEN. REFUTING OBSERVATION: a single collapsed check, or one error variant serving both relations, such that one mutation reddens both assertion sets - which is the exact defect RULING R10 exists to prevent.",
+    "SUBTREE GUARD, can only say NO - NO CLAMP ANYWHERE: no consuming arm re-derives or clamps this relation and this resolver never lowers a declared minimum or overlap to make it fit. REFUTING OBSERVATION: a minimum lowered until it fits, an overlap reduced, or any silent adjustment in place of the typed rejection.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE: this droplet edits crates/hylla-ingest/src/content_runtime.rs and NOTHING ELSE, and it changes neither the effective_limit resolver semantic nor the relation-one check, both of which are already landed and are only READ here. REFUTING OBSERVATION: any other file in this diff; or a changed min() or a changed relation-one predicate."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/content_runtime.rs:200-240",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the ONE content-path resolver both R10 relations land in"
+    },
+    {
+      "ref": "crates/hylla-llm/src/guard.rs:60-75",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "effective_cap at :67 - the kind-independent half of the effective_limit this relation reads"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:315-325",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the unbounded kind vocabulary both operands are indexed by"
+    },
+    {
+      "ref": "SPEC.md:294",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 effective_limit - the bound this relation keeps a packer inside"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 50,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(content_runtime) --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. LAST of the three ES-DECL children editing this file, ordered behind ORACLE C and ORACLE D-ONE - serial work, not parallel. Also shared with ES-P1, ES-PAGE, ES-CODE, ES-XFORM, ES-WIRE and ES-ACC, and NOT disjoint from the -p hylla-config lane because -p hylla-ingest compiles hylla-config. NEVER mktemp -d (DL-167).",
+    "FALSIFIER ONE, THE FIRST OF THE THREE REQUIRED REDS THIS DROPLET OWES, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE, AND IT GRADES THE QUANTIFIER: NARROW the check to the DEFAULT pair alone - evaluate the relation once instead of iterating the check set, which type-checks unchanged. Re-run BOTH per-kind fixtures: (i) the DEFAULT pair VALID while embeddings.kind_minimum.by_kind.<kind-segment> raises ONE kind minimum until minimum plus overlap exceeds that kind effective_limit; and (ii) the BUDGET-ONLY-KIND fixture, the DEFAULT pair VALID while embeddings.kind_budget.by_kind.<kind-segment> LOWERS one kind budget and therefore its effective_limit below its default-resolved minimum plus overlap, the case where the offending kind declares no minimum at all. BOTH MUST go RED WHILE the default-pair assertions stay GREEN. Restore and re-run green. FIXTURE (ii) IS A REQUIRED RED HERE AND A CONTROL AT RELATION ONE, and the asymmetry is the operand indexing: relation one compares a per-MODEL overlap scalar against a minimum a budget-only kind resolves from the default, so it cannot diverge from the default pair, while relation two reads effective_limit, which the budget makes kind-indexed.",
+    "FALSIFIER TWO, ALSO REQUIRED, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: DELETE the relation-two check entirely. Re-run: every relation-two assertion MUST go RED WHILE every ORACLE D-ONE relation-one assertion stays GREEN. That surviving green is REQUIRED evidence the two relations were not collapsed into one. Restore and re-run green.",
+    "FALSIFIER THREE, ALSO REQUIRED, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: CLAMP instead of reject - lower the resolved minimum until minimum plus overlap fits and return Ok. Every relation-two assertion MUST go RED. Restore and re-run green. NO FALSIFIER EDITS AN ASSERTION.",
+    "CONTROLS, LABELLED CONTROL AND EXCLUDED FROM THE REQUIRED-RED SET (R35), RUN ONCE AND REPORTED BY NAME: a declaration satisfying BOTH relations for every kind in the check set is ACCEPTED; and the RULING R10 counterexample pair - minimum 900 with overlap 800 under effective_limit 1000 rejected HERE, minimum 100 with overlap 800 under the same limit accepted here and rejected at relation one - asserted as the two-way independence of the relations.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. RATIONALE: the typed error grows on a path the CLI, the orch MCP, the Tauri shell and the required-features devserver bin (crates/hylla-fe-api/Cargo.toml:47-49) all consume, and a per-crate command is blind to that bin.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

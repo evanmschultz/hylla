@@ -1,0 +1,75 @@
+{
+  "id": "ES-FE-A1b",
+  "cascade": "embed-split",
+  "parent": "ES-FE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD A1b: in the devserver cascade the settings layer sits above TOML and below the environment",
+  "objective": "ONE SEAM: LAYER PRECEDENCE in crates/hylla-fe-api/src/bin/devserver.rs, ORCHESTRATOR RULING R33 - the resolution order is DEFAULTS then TOML then SETTINGS.DB then ENV. WHAT MAKES IT REAL WORK RATHER THAN A COMMENT: Cascade::standard (crates/hylla-config/src/cascade.rs:33-41) pushes Layer::from_env LAST at :39, push appends MORE specific at :44 and resolve_raw walks the stack in reverse at :54-64, and there is NO insert-before API - so a settings layer pushed onto a standard cascade OUTRANKS the operator environment and an operator export silently does nothing. devserver.rs:497 builds exactly that standard cascade at HEAD, so the repair REPLACES that construction with an ordered composition rather than appending to it. NO NEW hylla-config API IS OWED AND THE R33 HEDGE THAT ONE IS LIKELY NEEDED IS BYTE-FALSE: Cascade::new (cascade.rs:25), Cascade::push (:44), Layer::defaults (crates/hylla-config/src/layers.rs:48), Layer::from_file (:61) and Layer::from_env (:89) are ALL ALREADY PUBLIC and app/src-tauri/src/hylla.rs:215-233 already composes exactly that way. PROVENANCE MAY NOT GRADE THIS AND NO LATER LENS MAY RE-PROPOSE IT: crates/hylla-config/src/layers.rs:123-147 stamps EVERY from_typed_pairs entry Provenance::Env at :143 carrying the projected variable name, so a settings-sourced value is INDISTINGUISHABLE by provenance from a real environment variable and only a precedence OBSERVATION separates the two orders. WHY IT IS NOT A CLAUSE OF A1a: the A1a falsifier MOVES the composition after resolution and this one INVERTS the layer order, and each reddens an assertion set the other leaves GREEN - a cascade composed in the wrong ORDER but still composed BEFORE resolution passes A1a and fails this. It edits the SAME host file as A1a and shares its lane command, so it is ordered behind it. TWIN OBLIGATION: a successor is blocked_by this droplet AND both of its build-QA twins, which inherit this path and re-run the mutation below.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-FE-A1a"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config",
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE, LAYER PRECEDENCE, ONE OBSERVABLE - THE RESOLUTION OF ONE LEAF against the Cascade the devserver composes, with that SAME models.{algo_id} leaf declared THREE ways at once, in the process environment, in the persisted settings row and in the TOML layer: the ENVIRONMENT value wins over the persisted row, and the persisted row wins over the TOML value. AN INERT CHANGE FAILS THIS: at HEAD no settings leaf is in the stack at all (crates/hylla-fe-api/src/bin/devserver.rs:497 Cascade::standard, settings.db only at :526), so the persisted-row-beats-TOML half has nothing to resolve. THE FORBIDDEN MECHANISM IS NAMED because it is what a builder ships by default: pushing the settings layer onto a Cascade::standard result puts SETTINGS ABOVE ENV, since :39 pushes Layer::from_env LAST, :44 appends more specific and :54-64 walks in reverse. PROVENANCE CANNOT GRADE IT - crates/hylla-config/src/layers.rs:143 stamps every typed-pair entry Provenance::Env - so the assertion is on RESOLVED VALUES. REFUTING OBSERVATIONS: a settings layer pushed onto a Cascade::standard result; a settings layer positioned at or above the env layer; a new pub item added to crates/hylla-config/src/cascade.rs or crates/hylla-config/src/layers.rs; or a precedence stated in a comment with no test observing it.",
+    "SUBTREE GUARD, can only say NO - THIS DROPLET ASSERTS NOTHING ABOUT WHEN THE COMPOSITION HAPPENS: push-before-resolution is the A1a child, already landed and only preserved here. REFUTING OBSERVATION: this diff moving the composition relative to the resolution call, which would edit the A1a oracle rather than build on it.",
+    "SUBTREE GUARD, can only say NO - NO NEW CONFIG SURFACE: this droplet mints no constructor and no pub item in crates/hylla-config, and composes with the five already-public ones. REFUTING OBSERVATION: any new pub item in crates/hylla-config/src/cascade.rs or crates/hylla-config/src/layers.rs attributable to this child.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE AND CROSS-HOST OWNERSHIP, RULING R29: this droplet edits crates/hylla-fe-api/src/bin/devserver.rs and NOTHING ELSE, does not touch crates/hylla-fe-api/src/api.rs, and mutates NO byte under crates/hylla-mcp. REFUTING OBSERVATION: any other file in this diff; or lines inside crates/hylla-mcp/ produced by this child own diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/cascade.rs:33-64",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Cascade::standard pushes from_env LAST, push appends more specific, resolve_raw walks in reverse"
+    },
+    {
+      "ref": "crates/hylla-config/src/layers.rs:123-147",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "every typed-pair entry stamped Provenance::Env at :143 - why provenance cannot grade precedence"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:215-233",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "an ordered composition that already ships with the five public constructors"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:495-530",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the standard cascade at :497 this droplet replaces"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast. --all-features IS MANDATORY (crates/hylla-fe-api/Cargo.toml:47-49 gates the devserver bin, Cargo.toml:40 makes hylla-settings optional behind it). Report SELECTED test names; a zero-selection run is a FAILED run. SHARED with A1a, which precedes it, and A2, which follows it, all three on this one file - serial work. NOT disjoint from -p hylla-ingest (crates/hylla-fe-api/Cargo.toml:21). NEVER mktemp -d (DL-167).",
+    "REQUIRED RED, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: REORDER the composition so the settings layer sits ABOVE Layer::from_env instead of below it - equivalently, restore Cascade::standard at crates/hylla-fe-api/src/bin/devserver.rs:497 and push the settings layer onto its result, which is the shape that ships by default and type-checks either way. Re-run on the leaf declared in BOTH the environment and the persisted row: the PRECEDENCE assertion MUST go RED WHILE the A1a push-order assertion stays GREEN. That surviving green is REQUIRED evidence that the two mutations redden DISJOINT assertion sets and therefore that A1a and A1b are two oracles rather than one. Restore and re-run green. NO RED EDITS AN ASSERTION.",
+    "CONTROL, LABELLED CONTROL AND EXCLUDED FROM THE REQUIRED-RED SET (R35): a fixture-adequacy check that the precedence test really does declare the SAME leaf in the environment, the persisted row AND the TOML layer, reported by name. It grades the FIXTURE rather than the implementation and is never counted as a falsifier.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. RATIONALE: the devserver bin is invisible to every per-crate command without the feature.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

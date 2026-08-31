@@ -29,7 +29,15 @@
     "ES-CODE-SNAP",
     "ES-PAGE-ID-STABLE",
     "ES-PAGE-ID-COLLIDE",
-    "ES-CODE-C"
+    "ES-CODE-C",
+    "ES-DECL-A",
+    "ES-PROV-SWEEP",
+    "ES-WIRE-CODE",
+    "ES-WIRE-FOLD",
+    "ES-WIRE-PROSE",
+    "ES-WIRE-REPORTTRUTH",
+    "ES-WIRE-RESIDUAL",
+    "ES-WIRE-SPLITCOUNT"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs",

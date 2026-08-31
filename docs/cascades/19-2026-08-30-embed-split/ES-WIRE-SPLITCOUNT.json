@@ -1,0 +1,135 @@
+{
+  "id": "ES-WIRE-SPLITCOUNT",
+  "cascade": "embed-split",
+  "parent": "ES-WIRE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The split count reaches the operator on the MCP ingest output DTO",
+  "objective": "ONE SEAM: THE OPERATOR PROJECTION. The IngestOutput From impl at crates/hylla-mcp/src/tools/ingest.rs:550-583 (struct at :496, RE-DERIVE) is the surface an operator actually reads, and A COUNTER REACHABLE ONLY FROM A TEST IS NOT A REPORT. The split count exists on EmbeddingRunReport once ES-WIRE-SPLITCOUNT-REPORT lands, beside embedded (crates/hylla-ingest/src/report.rs:291) and rejected_over_cap (:302); this droplet carries it onto the DTO beside content_embedded (crates/hylla-mcp/src/tools/ingest.rs:522, fed at :576) and content_rejected_over_cap (:529, fed at :577). ORCHESTRATOR RULING R19: the report-side field and the DTO field are SEPARATELY OBSERVABLE and each carries its own production falsifier, which is why they are two droplets on two lanes rather than one. WRITE SCOPE IS crates/hylla-mcp/src/tools/ingest.rs ALONE - the report.rs and pipeline.rs entries in paths belong to ES-WIRE-SPLITCOUNT-REPORT, which this droplet is blocked_by, and that ordering is what makes the shared declaration safe; a guard clause below forbids editing them here. THE ASSERTION HOME is the cfg(test) module at crates/hylla-mcp/src/tools/ingest.rs:727 (:726 is the #[cfg(test)] attribute, RE-DERIVE). RISKY.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-WIRE-REPORTTRUTH",
+    "ES-WIRE-SPLITCOUNT-REPORT"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ES-WIRE SUBTREE ORACLE D, OPERATOR HALF, as the binding clause, RULING R19. THE ONE OBSERVABLE: the MCP ingest output DTO built from the REAL IngestReport of the run that split - IngestOutput, struct at crates/hylla-mcp/src/tools/ingest.rs:496 with its From impl at :550-583 - carries a SPLIT COUNT equal to the report-side accessor value and STRICTLY GREATER THAN ZERO, sitting BESIDE content_rejected_over_cap (field :529, fed from EmbeddingRunReport::rejected_over_cap at :577) and content_embedded (:522, fed at :576). ONE OBSERVABLE SERVES THE WHOLE CLAUSE: the DTO field and the single conversion line that feeds it are the only production bytes this droplet adds, and removing or zeroing that line turns THE SAME ASSERTION RED. AN INERT CHANGE FAILS THIS: at this droplet PREDECESSOR STATE the report-side counter already exists (ES-WIRE-SPLITCOUNT-REPORT) and IngestOutput still carries no such field, so the DTO assertion cannot pass. REFUTING OBSERVATIONS: a run that splits an over-cap origin and reports no split count on the DTO; a DTO field fed from a constant rather than from the report; or a report-side counter with no DTO projection. WITNESS REQUIREMENT: the run MUST report the DTO test SELECTED - the assertion lives in the cfg(test) module at crates/hylla-mcp/src/tools/ingest.rs:727 - and the asserted count MUST be STRICTLY GREATER THAN ZERO; a zero-selection run or a zero count is a FAILED run.",
+    "GUARD, can only say NO: this droplet writes crates/hylla-mcp/src/tools/ingest.rs ONLY. The crates/hylla-ingest/src/report.rs and crates/hylla-ingest/src/pipeline.rs entries of this node paths belong to ES-WIRE-SPLITCOUNT-REPORT, which this droplet is blocked_by. REFUTING: any edit to either file in this diff.",
+    "GUARD, can only say NO: the report-side split-count assertion owned by ES-WIRE-SPLITCOUNT-REPORT MUST STAY GREEN throughout this droplet, INCLUDING under the required red. REFUTING: it going red - a single red covering both sides would prove the two were never separable and that the DTO field was never independently observable, which is the R19 failure mode restated.",
+    "GUARD, can only say NO: a SUCCESSFUL split carries NO FallbackEvent and is NEVER counted in rejected_over_cap or projected through content_rejected_over_cap (RULING R9(c)). REFUTING: either, in this diff or in the observable.",
+    "GUARD, can only say NO: every sibling ES-WIRE assertion MUST STAY GREEN throughout this droplet - ES-WIRE-FOLD, ES-WIRE-PROSE, ES-WIRE-CODE, ES-WIRE-RESIDUAL, ES-WIRE-REPORTTRUTH and ES-WIRE-SPLITCOUNT-REPORT. REFUTING: any of them red at the end of this droplet."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:96-104",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingReceiptSeed::Completed - the DURABLE seed the split count must travel in, minted by fn completed at :112"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:180-213",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingReceiptSeed::finish reads embedded and rejected_over_cap off EmbeddingApplyReport AFTER apply - why the split count cannot live there"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:770-783",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "embedded plus rejected_over_cap equals prepared_count and fallback_event_count equals rejected_over_cap - why a successful split cannot use the rejection channel"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:29",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the checkpoint holds EmbeddingReceiptSeed as an opaque field - why no paths widening is owed for the seed"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:550-583",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "IngestOutput From impl - content_embedded fed at :576 and content_rejected_over_cap at :577 - the sibling line the projection joins"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:522-529",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "content_embedded at :522 and content_rejected_over_cap at :529 - the DTO fields the split count sits beside; struct IngestOutput opens at :496"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:727",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "mod tests - the DTO assertion home; :726 is the cfg(test) attribute"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:291",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingRunReport::embedded with rejected_over_cap at :302 - READ CONTEXT; the split-count accessor beside them is written by ES-WIRE-SPLITCOUNT-REPORT"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 70,
+    "test_loc": 120,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(ingest) --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. -p hylla-mcp COMPILES hylla-ingest, so this command is NOT DISJOINT from the -p hylla-ingest lane every other ES-WIRE child runs and NOTHING ELSE IN THIS CASCADE MAY RUN BESIDE THIS DROPLET; blocked_by ES-WIRE-SPLITCOUNT-REPORT is the NAMED SERIALIZER, and that predecessor is itself transitively ordered behind ES-WIRE-REPORTTRUTH, ES-WIRE-CODE, ES-WIRE-PROSE and ES-WIRE-FOLD. Real embedded libsql, real bage, real-data fixtures. NEVER mktemp -d (DL-167).",
+    "FALSIFIER D2 - A REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: leave the report-side counter INTACT and set the split-count line in the IngestOutput From impl (crates/hylla-mcp/src/tools/ingest.rs:550-583, the sibling of the content_rejected_over_cap line at :577) to the DTO field zero value rather than reading the report - so the count exists on EmbeddingRunReport and is invisible to every operator, and the struct literal still compiles. DELETING the field instead would be E0063 rather than a red, which is why the mutation ZEROES the value. The DTO assertion MUST go RED. THE REQUIRED SURVIVING GREEN IS THE REPORT-SIDE ASSERTION, RE-RUN UNDER CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast WITH THE MUTATION IN PLACE, and BOTH results MUST be reported: that pairing is what proves the red graded the PROJECTION rather than the counter. Restore and re-run green.",
+    "FALSIFIER D2 IS THE ONLY REQUIRED RED. NO FALSIFIER IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). THE RED IS A PRODUCTION MUTATION WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red. An entry that edits a FIXTURE, moves fixture placement, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a red.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets -- -D warnings; then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features - IngestOutput is a public MCP DTO and a new field is workspace-visible, so the workspace check runs BEFORE this droplet reports green. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-30T21:01:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT, ORCHESTRATOR ACTION - paths and crates have no node.py writer. This droplet is now the OPERATOR half of ORACLE D only. Its write scope is crates/hylla-mcp/src/tools/ingest.rs ALONE, stated as an acceptance GUARD; crates/hylla-ingest/src/report.rs and crates/hylla-ingest/src/pipeline.rs remain in paths and belong to ES-WIRE-SPLITCOUNT-REPORT, which this droplet is blocked_by. Narrow paths to the one mcp file and crates to hylla-mcp."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-30T00:00:00Z",
+      "by": "planner",
+      "basis": "R19 split: the report-side seed field and accessor moved to ES-WIRE-SPLITCOUNT-REPORT, leaving one DTO field plus one conversion line in crates/hylla-mcp/src/tools/ingest.rs",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 12,
+        "test_loc": 60,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 70,
+          "measured": 12
+        },
+        "test_loc": {
+          "recorded": 120,
+          "measured": 60
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}

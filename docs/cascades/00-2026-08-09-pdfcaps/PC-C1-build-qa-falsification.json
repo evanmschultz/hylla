@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PC-C1"
+    "PC-C1",
+    "PC-C1-build-qa-proof"
   ],
   "paths": [],
   "crates": [

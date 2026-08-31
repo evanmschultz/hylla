@@ -1,0 +1,76 @@
+{
+  "id": "ES-FE-B1a",
+  "cascade": "embed-split",
+  "parent": "ES-FE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD B1a: the Tauri shell composes the persisted settings layer BEFORE it resolves the embedding runtime",
+  "objective": "ONE SEAM: THE ORDER OF COMPOSITION AGAINST RESOLUTION in app/src-tauri/src/hylla.rs, ORCHESTRATOR RULING R28, and it is NOT a duplicate of the devserver child - the two hosts build their runtime in different functions from different width sources and a devserver repair leaves this one untouched. AT HEAD THE SHELL SAYS SO IN ITS OWN LOG STRING, RE-DERIVED: :271 resolves the data dirs, :275 resolves the width from the cascade via models::resolve_optional_embedding_dim, :278-281 logs verbatim that settings.db model rows are not consulted by app startup and that vector capability will not be configured, SettingsDb::open lands only at :300, LiveFeApi::new at :316, and :325 resolves the runtime from the cascade ALONE before installing it at :331 through the consuming with_content_embedding (crates/hylla-fe-api/src/api.rs:362-376, panic at :369, field with no interior mutability at :306). THE SEQUENCING PROBLEM IS THE WORK: build_cascade (app/src-tauri/src/hylla.rs:215-233) runs BEFORE SettingsDb::open, so the ordered composition must be built where BOTH halves are in scope, and a child MUST NOT reach for Cascade::standard or a post-hoc push to dodge it. THE READ PRIMITIVE ALREADY EXISTS AND MUST BE REUSED: model_settings_list_impl at app/src-tauri/src/settings_cmds.rs:440 drains the flat KV, strips the canonical prefix and deserializes into AlgoModelSetting - making it reachable from the host module is the only change owed in that file. NO WORKSPACE COMMAND COMPILES THIS FILE AT ALL - app/src-tauri is workspace-EXCLUDED at Cargo.toml:5 - so a green workspace lane is NO evidence here and both blind-surface commands are required. THIS CLAUSE ASSERTS NOTHING ABOUT LAYER PRECEDENCE, which is the B1b child, and nothing about the whole-row projection, which is the B2 child, each with its own production falsifier and its own assertion set (DL-241). RULING R29: this droplet MUST NOT edit crates/hylla-fe-api/src/api.rs, which the devserver children own, and making the runtime re-installable is the forbidden repair rather than a route. TWIN OBLIGATION: a successor is blocked_by this droplet AND both of its build-QA twins, which inherit these paths and re-run the mutation below inside app/src-tauri/src/hylla.rs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL",
+    "ES-WIRE",
+    "ES-SEAL"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs",
+    "app/src-tauri/src/settings_cmds.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config",
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE, PUSH-BEFORE-RESOLUTION IN THE APP SHELL, ONE OBSERVABLE - THE ContentEmbeddingRuntime INSTALLED ON THE APP LiveFeApi AT STARTUP: persist a models.{algo_id} row, start the shell, and the INSTALLED runtime carries the persisted value, because the Cascade handed to resolve_content_embedding_runtime ALREADY CARRIES the settings layer at the moment resolution is called - composed BEFORE it and never after. AN INERT CHANGE FAILS THIS, RE-DERIVED AT HEAD: app/src-tauri/src/hylla.rs:275 resolves the width from the cascade, :278-281 logs verbatim that settings.db model rows are not consulted by app startup, SettingsDb::open is only reached at :300 and :325 resolves from the cascade alone before installing at :331. INSTALL-ONCE IS LOAD-BEARING AND UNCHANGED (crates/hylla-fe-api/src/api.rs:362-376, panic :369, field :306), which is what makes a post-startup re-resolution structurally unable to satisfy this clause. SPEC.md:297 names the first falsifier as an FE-set limit that does not reach the ingest guard. REFUTING OBSERVATIONS: a composition positioned AFTER app/src-tauri/src/hylla.rs:325; a host reading the settings store directly at ingest time; a host re-resolving after startup; a Cascade::standard introduced into this host; or any change relaxing the install-once panic.",
+    "SUBTREE GUARD, can only say NO - THIS DROPLET ASSERTS NO LAYER PRECEDENCE AND NO WHOLE-ROW PROJECTION: where the settings layer sits relative to the Layer::from_env pushed at app/src-tauri/src/hylla.rs:231 is the B1b child, and whether the layer is built through AlgoModelSetting::to_layer_pairs is the B2 child. REFUTING OBSERVATION: either assertion carried here, which would let one mutation grade two oracles.",
+    "SUBTREE GUARD, can only say NO - NO SUBSTITUTED VALUE: an ABSENT models.{algo_id} row leaves the cascade result UNCHANGED and never synthesizes a cap or an overlap. REFUTING OBSERVATION: an unwrap_or, unwrap_or_default, unwrap_or_else or or_insert supplying a cap or an overlap in app/src-tauri/src/hylla.rs:215-233 or :323-334, or in the store command around the ModelSettingWire declared at app/src-tauri/src/settings_cmds.rs:425 whose embedded AlgoModelSetting field is :430. The shipped user-editable DEFINITION pushed as a low-specificity layer is NOT that - EMBED_BATCH_DEFAULTS_TOML is already pushed at app/src-tauri/src/hylla.rs:227-230.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE AND CROSS-HOST OWNERSHIP, RULING R29: this droplet edits app/src-tauri/src/hylla.rs and app/src-tauri/src/settings_cmds.rs and NOTHING ELSE. It MUST NOT edit crates/hylla-fe-api/src/api.rs, which the devserver children own and which both hosts call at :362-376, and it mutates NO byte under crates/hylla-mcp. REFUTING OBSERVATION: a Tauri child diff touching crates/hylla-fe-api/src/api.rs; any other file in this diff; or a second installer minted anywhere."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/hylla.rs:215-233",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_cascade - an ordered composition that already ships, from_env LAST at :231"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:271-334",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the HEAD order - width at :275, the not-consulted log at :278-281, settings.db at :300, resolve at :325, install at :331"
+    },
+    {
+      "ref": "app/src-tauri/src/settings_cmds.rs:421-450",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "ModelSettingWire at :425 with its embedded AlgoModelSetting at :430, and model_settings_list_impl at :440"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:362-376",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the consuming install-once constructor both hosts call - not edited by this droplet"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 100,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE, BOTH COMMANDS REQUIRED BECAUSE app/src-tauri IS WORKSPACE-EXCLUDED (Cargo.toml:5): CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets, then CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. A green workspace lane is NO evidence for this droplet. THIS LANE IS SHARED with the B1b and B2 children, which are ordered BEHIND this one on this same file - serial work - and is DISJOINT from the -p hylla-fe-api --all-features lane the three devserver children hold, both in command and in target dir. NEVER mktemp -d and never rotate the two standing gate dirs (DL-167).",
+    "REQUIRED RED, MUST BE RUN AND GO RED ON THE TAURI LANE, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: MOVE the settings-layer composition from BEFORE app/src-tauri/src/hylla.rs:325 to AFTER :331, changing nothing else - a statement move that type-checks. Re-run: the installed-runtime assertion MUST go RED. Restore and re-run green. FORBIDDEN AS A FALSIFIER: mutating AlgoModelSetting::to_layer_pairs (crates/hylla-config/src/models.rs:458-489), which reddens for ES-DECL and ES-WIRE and proves nothing about this host; deleting the embedded AlgoModelSetting field at app/src-tauri/src/settings_cmds.rs:430, which reddens COMPILATION rather than the seam; editing an assertion; and relaxing the install-once panic at crates/hylla-fe-api/src/api.rs:369, which is the forbidden repair itself.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

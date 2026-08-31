@@ -1,0 +1,37 @@
+{
+  "id": "ES-plan-qa-proof-r10",
+  "cascade": "ES",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ES plan-QA proof r10",
+  "objective": "Is the claim supported? TARGET ES, ROUND 10.\n\nROUND 10 ON THE EMBED-SPLIT TREE. ROUND 9 REFUTED TEN-FOR-TEN ON THE CROSS-FAMILY LENS while the proof lens supported 4 of 10 -- so the split verdicts are the falsification lens's, and under DL-212 the refutation IS the verdict. Every r9 finding has been remediated. YOUR JOB IS TO ATTACK THE REPAIRS, NOT TO ACCEPT THEM. Read your own target's `<target>-plan-qa-falsification-r9.json` outcome.evidence in full first -- it holds the target-specific findings this round must re-test.\n\nWHAT CHANGED TREE-WIDE SINCE ROUND 9:\n(1) R41 -- THE TWIN-OBLIGATION RULE. Round 9's dominant class (31 of 47 mentions) demanded `blocked_by` edges onto build-QA twins that DO NOT EXIST YET, because twins mint at build time and the plan phase cannot reference them. The rule is now: the OBLIGATION is recorded at PLAN time in the successor's record, and the EDGE is wired at TWIN-MINT time by the orchestrator. FALSIFIABLE TEST OF R41 ITSELF: if R41 is right, this round's twin-related mention count should COLLAPSE from 31. If you still find the class alive at that volume, R41 is wrong and say so.\n(2) R42 -- PATH RATIFICATION. `crates/hylla-config/src/embeddings.rs` is RATIFIED. `crates/hylla-ingest/src/split.rs` is REJECTED and renamed `fragment_fold.rs` across five ES-XFORM children: `hylla-doc/src/split.rs` already exists, `builder/code_split.rs` was already planned, and ES-XFORM FOLDS rather than splits. Check no record still says `split.rs`.\n(3) ES-PROV AND ES-WIRE ARE DECOMPOSED -- 14 new children, both strictly serial. ES-PROV: SWEEP -> ORIGIN -> EXHAUST -> QORIGIN -> QEXHAUST -> INDEX -> VCLOSE-FWD -> VCLOSE-SAME. ES-WIRE: FOLD -> PROSE -> CODE -> RESIDUAL -> REPORTTRUTH -> SPLITCOUNT. ES-WIRE's FOLD-FIRST order is DERIVED, not preferred: without the fold-out, `cs.nodes` carries two rows for the origin identity and `find_duplicate_identity` fails the whole candidate. VERIFY THAT DERIVATION AGAINST REAL BYTES -- if it is wrong the whole chain order is wrong.\n(4) STORAGE LAYOUT DECIDED -- ES-PROV's `unknowns` fork resolved to ARM (i): additive nullable columns on `nodes` plus an ensure-column migration, origin path id and version discriminator as SEPARATE columns and separate serde keys. Attack whether that actually carries the DL-217 two-ids requirement.\n(5) 30 ORDERING EDGES ADDED; file-overlap FAILs are now ZERO. ES-ACC and ES-AUDIT run LAST and are ordered behind every writer. HUNT THE CLASS THE OVERLAP CHECK CANNOT SEE: two nodes concurrently unblocked where one MUTATES a crate the other's lane transitively COMPILES.\n(6) STALE-ABSENCE REPAIRS. ES-FE carried owed-paths prose saying a builder should report BLOCKED after the paths had been applied; ES-XFORM asserted a sibling gap that had closed; ES-CODE's seam pointed at `hylla-doc` while every other field said `hylla-ingest`. This class -- a record asserting ANOTHER record's absence, which rots the moment the gap closes -- has now recurred FOUR times. SWEEP FOR IT SPECIFICALLY.\n\nRULES OF EVIDENCE. RE-DERIVE every line number from real bytes; a cited line that does not resolve is itself a finding. A GUARD is satisfied by an INERT change and can only say NO; a clause carrying its OWN production falsifier AND its own assertion set is an ORACLE and must SPLIT (DL-241). A required RED must MUTATE PRODUCTION with the assertion FIXED -- an entry that edits a fixture, zeroes a declaration, or rewrites an assertion while LABELLED A RED is mislabelled. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Counts are TELEMETRY, NEVER a veto. If you cannot verify something, say UNVERIFIED and why.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "PROOF LENS (Opus), round 10. REFUTED on eight of ten targets; the ES root and ES-CODE stood. Every delegate stream audited: zero git mutations, zero out-of-scope calls, graphify-first satisfied.\n\nTHE ROUND'S MOST IMPORTANT FINDING IS AGAINST THE BRIEF ITSELF. My round-10 brief asserted tree-wide that every round-9 finding had been remediated. THAT WAS FALSE: five of six r9 findings were unremediated verbatim on ES-BOUND, all four BLOCKING were unremediated on ES-PAGE, and ES-CODE and ES-XFORM were each half-repaired. The lenses defeated the frame only because the brief also told them to verify rather than accept. A brief that claims repairs which did not happen invites the reviewer to grade repairs instead of re-testing findings.\n\nSTRUCTURAL FINDINGS BEYOND THE DEADLOCK: a forced site the seal itself names, crates/hylla-mcp/src/registry.rs, appears in ZERO paths arrays and exists only as prose, so seal acceptance refutes on its own terms; three segment paths arrays declare orphaned write scope no child owns; and the R41 obligation is absent from the 15 records minted after the ruling."
+    ],
+    "ts": "2026-08-30T21:58:00Z"
+  }
+}

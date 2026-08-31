@@ -1,0 +1,90 @@
+{
+  "id": "ES-DECL-A",
+  "cascade": "embed-split",
+  "parent": "ES-DECL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD ORACLE A: the declared per-model token OVERLAP leaf, with its default at the algo-independent keypath",
+  "objective": "ONE SEAM: WHERE THE OVERLAP DEFAULT LIVES, and it is the ORACLE A child of ES-DECL. ADD a token-denominated NEIGHBOUR OVERLAP declaration. The OVERRIDE is the per-model leaf models.<algo_id>.overlap_tokens; the SHIPPED DEFAULT lives at the ALGO-INDEPENDENT keypath embeddings.overlap.overlap_tokens and NEVER under models.*, ORCHESTRATOR RULING R13 and docs/MVP_DECISIONS_LOG.md:7908-7956 DL-231. THE FOUR-SITE RULE IS THE WORK: (1) ModelEntry read side (crates/hylla-config/src/models.rs:204-246, RE-DERIVE); (2) the FE and orch-MCP write DTO AlgoModelSetting (:325-352) plus validate (:371) plus to_layer_pairs (:458-489); (3) the definition layer at the algo-independent keypath, mirroring the shipped batch precedent EMBED_BATCH_DEFAULTS_TOML at crates/hylla-config/src/batch_budget.rs:32-36 with its TOKENS_KEY at :39 and its executable reason at :10-16; (4) crates/hylla-config/src/models.rs:693-703 MODEL_ENTRY_LEAF_FIELDS, the length-pinned nine-name array from which algo_probe_keys (:713-723) builds the configured-at-all probe set that resolve_optional_embedding_dim tests at :757-758. A LEAF ON THREE SITES BUT NOT ON :693 INVERTS THIS SEGMENT PURPOSE - the probe MISSES, an operator who declares only the new leaf reads as genuinely unconfigured, and models.rs:746-752 makes that miss unrecoverable by any other route because an entry carrying only unrecognized leaves is documented as indistinguishable from absence. GROWING THAT ARRAY TO TEN IS AUTHORISED BY ES-DECL, along with renaming and extending its count-named lock test algo_probe_keys_are_the_bare_key_plus_nine_leaves (models.rs:1550) and correcting the two count-naming rustdoc comments no mechanism pins, :685-686 and :705-708. THE ALGO-INDEPENDENT DEFINITION CONST AND ITS RESOLVER LAND IN A NEW MODULE crates/hylla-config/src/embeddings.rs DECLARED FROM crates/hylla-config/src/lib.rs - the SAME module the ORACLE B and ORACLE B-MIN children then extend, which is one further reason those three are serial. THE ORCH-MCP DTO CONVERSIONS ARE OWNED HERE AND TWO OF THEM BREAK BY CONSTRUCTION: crates/hylla-mcp/src/tools/settings.rs:135 is the AlgoModelSetting struct LITERAL (E0063 missing field) and crates/hylla-mcp/src/tools/settings.rs:149 is the AlgoModelSetting DESTRUCTURE (E0027 pattern does not mention field). THE FIFTH SITE IS RULED BY ES-DECL AND IS NOT A BUILDER CHOICE: the wire mirror ModelSettingDto (crates/hylla-mcp/src/tools/settings.rs:100, serde deny_unknown_fields at crates/hylla-mcp/src/tools/settings.rs:99) GROWS THE SAME LEAF, with its destructure at crates/hylla-mcp/src/tools/settings.rs:126 and its literal at crates/hylla-mcp/src/tools/settings.rs:158 updated in the same edit. THE COMPILER DOES NOT FORCE IT - the :149 destructure can be satisfied by naming the new field and DROPPING it on the wire, which compiles clean while leaving the declaration ORCH-MCP-UNWRITABLE - and HYLLA.md 1 requires per-algo model keys be editable FE AND orch MCP, so dropping it is REFUTED. ES-FE disclaims write authority over that file, so ownership is resolved. NOT IN SCOPE: any per-KIND keypath family or resolver (ORACLE B and ORACLE B-MIN); effective_limit (ORACLE C); either R10 validity relation (ORACLE D-ONE and D-TWO); any edit under crates/hylla-ingest. TWIN OBLIGATION, RECORDED HERE AT PLAN TIME AND WIRED BY THE ORCHESTRATOR AT TWIN-MINT: a successor of this droplet is ordered behind it AND both of its build-QA twins, which inherit these paths and re-run the production mutations below. This record blocked_by names only existing predecessors, which is correct - no record may name a twin that does not yet exist.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL-ENUM"
+  ],
+  "paths": [
+    "crates/hylla-config/src/models.rs",
+    "crates/hylla-config/src/embeddings.rs",
+    "crates/hylla-config/src/lib.rs",
+    "crates/hylla-mcp/src/tools/settings.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, THE OVERLAP DEFAULT IS AN ALGO-INDEPENDENT DEFINITION LAYER, ONE OBSERVABLE - THE COMPOSED CASCADE CARRYING THAT LAYER, read twice: (i) with NO operator declaration the overlap resolves from embeddings.overlap.overlap_tokens to the definition value carrying the layer that supplied it, and a per-model declaration at models.<algo_id>.overlap_tokens OUTRANKS it; and (ii) on that SAME cascade, for an algorithm with NO models.<algo_id> table at all, resolve_optional_embedding_dim (crates/hylla-config/src/models.rs:753-763, RE-DERIVE) still RESOLVES TO None so the corpus opens honestly vector-less. THE TWO READS ARE ONE ORACLE BECAUSE BOTH MUTATIONS BELOW MUTATE THE SAME PRODUCTION ELEMENT - the definition-layer push and the keypath it seeds: deleting it reddens (i), relocating it under models.* reddens (ii). WHY (ii) IS PART OF THE CLAIM AND NOT DECORATION: algo_probe_keys (models.rs:713-723) is an ANY over the BARE key plus the NINE names in MODEL_ENTRY_LEAF_FIELDS (:693-703), tested at :757-758, and with the new leaf on that fourth site a DEFAULT seeded under models.* makes the probe hit UNIVERSALLY and turns every honest vector-less None into a hard resolution failure - docs/MVP_DECISIONS_LOG.md:7910-7913 says verbatim that it WOULD BREAK EVERY VECTOR-LESS INSTALL, rules the default-versus-override split at :7934-7942 and generalizes at :7944-7948. NAME THE FAILURE CORRECTLY: for a no-model install the error under the relocated default is ConfigError::MissingKey at models.<algo_id>.model, since resolve_algo_model (models.rs:526) reaches cascade.resolve of the .model key at :537-538 before any width lookup and crates/hylla-config/src/cascade.rs:63 is the sole MissingKey mint; ConfigError::MissingEmbeddingDim (minted models.rs:285) needs a DECLARED model with an absent width, so an assertion naming THAT variant would be wrong - assert on the RESOLVED VALUE being None. THE PROBE SET IS EXACTLY THE BARE KEY PLUS THOSE NINE NAMES AND NOTHING WIDER: models.rs:746-752 documents that an empty table, or one carrying only unrecognized leaves, is INDISTINGUISHABLE FROM ABSENCE, so the new leaf is probe-visible ONLY because it lands on :693. THE OBSERVABLE IS THE RESOLVER RETURN, never a consumer: this lane is -p hylla-config and that crate contains no consumer of the value. At HEAD rg overlap_tokens over crates, app/src and app/src-tauri/src returns ZERO and AlgoModelSetting (models.rs:325-352) carries seven fields with no overlap leaf, so an INERT change FAILS this. SPEC.md:292. REFUTING OBSERVATION: a definition layer seeding ANY models.* key; a declared per-model value that resolves to the definition value instead; or a no-model install whose width probe stops resolving to None.",
+    "SUBTREE GUARD, can only say NO - THE FOUR-SITE RULE PLUS THE RULED FIFTH SITE: the new leaf lands on ALL FOUR of the ModelEntry read side (crates/hylla-config/src/models.rs:204-246), AlgoModelSetting (:325-352) plus validate (:371) plus to_layer_pairs (:458-489), the definition layer at the algo-independent keypath, and MODEL_ENTRY_LEAF_FIELDS (:693-703) whose length pin grows from nine to ten; AND ON THE FIFTH SITE ES-DECL RULES RATHER THAN LEAVING TO THIS BUILDER - the orch-MCP wire mirror ModelSettingDto (crates/hylla-mcp/src/tools/settings.rs:100, serde deny_unknown_fields at crates/hylla-mcp/src/tools/settings.rs:99), whose destructure at crates/hylla-mcp/src/tools/settings.rs:126 and literal at crates/hylla-mcp/src/tools/settings.rs:158 carry the same leaf. THE COMPILER DOES NOT FORCE SITE FIVE, WHICH IS WHY IT IS STATED: growing AlgoModelSetting breaks crates/hylla-mcp/src/tools/settings.rs:135 (E0063) and crates/hylla-mcp/src/tools/settings.rs:149 (E0027), and that destructure can be satisfied by naming the new field and DROPPING it on the wire, which compiles clean while leaving the leaf ORCH-MCP-UNWRITABLE because ModelSettingDto is deny_unknown_fields - and HYLLA.md 1 requires per-algo model keys be editable FE AND orch MCP. REFUTING OBSERVATION: the leaf on fewer than four config-crate sites; site three landing under models.*, which is refuted here as loudly as an absent site; or a leaf that reaches the orch-MCP conversions and is dropped rather than mirrored on ModelSettingDto. THE COUNT-PINNED AND COUNT-NAMING SITES ARE IN SCOPE AND ES-DECL AUTHORISES THE EDIT: the [and str; 9] pin at :693 becomes a ten-name pin; the lock test algo_probe_keys_are_the_bare_key_plus_nine_leaves at :1550 is renamed to name the new count and its expected vector extended; and the two rustdoc comments that carry the count in prose and are pinned by nothing, :685-686 and :705-708, are corrected in the same edit. NO OTHER CRATE BREAKS ON THE ADDITION: crates/hylla-cli/src/cmd/common.rs:501-502 asserts against MODEL_ENTRY_LEAF_FIELDS.len() and :384-389 formats a join, so both are count-DERIVED and stay GREEN.",
+    "SUBTREE GUARD, can only say NO - NO COMPILED NUMERIC DEFAULT for the overlap exists anywhere in this diff that a user cannot override by declaration. A shipped user-editable DEFINITION pushed as the LEAST-SPECIFIC cascade layer is the permitted shape and is NOT a compiled default - crates/hylla-config/src/cascade.rs:44 push appends MORE specific and :54 resolve_raw walks the stack in reverse (RE-DERIVE both), and EMBED_BATCH_DEFAULTS_TOML (crates/hylla-config/src/batch_budget.rs:32-36) is the shipped precedent. REFUTING OBSERVATION: a const, a Default impl, an unwrap_or, an unwrap_or_else or an unwrap_or_default supplying an overlap value anywhere in crates/hylla-config/src/models.rs, crates/hylla-config/src/embeddings.rs, crates/hylla-config/src/lib.rs or crates/hylla-mcp/src/tools/settings.rs; or a definition layer pushed at or above the operator layers.",
+    "SUBTREE GUARD, can only say NO - a leaf absent from BOTH the operator declaration AND the shipped definition fails loud with the typed ConfigError::MissingKey naming the exact keypath, never a zero and never a silent fall-through (crates/hylla-config/src/cascade.rs:63 is the sole mint, RE-DERIVE). REFUTING OBSERVATION: a resolver returning a value when neither layer supplies one.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE: this droplet edits crates/hylla-config/src/models.rs, the new crates/hylla-config/src/embeddings.rs, crates/hylla-config/src/lib.rs and crates/hylla-mcp/src/tools/settings.rs, and NOTHING ELSE. It mints no per-KIND keypath family, no effective_limit resolver and no R10 relational check, and it edits nothing under crates/hylla-ingest. REFUTING OBSERVATION: any other file in this diff, or a kind_budget or kind_minimum keypath introduced here."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/models.rs:685-723",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "MODEL_ENTRY_LEAF_FIELDS length pin, algo_probe_keys and the two count-naming rustdocs - site four"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:325-352",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AlgoModelSetting write DTO, deny_unknown_fields at :324"
+    },
+    {
+      "ref": "crates/hylla-config/src/batch_budget.rs:10-39",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the shipped algo-independent definition precedent and its executable reason"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/settings.rs:124-167",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the two AlgoModelSetting conversions that break by construction"
+    },
+    {
+      "ref": "crates/hylla-config/src/embeddings.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "new module carrying the algo-independent overlap definition and its resolver"
+    },
+    {
+      "ref": "SPEC.md:292",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 declared token overlap snapped to a token boundary"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 80,
+    "test_loc": 130,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. SHARED with the ENUMERATION, ORACLE B and ORACLE B-MIN children, which the total order ENUMERATION then ORACLE A then ORACLE B then ORACLE B-MIN keeps out of this lane while it runs. NOT disjoint from -p hylla-ingest or -p hylla-fe-api --all-features, both of which compile hylla-config. NEVER mktemp -d (DL-167).",
+    "FALSIFIER ONE, THE FIRST OF THE TWO REQUIRED REDS THIS DROPLET OWES, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: DELETE the definition-layer push that supplies embeddings.overlap.overlap_tokens, changing nothing else - the push is one statement and its removal type-checks. Re-run: the undeclared-overlap resolution MUST fail with the typed ConfigError::MissingKey for that exact keypath (crates/hylla-config/src/cascade.rs:63). Restore and re-run green.",
+    "FALSIFIER TWO, ALSO REQUIRED, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE, AND IT IS THE DL-231 MUTATION: MOVE that same definition push from embeddings.overlap.overlap_tokens to models.<algo_id>.overlap_tokens - a string change in one const, so it compiles. Re-run: the assertion that resolve_optional_embedding_dim RESOLVES TO None for an algorithm with no models table MUST go RED, because the probe now hits universally, WHILE the overlap resolution assertion stays GREEN. That surviving green is REQUIRED evidence the mutation moved the KEYPATH rather than removing the layer. Restore and re-run green. ASSERT ON THE RESOLVED VALUE, NEVER ON ConfigError::MissingEmbeddingDim - that variant needs a DECLARED model with an absent width and would redden for the wrong reason. NEITHER FALSIFIER EDITS AN ASSERTION.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. REQUIRED, NOT OPTIONAL: a new AlgoModelSetting field is a field-growth break at crates/hylla-mcp/src/tools/settings.rs:135, the struct LITERAL (E0063), and at :149, the DESTRUCTURE (E0027). THE WIRE MIRROR ModelSettingDto MUST GROW THE SAME LEAF - settings.rs:100, serde deny_unknown_fields at :99, destructure :126, literal :158 - AND THE COMPILER WILL NOT TELL YOU: :149 can be satisfied by naming the new field and dropping it, which compiles clean and leaves the declaration orch-MCP-unwritable. ES-DECL RULES THE GROWTH, so a green check with the leaf dropped is a FAILED droplet, not a pass. crates/hylla-fe-api/src/bin/devserver.rs sits behind required-features devserver (crates/hylla-fe-api/Cargo.toml:47-49) and is invisible to every per-crate command. THIS DROPLET CLAIMS NO -p hylla-mcp TEST LANE: the hylla-mcp edit is mechanical field plumbing whose only failure mode is a compile error or the dropped-leaf shape this entry names, so it is covered here and never collides with the -p hylla-mcp lanes ES-FE and ES-WIRE hold.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-config --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

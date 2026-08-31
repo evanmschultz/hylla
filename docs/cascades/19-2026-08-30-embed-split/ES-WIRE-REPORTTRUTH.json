@@ -1,0 +1,89 @@
+{
+  "id": "ES-WIRE-REPORTTRUTH",
+  "cascade": "embed-split",
+  "parent": "ES-WIRE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A provider-isolated residual under a declared split reaches the run report as policy=split outcome=Reject, never a false restamp",
+  "objective": "ONE SEAM: THE POLICY REFUSAL IN THE RUN REPORT, at TWO sites that are independent of each other. crates/hylla-ingest/src/report.rs:647, inside TryFrom for EmbeddingFallback, returns EmbeddingRunReportError::FallbackPolicyNotReject for ANY policy except reject, and the completed-report validation loop repeats the IDENTICAL refusal at :789 (RE-DERIVE both). So a TRUTHFUL split-policy rejection CANNOT ENTER THE RUN REPORT AT ALL and the only way to report it today is a FALSE RESTAMP - a silent cap wearing a report, on the exact surface DL-161 relies on. THE PRODUCTION EDIT IS BOTH SITES. ORCHESTRATOR RULING R18 PROMOTED THIS FROM A GUARD BECAUSE AN INERT CHANGE FAILS IT and because the element itself conceded it required a production edit. WHAT MUST NOT BE TOUCHED, AND WHY: the ADJACENT blocks refusing the Split OUTCOME are CORRECT and STAY - the residual outcome is Reject, and a SUCCESSFUL split never enters this channel at all, carrying NO FallbackEvent and being counted by ES-WIRE-SPLITCOUNT instead (R9(c)). Reddening those would grade a clause this oracle does not carry. THIS DROPLET INVERTS TWO PRE-EXISTING HEAD LOCKS: mixed_multi_over_cap_outcomes_are_canonical_for_split_and_reject (crates/hylla-ingest/src/embedding.rs:2493) and the policy-split rejection assertion inside completed_embedding_run_report_rejects_every_constructible_integrity_mismatch (crates/hylla-ingest/src/report.rs:1440, the assertion at :1499) - RE-DERIVE both. THE SPLIT COUNTER IS NOT HERE: it is ES-WIRE-SPLITCOUNT, and a successful split MUST NOT be routed through this channel. RISKY.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-WIRE-RESIDUAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/report.rs",
+    "crates/hylla-ingest/src/embedding.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ES-WIRE SUBTREE ORACLE E as the binding clause. THE OBSERVABLE: a PROVIDER-ISOLATED residual under a DECLARED SPLIT policy reaches the run report recorded as policy = split with outcome = Reject, and is NEVER restamped as policy = reject. ONE OBSERVABLE SERVES THE WHOLE CLAUSE: one completed run report built from a real lowering carrying that residual, asserted on the event's POLICY AND OUTCOME FIELDS - never on the mere EXISTENCE of an event; FallbackEvent carries both distinctly (crates/hylla-llm/src/fallback.rs:192, RE-DERIVE). AN INERT CHANGE FAILS THIS: at HEAD crates/hylla-ingest/src/report.rs:647 and :789 both refuse ANY policy except reject, so the truthful record cannot enter the report at all. REFUTING OBSERVATIONS: a provider-isolated residual under a declared split whose recorded policy reads reject; an event whose policy field does not match the policy that actually ran; a SUCCESSFUL SPLIT carrying a FallbackEvent or counted in rejected_over_cap; or report.rs still refusing policy = split with outcome = Reject after this droplet lands. WITNESS REQUIREMENT: the run MUST report this test SELECTED and the completed report MUST carry AT LEAST ONE fallback event; a report with zero events grades no policy field and is a FAILED run.",
+    "GUARD, can only say NO: the ADJACENT refusals of the Split OUTCOME are CORRECT and STAY. REFUTING: this droplet removing or weakening the outcome refusal in the TryFrom projection or in the completed-report validation loop - the residual outcome is Reject and a SUCCESSFUL split never reaches this channel.",
+    "GUARD, can only say NO: the fallback_event_count equality (crates/hylla-ingest/src/report.rs:777-783, RE-DERIVE) and the embedded-plus-rejected_over_cap equality (:770-776) are NOT relaxed. REFUTING: either equality weakened to make this clause fit.",
+    "GUARD, can only say NO: a SUCCESSFUL split is not graded here and must not be routed here (RULING R9(c)). REFUTING: a successful split appearing in this channel - it is ES-WIRE-SPLITCOUNT's observable.",
+    "GUARD, can only say NO: the ES-WIRE-RESIDUAL sibling-writes and offender-rejection assertions MUST STAY GREEN throughout this droplet, including under both required reds. REFUTING: either red at the end of this droplet."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:646-657",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "TryFrom for EmbeddingFallback - the policy refusal at :647 this droplet edits, and the adjacent Split OUTCOME refusal which is CORRECT and stays"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:788-798",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the completed-report validation loop - the identical policy refusal at :789 this droplet edits, and the adjacent outcome refusal which stays"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:770-783",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "embedded plus rejected_over_cap equals prepared_count (:770-776) and fallback_event_count equals rejected_over_cap (:777-783) - equalities that must not be relaxed"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:1440",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "completed_embedding_run_report_rejects_every_constructible_integrity_mismatch - the policy-split assertion at :1499 this droplet inverts"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:2493",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "mixed_multi_over_cap_outcomes_are_canonical_for_split_and_reject - the second lock this droplet inverts"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fallback.rs:191-220",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "FallbackEvent at :192 carries policy and outcome as distinct fields"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 50,
+    "test_loc": 110,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. The whole-crate form is required because this droplet inverts locks in BOTH crates/hylla-ingest/src/report.rs and crates/hylla-ingest/src/embedding.rs. NOT DISJOINT from the other five ES-WIRE children - SERIAL, ordered by blocked_by; it shares embedding.rs with ES-WIRE-RESIDUAL, which it is blocked_by. NEVER mktemp -d (DL-167).",
+    "TWO PRE-EXISTING HEAD LOCKS INVERTED BY THIS DROPLET, RE-DERIVE BEFORE BUILDING. (3) mixed_multi_over_cap_outcomes_are_canonical_for_split_and_reject (crates/hylla-ingest/src/embedding.rs:2493) asserts a PROVIDER-ISOLATED tokens None slot under Split carries policy split with outcome FallbackAction::Split and then SplitDeferred - DIRECTLY INVERTED, this oracle requires that residual to carry outcome Reject. (4) the policy-split rejection assertion inside completed_embedding_run_report_rejects_every_constructible_integrity_mismatch (crates/hylla-ingest/src/report.rs:1440, the assertion at :1499) asserts policy split is REJECTED with FallbackPolicyNotReject - DIRECTLY INVERTED. THE ADJACENT BLOCK REJECTING THE Split OUTCOME IS CORRECT - DO NOT REMOVE IT. Locks (1) and (2) belong to ES-WIRE-PROSE and ES-WIRE-RESIDUAL and this droplet must NOT touch them.",
+    "FALSIFIER E1 - A REQUIRED RED THAT MUST BE RUN AND GO RED, ONCE PER SITE BECAUSE THE TWO REFUSALS ARE INDEPENDENT. BOTH ARE PRODUCTION MUTATIONS, ASSERTION FIXED, COMPILE-STABLE. Restore the unconditional policy refusal at crates/hylla-ingest/src/report.rs:647 (TryFrom for EmbeddingFallback), re-run, and the residual-policy assertion MUST go RED surfacing EmbeddingRunReportError::FallbackPolicyNotReject; restore; then restore the identical refusal at :789 (the completed-report validation loop), re-run, and it MUST go RED again. Mutating only ONE site leaves the other unproven - which is exactly how an earlier inventory of this segment claimed two lock sites where there are four. Restore and re-run green after each.",
+    "FALSIFIER E2, THE OPPOSITE ERROR - A SECOND REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: make the split-policy residual RESTAMP its policy field to reject on the way into the report while leaving its outcome Reject. Assigning a same-typed enum value is compile-stable. The assertion is on the POLICY AND OUTCOME FIELDS, so it MUST go RED WHILE the fallback_event_count equality (crates/hylla-ingest/src/report.rs:777-783) stays GREEN - that surviving green is REQUIRED evidence, proving the mutation produced a FALSE RESTAMP rather than a dropped event, which is a different defect. Restore and re-run green.",
+    "THE FALSIFIERS ABOVE ARE THE ONLY REQUIRED REDS AND EVERY ONE MUST BE RUN. NO FALSIFIER IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). DO NOT MUTATE the adjacent blocks refusing the Split OUTCOME: they are CORRECT, they STAY, and reddening them would grade a clause this oracle does not carry. EVERY RED IN THIS PLAN IS A PRODUCTION MUTATION WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK. An entry that edits a FIXTURE, moves fixture placement, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a red. Run the reds ONE AT A TIME.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings, then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features - EmbeddingRunReportError is workspace-visible and crates/hylla-mcp/src/tools/ingest.rs consumes the report. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

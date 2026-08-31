@@ -10,7 +10,10 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ES-SEAL"
+    "ES-SEAL",
+    "ES-P1-build-qa-proof",
+    "ES-P1-build-qa-falsification",
+    "ES-P1"
   ],
   "paths": [
     "crates/hylla-model/src/node.rs",
@@ -96,15 +99,89 @@
     "hylla-storage-libsql",
     "hylla-test-support"
   ],
-  "acceptance": [],
-  "context_blocks": [],
+  "acceptance": [
+    "ORACLE, THE NEW NodeCore SPLIT-STATE FIELD, graded by THREE named assertions in crates/hylla-model/src/node.rs, each mirroring the SHIPPED precedent this crate carries for the last field it grew. RE-DERIVE all four citations. (1) FIELD PRESENCE: the split-state field exists on NodeCore beside embedding_rejected (crates/hylla-model/src/node.rs:371) and is named by a literal in the crate's own tests. (2) DEFAULT COVERAGE: NodeCore::default() carries the new field's ZERO value, mirroring embedding_rejected: false in impl Default for NodeCore (fn default opens crates/hylla-model/src/node.rs:409, the field at :422) and asserted the way default_node_core_has_expected_zero_values (:890, the embedding_rejected assertion at :902-903) asserts the embedding_rejected default - step 2 of the field-growth contract at :385-386. (3) SERDE SHAPE: legacy JSON with the field ABSENT deserializes to the zero value under serde(default), mirroring veracity_none_is_valid_and_is_the_default_serde_shape (:790) - step 1 of the contract at :382-384. AN INERT CHANGE FAILS ALL THREE: rg over crates/hylla-model/src for split_from, SplitState, split_origin, fragment_index and split_exhausted returns ZERO at HEAD. WITNESS REQUIREMENT: the lane run MUST report the three assertion test names as SELECTED; a run that grades ZERO of them is a FAILED run, never a pass. THE WORKSPACE COMPILE IS THE GUARD, NEVER THE ORACLE - a do-nothing child passes a compile, and DL-242 forbids a guard with no oracle. ASSERTION (1) IS RED-EXEMPT AND THE EXEMPTION IS STATED RATHER THAN OMITTED: a data field CANNOT be no-op-ed. Removing the field is an E0063 at every exhaustive literal and an E0027 at every exhaustive destructure, the suite never builds, and a COMPILE FAILURE IS NOT A RED; no mutation leaves the crate compiling while making field presence false. The oracle's falsifiability rests on assertions (2) and (3), which carry the two required REDs in validation_plan.",
+    "GUARD, can only say NO: splitting introduces NO new node kind and NO new edge kind. REFUTING OBSERVATION: a new kind string or a new EdgeFamily variant in this diff. SPEC.md:277-278 owed gate split_introduces_no_kind; ES-PROV owns it by name and this droplet is where the type would land.",
+    "GUARD, can only say NO - THE DES-100 FORECLOSURE GUARD, with a MECHANICAL discriminator so it is not a judgement call: the origin reference is built from SHIPPED state and does NOT foreclose the DES-100 uuid half (SPEC.md:132-137, gate GATE-OWED at SPEC.md:137). REFUTING iff the origin reference stores the path id and the version discriminator in ONE scalar - one concatenated opaque string, one field, or one serde key - because adding a uuid then MIGRATES THAT SAME slot. NON-REFUTING iff the origin reference is a NAMED TYPE whose path id and version discriminator are SEPARATE fields with SEPARATE serde keys, so a uuid later lands as an ADDITIONAL field. ALSO REFUTING: a builder minting a version-range uuid in this droplet - that is OUT OF SCOPE. If a reviewer cannot decide from the diff under that discriminator, the clause is ORCHESTRATOR-ADJUDICATED and the child REPORTS IT UPWARD rather than self-certifying.",
+    "GUARD, can only say NO: window-adjacent model code uses the SHIPPED spelling. crates/hylla-model/src/snapshot.rs:205 and :208 are version_start and version_end and rg -w snapshot_start over crates/ and app/src-tauri/src returns ZERO; SPEC.md:151-155 DES-103 records the DL-219 rename as OWED. REFUTING OBSERVATION: this droplet writing snapshot_start or snapshot_end against the live model - it will not compile, and HYLLA.md section 1 is ahead of the bytes here.",
+    "GUARD, can only say NO, PER ORCHESTRATOR RULING R3: the minted types PERMIT split state and embedding_rejected (crates/hylla-model/src/node.rs:371) to CO-OCCUR on ONE NodeCore, and they are REPRESENTATIONALLY DISTINCT - neither type can express the other. REFUTING OBSERVATIONS: a single field or enum in which a split fragment and an over-cap rejection are the SAME value; any type shape, validator or invariant assertion making exhaustion and embedding_rejected MUTUALLY EXCLUSIVE on one node. SCOPE: TYPE-LEVEL PERMISSION ONLY. The WRITER-side rule is ES-XFORM's and the pipeline EXIT observation is ES-WIRE's; this droplet has no writer path and could not close either."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-model/src/node.rs:371",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeCore embedding_rejected - the sibling flag the new field mirrors"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:374-394",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "field-growth contract - step 1 serde(default) at :382-384 and step 2 Default coverage at :385-386; :384 names a test that does not exist"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:409-424",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "impl Default for NodeCore with embedding_rejected: false at :422 - the RED S1 mutation site"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:790",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "veracity_none_is_valid_and_is_the_default_serde_shape - the assertion (3) precedent"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:890-904",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "default_node_core_has_expected_zero_values with the embedding_rejected assertion at :902-903 - the assertion (2) precedent"
+    },
+    {
+      "ref": "crates/hylla-doc/src/split.rs:61",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "ProseSplit::Exhausted token_count - the exhaustion payload shape"
+    },
+    {
+      "ref": "SPEC.md:295",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "fragments carry typed split state with origin and ordered index"
+    },
+    {
+      "ref": "SPEC.md:277-278",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "INV-084 no new kind; exhaustion is typed queryable state; owed gate split_introduces_no_kind"
+    },
+    {
+      "ref": "SPEC.md:132-137",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-100 path id shared across versions, uuid is what provenance keys on, gate OWED"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/Cargo.toml:22-23",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "hylla-storage-libsql dev-depends on hylla-test-support - why this droplet is a cascade-wide barrier"
+    }
+  ],
   "sizing": {
     "prod_symbols": 3,
     "prod_loc": 80,
     "test_loc": 70,
     "prod_files": 67
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. THIS DROPLET IS A CASCADE-WIDE BARRIER AND NOTHING ELSE IN THIS CASCADE MAY RUN WHILE IT DOES - it writes 67 files across 13 crates, including files declared by ES-PAGE children (crates/hylla-ingest/src/builder/chunk.rs, crates/hylla-ingest/src/builder/docload.rs) and by ES-FE (crates/hylla-fe-api/src/api.rs, crates/hylla-fe-api/src/bin/devserver.rs). NEVER mktemp -d (DL-167).",
+    "REQUIRED COMPILE GUARDS, both UNCONDITIONAL, both run BEFORE this droplet reports green, and NEITHER is the oracle. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features - a new NodeCore field lands E0063 at every exhaustive struct LITERAL and E0027 at every exhaustive DESTRUCTURE, it is NOT E0004, and a per-crate command is additionally blind to the devserver bin (crates/hylla-fe-api/Cargo.toml:47-49 required-features). THEN CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets - app/src-tauri is workspace-EXCLUDED (Cargo.toml:5).",
+    "REQUIRED RED S1, DEFAULT COVERAGE, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE. In impl Default for NodeCore (fn default opens crates/hylla-model/src/node.rs:409, RE-DERIVE) seed the new split-state field with a NON-ZERO value instead of its zero value - beside embedding_rejected: false at :422 - and CHANGE NOTHING ELSE. The type is unchanged so the crate still compiles. Assertion (2) MUST go RED WHILE assertions (1) and (3) stay GREEN; that surviving green is REQUIRED evidence, proving the Default assertion does work rather than riding on field presence. Restore and re-run green.",
+    "REQUIRED RED S2, SERDE SHAPE, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE. Remove the serde(default) attribute from the new field on the struct - the attribute veracity carries at crates/hylla-model/src/node.rs:361 and embedding_rejected at :370, RE-DERIVE - and CHANGE NOTHING ELSE. Removing an attribute is not a type change, so the crate still compiles. Legacy JSON with the field ABSENT then fails to deserialize and assertion (3) MUST go RED WHILE assertions (1) and (2) stay GREEN. Restore and re-run green.",
+    "NO RED IS OWED for assertion (1) or for any GUARD in acceptance. Assertion (1) is RED-EXEMPT because a data field cannot be no-op-ed: its removal is a COMPILE ERROR across the workspace and a compile failure is not a red. The four guards are inert-satisfied by construction and can only say NO (DL-241). EVERY RED IN THIS PLAN IS A PRODUCTION MUTATION WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red, and a falsifier that edits the TEST proves nothing because loosening an assertion makes a bad implementation PASS.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-model --all-targets -- -D warnings, then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy --workspace --all-targets --all-features -- -D warnings. Run ALONE (DL-241)."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

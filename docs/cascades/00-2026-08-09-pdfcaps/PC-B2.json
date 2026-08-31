@@ -36,8 +36,8 @@
   "acceptance": [
     "ORACLE: one test with two arms over build_cascade (crates/hylla-cli/src/cmd/common.rs:69). DEFAULT ARM: build_cascade(None) resolves all six doc.pdf_gate.* keys through hylla_config::resolve_pdf_gate_caps with the documented values 268435456 / 1000000 / 32 / 100 / 1073741824 / 10000 and Provenance::Default on every one. FILE ARM: a --config TOML declaring [doc.pdf_gate] max_pages = 500 resolves max_pages == 500 with Provenance::File while max_file_bytes STAYS 268435456 with Provenance::Default - precedence proven per key rather than assumed. An INERT tree fails both arms with ConfigError::MissingKey because the keys are not in any layer today.",
     "GUARD: the new layer is pushed AFTER the THREE defaults pushes build_cascade already makes - DEFAULT_CONFIG_TOML at crates/hylla-cli/src/cmd/common.rs:72, WEIGHTS_DEFAULTS_TOML at :74, EMBED_BATCH_DEFAULTS_TOML at :76 - and BEFORE the --config file layer and the env layer. resolve_raw walks layers in reverse push order so a later defaults push OUTRANKS an earlier one; the key sets are disjoint which is what makes the order safe. REFUTED BY: the FILE ARM resolving 10000.",
-    "GUARD: DEFAULT_CONFIG_TOML (crates/hylla-cli/src/cmd/common.rs:52 - RE-DERIVED; the earlier :55 citation was stale) is NOT touched. Its docstring calls it deliberately minimal - only gdd.wal_dir - and the pdf-gate defaults ride as their own hylla-config-owned layer exactly like the weights layer so that claim stays true. REFUTED BY: any pdf_gate key inside DEFAULT_CONFIG_TOML.",
-    "GUARD: build_cascade docstring at :55-68 names the pdf-gate key group alongside the groups already listed there. THE COUNT MATTERS AND THE EARLIER WORDING GOT IT WRONG: this is not a second defaults layer becoming a third - :56 already names EMBED_BATCH_DEFAULTS_TOML, so the pdf-gate layer is the FOURTH. A folded layer nobody listed in that docstring is the next reader trap. REFUTED BY: a docstring that still enumerates only three consts after the fourth push lands.",
+    "GUARD: DEFAULT_CONFIG_TOML at crates/hylla-cli/src/cmd/common.rs:52 is NOT touched. Its docstring calls it deliberately minimal - only gdd.wal_dir - and the pdf-gate defaults ride as their own hylla-config-owned layer exactly like the weights layer so that claim stays true. REFUTED BY: any pdf_gate key inside DEFAULT_CONFIG_TOML.",
+    "GUARD, AND IT IS A CONSISTENCY CHECK AN INERT TREE SATISFIES: the build_cascade docstring and the defaults pushes inside build_cascade name the SAME SET of consts. The docstring OPENS at crates/hylla-cli/src/cmd/common.rs:54 and closes at :68 - re-derived from bytes - and names DEFAULT_CONFIG_TOML and WEIGHTS_DEFAULTS_TOML at :55 and EMBED_BATCH_DEFAULTS_TOML at :56, matching the three pushes at :72 :74 :76. After this droplet both sides carry FOUR. The set is what is graded, never a numeral, and the clause says NO only: a folded layer nobody listed in that docstring is the next reader trap. REFUTED BY: a const pushed in build_cascade that the docstring does not name; REFUTED BY: a const the docstring names that build_cascade does not push.",
     "GUARD (cascade-clause interaction, do not skip): the FILE ARM fixture writes a [doc.pdf_gate] TOML into this file own mod tests (#[cfg(test)] boundary crates/hylla-cli/src/cmd/common.rs:371). That is the carved-out exception in the cascade dotted-key clause; it MUST stay inside cfg(test). REFUTED BY: a doc.pdf_gate key string anywhere above :371 in this file."
   ],
   "context_blocks": [
@@ -46,13 +46,6 @@
       "ref": "crates/hylla-cli/src/cmd/common.rs:69-80",
       "importance": "primary",
       "label": "build_cascade - the exact insertion point, after the WEIGHTS_DEFAULTS_TOML push at :73-74",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
-      "ref": "crates/hylla-cli/src/cmd/common.rs:57-68",
-      "importance": "primary",
-      "label": "build_cascade's docstring, which already explains WHY defaults are folded here rather than resolved in a private cascade - the same reasoning applies verbatim",
       "anchor_state": "existing"
     },
     {
@@ -74,12 +67,6 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "build_cascade at :69 - the insertion point is immediately after the WEIGHTS_DEFAULTS_TOML push at :74"
-    },
-    {
-      "ref": "crates/hylla-cli/src/cmd/common.rs:55-68",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "build_cascade's docstring - already explains WHY defaults are folded here rather than resolved in a private cascade. Same reasoning verbatim; extend the key list"
     },
     {
       "ref": "crates/hylla-cli/src/cmd/common.rs:25-30",
@@ -104,6 +91,18 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "resolve_raw at :54 walks layers in reverse push order - why push order matters and why disjoint key sets make it safe"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:55-68",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the BODY of build_cascade docstring; the docstring itself OPENS at :54 and closes at :68. It already explains WHY defaults are folded here rather than resolved in a private cascade - same reasoning verbatim; extend the key list"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:57-68",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the closing paragraphs of the same :54-68 docstring - the weights and embed-batch rationale the pdf-gate sentence sits beside"
     }
   ],
   "sizing": {

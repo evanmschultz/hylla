@@ -1,0 +1,69 @@
+{
+  "id": "PC-R1",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Where an out-of-domain pdf-gate cap must fail loud when no doc loader is built",
+  "objective": "DECIDE, DO NOT BUILD. On both production ingest surfaces a doc loader is constructed only when doc.pdfium_lib_path is DECLARED: crates/hylla-cli/src/cmd/ingest.rs:564-566 and crates/hylla-mcp/src/tools/ingest.rs:700-702 return Ok(None) BEFORE any cap resolution, so on the unset branch an out-of-domain doc.pdf_gate declaration - 0, negative, non-integer - is accepted SILENTLY on both. That is a NO SILENT CAPS violation that the pdfcaps cascade deliberately scopes OUT: cascade acceptance clause 4 is qualified to the loader-constructed branch and PC-P1 records the residual. THIS NODE EXISTS SO THE RESIDUAL IS A NODE RATHER THAN A SENTENCE - work that is not a node cannot be found missing. The naive repair is REFUTED IN ADVANCE and must not be re-proposed: moving cap resolution above the early returns makes every NON-PDF ingest fail on a pdf-gate cap, and the PC-B3 and PC-B5 ordering guards forbid it. Produce a DESIGN FORK with options and evidence for the orchestrator to rule on - candidates include validating the declared doc.pdf_gate table wherever the cascade is built regardless of loader construction, and a validate-on-declaration pass in hylla-config that is independent of any consumer - and state for each what it costs a non-PDF ingest. RULE NOTHING; escalate the fork.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-P1"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-config/src/pdf_gate.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-mcp",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "THE TWO EARLY RETURNS ARE RE-DERIVED FROM BYTES, NOT INHERITED: name the exact lines in crates/hylla-cli/src/cmd/ingest.rs and crates/hylla-mcp/src/tools/ingest.rs where the unset doc.pdfium_lib_path branch returns before cap resolution, and quote the returned expression. The line numbers carried in this record are HINTS. A finding stated without the quoted bytes is not a finding.",
+    "THE SILENT-ACCEPT IS DEMONSTRATED, NOT ASSERTED: an executed accept-vs-control pair on ONE surface - with doc.pdfium_lib_path UNSET and an out-of-domain HYLLA_DOC__PDF_GATE__MAX_PAGES=0 declared, the ingest completes with NO error naming that key; with the SAME cap declared and the lib path SET, the surface fails loud through ConfigError::InvalidCap. Preserve both captures under docs/evidence/. A capability-absence claim with no executed control is BLOCKED (CASCADE_METHODOLOGY 11.2).",
+    "AT LEAST TWO OPTIONS ARE STATED WITH THEIR COST TO A NON-PDF INGEST, and the option this cascade already REFUTED - moving cap resolution above the early returns - is listed as REFUTED with the reason, so no later reader re-proposes it. Each option names the file it would touch and whether it can be reached without breaking the PC-B3 and PC-B5 ordering guards.",
+    "NO PRODUCTION BYTES CHANGE. git diff --stat crates/ is EMPTY at the end of this node. The output is a fork for the orchestrator to rule on; a research node that silently picks is refuted."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:560-570",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the CLI early return on an unset doc.pdfium_lib_path - re-derive the exact line; cap resolution never runs on this branch"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:696-710",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the MCP resolve_doc_loader early return on the same condition - the second half of the residual"
+    },
+    {
+      "ref": "docs/cascades/00-2026-08-09-pdfcaps/cascade.json:46",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "cascade acceptance clause 4 - the qualification that scopes the unset-lib-path branch OUT of pdfcaps and hands it to this node"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg -n -B 4 -A 4 pdfium_lib_path crates/hylla-cli/src/cmd/ingest.rs crates/hylla-mcp/src/tools/ingest.rs   # re-derive both early returns and quote the returned expression; the line numbers in this record are hints",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=0 cargo nextest run -p hylla-cli -E 'test(pdf_gate_caps_default_reach_the_loader)' --no-capture   # NARROWEST COMMAND COVERING THIS NODE, and it is READ-ONLY: this node changes no bytes. It is ordered after PC-P1 and therefore after every -p hylla-cli writer in this cascade. Confirm the named fn is among the selected; a selection of ZERO is UNRUN, never green, and the vehicle SKIP line MUST be ABSENT",
+    "git diff --stat crates/   # MUST be EMPTY. A research node that mutates production is refuted by its own fourth clause."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

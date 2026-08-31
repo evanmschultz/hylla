@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ES-PAGE-SIZE"
+    "ES-PAGE-SIZE",
+    "ES-PROV-SWEEP"
   ],
   "paths": [
     "crates/hylla-ingest/src/builder/chunk.rs"
@@ -36,9 +37,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names and the sweep SEED.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(chunk) --no-fail-fast. Report SELECTED test names and the sweep SEED; a zero-selection run is a FAILED run.",
     "REQUIRED RED, ONE PRODUCTION MUTATION, ASSERTION FIXED: flush the current chunk one paragraph EARLY while still inside the resolved packing maximum - the crates/hylla-ingest/src/builder/chunk.rs:214-217 flush condition. The maximal-greedy assertion MUST fail. Restore and re-run green. THE MUTATION MUST ALSO BE RUN AGAINST THE CHILD OVERLAP SWEEP AND THE SWEEP MUST GO RED UNDER IT, because maximality is universally quantified over paragraph sequences. THE FORMER NON-COMPOUNDING RED IS NOT HERE AND MUST NOT BE RESTORED TO THIS DROPLET: taking the prefix from the preceding EMITTED chunk rather than the preceding PASS-1 BASE chunk reddens an INERT-SATISFIED property (:233-245 already indexes base[p]), so it is a GUARD assertion wired by CHILD SIZE-TOK and re-run here. NOTE THE OVERLAP WITH THE STRUCK ADVANCE RED: this mutation is the same flush-early mutation the retrieval-advance guard once mandated, which is why that clause carries no DISTINCT falsifier and is a guard on all three arms.",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241).",
+    "TWIN FENCE, AN ORDERING DUTY OWED AT PLAN TIME AND WIRED AT TWIN-MINT TIME. This droplet is blocked_by ES-PAGE-SIZE and ES-PROV-SWEEP. WHEN THE ES-PAGE-SIZE BUILD-QA TWIN PAIR IS MINTED - ES-PAGE-SIZE-build-qa-proof and ES-PAGE-SIZE-build-qa-falsification - THIS DROPLET blocked_by MUST ADDITIONALLY CARRY BOTH OF THEM. THE SHARED FILE IS crates/hylla-ingest/src/builder/chunk.rs, the single entry in both records paths, and the shared lane is cargo nextest run -p hylla-ingest -E test(chunk). A build-QA twin INHERITS ITS TARGET paths AND RE-RUNS ITS TARGET REQUIRED REDS, and ES-PAGE-SIZE owns FOUR of them - base packed at the full effective_limit, the maximum pinned to effective_limit, the declared-rather-than-actual subtraction, and the unconditional declared reservation - every one MUTATING crates/hylla-ingest/src/builder/chunk.rs and every one rewriting the pass-one flush condition at :214-217 that IS this droplet oracle. THE ES-PROV-SWEEP TWIN OBLIGATION IS SEPARATE AND IS ALSO OWED: ES-PROV-SWEEP paths carry crates/hylla-ingest/src/builder/chunk.rs and crates/hylla-model/src/node.rs, its twins INHERIT all of them and re-run reds on node.rs that this lane transitively COMPILES, so ES-PROV-SWEEP-build-qa-proof and ES-PROV-SWEEP-build-qa-falsification join this blocked_by once minted. A TWIN IS THEREFORE A WRITER, NOT A READER, and ordering behind the BUILD alone leaves a writer concurrent with a writer. EACH PAIR IS ITSELF SERIAL: the falsification twin is blocked_by its proof twin, two twins of one target being two writers of one file. THE EDGES ARE NOT WRITABLE YET: none of those four twin records exists on disk, and a blocked_by naming an absent node is DANGLING. THE SIX BUILD-QA TWIN RECORDS THIS CASCADE DOES HOLD TARGET ES-P1, ES-ACC AND ES-AUDIT, none of them this droplet predecessor, so nothing writable is being deferred and THE OBLIGATION IS WHAT IS GRADED UNTIL THOSE RECORDS EXIST. REFUTING OBSERVATION: this droplet dispatched while those twins are unrun or unordered, or its blocked_by lacking those edges once the twin records exist."
   ],
   "unknowns": [],
   "seams": [],

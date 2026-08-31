@@ -1,0 +1,78 @@
+{
+  "id": "ES-FE-C",
+  "cascade": "embed-split",
+  "parent": "ES-FE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD C: the settings panel renders and emits the new overlap leaf, accepted end to end into the row",
+  "objective": "ONE SEAM: THE FE WRITE PATH FOR THE NEW OVERLAP LEAF, and it is NECESSARY BUT NOT SUFFICIENT for the ES-FE outcome - a UI-only change moves the value to a ROW and no further; the six host oracles are what carry it to the guard, and this child MUST NOT claim the segment outcome. THE UI IS THE ONLY SURFACE WHOSE OWN BYTES MUST CHANGE FOR TRANSPORT: crates/hylla-fe-api/src/bin/devserver.rs:1084 and app/src-tauri/src/settings_cmds.rs:425 both embed AlgoModelSetting VERBATIM as a single field (:1086 and :430) and enumerate no inner field, so once ES-DECL lands the leaf both Rust wire types carry it with zero production bytes changed - while app/src/settings/sections/AlgoModelsPanel.tsx enumerates fields ONE BY ONE at Draft :40-49, BLANK :51-60, toDraft :63-75 and toWire :78-89, and app/src/lib/hylla/types.ts declares them one by one from the AlgoModelSetting interface at :399. INERTNESS IS MEASURED WHEN THIS CHILD RUNS, NOT AT HEAD, because ES-FE is blocked_by ES-DECL and the ES-DECL guard REQUIRES the leaf on AlgoModelSetting: post-blocker an UNCHANGED UI cannot emit the leaf at all, so an INERT UI FAILS the oracle. THE ORACLE FORCES A TEST-FILE EDIT AND THE FILE IS SETTLED HERE: end-to-end acceptance is observed by app/tests/e2e/settings-models.spec.ts, an UNEDITED spec cannot assert a panel field that did not exist before this child, so that spec is part of this droplet work and is carried in paths. SCHEDULING: this droplet is ordered behind the A2 child because its Playwright run boots the REAL devserver binary the three devserver children are mutating, and ONLY ONE Playwright agent may run in the whole cascade at a time - port 4952 and one corpus are shared (HYLLA.md 9). settings-models.spec.ts carries no corpus-scope skip guard, unlike search.spec.ts and graph-scale.spec.ts, so it genuinely exercises the devserver in a default run. PER-KIND FE REACHABILITY IS NOT DECIDED HERE AND IS NOT IN SCOPE: SPEC.md:287 makes the CAP FE-reachable and says nothing about the per-kind BUDGET or the per-kind MINIMUM ES-DECL mints, this segment scopes itself to the cap and the overlap, and this droplet renders neither per-kind leaf - the question stays routed to the orchestrator. NOT IN SCOPE: any Rust file; the host row-to-runtime seams; the segment outcome.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL",
+    "ES-WIRE",
+    "ES-SEAL",
+    "ES-FE-A2"
+  ],
+  "paths": [
+    "app/src/settings/sections/AlgoModelsPanel.tsx",
+    "app/src/lib/hylla/types.ts",
+    "app/tests/e2e/settings-models.spec.ts"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, THE FE WRITE CARRIES THE NEW LEAF END TO END, ONE OBSERVABLE - THE PERSISTED ROW after a save from the panel: an FE write carrying the overlap leaf, COMPOSED BY app/src/settings/sections/AlgoModelsPanel.tsx toWire (:78-89) FROM A DRAFT FIELD THE PANEL RENDERS, is ACCEPTED end to end and lands in the row with that value, observed by app/tests/e2e/settings-models.spec.ts against a REAL devserver on port 4952 rather than a binding-less Vite. AN INERT UI FAILS THIS once ES-DECL has landed: Draft (:40-49), BLANK (:51-60), toDraft (:63-75) and toWire (:78-89) enumerate fields one by one and OMIT anything they do not name, and app/src/lib/hylla/types.ts declares the AlgoModelSetting fields one by one from :399 - so an unchanged panel cannot emit the leaf at all. WHAT THIS CHILD MAY NOT CLAIM: the ES-FE segment outcome, which no single child owns. REFUTING OBSERVATIONS: a save that drops the leaf; a value that reaches the wire without a rendered draft field behind it; or this child reporting the segment outcome green while the six host oracles have not landed.",
+    "SUBTREE GUARD, can only say NO - A TYPOD TOP-LEVEL WIRE KEY IS STILL REJECTED LOUD: deny_unknown_fields on ModelSettingWire (crates/hylla-fe-api/src/bin/devserver.rs:1083, app/src-tauri/src/settings_cmds.rs:424) and on AlgoModelSetting (crates/hylla-config/src/models.rs:324) exists to prevent a silently dropped unknown key, and widening the DTO must not widen it into a shrug. REFUTING OBSERVATION: an unknown top-level key accepted and dropped.",
+    "SUBTREE GUARD, can only say NO, AND THE OBVIOUS READING IS BYTE-FALSE SO IT IS RULED HERE: a MISSING cap or overlap leaf IS NOT and MUST NOT BE rejected at this write boundary. crates/hylla-config/src/models.rs:335-336 makes max_input_tokens serde(default) Option i64 and validate at :371 rejects ONLY a present non-positive cap at :387-394; a capless write is accepted DELIBERATELY because non-embedding algos legitimately carry no cap (models.rs:249-258) and the fail-loud lives AT USE TIME in ModelEntry::require_max_input_tokens returning ConfigError::MissingEmbeddingCap (:259-265). The overlap missing-declaration fail-loud point is the ES-DECL resolver, not this surface. REFUTING OBSERVATIONS, BOTH DIRECTIONS: a write-boundary rejection of an ABSENT optional leaf, which would break the shipped non-embedding path; or this surface SUBSTITUTING a value for an absent declaration.",
+    "SUBTREE GUARD, can only say NO - NO PRESENTED OR PERSISTED VALUE THE USER DID NOT DECLARE: the honest shipped shape is BLANK all empty strings (app/src/settings/sections/AlgoModelsPanel.tsx:51-60) with toWire omitting every empty field (:78-89). REFUTING OBSERVATION: a numeric literal seeded into Draft or BLANK, or any placeholder number the FE writes back on save without an explicit user action.",
+    "SUBTREE GUARD, can only say NO - CREATE-ONLY SEMANTICS ARE UNCHANGED: a new per-algorithm row uses create-only atomic storage semantics end to end, a stale UI list is a UX preflight and NEVER overwrite authority, and edit retains explicit upsert (HYLLA.md 9). REFUTING OBSERVATION: a create path that upserts.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE: this droplet edits app/src/settings/sections/AlgoModelsPanel.tsx, app/src/lib/hylla/types.ts and app/tests/e2e/settings-models.spec.ts and NOTHING ELSE. It edits NO Rust file, so it cannot disturb the six host oracles. REFUTING OBSERVATION: any Rust file in this diff, or any other file at all."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/settings/sections/AlgoModelsPanel.tsx:36-89",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Draft, BLANK, toDraft and toWire enumerate fields one by one - why an inert UI cannot emit the leaf"
+    },
+    {
+      "ref": "app/src/lib/hylla/types.ts:391-430",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the TS AlgoModelSetting at :399 and ModelSettingWire at :425 declared field by field"
+    },
+    {
+      "ref": "crates/hylla-config/src/models.rs:249-265",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "why a capless write is accepted and where the fail-loud actually lives"
+    },
+    {
+      "ref": "SPEC.md:287",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "the cap is FE-reachable, not only a config file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "FRONTEND LANE, THIS DROPLET ALONE, because neither Cargo command sees app/src: env -C app pnpm check-types, then env -C app pnpm test. Report the suites that ran; a zero-selection run is a FAILED run.",
+    "PLAYWRIGHT, AGAINST A REAL DEVSERVER, NEVER A BINDING-LESS VITE (HYLLA.md 9). NAME THE SPEC, NOT THE SUITE, because naming the suite lets a skip hide inside a green run: env -C app pnpm test:e2e -- tests/e2e/settings-models.spec.ts. ONLY ONE Playwright agent may run in the whole cascade at a time - port 4952 and one corpus are shared - and this droplet is ordered behind the A2 child because the run boots the real devserver binary those children mutate. Record the run; a verdict is not a pass without it.",
+    "REQUIRED RED, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: STOP EMITTING the overlap leaf in toWire (app/src/settings/sections/AlgoModelsPanel.tsx:78-89) while LEAVING the Draft field rendered - deleting one conditional assignment, which still type-checks. Re-run the named spec: the end-to-end assertion MUST go RED. Restore and re-run green. FORBIDDEN AS FALSIFIERS: editing the spec assertion rather than the panel; mutating AlgoModelSetting::to_layer_pairs (crates/hylla-config/src/models.rs:458-489), which reddens for ES-DECL and ES-WIRE and proves nothing about the UI; and deleting the embedded AlgoModelSetting field from either ModelSettingWire, which reddens COMPILATION rather than this seam."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

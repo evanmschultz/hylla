@@ -1,0 +1,87 @@
+{
+  "id": "ES-WIRE-SPLITCOUNT-REPORT",
+  "cascade": "embed-split",
+  "parent": "ES-WIRE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A successful split gets its own reported counter on the run report, seeded from the durable receipt",
+  "objective": "ONE SEAM: THE SPLIT COUNT ON THE RUN REPORT - the durable seed field plus the accessor beside it. ORCHESTRATOR RULING R9(c). A SUCCESSFUL SPLIT IS NOT A FALLBACK EVENT AND MUST NOT BE REPORTED THROUGH THE REJECTION CHANNEL - RE-DERIVED AND EXACT: crates/hylla-ingest/src/report.rs:777-783 requires fallback_event_count to EQUAL rejected_over_cap and :770-776 requires embedded plus rejected_over_cap to equal prepared_count, so a fallback event minted for a node that produced FRAGMENTS rather than a rejection breaks BOTH equalities at once, and two further sites independently refuse the Split OUTCOME (:651-657 and :793-798). A successful split therefore gets its OWN reported counter carried ALONGSIDE rejected_over_cap, so NO SILENT CAPS still holds. STRUCTURAL CONSTRAINT, RE-DERIVED: embedded and rejected_over_cap arrive from STORAGE AFTER apply - EmbeddingReceiptSeed::finish reads them off EmbeddingApplyReport (crates/hylla-ingest/src/report.rs:180) - but a SPLIT is decided BEFORE the digest, so the split counter MUST travel in the DURABLE SEED variant EmbeddingReceiptSeed::Completed (:96-104, minted by fn completed at :112), NEVER in EmbeddingApplyReport. NO paths WIDENING IS OWED FOR THE SEED ITSELF: crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs holds it as an OPAQUE EmbeddingReceiptSeed field (:29) through encode_seed (:70) and decode_seed (:74), so adding a variant field in report.rs needs no edit there. THE OPERATOR PROJECTION IS NOT HERE: crates/hylla-mcp/src/tools/ingest.rs belongs to ES-WIRE-SPLITCOUNT, which is blocked_by this droplet. RISKY.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-WIRE-REPORTTRUTH"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/report.rs",
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-WIRE SUBTREE ORACLE D, REPORT HALF, as the binding clause. THE ONE OBSERVABLE: after an ingest that splits an over-cap origin - the ES-WIRE-PROSE two-snapshot fixture - the EmbeddingRunReport built from the REAL IngestReport carries a SPLIT COUNT equal to the number of over-cap origins this run actually split, read through a new accessor sitting BESIDE embedded (crates/hylla-ingest/src/report.rs:291) and rejected_over_cap (:302), and seeded from the DURABLE variant EmbeddingReceiptSeed::Completed (:96-104, minted by fn completed at :112). ONE OBSERVABLE SERVES THE WHOLE CLAUSE: the accessor can be non-zero ONLY IF the seed carried the count, so removing EITHER the seed field OR the accessor line turns THE SAME ASSERTION RED. AN INERT CHANGE FAILS THIS: at HEAD no split counter exists anywhere in crates/hylla-ingest/src/report.rs. REFUTING OBSERVATIONS: a run that splits an over-cap origin and reports no split count; a split counted through rejected_over_cap or carried as a FallbackEvent; or an over-cap node reported as NEITHER split NOR rejected. WITNESS REQUIREMENT: the run MUST report the test SELECTED and the asserted split count MUST be STRICTLY GREATER THAN ZERO; a run in which nothing split grades the counter at zero and is a FAILED run.",
+    "GUARD, can only say NO: the split count is a NINTH term, ORTHOGONAL to all four validate_completed equalities (crates/hylla-ingest/src/report.rs:705 opens; :727-741, :742-764, :770-776, :777-783). REFUTING: a split counter participating in any of the four equalities, or any equality relaxed to make the counter fit.",
+    "GUARD, can only say NO: the counter travels in the DURABLE SEED EmbeddingReceiptSeed::Completed (crates/hylla-ingest/src/report.rs:96-104), NEVER in EmbeddingApplyReport, because a split is decided BEFORE the digest while embedded and rejected_over_cap arrive from storage AFTER apply (EmbeddingReceiptSeed::finish at :180). REFUTING: the split count sourced from EmbeddingApplyReport.",
+    "GUARD, can only say NO: an OLDER checkpoint seed missing the new field either fails LOUD at deserialization with CheckpointReceiptError::Decode - decode_seed (crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:74) deserializes the envelope PAYLOAD BEFORE it compares versions at :127, so a missing REQUIRED field never reaches UnsupportedVersion - OR the field carries a serde default AND INGEST_RECEIPT_PAYLOAD_VERSION is bumped. REFUTING: a serde default with NO version bump, which would replay a run that split as a run that split NOTHING - a silent cap on the crash-recovery path.",
+    "GUARD, can only say NO: a SUCCESSFUL split carries NO FallbackEvent and is NEVER counted in rejected_over_cap (RULING R9(c)). REFUTING: either, in this diff or in the observable.",
+    "GUARD, can only say NO: every sibling ES-WIRE assertion MUST STAY GREEN throughout this droplet, including under the required red - ES-WIRE-FOLD, ES-WIRE-PROSE, ES-WIRE-CODE, ES-WIRE-RESIDUAL and ES-WIRE-REPORTTRUTH. REFUTING: any of them red at the end of this droplet."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:96-104",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingReceiptSeed::Completed - the DURABLE seed the split count must travel in - minted by fn completed at :112"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:180",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingReceiptSeed::finish reads embedded and rejected_over_cap off EmbeddingApplyReport AFTER apply - why the split count cannot live there"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:291",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingRunReport::embedded with rejected_over_cap at :302 - the accessor siblings the split count joins"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:770-783",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "embedded plus rejected_over_cap equals prepared_count and fallback_event_count equals rejected_over_cap - why a successful split cannot use the rejection channel"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:705",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "validate_completed - the four equalities the split count stays orthogonal to"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:29",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the checkpoint holds EmbeddingReceiptSeed as an opaque field - decode_seed at :74 deserializes the payload before the version compare at :127"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. ALL ES-WIRE CHILDREN ON THIS LANE ARE NOT DISJOINT - SERIAL, ordered by blocked_by, never concurrent; this droplet shares crates/hylla-ingest/src/report.rs with ES-WIRE-REPORTTRUTH, which it is blocked_by, and crates/hylla-ingest/src/pipeline.rs with ES-WIRE-FOLD, ES-WIRE-PROSE and ES-WIRE-CODE, all transitively ordered ahead of it. Real embedded libsql, real bage, real-data fixtures. NEVER mktemp -d (DL-167).",
+    "FALSIFIER D1 - A REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: at the pre-digest split call site in crates/hylla-ingest/src/pipeline.rs, perform the split EXACTLY AS BEFORE - fragments still built, still folded into cs, still embedded - but do NOT record it in the run-report seed built at the EmbeddingReceiptSeed::completed call in that file (fn completed at crates/hylla-ingest/src/report.rs:112, Completed variant at :96-104, RE-DERIVE). Passing zero to an existing parameter is compile-stable. The split-count assertion MUST go RED WHILE the fragments-published assertion and the embedded count stay GREEN. THAT SURVIVING GREEN IS REQUIRED EVIDENCE: it proves the mutation produced an UNREPORTED SPLIT - the exact silent cap R9(c) exists to forbid - rather than merely disabling the split, which is the ES-WIRE-PROSE red and a different defect. Restore and re-run green.",
+    "FALSIFIER D1 IS THE ONLY REQUIRED RED. NO FALSIFIER IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). THE RED IS A PRODUCTION MUTATION WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red. An entry that edits a FIXTURE, moves fixture placement, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a red.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings; then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features - a new public accessor or field on EmbeddingRunReport is workspace-visible and crates/hylla-mcp/src/tools/ingest.rs:550-583 consumes that report, so the workspace check runs BEFORE this droplet reports green. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

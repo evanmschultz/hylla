@@ -1,0 +1,74 @@
+{
+  "id": "ES-XFORM-D-TWO",
+  "cascade": "embed-split",
+  "parent": "ES-XFORM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD ORACLE D-TWO: the restated origin carries a persisted embedding_rejected TRUE",
+  "objective": "ONE SEAM, ONE FIELD ON ONE ROW: THE PERSISTED REJECTION ON THE RESTATED ORIGIN, ORCHESTRATOR RULINGS R9 (a) and R3 (a). The ONE origin upsert the ORACLE A child emits carries NodeCore::embedding_rejected TRUE (crates/hylla-model/src/node.rs:371, whose default is false at crates/hylla-model/src/node.rs:422, RE-DERIVE both). THIS SEGMENT IS THE SOLE WRITER OF THAT ROW AND THAT IS WHY THE OBLIGATION IS GRADED HERE AND NOWHERE ELSE: ES-PROV owns the TYPE-LEVEL permission and has no writer path to assert against, and ES-WIRE observes the pipeline EXIT, which is a strictly later and different predicate. WHY THIS IS A SEPARATE DROPLET FROM ES-XFORM-D AND NOT A SECOND HALF OF IT: a single clause asserting the exhaustion state and the rejection CO-OCCUR BY CONSTRUCTION while supplying TWO compile-stable separating mutations, each reddening a DIFFERENT named assertion, cannot be sound. embedding_rejected is an INDEPENDENT bool field and the typed split-exhaustion state is a DIFFERENT field ES-PROV mints, so NO constructor can make setting one entail setting the other, and each admits its own production mutation - two independently falsifiable observables, two oracles, two droplets (DL-241). R3 (a) CO-OCCURRENCE IS NOT DROPPED, IT IS DELIVERED AND OBSERVED HERE: this droplet asserts the ES-XFORM-D exhaustion state is STILL SET on the same row alongside the rejection, so the pair is graded jointly at this point in the chain while each field keeps its own falsifier. WHY THE FIELD IS REQUIRED AND NOT MERELY PERMITTED: an exhausted over-cap node that exits with NEITHER a vector NOR a reported rejection is a SPEC.md:297 F failure and a DL-161 EMBEDDINGS-REQUIRED breach, and the origin of a split cascade is exactly that node. IT IS ORDERED DIRECTLY BEHIND THE ES-XFORM-D CHILD - same new file crates/hylla-ingest/src/fragment_fold.rs, same lane command, and the exhaustion stamping must exist before the co-occurrence it completes can be graded. NOT IN SCOPE: the emitted-ChangeSet shape (ORACLE A); the exhaustion stamping itself (ES-XFORM-D); the fragment id rule and its stability and collision halves (ORACLE B, ORACLE C, ORACLE E); the pipeline-exit observation (ES-WIRE); the R3 (c) representational-distinctness question, which is a property of the TYPES that no mutation of the returned value can redden and which ES-PROV owns. TWIN OBLIGATION: a successor is blocked_by this droplet AND both of its build-QA twins, which inherit these paths and re-run the mutation below.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-XFORM-D"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/fragment_fold.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "ORACLE, THE RESTATED ORIGIN PERSISTED REJECTION, ONE OBSERVATION SERVING THE WHOLE CLAUSE - THE SINGLE ORIGIN NODE UPSERT IN THE SINGLE RETURNED ChangeSet: it carries NodeCore::embedding_rejected set TRUE (crates/hylla-model/src/node.rs:371, default false at crates/hylla-model/src/node.rs:422). REFUTING OBSERVATION: the origin upsert leaving the transformation with embedding_rejected FALSE. R3 (a) CO-OCCURRENCE IS OBSERVED IN THE SAME ASSERTION: the ES-XFORM-D typed split-exhaustion state is asserted STILL SET on that same row, so the pair is graded jointly here - a row carrying the rejection with the exhaustion state lost refutes this clause as surely as a row carrying neither. WITNESS REQUIREMENT: the fixture emits N greater than one fragments alongside the origin and the assertion grades BOTH populations, reporting the counts; a run that observes the origin alone cannot show the quantifiers are disjoint and is a FAILED run. THIS DOES NOT CONTRADICT THE ORDINARY-SPLIT WRITER GUARD IN THE ES-XFORM ACCEPTANCE ARRAY: that guard quantifies over ordinary successful FRAGMENTS, which carry NEITHER exhaustion state NOR a rejection, while this one quantifies over THE ORIGIN, which carries BOTH - different nodes, different rules. AN INERT CHANGE FAILS THIS: rg over crates/hylla-model/src and crates/hylla-ingest/src for split_from, SplitState, fragment_index, split_exhaust and SplitExhaust returns ZERO at HEAD, so no origin upsert exists at all to carry the rejection.",
+    "SUBTREE GUARD, can only say NO - THE ORACLE A SHAPE AND THE ES-XFORM-D STAMPING ARE PRESERVED AND NOT RE-GRADED: exactly ONE origin upsert, opened at the candidate with no version_end, every emitted row carrying that candidate, evict_file_paths empty, and the typed split-exhaustion state still present. REFUTING OBSERVATION: this diff changing the number of emitted origin upserts, their window, the eviction list, or how the exhaustion state is set - that would edit a predecessor oracle rather than build on it.",
+    "SUBTREE GUARD, can only say NO - THE FUNCTION STAYS PURE: no I/O, no provider call, no storage read and no storage mutation is introduced by setting this field. REFUTING OBSERVATION: a Storage, BlobStore, Embedder or filesystem type appearing in the signature or the body of this diff.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE: this droplet edits crates/hylla-ingest/src/fragment_fold.rs and NOTHING ELSE, and in particular does not add or alter a field on NodeCore, which is ES-PROV territory - embedding_rejected already SHIPS at crates/hylla-model/src/node.rs:371 and is only SET here. REFUTING OBSERVATION: any other file in this diff, including crates/hylla-model/src/node.rs."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-model/src/node.rs:365-375",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeCore embedding_rejected at :371 - the field the origin row must carry TRUE"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:415-425",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the false default at :422 the required red restores"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/fragment_fold.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the transformation module the ORACLE A child mints and this droplet stamps"
+    },
+    {
+      "ref": "SPEC.md:297",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "F an eligible over-cap node exiting ingest with neither a vector nor a reported rejection"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(fragment_fold) --no-fail-fast. THE FILTER IS KEYED ON THE MODULE RULING R42 NAMED, crates/hylla-ingest/src/fragment_fold.rs, AND EVERY TEST THIS DROPLET MINTS MUST LIVE IN THAT MODULE SO THE FILTER SELECTS IT - a test(split) filter selects ZERO here, because R42 renamed the module and nothing in it is named split. Report SELECTED test names; a zero-selection run is a FAILED run. SHARED with the ORACLE A and ES-XFORM-D children, which precede it, and the ORACLE B, ORACLE C and ORACLE E children, which follow it on this same new file in the order A then D then D-TWO then B then C then E - serial work, not parallel. NEVER mktemp -d (DL-167).",
+    "REQUIRED RED, THE ONE FALSIFIER THIS DROPLET OWES, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: emit the origin upsert with embedding_rejected left at its false default (crates/hylla-model/src/node.rs:422) while LEAVING the exhaustion state SET - a boolean literal change, so it compiles - and CHANGE NOTHING ELSE. The rejection assertion MUST fail. Restore and re-run green.",
+    "REQUIRED SURVIVING GREENS, PART OF THE SAME MUTATED RUN AND REPORTED BY NAME. FIRST: the ES-XFORM-D exhaustion assertion MUST STAY GREEN under that mutation - that surviving green is the executable evidence the two fields are two independently falsifiable observables rather than one, which is why they are two droplets (DL-241). SECOND: the FRAGMENT assertions of the ORDINARY-SPLIT WRITER GUARD - the guard in the ES-XFORM acceptance array, asserted here as the fragment-side observation over the SAME returned ChangeSet, that no ordinary successful fragment carries a split-exhaustion state or embedding_rejected TRUE - MUST ALSO STAY GREEN, which is the evidence the ORIGIN and FRAGMENT quantifiers are disjoint. A mutated run in which either set also goes red refutes this droplet rather than confirming it.",
+    "THE R3 (c) EXCLUSION - exhaustion state accepted AS the rejection - IS DELIBERATELY NOT A RED AND ITS HOME IS NOT THIS RECORD: it is a property of the TYPES, so no mutation of the returned value can redden it, and it is enforced by the ES-PROV representational-distinctness guard. A child that writes a red for it must report BLOCKED under DL-242.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

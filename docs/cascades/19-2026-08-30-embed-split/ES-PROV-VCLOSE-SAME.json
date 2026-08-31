@@ -1,0 +1,89 @@
+{
+  "id": "ES-PROV-VCLOSE-SAME",
+  "cascade": "embed-split",
+  "parent": "ES-PROV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The SAME-START committed close closes its embedding window without deleting it",
+  "objective": "ONE SEAM: the RETIREMENT PLAN fed from the SAME-START committed close arm. ORCHESTRATOR RULING R27 - R9(b) is stated UNIVERSALLY and close_open_node_window (crates/hylla-storage-libsql/src/apply.rs:3183, RE-DERIVE) has TWO close shapes, so an observation of one arm cannot grade the other and TELEMETRY IS NOT A SUBSTITUTE FOR AN OBSERVABLE. THE SECOND SHAPE, RE-DERIVED: when the open row and the incoming row share a version_start the function performs NO UPDATE and returns a COUNTED close of 1 exactly when the incoming row carries a version_end (:3212-3219) - the open-to-closed transition the caller's ON CONFLICT upsert performs in place. THE HAZARD THIS OBSERVABLE EXISTS TO CATCH IS SPECIFIC AND SILENT: keying the retirement close_at on new_start for this arm makes close_at EQUAL the embedding row's own version_start, and close_retired_embedding_windows then takes its DELETE branch (crates/hylla-storage-libsql/src/vector.rs:690, the open_start equals close_at arm, RE-DERIVE) - durable vector HISTORY IS DESTROYED while every ES-PROV-VCLOSE-FWD assertion stays GREEN. INDEPENDENT OF THE FORWARD ARM IN BOTH DIRECTIONS: a build handling only the differing-start arm leaves this RED, and a build keying this arm on new_start deletes the row while leaving the forward arm GREEN - two falsifiers, two droplets. SAME BOUND AS THE FORWARD ARM: COMMITTED band only, never a GDD working-band close, evict_file_paths never the mechanism. SHARED LANE -p hylla-storage-libsql AND BOTH FILES SHARED with ES-PROV-VCLOSE-FWD, which this droplet is blocked_by.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-PROV-VCLOSE-FWD"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ES-PROV SUBTREE ORACLE G as the binding clause, R27 SAME-START COMMITTED CLOSE. ONE OBSERVATION SERVES THE WHOLE CLAUSE: seed identity X at committed snapshot S1 with an embedding, then apply through the ORDINARY committed apply path a row for that SAME identity at the SAME version_start S1 carrying version_end S2, with evict_file_paths EMPTY, and assert off ONE read that the S1 embedding row STILL EXISTS and reads back version_end EQUAL to S2 - neither still OPEN nor DELETED - and that top_k at HEAD does not return it, with k STRICTLY GREATER than the total embedding row count (DL-192; never the external sqlite3 count(*) on node_embeddings). ROW PRESENCE IS ASSERTED AND NOT MERELY HEAD ABSENCE, BECAUSE A DELETED ROW IS ALSO ABSENT FROM HEAD. AN INERT CHANGE FAILS THIS: at HEAD the node loop keeps only a close count and the path-eviction route is the ONLY contributor to the close plan (crates/hylla-storage-libsql/src/apply.rs:1504-1505), so the S1 embedding row stays version_end IS NULL and top_k returns it. THIS ARM IS NOT THE FORWARD ARM: the observable drives close_open_node_window (:3183) down the SAME-START branch at :3212-3219, which performs NO UPDATE, and ES-PROV-VCLOSE-FWD's observable never reaches it. WITNESS REQUIREMENT: the run MUST report this test SELECTED and the top_k probe MUST return a NON-EMPTY result set excluding the S1 vector; an empty result proves nothing about exclusion and is a FAILED run.",
+    "GUARD, can only say NO: evict_file_paths is NOT the mechanism. REFUTING: the observable or the implementation reaching the close through evict_file_paths.",
+    "GUARD, can only say NO, AND IT BOUNDS THIS DROPLET IDENTICALLY TO ES-PROV-VCLOSE-FWD: the capability is COMMITTED-BAND ONLY and MUST NOT close a GDD working-band vector window. RetiredNodeEmbeddingWindow (crates/hylla-storage-libsql/src/apply.rs:48) documents the carve-out, consumption is band-gated at the caller (:527-532), and close_retired_embedding_windows rejects a negative or GDD working-band close snapshot with a typed CasDrift (crates/hylla-storage-libsql/src/vector.rs:646-653). THE CONTROL IS THE SAME-IDENTITY WORKING-BAND SUCCESSOR UPSERT WITH EVICTION EMPTY - Scope::Artifact (crates/hylla-model/src/scope.rs:29), NEVER Scope::Corpus (reject_corpus_scope_working_band, crates/hylla-storage-libsql/src/apply.rs:805 fails a corpus-scoped working-band node with ZERO writes), at the artifact SESSION BAND (reject_structural_working_band_authority :867 against artifact_head_committed_band, crates/hylla-storage-libsql/src/advance.rs:264), through apply_cas with a Structural intent because the ordinary path rejects working-band rows (reject_working_band :676), carrying NO caller-supplied working-band version_end (reject_structural_pre_closed_working_end :773) - asserting the committed S1 embedding window stays OPEN. REFUTING OBSERVATIONS: that control RED; a version-close path feeding a working-band close snapshot into close_retired_embedding_windows; committed_structural_cas_closes_evicted_embedding_window (:5138) RED; or working_structural_cas_does_not_close_evicted_embedding_window (:5176) RED - kept as an ADDITIONAL regression lock and explicitly NOT the control.",
+    "GUARD, can only say NO: no row count in this droplet is taken from the external sqlite3 binary's count(*) or count(rowid) on node_embeddings, and no top_k probe uses a k at or below the expected row count (DL-192). REFUTING: either shape in the diff.",
+    "GUARD, can only say NO: ES-PROV-VCLOSE-FWD's assertions MUST STAY GREEN throughout this droplet, including under both of its required reds. REFUTING: the forward-arm round trip red at the end of this droplet."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:3212-3219",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the SAME-START arm - NO UPDATE, a counted close of 1 exactly when the incoming row carries a version_end"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:3183-3242",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "close_open_node_window - both close shapes, forward guard :3224 and UPDATE :3226-3239"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs:688-706",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "close_retired_embedding_windows DELETE branch at :690 when open_start equals close_at - the G2 hazard"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1500-1515",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "write_batch retirement plan fed only by the eviction extend at :1504-1505 at HEAD"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:48",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RetiredNodeEmbeddingWindow - the working-band carve-out this droplet must not regress"
+    },
+    {
+      "ref": "crates/hylla-model/src/scope.rs:29",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Scope::Artifact - the scope the working-band control MUST carry"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 110,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. THIS DROPLET IS THE LAST OF THE SEVEN ES-PROV STORAGE CHILDREN ON THAT SHARED LANE and it writes BOTH files ES-PROV-VCLOSE-FWD writes, so the blocked_by on that child is a FILE dependency as well as a lane one. Real embedded libsql on disk. NEVER mktemp -d (DL-167).",
+    "REQUIRED RED G1, OMIT THE SECOND CLOSE SHAPE, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: leave the DIFFERING-START arm feeding retired_embedding_windows and stop the SAME-START counted close (crates/hylla-storage-libsql/src/apply.rs:3212-3219, RE-DERIVE) from contributing a retirement, changing NOTHING else. Suppressing an insert into the retirement plan is compile-stable. The S1 embedding row then reads back version_end IS NULL and top_k at HEAD returns it, so the ORACLE G assertions MUST go RED WHILE EVERY ES-PROV-VCLOSE-FWD ASSERTION STAYS GREEN - that surviving green is REQUIRED evidence and is exactly why R27 refuses to let the forward arm stand in for this one. Restore and re-run green.",
+    "REQUIRED RED G2, THE DELETE HAZARD, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: key the same-start retirement close_at on new_start instead of on the incoming version_end, changing NOTHING else. Both are i64 snapshots so the mutation type-checks. close_at then EQUALS the embedding row own version_start and close_retired_embedding_windows takes its DELETE branch (crates/hylla-storage-libsql/src/vector.rs:690, RE-DERIVE), so the ORACLE G assertion that the S1 row STILL EXISTS carrying version_end S2 MUST go RED WHILE its top_k assertion stays GREEN - a deleted row is also absent from HEAD, which is precisely why row PRESENCE is asserted, and G2 is the only mutation proving the presence assertion does work. Restore and re-run green.",
+    "REQUIRED CONTROLS, RUN UNMUTATED AFTER RESTORE, LABELLED CONTROLS BECAUSE THEY ADD NO PRODUCTION MUTATION: the same-identity working-band successor upsert at Scope::Artifact, session band, evict_file_paths EMPTY, asserting the committed S1 embedding window stays OPEN; plus committed_structural_cas_closes_evicted_embedding_window (crates/hylla-storage-libsql/src/apply.rs:5138) and working_structural_cas_does_not_close_evicted_embedding_window (:5176), both of which MUST stay green.",
+    "NO RED IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). BOTH REDS ARE PRODUCTION MUTATIONS WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red, and a falsifier that edits the TEST proves nothing because loosening an assertion makes a bad implementation PASS. An entry editing a FIXTURE, moving fixture placement, zeroing a DECLARATION or rewriting an assertion is a CONTROL, not a red. Run the two reds ONE AT A TIME, never together.",
+    "TWIN FENCE, AN ORDERING DUTY OWED AT PLAN TIME AND WIRED AT TWIN-MINT TIME (R41), AND THIS IS THE CASE ES-PROV validation_plan NAMES BY NAME. This droplet is blocked_by ES-PROV-VCLOSE-FWD. WHEN THAT PREDECESSOR BUILD-QA TWIN PAIR IS MINTED - ES-PROV-VCLOSE-FWD-build-qa-proof and ES-PROV-VCLOSE-FWD-build-qa-falsification - THIS DROPLET blocked_by MUST ADDITIONALLY CARRY BOTH OF THEM. A build-QA twin INHERITS ITS TARGET paths AND RE-RUNS ITS TARGET REQUIRED REDS, and ES-PROV-VCLOSE-FWD red F1 MUTATES PRODUCTION, so a twin is a WRITER and not a reader; ordering behind the BUILD alone leaves a writer concurrent with a writer. THE SHARED SITE IS NAMED AND IT IS TOTAL, WHICH IS WHY THIS IS THE WORST PAIR IN THE SEGMENT: the two records declare THE SAME TWO FILES, crates/hylla-storage-libsql/src/apply.rs and crates/hylla-storage-libsql/src/vector.rs, they share the -p hylla-storage-libsql lane, and RED F1 REMOVES THE ORDINARY NODE-VERSION CLOSE FROM THE RETIREMENT PLAN (apply.rs:1504-1505) - the very plan MUTATION G2 of this droplet re-keys - so a twin mid-red makes BOTH ORACLE G assertions read a retirement plan that is not the one under test. THE PAIR IS ITSELF SERIAL: ES-PROV-VCLOSE-FWD-build-qa-falsification blocked_by ES-PROV-VCLOSE-FWD-build-qa-proof, two twins of one target being two writers of one file. THE EDGES ARE NOT WRITABLE YET: neither ES-PROV-VCLOSE-FWD twin record exists on disk and a blocked_by naming an absent node is DANGLING; the six build-QA twin records this cascade DOES hold target ES-P1, ES-ACC and ES-AUDIT, none of them this droplet predecessor, so nothing writable is being deferred and THE OBLIGATION IS WHAT IS GRADED UNTIL THOSE TWO RECORDS EXIST. REFUTING OBSERVATION: this droplet dispatched while the ES-PROV-VCLOSE-FWD twins are unrun or unordered, or its blocked_by lacking those two edges once the twin records exist.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

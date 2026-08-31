@@ -1,0 +1,68 @@
+{
+  "id": "ES-FE-B1b",
+  "cascade": "embed-split",
+  "parent": "ES-FE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD B1b: in the Tauri cascade the settings layer sits above the shipped defaults and below the environment",
+  "objective": "ONE SEAM: LAYER PRECEDENCE in app/src-tauri/src/hylla.rs, ORCHESTRATOR RULING R33 - DEFAULTS then TOML then SETTINGS.DB then ENV, so an operator export always beats a persisted row and the app can never pin a value the operator cannot escape. THIS HOST NEEDS NO NEW API AND ALREADY PROVES IT, RE-DERIVED: build_cascade at app/src-tauri/src/hylla.rs:215-233 is ALREADY a hand-assembled ordered composition - Cascade::new at :216, Layer::defaults over WEIGHTS_DEFAULTS_TOML at :221, Layer::defaults over EMBED_BATCH_DEFAULTS_TOML at :228, Layer::from_env LAST at :231 - so the repair INSERTS the settings layer between :230 and :231 and nothing else about the shape changes. PROVENANCE MAY NOT GRADE THIS AND NO LATER LENS MAY RE-PROPOSE IT: crates/hylla-config/src/layers.rs:123-147 stamps EVERY from_typed_pairs entry Provenance::Env at :143, so a settings-sourced value is indistinguishable by provenance from a real environment variable and only a precedence OBSERVATION separates the two orders. WHY IT IS NOT A CLAUSE OF B1a: the B1a falsifier moves the composition after resolution and this one moves the settings layer at or above Layer::from_env, and each leaves the other assertion set GREEN. It edits the SAME host file as B1a and shares its lane, so it is ordered behind it. RULING R29: this droplet MUST NOT edit crates/hylla-fe-api/src/api.rs. TWIN OBLIGATION: a successor is blocked_by this droplet AND both of its build-QA twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-FE-B1a"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config",
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE, LAYER PRECEDENCE IN THE APP SHELL, ONE OBSERVABLE - THE RESOLUTION OF ONE LEAF against the Cascade app/src-tauri/src/hylla.rs composes, with that SAME models.{algo_id} leaf declared in the process environment, in the persisted settings row and in a shipped defaults layer: the ENVIRONMENT value wins over the persisted row, and the persisted row wins over the shipped defaults layer. AN INERT CHANGE FAILS THIS: at HEAD build_cascade (:215-233) pushes Cascade::new at :216, two Layer::defaults at :221 and :228 and Layer::from_env at :231 with NO settings layer at all, so the persisted-row-beats-defaults half has nothing to resolve. PROVENANCE CANNOT GRADE IT - crates/hylla-config/src/layers.rs:143 stamps every typed-pair entry Provenance::Env - so the assertion is on RESOLVED VALUES. REFUTING OBSERVATIONS: a settings layer positioned at or above the Layer::from_env pushed at :231; a Cascade::standard introduced into this host; a new pub item added to crates/hylla-config/src/cascade.rs or crates/hylla-config/src/layers.rs; or a precedence stated in a comment with no test observing it.",
+    "SUBTREE GUARD, can only say NO - THIS DROPLET ASSERTS NOTHING ABOUT WHEN THE COMPOSITION HAPPENS: push-before-resolution is the B1a child, already landed and only preserved here. REFUTING OBSERVATION: this diff moving the composition relative to the resolution call at app/src-tauri/src/hylla.rs:325.",
+    "SUBTREE GUARD, can only say NO - NO NEW CONFIG SURFACE: this droplet mints no constructor and no pub item in crates/hylla-config, composing with Cascade::new (crates/hylla-config/src/cascade.rs:25), Cascade::push (:44), Layer::defaults (crates/hylla-config/src/layers.rs:48), Layer::from_file (:61) and Layer::from_env (:89), all already public. REFUTING OBSERVATION: any new pub item in either config file attributable to this child.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE AND CROSS-HOST OWNERSHIP, RULING R29: this droplet edits app/src-tauri/src/hylla.rs and NOTHING ELSE and MUST NOT touch crates/hylla-fe-api/src/api.rs. REFUTING OBSERVATION: a Tauri child diff touching that file, or any other file in this diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/hylla.rs:215-233",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_cascade - the insertion point is between :230 and the from_env push at :231"
+    },
+    {
+      "ref": "crates/hylla-config/src/layers.rs:123-147",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "every typed-pair entry stamped Provenance::Env at :143 - why provenance cannot grade precedence"
+    },
+    {
+      "ref": "crates/hylla-config/src/cascade.rs:25-64",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "new, push and the reverse resolution walk - the already-public composition surface"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE, BOTH COMMANDS REQUIRED BECAUSE app/src-tauri IS WORKSPACE-EXCLUDED (Cargo.toml:5): CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets, then CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. SHARED with B1a, which precedes it, and B2, which follows it - serial work - and DISJOINT from the devserver lane in both command and target dir. NEVER mktemp -d (DL-167).",
+    "FALSIFIER, THE ONE REQUIRED RED THIS DROPLET OWES, MUST BE RUN AND GO RED ON THE TAURI LANE, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: MOVE the settings layer to sit at or above the Layer::from_env pushed at app/src-tauri/src/hylla.rs:231 - a push reorder that type-checks. Re-run on the leaf declared in BOTH the environment and the persisted row: the PRECEDENCE assertion MUST go RED WHILE the B1a push-order assertion stays GREEN. That surviving green is REQUIRED evidence the two mutations redden DISJOINT assertion sets. Restore and re-run green. THE FALSIFIER MUTATES PRODUCTION AND NEVER AN ASSERTION.",
+    "CONTROL, LABELLED CONTROL AND EXCLUDED FROM THE REQUIRED-RED SET (R35): a fixture-adequacy check that the precedence test really does declare the SAME leaf in the environment, the persisted row AND the shipped defaults layer, reported by name. It grades the FIXTURE rather than the implementation and is never counted as a falsifier.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

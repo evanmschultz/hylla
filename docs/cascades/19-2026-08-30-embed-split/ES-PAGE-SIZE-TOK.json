@@ -12,8 +12,8 @@
   "blocked_by": [
     "ES-BOUND",
     "ES-DECL",
-    "ES-PAGE",
-    "ES-SEAL"
+    "ES-SEAL",
+    "ES-PROV-SWEEP"
   ],
   "paths": [
     "crates/hylla-ingest/src/builder/chunk.rs"
@@ -52,9 +52,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(chunk)' --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(chunk) --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run.",
     "REQUIRED RED, ONE PRODUCTION MUTATION, ASSERTION FIXED: restore character sizing by counting chars().count() at crates/hylla-ingest/src/builder/chunk.rs:208 instead of the injected declared-tokenizer counter. Re-run against the divergent-count fixture; the token-sizing assertion MUST fail. Restore and re-run green. CONTROL C1, NOT A RED: assert the fixture CHARACTER count and TOKEN count diverge by construction - a fixture whose counts agree lets a character packer pass the token assertion. MECHANICAL GATE, NOT A RED: evidence by SOURCE INSPECTION of the diff that the injected counter can RETURN OFFSETS.",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE - a droplet that cannot build and lint clean by itself is refuted (DL-241)."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE - a droplet that cannot build and lint clean by itself is refuted (DL-241).",
+    "TWIN FENCE, AN ORDERING DUTY OWED AT PLAN TIME AND WIRED AT TWIN-MINT TIME. THIS DROPLET IS THE HEAD OF THE ES-PAGE SERIAL CHAIN: its blocked_by names ES-BOUND, ES-DECL, ES-SEAL and ES-PROV-SWEEP, and NO ES-PAGE droplet precedes it. THE ES-PROV-SWEEP TWIN OBLIGATION IS OWED HERE AND IS NOT A NO-OP: ES-PROV-SWEEP paths include crates/hylla-ingest/src/builder/chunk.rs and crates/hylla-ingest/src/builder/docload.rs as well as crates/hylla-model/src/node.rs, its twins INHERIT ALL of those paths and RE-RUN ITS REQUIRED REDS S1 and S2 on crates/hylla-model/src/node.rs, which THIS LANE TRANSITIVELY COMPILES because hylla-ingest depends on hylla-model - so a concurrent ES-PROV-SWEEP twin red is a WRITER of a file this lane builds against and of a file in this record own paths. ES-PROV-SWEEP-build-qa-proof and ES-PROV-SWEEP-build-qa-falsification MUST THEREFORE JOIN THIS blocked_by once minted, and every ES-PAGE droplet carries the same obligation. THE DUTY OVER THIS DROPLET OWN PAIR AND ITS SUCCESSOR: its build-QA twins ES-PAGE-SIZE-TOK-build-qa-proof and ES-PAGE-SIZE-TOK-build-qa-falsification INHERIT ITS paths and RE-RUN ITS REQUIRED RED, which restores chars().count() at crates/hylla-ingest/src/builder/chunk.rs:208 and therefore MUTATES that file, the single entry in this record paths; each twin is a WRITER and not a reader, so ES-PAGE-SIZE-TOK-build-qa-falsification MUST be blocked_by ES-PAGE-SIZE-TOK-build-qa-proof. ITS SUCCESSOR ES-PAGE-OVERLAP MUST ADDITIONALLY CARRY BOTH TWIN IDS IN ITS blocked_by once they are minted: it declares THE SAME FILE crates/hylla-ingest/src/builder/chunk.rs and runs THE SAME LANE cargo nextest run -p hylla-ingest -E test(chunk). THE EDGES ARE NOT WRITABLE YET: none of those four twin records exists on disk, and a blocked_by naming an absent node is DANGLING. THE SIX BUILD-QA TWIN RECORDS THIS CASCADE DOES HOLD TARGET ES-P1, ES-ACC AND ES-AUDIT, none of them in this arm, so nothing writable is being deferred and THE OBLIGATION IS WHAT IS GRADED UNTIL THOSE RECORDS EXIST. REFUTING OBSERVATION: this droplet two twins run concurrently with each other; ES-PAGE-OVERLAP dispatched while these twins are unrun; an ES-PROV-SWEEP twin red running concurrently with any ES-PAGE droplet; or any of those edges absent once the twin records exist."
   ],
   "unknowns": [],
   "seams": [],

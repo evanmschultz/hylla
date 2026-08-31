@@ -1,0 +1,106 @@
+{
+  "id": "ES-WIRE-CODE",
+  "cascade": "embed-split",
+  "parent": "ES-WIRE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "An over-cap CODE node reaches the split through the production dispatch, and a terminally exhausted one exits with a persisted reported rejection",
+  "objective": "ONE SEAM: THE KIND DISPATCH at the production split call site, plus the TERMINALLY-EXHAUSTED EXIT that only this layer can observe. crates/hylla-ingest/src/pipeline.rs prepared-batch region :1135-1160 and the lowering call at :1236 (RE-DERIVE). ES-CODE grades the PURE SYNTACTIC DIVISION and CANNOT REACH the production dispatch, so a wiring that routes prose and leaves code unwired satisfies ES-WIRE-PROSE and the whole ES-CODE array while violating SPEC.md:289 - that gap is this droplet's reason to exist. RULING R3 MAKES ES-WIRE THE OWNER OF THE EXHAUSTED EXIT because it owns the pipeline and the sole ChangeSet call site: a code node whose split cascade TERMINALLY EXHAUSTS persists its exhaustion state AND a persisted NodeCore::embedding_rejected (crates/hylla-model/src/node.rs:371) together with its reported FallbackEvent - the two CO-OCCUR BY CONSTRUCTION and the exhaustion state is NEVER ACCEPTED AS the rejection. THE OUTCOME IS EMITTED from lower_content_outcomes (crates/hylla-ingest/src/embedding.rs:773, EmbeddingOutcome::RejectedOverCap at :841, RE-DERIVE) and THE PERSISTING WRITE is the UPDATE nodes SET embedding_rejected = 1 at crates/hylla-storage-libsql/src/vector.rs:1233, inside the RejectedOverCap arm opening at :1196. THIS CLAUSE IS THE SPEC.md:297 OWED GATE over_cap_code_node_exits_with_vector_or_report. NOT HERE: the prose publish is ES-WIRE-PROSE, the provider-isolated residual is ES-WIRE-RESIDUAL, report truth is ES-WIRE-REPORTTRUTH, the split counter is ES-WIRE-SPLITCOUNT. RISKY.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-WIRE-PROSE"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/embedding.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "ES-WIRE SUBTREE ORACLE B as the binding clause, and it is the SPEC.md:297 owed gate by its exact spec name over_cap_code_node_exits_with_vector_or_report. THE OBSERVABLE: the publish for an over-cap CODE node, reached THROUGH THE PRODUCTION PIPELINE DISPATCH - the prepared-batch region at crates/hylla-ingest/src/pipeline.rs:1135-1160 and the lowering call at :1236 - never through a directly-invoked splitter. ONE PREDICATE COVERS BOTH POPULATIONS: a code node over effective_limit - split, exhausted, or otherwise - exits the pipeline EITHER with a vector OR with a persisted reported rejection, and a code node whose split cascade TERMINALLY EXHAUSTS persists its exhaustion state AND a persisted NodeCore::embedding_rejected (crates/hylla-model/src/node.rs:371) together with its reported FallbackEvent. REFUTING OBSERVATIONS: a code node over effective_limit exiting with NEITHER a vector NOR a persisted reported rejection; or an exhausted node whose exhaustion state is counted as the rejection while embedding_rejected stays FALSE. AN INERT CHANGE FAILS THIS: at HEAD lower_content_outcomes (crates/hylla-ingest/src/embedding.rs:773) has no kind branch and no exhaustion state exists anywhere. WITNESS REQUIREMENT: the run MUST report this test SELECTED and MUST grade BOTH populations - at least one SPLIT code node read back with vectors AND at least one EXHAUSTED code node read back with its persisted rejection; a run grading only one population is a FAILED run for a predicate stated over both.",
+    "GUARD, can only say NO, RULING R3: exhaustion state and embedding_rejected CO-OCCUR on the exhausted node and exhaustion is NEVER ACCEPTED AS the rejection. REFUTING: any production path inferring the reported rejection from exhaustion state; any code making the two mutually exclusive.",
+    "GUARD, can only say NO: the observable is reached through the PRODUCTION dispatch and never through a directly-invoked splitter. REFUTING: a test calling the code splitter directly and asserting on its return value - that grades ES-CODE's seam and leaves this one unwired.",
+    "GUARD, can only say NO, RULING R16: EMITTED FRAGMENT SIZE is not graded here and not anywhere in this segment - it belongs to ES-CODE, which carries the R11 carve-out and the R12 arm-sensitive quantifier. REFUTING: a universal every-fragment size rule stated in this droplet; this pipeline cannot see arm identity and such a rule could only FORBID the carved-out single indivisible over-limit unit ES-CODE must emit WHOLE.",
+    "GUARD, can only say NO: the ES-WIRE-PROSE publish assertion and the ES-WIRE-FOLD cs.nodes assertion MUST STAY GREEN throughout this droplet, including under both of its required reds. REFUTING: either going red at the end of this droplet."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1135-1160",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the prepared-batch region the split must fold in at or before"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1236",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the lower_content_outcomes call - the production lowering dispatch"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:773",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "lower_content_outcomes - no kind branch at HEAD; EmbeddingOutcome::RejectedOverCap emitted at :841"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs:1196-1236",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the RejectedOverCap arm at :1196 with UPDATE nodes SET embedding_rejected = 1 at :1233 - the persisting write"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:371",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeCore embedding_rejected - the raw persisted field the assertion reads"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:890",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "row_to_node - how the raw persisted flag is read back"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fallback.rs:191-220",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "FallbackEvent carries policy and outcome as distinct fields"
+    },
+    {
+      "ref": "SPEC.md:289",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "the split exempts no kind - why the code arm must reach the production dispatch"
+    },
+    {
+      "ref": "SPEC.md:297",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "owed gate over_cap_code_node_exits_with_vector_or_report"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 70,
+    "test_loc": 140,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. ALL ES-WIRE CHILDREN ON THIS LANE RUN -p hylla-ingest and are NOT DISJOINT - SERIAL, ordered by blocked_by; this droplet shares BOTH its files with ES-WIRE-PROSE, which it is blocked_by. Real embedded libsql, real bage, real-data fixtures. NEVER mktemp -d (DL-167).",
+    "FALSIFIER B1, THE CODE POPULATION - A REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: restrict the split dispatch at crates/hylla-ingest/src/pipeline.rs to PROSE kinds only - narrow the kind predicate, do not delete the branch. The code fixture MUST then be observed exiting with neither a vector nor a persisted embedding_rejected, and the code publish assertion MUST go RED WHILE the ES-WIRE-PROSE prose publish assertion stays GREEN. That surviving green is REQUIRED evidence: it proves the DISPATCH is graded rather than the split itself. THE RED IS THE MISSING VECTOR AND MISSING PERSISTED REJECTION, never a removed error variant. Restore and re-run green.",
+    "FALSIFIER B2, THE EXHAUSTED POPULATION AND THE R3(c) INFERENCE, ONE RED BECAUSE THERE IS ONE LEVER - A REQUIRED RED THAT MUST BE RUN AND GO RED. RE-DERIVED, AND THIS IS WHY IT IS ONE ENTRY RATHER THAN TWO: the ONLY persisting write for the reported rejection is UPDATE nodes SET embedding_rejected = 1 at crates/hylla-storage-libsql/src/vector.rs:1233, inside the EmbeddingOutcome::RejectedOverCap arm opening at :1196, and that file is NOT in this droplet paths - it is READ CONTEXT. The only lever INSIDE paths is the outcome emission in lower_content_outcomes (crates/hylla-ingest/src/embedding.rs:773, EmbeddingOutcome::RejectedOverCap pushed at :841), so a mutation that suppresses the exhausted node rejection and a mutation that substitutes exhaustion state for it are THE SAME MUTATION with THE SAME RED and THE SAME surviving green; stating them as two falsifiers would claim a distinction with no distinguishing observable. THE MUTATION, ONE PRODUCTION EDIT, ASSERTION LEFT UNTOUCHED, COMPILE-STABLE: change lower_content_outcomes so a node already carrying terminal split-exhaustion state is treated as ALREADY REJECTED BY THAT STATE and emits NO RejectedOverCap outcome for itself - the exact inference RULING R3(c) forbids. Suppressing an outcome push is compile-stable. The persisting write at vector.rs:1233 then never runs and the column keeps its schema default (crates/hylla-storage-libsql/src/schema.rs:87 embedding_rejected INTEGER NOT NULL DEFAULT 0). THE ASSERTION IS NOT TOUCHED: it reads the RAW PERSISTED embedding_rejected back out of real embedded libsql through row_to_node (crates/hylla-storage-libsql/src/reads.rs:890), and it MUST go RED WHILE the exhaustion-state assertion stays GREEN. That surviving green is REQUIRED evidence - it proves the mutation SUBSTITUTED inference for persistence rather than deleting the exhaustion state itself. A RED THAT LOOSENS AN ASSERTION IS NOT A RED AT ALL, which is why the mutation edits PRODUCTION. Restore and re-run green.",
+    "THE TWO FALSIFIERS ABOVE ARE THE ONLY REQUIRED REDS AND BOTH MUST BE RUN. NO FALSIFIER IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). BOTH REDS ARE PRODUCTION MUTATIONS WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red. An entry that edits a FIXTURE, moves fixture placement, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a red. Run the two ONE AT A TIME, never together, restoring and re-running green after each.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

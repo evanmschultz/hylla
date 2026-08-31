@@ -1,0 +1,116 @@
+{
+  "id": "ES-WIRE-PROSE",
+  "cascade": "embed-split",
+  "parent": "ES-WIRE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "An over-cap PROSE node splits BEFORE the request digest and PUBLISHES, with the origin restated at the candidate",
+  "objective": "ONE SEAM: THE PRE-DIGEST SPLIT CALL SITE on the production ingest path. crates/hylla-ingest/src/pipeline.rs (RE-DERIVE every line) builds cs at :1114-1119, rejects undeclared eligible content at :1125-1130, plans at :1138 off cs.nodes at :1143, resolves inputs at :1153, DIGESTS at :1167, replays a same-candidate checkpoint, calls guard_embed at :1225, lowers at :1236 and applies ONCE at :1289. SPEC.md:295 requires ONE atomic branch-pinned ChangeSet and cs is the only one reaching apply, so the split MUST fold into cs AT OR BEFORE the prepared batch is built (:1135-1160), not merely before :1167 - prepared is derived from cs.nodes at :1138-1144 and resolved at :1153, so a fragment injected between them is inside cs, absent from prepared, gets NO embedding row and NO guard_embed pass, and reaches apply as a VECTORLESS PUBLISH. THE COMPLIANT SEQUENCE IS A REAL STRUCTURAL CONSTRAINT AND SHAPES THIS DROPLET: resolve, count with the runtime token counter, split, REBUILD cs, RE-RUN plan and resolve for the fragments, then digest - guard_embed cannot be reused pre-digest because it runs at :1225. RULING R9(a) BINDS THE ORIGIN: it is NOT retired and NOT restated at the prior snapshot - apply_ingest_candidate prevalidation rejects any row whose version_start is not the candidate (crates/hylla-storage-libsql/src/ingest_checkpoint.rs:691-714, RE-DERIVE) - so it is RESTATED AT THE CANDIDATE as a still-existing split-exhausted node. RULING R17 lands inside the re-plan loop: the restated origin is excluded from the ARGUMENT passed to plan_content_embeddings (:1143) and to eligible_content_count (:1126), BOTH arguments and never cs itself, on the TERMINAL SPLIT-EXHAUSTION STATE and never on embedding_rejected. THIS DROPLET RETIRES ONE PRE-EXISTING HEAD LOCK: split_fallback_defers_after_clean_reconcile_without_candidate_artifact_or_head (crates/hylla-ingest/tests/embedding_pipeline.rs:260, RE-DERIVE) - and ONLY that region; the NEW-TEST region of that file belongs to ES-ACC. THE CODE ARM IS NOT HERE (ES-WIRE-CODE), the provider-isolated residual is not here (ES-WIRE-RESIDUAL), the split counter is not here (ES-WIRE-SPLITCOUNT). RISKY.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-WIRE-FOLD"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-ingest/tests/embedding_pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ES-WIRE SUBTREE ORACLE A as the binding clause. An ingest of a fixture whose PROSE content node exceeds effective_limit under fallback_policy = split PUBLISHES - the fragments exist in the committed band, EACH carrying an embedding row read back out of REAL embedded libsql, and the ORIGIN IS RESTATED AT THE CANDIDATE as a still-existing split-exhausted node, NOT retired and NOT restated at the prior snapshot (RULING R9(a); apply_ingest_candidate prevalidation rejects any non-candidate version_start, crates/hylla-storage-libsql/src/ingest_checkpoint.rs:691-714). THE RESTATEMENT CONJUNCT IS GRADED ON THE PRE-APPLY ROW as well as in the committed band - the origin row version_start captured off IngestCandidateApply.changes at crates/hylla-ingest/src/pipeline.rs:1289 through the capture-then-delegate Storage decorator ES-WIRE-FOLD introduces - because a mis-stamped row fails the WHOLE candidate with zero writes and a committed-band-only assertion could not localize it. THE FIXTURE IS TWO-SNAPSHOT: ingest N mints the origin under cap, ingest N+1 makes it over-cap and the origin is restated at N+1. A FIRST-INGEST FIXTURE IS UNSATISFIABLE - a window closed at its own mint snapshot is zero-width and SnapshotWindow validation rejects the whole ChangeSet before any write (crates/hylla-model/src/snapshot.rs, RE-DERIVE). AN INERT CHANGE FAILS THIS AT THIS DROPLET PREDECESSOR STATE, AND THE REASON IS NOT SplitDeferred: this droplet is blocked_by ES-WIRE-FOLD, whose paths is crates/hylla-ingest/src/pipeline.rs alone and whose oracle stops at cs.nodes BEFORE apply, so the pre-digest fold already exists and EmbeddingLowerError::SplitDeferred (crates/hylla-ingest/src/embedding.rs:748, returned at :848 only when a slot comes back over-cap under ContentFallback::Split at :847) no longer fires - and an inert change still fails because NO fragment carries an embedding row read back out of the committed band. WITNESS REQUIREMENT: the run MUST report this test SELECTED and MUST read back AT LEAST TWO fragments EACH with an embedding row; a run that publishes zero fragments, or that grades zero embedding rows, is a FAILED run.",
+    "GUARD, can only say NO: the split folds into cs AT OR BEFORE the prepared batch is built (crates/hylla-ingest/src/pipeline.rs:1135-1160), NOT merely before the digest at :1167. REFUTING OBSERVATION: a fragment node added to cs at or after :1135, or a SECOND ChangeSet reaching apply_ingest_candidate. AN INERT CHANGE SATISFIES THIS CLAUSE, so it is a GUARD and NO RED IS OWED OR PERMITTED FOR IT - a child must not resurrect the mandated red that once sat here.",
+    "GUARD, can only say NO, RULING R17: the restated split-exhausted origin is excluded BEFORE planning, from the ARGUMENTS and never from cs. plan_content_embeddings takes its node set as its own parameter (crates/hylla-ingest/src/embedding.rs:970) and is passed cs.nodes at crates/hylla-ingest/src/pipeline.rs:1143; eligible_content_count (crates/hylla-ingest/src/embedding.rs:1069) is passed cs.nodes at crates/hylla-ingest/src/pipeline.rs:1126. A FILTERED VIEW AT THOSE TWO CALL SITES excludes the origin from planning while cs reaches apply INTACT. THE FILTER PREDICATE IS THE TERMINAL SPLIT-EXHAUSTION STATE, NEVER NodeCore::embedding_rejected - eligibility is decided by NodeCore::embedding_eligibility (crates/hylla-model/src/node.rs:490-506, RE-DERIVE), which never reads that flag. PLANNING FIXES THE COUNTS (crates/hylla-ingest/src/embedding.rs:1052-1053 sets nodes_seen and eligible_count), so a post-plan removal leaves the report partition inconsistent whichever counter is decremented. THE COMPLETE PARTITION THE BUILDER MUST HOLD, from validate_completed (crates/hylla-ingest/src/report.rs:705): prepared_count plus ineligible_count plus invalid_utf8_count EQUALS nodes_seen; prepared_count plus invalid_utf8_count is AT MOST eligible_count, which is AT MOST nodes_seen MINUS bookkeeping_count; embedded PLUS rejected_over_cap EQUALS prepared_count; fallback_event_count EQUALS rejected_over_cap. THE EXCLUDED ORIGIN ENTERS NO TERM and prepared_count counts the FRAGMENTS. REFUTING OBSERVATIONS: the origin admitted to the plan and then removed from a counter afterwards; the origin filtered out of cs.nodes itself; embedding_rejected used as the filter predicate; the origin embedded, or rejected a second time, or counted in rejected_over_cap on the run that split it; or any of the four equalities relaxed to make the exclusion fit. A BUILDER THAT CANNOT STATE WHICH TERM EACH OF THE EIGHT COUNTERS LANDS IN REPORTS BLOCKED (DL-242).",
+    "GUARD, can only say NO: the DL-161 hard-fail at crates/hylla-ingest/src/pipeline.rs:1125-1130 still refuses an ingest carrying eligible content with no embedding declaration, BEFORE any mutation. REFUTING: that path publishing, or IngestError::MissingEmbeddingDeclaration (:1128) no longer reachable. Whether eligible_content_count at :1126 counts the ORIGINAL or the FRAGMENTS is answered by ES-P1 and locked here; a builder that picks without reading the ES-P1 transcript reports BLOCKED.",
+    "GUARD, can only say NO: NOTHING reaches the provider above the declared effective cap. REFUTING: an input in a request array whose declared-tokenizer count exceeds GuardConfig effective_cap (crates/hylla-llm/src/guard.rs, RE-DERIVE). EMITTED FRAGMENT SIZE IS NOT GRADED HERE (RULING R16) - it is owned by the emitting arms ES-PAGE, ES-BOUND and ES-CODE, each carrying the R11 carve-out and the R12 arm-sensitive quantifier; this pipeline cannot see arm identity.",
+    "GUARD, can only say NO, RULING R15: this droplet VALIDATES NOTHING about the declared triple and re-derives no threshold, clamp or relational check on it. The R10 conjunction lives ONCE, typed and fail-loud, in the crates/hylla-ingest/src/content_runtime.rs resolver ES-DECL owns; ES-WIRE is blocked_by ES-DECL and that is the NAMED SERIALIZER. REFUTING: any relational check on the declared triple inside this droplet paths, or a declared overlap or per-kind budget that resolves in the cascade and is not readable at the split call site.",
+    "GUARD, can only say NO: this droplet writes ONLY the RETIREMENT region of crates/hylla-ingest/tests/embedding_pipeline.rs - the pre-existing lock split_fallback_defers_after_clean_reconcile_without_candidate_artifact_or_head at :260. The NEW-TEST region of that file belongs to ES-ACC. REFUTING: a new retrieval test added to that file in this diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1114-1300",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "cs at :1114 then the DL-161 hard-fail :1125-1130 then plan :1138 off cs.nodes :1143 then resolve :1153 then digest :1167 then guard_embed :1225 then lower :1236 then one apply :1289"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:748",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EmbeddingLowerError::SplitDeferred variant, returned at :848"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:970",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "plan_content_embeddings takes its node set as its own parameter - the R17 exclusion point"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:1069",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "eligible_content_count - the second R17 exclusion point"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/embedding.rs:1049-1056",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "planning fixes nodes_seen and eligible_count at :1052-1053 - why the exclusion is PRE-plan"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:490-506",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeCore::embedding_eligibility - never reads embedding_rejected"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/embedding_pipeline.rs:260",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "split_fallback_defers_after_clean_reconcile_without_candidate_artifact_or_head - the ONE pre-existing lock this droplet retires"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs:691-714",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "candidate prevalidation rejects any node or edge version_start that is not the candidate"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/report.rs:705",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "validate_completed - the four partition equalities the R17 guard must hold"
+    },
+    {
+      "ref": "SPEC.md:295-297",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "one atomic ChangeSet and the DES-120 falsifiers"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 130,
+    "test_loc": 160,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. THE WHOLE-CRATE FORM IS REQUIRED HERE RATHER THAN A FILTER because this droplet RETIRES a pre-existing lock in crates/hylla-ingest/tests/embedding_pipeline.rs and edits crates/hylla-ingest/src/embedding.rs, so a narrower filter would not observe the retirement. ALL ES-WIRE CHILDREN ON THIS LANE RUN -p hylla-ingest and are NOT DISJOINT - SERIAL, ordered by blocked_by, never concurrent; shared with ES-P1, ES-PAGE, ES-CODE, ES-XFORM and ES-ACC. Real embedded libsql, real bage, real-data fixtures. NEVER mktemp -d (DL-167).",
+    "PRE-EXISTING HEAD LOCK RETIRED BY THIS DROPLET, RE-DERIVE BEFORE BUILDING: split_fallback_defers_after_clean_reconcile_without_candidate_artifact_or_head (crates/hylla-ingest/tests/embedding_pipeline.rs:260) imports EmbeddingLowerError and asserts SplitDeferred plus stops-before-apply. It encodes the defect and MUST be retired or inverted here. A builder hitting an unannounced red pre-existing lock is the DL-242 BLOCKED condition, so this inventory is load-bearing; the OTHER THREE locks belong to ES-WIRE-RESIDUAL and ES-WIRE-REPORTTRUTH and this droplet must NOT touch them.",
+    "REQUIRED RED, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: make the pre-digest split call site a no-op so over-cap prose content reaches lowering unsplit - return the origin unchanged from the split branch rather than removing the branch. The publish-with-fragments assertion MUST go RED. THE RED IS THE ABSENCE OF FRAGMENTS IN THE COMMITTED BAND, NOT A SplitDeferred ERROR - this segment retires that variant, so any falsifier phrased as MUST fail with SplitDeferred is UNRUNNABLE after the deliverable lands. Restore and re-run green.",
+    "SECOND REQUIRED RED, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, AND IT IS GRADED PRE-APPLY SO THAT IT DISCRIMINATES: stamp the restated origin at the PRIOR snapshot instead of at the candidate, changing nothing else - both are the same snapshot type so the mutation compiles. THE ASSERTION THAT MUST GO RED IS THE PRE-APPLY ONE, over the origin row version_start captured off IngestCandidateApply.changes at the crates/hylla-ingest/src/pipeline.rs:1289 handoff through the capture-then-delegate Storage decorator ES-WIRE-FOLD introduces in the cfg(test) module of crates/hylla-ingest/src/pipeline.rs (mod tests at :1779, RE-DERIVE) - NOT the committed-band publish. WHY THE PRE-APPLY FORM IS MANDATORY AND A POST-APPLY ONE IS FORBIDDEN: this mutation trips candidate prevalidation (crates/hylla-storage-libsql/src/ingest_checkpoint.rs:704-713, RE-DERIVE) which returns LibsqlError::IngestCheckpointCorrupt for the WHOLE candidate with ZERO writes, so EVERY committed-band assertion of this droplet reddens together and a post-apply red could not distinguish a mis-stamped origin from any other candidate rejection - the exact defect ES-WIRE-FOLD acceptance forbids in its own graded-over-cs guard. THE DISCRIMINATOR IS TWOFOLD AND BOTH HALVES MUST BE REPORTED: the captured origin row carries the PRIOR snapshot rather than the candidate, and the ingest fails with the TYPED IngestCheckpointCorrupt (minted by fn corrupt at crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1329) whose detail names both snapshot values - which is what proves the R9(a) restatement rule is GRADED rather than assumed. Restore and re-run green.",
+    "NO RED IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). IN PARTICULAR the pre-digest boundary guard owes NO red and a child must not resurrect the one that once sat in this plan. BOTH REDS ARE PRODUCTION MUTATIONS WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red, and a red that edits the TEST, or that changes a DECLARATION, grades the suite or the resolver rather than the seam. An entry that edits a FIXTURE, moves fixture placement or rewrites an assertion is a CONTROL, not a red. Run them ONE AT A TIME.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings, then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features - any change to the EmbeddingLowerError shape is workspace-visible and the workspace gate is blind to a per-crate command (HYLLA.md 2.1). Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

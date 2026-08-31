@@ -1,0 +1,74 @@
+{
+  "id": "ES-XFORM-E",
+  "cascade": "embed-split",
+  "parent": "ES-XFORM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD ORACLE E: byte-identical fragments of one origin mint distinct ids through a colliding-set ordinal",
+  "objective": "ONE SEAM: FRAGMENT ID COLLISION RESOLUTION. Two fragments of the SAME ORIGIN whose contents are BYTE-IDENTICAL mint DISTINCT ids, and EXACTLY ONE disambiguator is permitted - an occurrence ordinal over THE COLLIDING SET ALONE, the members under the SAME ID-CHAIN PARENT that anchor IDENTICALLY. THE ID-CHAIN PARENT ON THIS ARM IS THE ORIGIN AND NEVER THE CONTAINMENT PARENT (RULING R2 b), which SPEC.md:295 places the fragments under and which the declared input tuple cannot even see - only that reading is satisfiable. WHY IT IS NOT THE ORACLE B CHILD: a bare content anchor with NO disambiguator leaves every ORACLE B assertion GREEN, because ORACLE B quantifies over fragments whose contents DIFFER, and reds ONLY here - two clauses, two production mutations, two droplets, and ES-PAGE splits the identical rule the identical way at ES-PAGE CHILD ID-COLLIDE. IT IS ORDERED BEHIND THE ORACLE C CHILD, which is itself behind ORACLE B: all six ES-XFORM children edit crates/hylla-ingest/src/fragment_fold.rs and share one lane command, so the order is A then D then D-TWO then B then C then E and an unordered pair would be a scheduling defect. RISKY FOR THE ORACLE B DATA-SAFETY REASON: the id is the upsert identity an already-ingested corpus re-ingests under, and a colliding pair minting one id silently merges two fragments into one row. CO-OWNED WITH ES-PAGE CHILD ID-COLLIDE under the direct edge ES-XFORM blocked_by ES-PAGE, KEYED ON THAT CHILD ID AND NEVER ON AN ES-PAGE ORACLE ORDINAL since an ordinal shifts whenever ES-PAGE re-cuts its own children; identical wording is never required and only a SUBSTANTIVE divergence between the two refutes (RULINGS R23, R30). NOT IN SCOPE: the positive anchor rule (ORACLE B) and the stability property (ORACLE C), both already landed and only relied on here; anything under crates/hylla-ingest/src/builder. TWIN OBLIGATION: a successor is blocked_by this droplet AND both of its build-QA twins.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-XFORM-C"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/fragment_fold.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "ORACLE, COLLISION RESOLUTION OVER THE COLLIDING SET, ONE OBSERVABLE - THE MINTED ID SET for a fixture carrying two fragments of the SAME ORIGIN with BYTE-IDENTICAL content plus at least one fragment whose content DIFFERS: the byte-identical pair mints DISTINCT ids, the disambiguator is an occurrence ordinal computed over THE COLLIDING SET ALONE - the members under the same ID-CHAIN PARENT, which on this arm is the ORIGIN, that anchor IDENTICALLY - and the id of the NON-COLLIDING fragment is UNCHANGED when a colliding member is inserted upstream. WITNESS REQUIREMENT: the assertion reports the colliding set it computed and asserts it has exactly two members; a run whose colliding set is empty grades nothing and is a FAILED run. AN INERT CHANGE FAILS THIS: at HEAD crates/hylla-ingest/src/builder/chunk.rs:169 mints a bare enumeration index, so neither an anchor nor a disambiguator exists. REFUTING OBSERVATION, for EITHER owner: two byte-identical fragments minting the SAME id; a bare content hash with no named collision resolution; an ordinal computed over ALL fragments rather than over the colliding set; a corpus-positional ordinal; or a colliding set scoped to the containment parent where that differs from the id-chain parent.",
+    "SUBTREE GUARD, can only say NO - THE ORACLE B AND ORACLE C PROPERTIES ARE RELIED ON AND NOT RE-GRADED: the terminal segment stays content-derived and composed through crates/hylla-ingest/src/builder/ids.rs build_id (:74), and an upstream insert still leaves every NON-COLLIDING downstream id unchanged. REFUTING OBSERVATION: this diff changing how the terminal segment is derived, or a downstream NON-COLLIDING id moving as a result of the disambiguator.",
+    "SUBTREE GUARD, can only say NO - THE FUNCTION STAYS PURE: the colliding-set ordinal is computed over the SUPPLIED FRAGMENT LIST ALONE and needs neither I/O nor a persistent registry lookup. REFUTING OBSERVATION: a Storage, BlobStore, Embedder or filesystem type in the signature or the body, or a registry read introduced to disambiguate.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE: this droplet edits crates/hylla-ingest/src/fragment_fold.rs and NOTHING ELSE; crates/hylla-ingest/src/builder/chunk.rs belongs to ES-PAGE CHILD ID-COLLIDE and crates/hylla-ingest/src/builder/ids.rs is read-only here. REFUTING OBSERVATION: any other file in this diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:158-178",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the bare enumeration at :169 - neither an anchor nor a disambiguator exists at HEAD"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/ids.rs:69-80",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "build_id at :74 - the composition path the disambiguated segment goes through"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/fragment_fold.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the transformation module whose id rule this collision clause completes"
+    },
+    {
+      "ref": "SPEC.md:295",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "fragments mint as siblings under the original parent - the containment parent is not the id-chain parent"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(fragment_fold) --no-fail-fast. THE FILTER IS KEYED ON THE MODULE RULING R42 NAMED, crates/hylla-ingest/src/fragment_fold.rs, AND EVERY TEST THIS DROPLET MINTS MUST LIVE IN THAT MODULE SO THE FILTER SELECTS IT - a test(split) filter selects ZERO here, because R42 renamed the module and nothing in it is named split. Report SELECTED test names; a zero-selection run is a FAILED run. LAST of the six ES-XFORM children on this one file, in the order A then D then D-TWO then B then C then E - serial work, not parallel. NEVER mktemp -d (DL-167).",
+    "FALSIFIER ONE, THE FIRST OF THE TWO REQUIRED REDS THIS DROPLET OWES, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: mint the terminal segment as a BARE content anchor with NO disambiguator - delete the ordinal suffix, which still yields a String. The pairwise-distinctness assertion over the byte-identical pair MUST fail WHILE every ORACLE B assertion stays GREEN. That surviving green is REQUIRED evidence these are two observables and not one. Restore and re-run green.",
+    "FALSIFIER TWO, ALSO REQUIRED, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: compute the occurrence ordinal over ALL fragments rather than over the COLLIDING SET ALONE - the same enumerate over a wider iterator, so it compiles. The assertion that a NON-COLLIDING fragment id is unchanged when a colliding member is inserted upstream MUST fail. Restore and re-run green. NEITHER FALSIFIER EDITS AN ASSERTION AND NEITHER INSERTS A FIXTURE AS ITS MUTATION - a fixture insertion proves nothing about the implementation.",
+    "CROSS-OWNER NOTE, RUN AND REPORTED BY BOTH SIDES RATHER THAN ASSUMED: the same two falsifiers run at ES-PAGE CHILD ID-COLLIDE against page chunks under its own id-chain parent, the PAGE. Identical rule, two owners, and a SUBSTANTIVE divergence between the two suites is itself the refutation - identical wording is never required (RULINGS R23, R30).",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

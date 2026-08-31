@@ -1,0 +1,110 @@
+{
+  "id": "ES-PROV-ORIGIN",
+  "cascade": "embed-split",
+  "parent": "ES-PROV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Origin provenance persists and rehydrates - version-distinguishing origin reference plus ordered fragment index, across a drop and reopen",
+  "objective": "ONE SEAM: the PERSISTENCE AND HYDRATION of the ORIGIN half of the NodeCore split-state field ES-PROV-SWEEP mints. STORAGE LAYOUT IS RECORDED AND IS NOT OPEN TO THIS CHILD - the sub-planner selected ARM (i) of the ES-PROV storage-layout fork: ADDITIVE NULLABLE COLUMNS ON THE nodes TABLE plus their ensure-column migration, mirroring the embedding_rejected precedent at crates/hylla-storage-libsql/src/schema.rs:87 (base DDL) and fn ensure_embedding_rejected_column at :532 (the LEGACY-ONLY ALTER arm, closing brace :553). A child implementing arm (ii), a side table, reports BLOCKED. THE COLUMN SHAPE IS ADDITIVE AND SEPARATED BECAUSE THE DES-100 FORECLOSURE GUARD REQUIRES IT: the origin path id and the origin VERSION DISCRIMINATOR are SEPARATE COLUMNS, never one concatenated scalar, so a version-range uuid later lands as an ADDITIONAL column. THE DISCRIMINATOR TYPE AT HEAD IS version_start, because the nodes PRIMARY KEY is (scope_kind, artifact_id, branch, node_id, version_start) at crates/hylla-storage-libsql/src/schema.rs:88 (RE-DERIVE) and version_start is exactly what separates two versions of one path. WHICH version_start IS AN OPEN ORCHESTRATOR-ADJUDICATED GATE CARRIED IN acceptance AND IS NOT DECIDED HERE: under RULING R9(a) the origin is RESTATED AT THE CANDIDATE, so at write time the origin identity carries a SUPERSEDED version_start whose window closes and a CANDIDATE version_start on the restated exhausted row, the two conventions persist DIFFERENT BYTES, and the builder REPORTS BLOCKED if it reaches the write site with no convention recorded. THIS CHILD MINTS NO UUID. WRITE SITE: the node upsert in crates/hylla-storage-libsql/src/apply.rs. HYDRATION SITE: NODE_COLUMNS (crates/hylla-storage-libsql/src/reads.rs:41) and row_to_node (:890), which every node read rehydrates through. NOT HERE: the exhaustion half is ES-PROV-EXHAUST; SQL predicates are ES-PROV-QORIGIN and ES-PROV-QEXHAUST; the index is ES-PROV-INDEX; embedding-window closure is ES-PROV-VCLOSE-FWD and ES-PROV-VCLOSE-SAME. SHARED LANE: -p hylla-storage-libsql, which every ES-PROV storage child runs, so these seven are SERIAL and never concurrent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-PROV-SWEEP"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/reads.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "ES-PROV SUBTREE ORACLE A as the binding clause, ORIGIN PROVENANCE ROUND TRIP. A fragment node written through the REAL embedded libsql adapter carries a VERSION-DISTINGUISHING origin reference - the origin PATH ID plus the origin VERSION DISCRIMINATOR, which at HEAD is a version_start (nodes PRIMARY KEY at crates/hylla-storage-libsql/src/schema.rs:88, RE-DERIVE) - plus the 0-based ORDERED FRAGMENT INDEX, and reads it back UNCHANGED after the connection is DROPPED AND REOPENED. WHICH version_start IS NOT DECIDED BY THIS CLAUSE AND IS GATED BY THE NEXT ONE. ONE OBSERVABLE SERVES THE WHOLE CLAUSE, AND THE INDEX IS ASSERTED EXPLICITLY RATHER THAN INFERRED: the observation mints, from EACH of TWO DIFFERENT VERSIONS of the SAME origin path, TWO fragments at fragment indices 0 and 1, and after drop-and-reopen asserts BOTH that the two versions read back with DIFFERENT origin references AND that each fragment index reads back EQUAL to the index it was written with. THE INDEX EQUALITY ASSERTION IS REQUIRED BECAUSE THE ORIGIN ASSERTION DOES NOT EXERCISE IT: a build that persists the origin reference correctly and defaults every fragment index to 0 satisfies the origin half and MUST go RED here. PATH-ONLY PROVENANCE FAILS THIS AND MUST FAIL IT - SPEC.md:132 and SPEC.md:136 DES-100 make the path id SHARED across versions BY DESIGN. WHY DROP AND REOPEN: a written-but-unhydrated column reads back the construction default SILENTLY; row_to_node (crates/hylla-storage-libsql/src/reads.rs:890, select list NODE_COLUMNS :41) rehydrates on EVERY read so a same-connection read would already expose a missing hydrator, and reopen is a STRICTLY STRONGER durability bar that additionally excludes in-process state. AN INERT CHANGE FAILS THIS: at HEAD no split-state column exists on nodes and rg over crates/hylla-model/src for split_origin and fragment_index returns ZERO. WITNESS REQUIREMENT: the run MUST report this test SELECTED and MUST grade BOTH origin versions and BOTH fragment indices; a run grading zero fragments is a FAILED run.",
+    "BLOCKED GATE, ORCHESTRATOR-ADJUDICATED, UNRESOLVED IN THIS RECORD AND ROUTED UPWARD RATHER THAN GUESSED: WHICH version_start THE ORIGIN VERSION DISCRIMINATOR STORES. RULING R9(a) (ES-PROV comment 2026-08-30T17:50:52Z) rules that the origin is NOT retired at the prior snapshot but RESTATED AT THE CANDIDATE as a still-existing split-exhausted node, so AT WRITE TIME THE ORIGIN IDENTITY CARRIES TWO version_start VALUES - the SUPERSEDED one whose bytes were split and whose window closes, and the CANDIDATE one on the restated exhausted row. THE TWO CONVENTIONS PERSIST DIFFERENT BYTES AND NEITHER IS REFUTED BY ORACLE A, whose only assertion is that two different origin versions yield different references: under the CANDIDATE convention the reference resolves at HEAD to the row that actually carries the exhaustion state, and the ES-PROV-QORIGIN origin predicate answers at HEAD, but the discriminator then always EQUALS the fragment own version_start and carries no information the fragment does not already have; under the SUPERSEDED convention the discriminator is non-redundant and names the version whose bytes were split, but the reference resolves to a CLOSED window, so a HEAD-scoped origin query returns nothing and INV-084 review must be a historical query. THE BUILDER REPORTS BLOCKED if it reaches the write site with no convention recorded in this record. ONCE RULED, THE CONVENTION IS RESTATED HERE AND ORACLE A GAINS THE MATCHING ASSERTION: the persisted discriminator reads back EQUAL to the ruled version_start and NOT EQUAL to the other one, seeded so the two values differ. REFUTING OBSERVATIONS: a builder picking a convention this record does not state; an implementation whose persisted discriminator equals neither candidate; an acceptance run that grades the origin reference without pinning which version_start it holds.",
+    "GUARD, can only say NO: the persisted origin reference stores the path id and the version discriminator in SEPARATE COLUMNS with SEPARATE model serde keys, additive-column-shaped per the crates/hylla-storage-libsql/src/schema.rs:87 embedding_rejected precedent, so the DES-100 uuid half later lands as an ADDITIONAL column. REFUTING: one concatenated opaque scalar, one column, or one serde key carrying both; or a version-range uuid minted here. If a reviewer cannot decide from the diff, the clause is ORCHESTRATOR-ADJUDICATED and reported upward.",
+    "GUARD, can only say NO: the new columns are ADDITIVE and NULLABLE, added to the base DDL beside crates/hylla-storage-libsql/src/schema.rs:87 AND covered by an ensure-column migration mirroring fn ensure_embedding_rejected_column (:532), so a pre-column database opens and its legacy rows hydrate the ZERO value. REFUTING: a NOT NULL column with no default; a schema change that drops or rewrites an existing column; a database created before this droplet failing to open.",
+    "GUARD, can only say NO: this droplet adds NO index. INV-029 index coverage is ES-PROV-INDEX and asserting it here would make that child oracle inert-satisfied. REFUTING: a CREATE INDEX naming a split-state column in this diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:87",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "embedding_rejected base-DDL column - the additive-column precedent"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:88",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "nodes PRIMARY KEY includes version_start - the shipped version discriminator"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:532-553",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "ensure_embedding_rejected_column - the LEGACY-ONLY ALTER arm, called from ensure_schema at :372"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:41",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NODE_COLUMNS select list - the hydration site a written-but-unread column silently defaults through"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:890",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "row_to_node - rehydrates every node read"
+    },
+    {
+      "ref": "SPEC.md:132-137",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-100 path id shared across versions, uuid is what provenance keys on, gate OWED"
+    },
+    {
+      "ref": "SPEC.md:295",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "fragments carry typed split state with origin and ordered index"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 70,
+    "test_loc": 120,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. THIS LANE IS SHARED BY ALL SEVEN ES-PROV STORAGE CHILDREN, so they are ORDERED BY blocked_by AND NEVER CONCURRENT; this droplet additionally shares crates/hylla-storage-libsql/src/apply.rs and reads.rs with its successors. Real embedded libsql on disk, real drop-and-reopen (HYLLA.md section 3). NEVER mktemp -d (DL-167).",
+    "REQUIRED RED A1, HYDRATION, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: remove the origin columns from the SELECT list NODE_COLUMNS (crates/hylla-storage-libsql/src/reads.rs:41, RE-DERIVE) and the matching reads from row_to_node (:890) while continuing to WRITE them, leaving the model field and every assertion untouched. The rehydrated node then carries the construction default and the drop-and-reopen origin assertion MUST go RED. This mutation type-checks because the field remains on NodeCore and is simply populated with its zero value. Restore and re-run green.",
+    "REQUIRED RED A2, PATH-ONLY PROVENANCE, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: at the write site in crates/hylla-storage-libsql/src/apply.rs bind the origin VERSION DISCRIMINATOR parameter to a CONSTANT rather than to the ruled origin version, so the persisted reference carries the path id alone in effect. The two-versions-of-one-origin-path assertion MUST go RED WHILE the single-fragment round trip stays GREEN - that surviving green is REQUIRED evidence, proving the discriminator alone was load-bearing. Binding a same-typed constant type-checks. Restore and re-run green.",
+    "REQUIRED RED A3, INDEX PINNING, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: at the same write site bind the fragment-index parameter to a constant 0 while leaving the origin reference fully correct. The FRAGMENT INDEX EQUALITY assertion MUST go RED WHILE the origin assertions stay GREEN - that surviving green is REQUIRED evidence and is why this mutation is separate: it is the only one proving the index assertion does work rather than riding on the origin observable. Restore and re-run green.",
+    "REQUIRED RED A4, THE LEGACY MIGRATION ARM, ONE PRODUCTION MUTATION, COMPILE-STABLE: remove the ensure-column call for the new columns from the ensure_schema sequence (the embedding_rejected call site is crates/hylla-storage-libsql/src/schema.rs:372, RE-DERIVE) and CHANGE NOTHING ELSE. Only the PRE-COLUMN FIXTURE-DATABASE assertion may go RED. THE OBVIOUS VARIANT IS REJECTED IN WRITING AND MUST NOT BE USED AS THE FALSIFIER FOR THE ROUND TRIP: dropping the migration does NOT redden a FRESH database, because fresh databases take their columns from the BASE DDL - crates/hylla-storage-libsql/src/schema.rs:87 embedding_rejected INTEGER NOT NULL DEFAULT 0 is the precedent and ensure_embedding_rejected_column (:532, closing brace :553) is the LEGACY-ONLY arm. OPENING THE PRE-COLUMN FIXTURE IS NOT THE MUTATION - the mutation is the removed call above, and the fixture open is only how its effect is READ. Restore and re-run green.",
+    "REQUIRED RED A5, THE CONVENTION LOCK, RUNNABLE ONLY AFTER THE ORCHESTRATOR RULES THE ORIGIN VERSION DISCRIMINATOR CONVENTION recorded in acceptance, ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: at the write site bind the discriminator to THE OTHER version_start of the same origin identity - the candidate one if the superseded one was ruled, the superseded one if the candidate one was ruled - and CHANGE NOTHING ELSE. Both are i64 snapshots so the mutation type-checks. The convention assertion MUST go RED WHILE every OTHER ORACLE A assertion stays GREEN, which is exactly the evidence that RED A2 cannot supply: A2 binds a constant and reddens the two-versions assertion, so it can never distinguish the two live conventions from each other. IF NO CONVENTION IS RECORDED THE BUILDER REPORTS BLOCKED rather than choosing one to make this red runnable. Restore and re-run green.",
+    "NO RED IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). EVERY RED ABOVE IS A PRODUCTION MUTATION WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red, and a falsifier that edits a FIXTURE, moves a fixture, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a red. Run the reds ONE AT A TIME, never together, restoring and re-running green after each.",
+    "TWIN FENCE, AN ORDERING DUTY OWED AT PLAN TIME AND WIRED AT TWIN-MINT TIME (R41). This droplet is blocked_by ES-PROV-SWEEP. WHEN THAT PREDECESSOR BUILD-QA TWIN PAIR IS MINTED - ES-PROV-SWEEP-build-qa-proof and ES-PROV-SWEEP-build-qa-falsification - THIS DROPLET blocked_by MUST ADDITIONALLY CARRY BOTH OF THEM. A build-QA twin INHERITS ITS TARGET paths AND RE-RUNS ITS TARGET REQUIRED REDS, and ES-PROV-SWEEP reds S1 and S2 MUTATE PRODUCTION in crates/hylla-model/src/node.rs, so a twin is a WRITER and not a reader; ordering behind the BUILD alone leaves a writer concurrent with a writer. THE SHARED SITE IS NAMED AND IT IS A COMPILED DEPENDENCY RATHER THAN A DECLARED FILE: this droplet does not declare crates/hylla-model/src/node.rs, but its lane CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast COMPILES hylla-model, and ES-PROV-SWEEP additionally declares crates/hylla-storage-libsql/src/apply.rs and reads.rs, which this droplet writes - so the two overlap on FILES as well. RED S2 removing serde(default) from the new field, or RED S1 seeding a NON-zero Default, is observed by this droplet own round trip. THIS FENCE ALSO COVERS THE WHOLE SEGMENT, since ES-PROV-SWEEP is the cascade-wide barrier every storage child compiles behind. THE PAIR IS ITSELF SERIAL: ES-PROV-SWEEP-build-qa-falsification blocked_by ES-PROV-SWEEP-build-qa-proof, two twins of one target being two writers of one file. THE EDGES ARE NOT WRITABLE YET: neither ES-PROV-SWEEP twin record exists on disk and a blocked_by naming an absent node is DANGLING; the six build-QA twin records this cascade DOES hold target ES-P1, ES-ACC and ES-AUDIT, none of them this droplet predecessor, so nothing writable is being deferred and THE OBLIGATION IS WHAT IS GRADED UNTIL THOSE TWO RECORDS EXIST. REFUTING OBSERVATION: this droplet dispatched while the ES-PROV-SWEEP twins are unrun or unordered, or its blocked_by lacking those two edges once the twin records exist.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T03:31:00Z",
+      "author": "planner",
+      "body": "ESCALATION, NOT A PICK. THE ORIGIN VERSION DISCRIMINATOR CONVENTION IS A GENUINE DESIGN FORK THE RECORD DOES NOT DECIDE, AND I REFUSE TO DECIDE IT SILENTLY. RULING R9(a) rules the origin is RESTATED AT THE CANDIDATE, so at write time the origin identity carries TWO version_start values: the SUPERSEDED one whose bytes were split and whose window closes through the ordinary successor-upsert path, and the CANDIDATE one on the restated split-exhausted row. THE TWO CONVENTIONS PERSIST DIFFERENT BYTES AND ORACLE A IS GREEN UNDER EITHER, because its only assertion is that two different origin versions yield different references - under the candidate convention two ingests give two candidates, under the superseded convention two supersededs, and both differ. THE ARGUMENTS ARE BOTH STRONG, WHICH IS WHY THIS IS A FORK AND NOT AN OVERSIGHT. FOR CANDIDATE: the reference resolves AT HEAD to the row that actually carries the exhaustion state, so the ES-PROV-QORIGIN origin predicate and the SPEC.md:277 INV-084 review both answer at HEAD; under the superseded convention the referent is a CLOSED window and a HEAD-scoped origin lookup returns nothing, which also sits badly beside ORACLE F and ORACLE G, whose whole point is that the superseded version stops answering HEAD. FOR SUPERSEDED: provenance is meant to name the version whose BYTES were split, and under the candidate convention the discriminator ALWAYS EQUALS the fragment own version_start, so it carries no information the fragment does not already hold and SPEC.md:136 DES-100 version-range provenance is satisfied only vacuously. APPLIED PENDING THE RULING, IN EXECUTABLE FIELDS: acceptance carries a BLOCKED GATE naming both conventions and their consequences, and the builder REPORTS BLOCKED if it reaches the write site with none recorded; the objective states the same; validation_plan carries RED A5, THE CONVENTION LOCK - bind the discriminator to THE OTHER version_start of the same origin identity and the convention assertion goes RED while every other ORACLE A assertion stays GREEN - which is runnable ONLY once the convention is ruled, and which RED A2 cannot substitute for because A2 binds a constant and cannot distinguish the two live conventions from each other. ONCE RULED: restate the convention in acceptance and add the matching assertion, that the persisted discriminator reads back EQUAL to the ruled version_start and NOT EQUAL to the other, seeded so the two differ."
+    },
+    {
+      "ts": "2026-08-30T23:26:57Z",
+      "author": "orchestrator",
+      "body": "DEVELOPER RULING R43, 2026-08-30 -- THE DES-100 UUID LANDS IN THIS CASCADE, NOT LATER.\n\nASKED AND ANSWERED: 'Does the version-range uuid land in this cascade, or is it the separately owed DES-100 work?' The developer ruled UUID NOW.\n\nWHAT THIS OVERRIDES. ES-PROV-ORIGIN currently defers it -- the record says the DES-100 uuid half 'later lands as an ADDITIONAL column', its objective says THIS CHILD MINTS NO UUID, and its acceptance REFUTES 'a version-range uuid minted here'. All three are now WRONG and must be rewritten. The cross-family lens had already flagged the deferral as a BLOCKER on the ground that SPEC.md:132 and :136 mandate two ids on EVERY node AND EVERY edge, so deferring it is skipping a mandated requirement rather than sequencing optional work.\n\nSCOPE. Fragments minted by a split, AND the new containment edges that attach them, each mint a version-range uuid in the same transformation. This is the developer's own model restated: when a node changes, the old window closes and a new node opens with the SAME path id and a DIFFERENT uuid. The uuid is what provenance keys on (SPEC.md:136), so a fragment whose provenance must survive cannot be minted without one.\n\nINTERACTION WITH THE OMISSION REPAIR. This ruling composes with the split-model correction rather than competing with it: the origin's window CLOSES by omission, the fragments OPEN with fresh uuids at the candidate. The retired origin-version-discriminator column is NOT replaced by a uuid column pointing at the origin -- the origin version stays resolvable by (origin path id, fragment version_start) because windows are half-open with an exclusive end. The uuid is minted ON the fragment as its own identity, which is a different obligation from referencing the origin."
+    }
+  ],
+  "outcome": null
+}

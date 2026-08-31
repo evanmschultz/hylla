@@ -1,0 +1,101 @@
+{
+  "id": "ES-WIRE-FOLD",
+  "cascade": "embed-split",
+  "parent": "ES-WIRE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The freshly built plain origin row folds OUT when the split-exhausted restatement folds IN, graded over cs.nodes before apply",
+  "objective": "ONE SEAM: THE FOLD. crates/hylla-ingest/src/pipeline.rs builds the ONE ChangeSet cs at :1114-1119 (RE-DERIVE) from a plain origin row; the ES-XFORM restatement is a SECOND row for that same identity. crates/hylla-storage-libsql/src/apply.rs:983 find_duplicate_identity, called at :219 and :1443, REJECTS two rows for one identity, so a fold that ADDS the restatement without REMOVING the plain row fails the entire ingest at apply. THIS DROPLET RUNS FIRST IN ITS ARM BECAUSE EVERY LATER ES-WIRE ORACLE PUBLISHES THROUGH THAT SAME apply AND CANNOT GO GREEN UNTIL THE FOLD IS CORRECT. THE FOLD-OUT IS BY ORIGIN IDENTITY, NEVER BY NodeCore::embedding_rejected - the R17 guard and the DL-161 hard-fail guard both forbid that predicate here. THE OBSERVATION IS PRE-APPLY, WHICH IS WHAT MAKES IT INDEPENDENT: a duplicate row fails the WHOLE candidate and reads as a storage error, localizing nothing. THE SEAM IS AVAILABLE BY CONSTRUCTION AND THIS DROPLET DOES NOT INVENT IT: apply_ingest_candidate carries a DEFAULT TRAIT BODY at crates/hylla-storage/src/traits.rs:1468 (RE-DERIVE), the only post-fold pre-apply handoff is the IngestCandidateApply changes field at crates/hylla-ingest/src/pipeline.rs:1289, and this crate already ships the delegating-decorator precedent - DriftInjector at crates/hylla-ingest/src/retraction/apply.rs:1878 with its impl Storage at :1940, a REAL-libsql delegator and explicitly NOT a behavioural mock. THE ASSERTION HOME is the cfg(test) module inside crates/hylla-ingest/src/pipeline.rs (mod tests at :1779, RE-DERIVE). THIS CONSUMES NO PART OF THE ES-ACC CARVE-OUT: this droplet writes NO region of crates/hylla-ingest/tests/embedding_pipeline.rs. RISKY - production ingest path.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ES-SEAL",
+    "ES-XFORM",
+    "ES-DECL",
+    "ES-BOUND",
+    "ES-CODE",
+    "ES-PROV",
+    "ES-P1",
+    "ES-P1-build-qa-proof",
+    "ES-P1-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ES-WIRE SUBTREE ORACLE F as the binding clause. THE OBSERVABLE IS OVER THE NODE LIST AFTER THE FOLD AND BEFORE apply: cs.nodes carries EXACTLY ONE row for the origin identity, AND that one row is the STAMPED split-exhausted restatement, asserted by reading its typed split-exhaustion state off that row. BOTH CONJUNCTS ARE REQUIRED AND A COUNT-ONLY ASSERTION IS FORBIDDEN, BECAUSE THE FIRST CONJUNCT IS INERT-SATISFIED ALONE: at HEAD cs.nodes ALREADY carries exactly one row for the origin identity - the plain row folded in at crates/hylla-ingest/src/pipeline.rs:1114-1119 - so an assertion that only COUNTS rows is GREEN before any split exists and grades nothing. THE FALSIFYING CONJUNCT IS THE SECOND, and a child writing a count-only assertion reports BLOCKED (DL-242). AN INERT CHANGE FAILS THIS: at HEAD no restatement is ever folded in, so the stamped-row conjunct cannot pass. REFUTING OBSERVATIONS: two rows carrying the origin identity in cs.nodes after the fold; the PLAIN row surviving while the stamped restatement is absent; the fold-out removing the STAMPED row instead; an assertion grading only the ROW COUNT; or an ingest that split failing at apply with a duplicate-identity error. WITNESS REQUIREMENT: the run MUST report this test SELECTED and the captured cs.nodes MUST be NON-EMPTY and MUST contain the origin identity; a capture that observed zero ChangeSets, or a run in which the split path was never taken, is a FAILED run, not a pass.",
+    "GUARD, can only say NO: the fold-out predicate is the ORIGIN IDENTITY, never NodeCore::embedding_rejected (crates/hylla-model/src/node.rs:371). REFUTING: embedding_rejected read anywhere in the fold-out.",
+    "GUARD, can only say NO: the assertion is over cs.nodes BEFORE apply and is NOT written as an expectation of the apply-time error. REFUTING: a test that only observes the duplicate-identity failure from crates/hylla-storage-libsql/src/apply.rs:983 find_duplicate_identity - that grades storage rather than the fold and cannot distinguish this defect from any other candidate rejection.",
+    "GUARD, can only say NO: the capture decorator DELEGATES to the real embedded-libsql adapter and is NOT a behavioural mock, mirroring DriftInjector (crates/hylla-ingest/src/retraction/apply.rs:1878, impl Storage at :1940). REFUTING: a decorator that answers a Storage call itself instead of forwarding it, or that changes any observable the pipeline reads back.",
+    "GUARD, can only say NO: this droplet writes NO region of crates/hylla-ingest/tests/embedding_pipeline.rs and consumes no part of the ES-ACC carve-out. REFUTING: an edit to that file in this diff.",
+    "GUARD, can only say NO: exactly ONE ChangeSet reaches apply_ingest_candidate, per SPEC.md:295. REFUTING: a SECOND ChangeSet reaching apply in the split path."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1114-1119",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the ONE ChangeSet cs, built with a PLAIN origin row - the fold site"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1289",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "apply_ingest_candidate with IngestCandidateApply - the only post-fold pre-apply handoff"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1779",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "mod tests - the assertion home"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:1468",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "apply_ingest_candidate default trait body - why a capture-then-delegate decorator is available by construction"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/retraction/apply.rs:1878",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "DriftInjector - the in-crate delegating-decorator precedent, impl Storage at :1940"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:983",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "find_duplicate_identity, called at :219 and :1443 - rejects two rows for one identity"
+    },
+    {
+      "ref": "SPEC.md:295",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "one atomic branch-pinned ChangeSet through apply"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(pipeline)' --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. ALL SIX ES-WIRE CHILDREN RUN -p hylla-ingest AND ARE THEREFORE NOT DISJOINT - they are SERIAL, ordered by blocked_by, never concurrent, and this droplet is FIRST because every later ES-WIRE oracle publishes through the same apply and cannot go green until the fold is correct. Also SHARED with ES-P1, ES-PAGE, ES-CODE, ES-XFORM and ES-ACC. Real embedded libsql, real bage, real-data fixtures (HYLLA.md section 3). NEVER mktemp -d (DL-167).",
+    "FALSIFIER 1 - A REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: at the pre-digest fold site in crates/hylla-ingest/src/pipeline.rs, fold the split-exhausted restatement into cs EXACTLY AS BEFORE but REINSTATE the freshly built PLAIN origin row beside it - the duplicate row the fold-out exists to remove. Pushing a value that is already constructed is compile-stable. The exactly-one-row-for-the-origin-identity assertion over cs.nodes MUST go RED WHILE the stamped-restatement-present assertion stays GREEN. That surviving green is REQUIRED evidence: it proves the mutation produced a DUPLICATE IDENTITY rather than a disabled fold. Restore and re-run green.",
+    "FALSIFIER 2 - A SECOND REQUIRED RED THAT MUST BE RUN AND GO RED, AND IT EXISTS BECAUSE FALSIFIER 1 CANNOT REACH THE SECOND CONJUNCT. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: fold OUT the STAMPED restatement instead of the plain row, leaving exactly one row for the origin identity. The ROW COUNT stays one so a count-only assertion would stay GREEN, and the STAMPED-STATE conjunct MUST go RED. That is the mutation proving the second conjunct does work and that the assertion is not count-only. Restore and re-run green.",
+    "THE TWO FALSIFIERS ABOVE ARE THE ONLY REQUIRED REDS AND BOTH MUST BE RUN. NO FALSIFIER IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). BOTH REDS ARE PRODUCTION MUTATIONS WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red. An entry that edits a FIXTURE, moves fixture placement, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a red. Run them ONE AT A TIME, restoring and re-running green after each. RE-DERIVE crates/hylla-storage-libsql/src/apply.rs:983 find_duplicate_identity and its call sites :219 and :1443 before writing the test.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings. Run ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

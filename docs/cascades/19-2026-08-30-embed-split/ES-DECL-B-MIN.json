@@ -1,0 +1,75 @@
+{
+  "id": "ES-DECL-B-MIN",
+  "cascade": "embed-split",
+  "parent": "ES-DECL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "CHILD ORACLE B-MIN: the declared PER-KIND token MINIMUM, resolved kind-indexed",
+  "objective": "ONE SEAM: KIND-INDEXED MINIMUM RESOLUTION, ORCHESTRATOR RULING R8a. ADD the per-kind token MINIMUM keypath family - embeddings.kind_minimum.default for the definition-supplied default and embeddings.kind_minimum.by_kind.<kind-segment> for a per-kind declaration - in crates/hylla-config/src/embeddings.rs, the SAME family and the SAME R5 layering as the ORACLE B budget and outside models.* for the same executable reason (crates/hylla-config/src/batch_budget.rs:10-16, docs/MVP_DECISIONS_LOG.md:7944-7948). WHY IT EXISTS: RULING R7b moved the overlap rejection threshold from effective_limit onto the declared per-kind MINIMUM and RULING R10 makes that minimum an operand of BOTH validity relations, and NO SUCH DECLARATION EXISTS AT HEAD - the only minimum in the tree is the COMPILED CHARACTER constant crates/hylla-ingest/src/builder/chunk.rs target_min_chars, whose field is declared at :47 inside the ChunkParams struct opening at :43, whose compiled value 500 sits at :65 in the impl Default at :59-69, and whose struct docstring at :39-41 states the unit is Unicode scalar values. THAT COMPILED CONSTANT IS THE ANTI-PATTERN THIS LEAF REPLACES AND IT IS NOT EDITED HERE - it lives under crates/hylla-ingest, outside this droplet file scope. WHY IT IS A SEPARATE DROPLET FROM ORACLE B: deleting the budget definition push cannot falsify the minimum and deleting the minimum definition push cannot falsify the budget, so one mutation can never grade both (DL-241). THE CANONICAL KIND-TO-SEGMENT MAPPING IS ALREADY MINTED BY THE ORACLE B CHILD AND IS REUSED VERBATIM: the TOML-versus-env misroute (crates/hylla-config/src/layers.rs:132) is therefore INERT-SATISFIED here and is carried below as a GUARD with no red owed, which is why it is a required RED on ORACLE B and only a guard here - a second identical red would grade the same production element twice. THIS FAMILY IS ONE HALF OF THE R10 CHECK SET: a kind declared HERE but not in the budget family still enters the conjunction, resolving its budget through embeddings.kind_budget.default, so the enumeration the ENUMERATION child mints must cover BOTH families and this child must not assume its own family is enumerable alone. CROSS-RECORD: ES-PAGE consumes this exact value in its own acceptance clauses and MUST resolve it from this family rather than re-derive it; no count of those clauses is stated, deliberately, because a count about a sibling goes stale the moment that sibling is amended. NOT IN SCOPE: the per-kind BUDGET (ORACLE B); effective_limit (ORACLE C); either R10 relation (ORACLE D-ONE, D-TWO); retiring the compiled character minimum in crates/hylla-ingest/src/builder/chunk.rs. TWIN OBLIGATION: a successor is blocked_by this droplet AND both of its build-QA twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-DECL-B"
+  ],
+  "paths": [
+    "crates/hylla-config/src/embeddings.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE, KIND-INDEXED MINIMUM RESOLUTION, ONE OBSERVABLE - THE MINIMUM RESOLUTION FOR A GIVEN NODE KIND against a cascade carrying the definition layer plus operator layers: a kind DECLARED at embeddings.kind_minimum.by_kind.<kind-segment> resolves to the declared token count, and an UNDECLARED kind resolves the definition-supplied embeddings.kind_minimum.default. THE RETURN IS KIND-INDEXED, never one scalar for the whole ingest. THE UNIT IS TOKENS, NOT CHARACTERS: the only minimum at HEAD is the compiled Unicode-scalar constant crates/hylla-ingest/src/builder/chunk.rs:47 supplied as 500 at :65 (RE-DERIVE both, the struct opening at :43 and its unit stated at :39-41), and rg over crates, app/src and app/src-tauri/src finds NO token-denominated minimum anywhere, so an INERT change FAILS this. REFUTING OBSERVATION: a scalar minimum answering one kind threshold for another; a declared kind that resolves the default instead; a minimum denominated in characters; or a definition layer seeding any models.* key.",
+    "SUBTREE GUARD, can only say NO - RULING R5 THREE-LIMB RULE, read whole: (1) the shipped definition supplies the DEFAULT key, (2) a declaration for a specific kind OUTRANKS it, (3) absent from BOTH is the typed ConfigError::MissingKey naming the exact keypath (crates/hylla-config/src/cascade.rs:63 is the sole mint, RE-DERIVE). REFUTING OBSERVATION, BOTH DIRECTIONS: a resolver returning a value when neither layer supplies one; or a resolver that hard-fails a kind for which the definition default key IS present.",
+    "SUBTREE GUARD, can only say NO, AND IT IS INERT-SATISFIED HERE BY CONSTRUCTION SO NO RED IS OWED: the per-kind minimum key is addressed through the CANONICAL case-normalising kind-to-segment mapping the ORACLE B child already minted, so a kind carrying an uppercase char and an internal dot - code.Function and doc.Section (crates/hylla-model/src/node.rs:321-322) - is reachable identically from a TOML layer and from the environment despite the env keypath fold at crates/hylla-config/src/layers.rs:132. REFUTING OBSERVATION: this droplet minting a SECOND kind-to-segment mapping, or addressing the minimum family by raw kind string instead of through the shared mapping.",
+    "SUBTREE GUARD, can only say NO - NO COMPILED NUMERIC DEFAULT for the per-kind minimum that a user cannot override by declaration; the shipped user-editable DEFINITION pushed as the LEAST-SPECIFIC cascade layer is the permitted shape (crates/hylla-config/src/cascade.rs:44, :54; precedent crates/hylla-config/src/batch_budget.rs:32-36). REFUTING OBSERVATION: a const, a Default impl, an unwrap_or, an unwrap_or_else or an unwrap_or_default supplying a minimum value in crates/hylla-config/src/embeddings.rs.",
+    "SUBTREE GUARD, can only say NO - FILE SCOPE: this droplet edits crates/hylla-config/src/embeddings.rs and NOTHING ELSE, and in particular does not retire the compiled character minimum at crates/hylla-ingest/src/builder/chunk.rs:47 and :65. REFUTING OBSERVATION: any other file in this diff."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:39-69",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the compiled character minimum this token leaf replaces - field :47, value 500 at :65"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:315-325",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "unbounded SmolStr kind vocabulary the minimum is indexed by"
+    },
+    {
+      "ref": "crates/hylla-config/src/batch_budget.rs:10-39",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the shipped definition-layer precedent outside models.*"
+    },
+    {
+      "ref": "SPEC.md:294",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-120 - the minimum is an operand of both R10 validity relations"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 60,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "LANE, THIS DROPLET ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. LAST of the four children holding this lane, ordered behind ORACLE B, so no sibling holds it concurrently. NOT disjoint from -p hylla-ingest or -p hylla-fe-api --all-features. NEVER mktemp -d (DL-167).",
+    "FALSIFIER ONE, THE FIRST OF THE TWO REQUIRED REDS THIS DROPLET OWES, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: DELETE the definition-layer push that supplies embeddings.kind_minimum.default and change nothing else. Re-run: the undeclared-kind minimum resolution MUST fail with the typed ConfigError::MissingKey for that exact keypath WHILE the declared-kind assertion stays GREEN, and WHILE every ORACLE B budget assertion stays GREEN - that second surviving green is REQUIRED evidence the two families are independently falsifiable and therefore two droplets (DL-241). Restore and re-run green.",
+    "FALSIFIER TWO, ALSO REQUIRED, MUST BE RUN AND GO RED, PRODUCTION MUTATION WITH THE ASSERTION FIXED AND COMPILE-STABLE: INVERT the precedence so the default key is consulted before the per-kind key. Re-run: the assertion that a declared kind OUTRANKS the definition default MUST go RED. Restore and re-run green. NEITHER FALSIFIER EDITS AN ASSERTION.",
+    "NO FALSIFIER IS OWED FOR THE CASE-NORMALISATION GUARD AND NONE MAY BE MANDATED HERE: the canonical kind-to-segment mapping is minted by the ORACLE B child, so the identity-mapping mutation grades that droplet production element and is INERT-SATISFIED here - a second identical red would grade the same element twice (DL-241).",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. RATIONALE: hylla-config is compiled by hylla-ingest, hylla-mcp, hylla-cli, hylla-fe-api and the Tauri shell, and the devserver bin behind required-features (crates/hylla-fe-api/Cargo.toml:47-49) is invisible to every per-crate command.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-config --all-targets -- -D warnings. THIS DROPLET RUNS IT ALONE (DL-241)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
