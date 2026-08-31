@@ -7,7 +7,7 @@
   "lens": null,
   "title": "an unhonourable pdf cap declaration is reported, never silently defaulted",
   "objective": "A PDF gate cap the operator declared but that CANNOT be honoured must be REPORTED, never silently replaced by a compiled default. This is a distinct observable from whether a valid declaration reaches the gate, which is why it is its own droplet: DD-CAPS asks whether the value ARRIVES, this asks what happens when it CANNOT. THE FAILURE IS REACHABLE, NOT HYPOTHETICAL: the config layer stores caps as u64 so it never carries a platform-dependent width, while the gate's own struct uses usize, so the mapping is a fallible usize::try_from. A declared value that does not fit is exactly the unhonourable case, and the module doc already says a follow-up must map each value across that boundary. HYLLA.md's first rule is that Hylla ENFORCES DECLARATIONS and FAILS LOUD, passing the real error up rather than papering over it; NO SILENT CAPS is one of the seven invariants. A declaration quietly swapped for a constant violates both, and the silence is the defect rather than the substitution. Decide deliberately whether the outcome is a hard refusal or a reported degradation, and say WHY in the record - both are defensible, silence is not. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "DD-CAPS",
@@ -44,5 +44,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "withdrawn",
+    "evidence": [
+      "WITHDRAWN. This droplet was split out on a premise the orchestrator did not check, and BOTH round-2 lenses independently refuted it. The claim was that the config-to-gate mapping is a fallible usize::try_from, so an operator could declare a cap that cannot be honoured. RE-DERIVED: resolve_cap in crates/hylla-config/src/pdf_gate.rs resolves a Resolved<i64> and REFUSES any value <= 0 with a typed InvalidCap, so the value reaching the u64 is 1..=i64::MAX; every supported target is 64-bit, so the conversion ALWAYS succeeds. The accept arm cannot be constructed on any platform we ship. THE PROPERTY IS NOT UNMET - IT IS ALREADY SATISFIED. Zero, negative, non-integer and missing declarations each produce a typed, reported config error today. So there is nothing to build, and a droplet whose acceptance is already true is inert by construction. The requirement survives as a CONSTRAINT ON DD-CAPS: routing the resolver into production must not swallow those typed errors. Recorded here rather than deleted, because the wrong split is the finding."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

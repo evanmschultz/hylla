@@ -7,12 +7,9 @@
   "lens": null,
   "title": "Seal: planning closed on the doc-ingest defects",
   "objective": "Whole-tree seal per DL-212. No builder dispatches until both plan-QA lenses pass.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "DD-plan-qa-proof-r2",
-    "DD-plan-qa-falsification-r2"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [],
@@ -29,6 +26,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "R66. DD plan-QA closes at round 2 under DL-237's cap, REFUTED by both lenses, which converged INDEPENDENTLY. The convergence is trustworthy because the brief was written under the rule added to SKILL.md after the trust-premise incident: it supplied the governing rules and the bytes, named no conclusion, and assigned no severity. Both lenses still reached the same three defects.\n\nTHE ORCHESTRATOR'S OWN SPLIT WAS THE PRINCIPAL DEFECT, and it is recorded as such. DD-REPORT was split out of DD-CAPS on the premise that the config-to-gate mapping is a fallible usize::try_from, so an operator could declare a cap that cannot be honoured. That premise is FALSE and was accepted from a lens rather than checked: resolve_cap resolves a Resolved<i64> and REFUSES any value at or below zero with a typed InvalidCap, so the value reaching the u64 is 1..=i64::MAX, and every supported target is 64-bit, so the conversion always succeeds. The accept arm cannot be constructed on any platform we ship. DD-REPORT is WITHDRAWN, terminal and in place, with its reasoning on its own record.\n\nTHE PROPERTY IT CHASED IS ALREADY SATISFIED. Zero, negative, non-integer and missing declarations each produce a typed, reported config error today. So it survives not as work but as a CONSTRAINT on DD-CAPS, which now carries it as an explicitly LABELLED GUARD: routing the resolver into production must not swallow those errors. That guard exists so the fix cannot buy its oracle by making failures silent.\n\nDD-DOC's ORACLE WAS ONE-SIDED and is now two-sided. A denylist alone is satisfied by DELETING the false sentences, which would pass the droplet while leaving the parent's guarantee unstated. The doc-lock must now also REQUIRE the affirmative statement that rejected bytes are never parsed.\n\nDD-CAPS's VALIDATION COULD NOT EXERCISE ITS OWN ORACLE. The production path binds pdfium before it can gate anything, and the real-loader tests skip when the vendored dylib is absent. ONE CORRECTION TO THE FALSIFICATION LENS, which called those tests silently green: they are not. They skip LOUDLY by design, printing the absent path, and the code says so in its own docstring. The defect is narrower and still real - a loud skip still EXITS GREEN, so a green command is not by itself evidence the oracle ran. The plan now requires the library's presence to be stated and the executed case pasted, or the droplet reported UNVERIFIED.\n\nCARRIED, NOT CLOSED, and named so the next session does not rediscover them: sizing is all zeros across this cascade and DL-242's reviewability argument is owed on DD-CAPS, which declares five production files; and no droplet owns removing the stale current-state claims in docs/DEFERRED.md and docs/HANDOFF.md, which will still say the resolver has zero production callers after DD-CAPS lands. Both are recorded on the seal rather than fixed silently.\n\nNO ROUND 3 IS MINTED. DL-237 caps plan-QA at two rounds; every repair above is mechanical and verifiable against bytes, and the one finding that required judgement - whether a documentation droplet can have an oracle at all - was ruled in round 1 and applied here."
+    }
+  ],
   "outcome": null
 }

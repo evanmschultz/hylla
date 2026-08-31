@@ -18,12 +18,13 @@
     "crates/hylla-config/src/pdf_gate.rs"
   ],
   "crates": [
-    "hylla-doc"
+    "hylla-doc",
+    "hylla-config"
   ],
   "acceptance": [
-    "ORACLE, enumerated and inert-failing: a doc-lock assertion in crates/hylla-doc names the false phrases and FAILS against the current bytes, then passes after the correction. The enumeration is the point - it reds today at every site it names, which an INERT change cannot do. Sites to cover, each re-derived: crates/hylla-doc/src/gate.rs, crates/hylla-doc/src/loader.rs, and crates/hylla-config/src/pdf_gate.rs, whose module doc carries the same false claim and is in scope precisely because leaves must compose into the parent.",
-    "GUARD, and LABELLED as one because an enumeration cannot settle a universal: a reading confirms no OTHER sentence in the touched files states or implies that pdfium's library is unbound, unloaded or uninitialised on rejection. A guard can only say NO; it does not stand as this droplet's oracle and must not be reported as one.",
-    "The correction is traceable to the real order - the native library is bound AND Pdfium::new initialises the process-global at LOADER CONSTRUCTION, the gate runs later on raw bytes, and bytes reach the parser after that. The guarantee stated is that REJECTED BYTES ARE NEVER PARSED. Behaviour is byte-identical: no ordering, control flow or signature moves, and the only new test is the doc-lock itself."
+    "ORACLE, TWO-SIDED, enumerated and inert-failing: a doc-lock assertion in crates/hylla-doc BOTH denies the false phrases AND requires the affirmative guarantee. The denial half reds today at the sites it names; the affirmative half reds against any wording that removes the false claim WITHOUT stating that rejected bytes are never parsed. One-sided denial is insufficient, because deleting the false text alone would pass a denylist while leaving the parent's guarantee unstated. Sites, each re-derived: crates/hylla-doc/src/gate.rs, crates/hylla-doc/src/loader.rs, crates/hylla-config/src/pdf_gate.rs.",
+    "GUARD, and LABELLED one because an enumeration cannot settle a universal: a reading confirms no OTHER sentence in the touched files states or implies that pdfium's library is unbound, unloaded or uninitialised on rejection. It can only say NO and does not stand as this droplet's oracle.",
+    "The correction is traceable to the real order - the native library is bound AND the process-global is initialised at LOADER CONSTRUCTION, the gate runs later on raw bytes, and bytes reach the parser after that. Behaviour is byte-identical: no ordering, control flow or signature moves, and the only new test is the doc-lock."
   ],
   "context_blocks": [],
   "sizing": {

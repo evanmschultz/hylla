@@ -26,7 +26,8 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "A PDF gate cap DECLARED IN CONFIGURATION is the value the gate ENFORCES on the PRODUCTION ingest path - not merely on a directly-constructed loader. Proven accept-vs-control: one fixture, one declared cap whose value differs from the compiled default, decided differently under the declaration than under the default. A direct-loader test alone does NOT satisfy this clause, because production declarations could still be ignored while it passes."
+    "A PDF gate cap DECLARED IN CONFIGURATION is the value the gate ENFORCES on the PRODUCTION ingest path - not merely on a directly-constructed loader. Proven accept-vs-control: one fixture, one declared cap whose value differs from the compiled default, decided differently under the declaration than under the default.",
+    "GUARD, and labelled one: routing the resolver into production does not SWALLOW the typed config errors that already exist. A zero, negative, non-integer or missing declaration still surfaces its typed error rather than falling back to a compiled default. This is a guard because those errors are already produced today - it can only say NO, and it exists so the fix cannot buy clause 1 by making failures silent, which would violate the fail-loud rule."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,10 +37,12 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config -p hylla-cli -p hylla-mcp. The host crates are in the command because the loader constructors live there and a change to the loader signature breaks them.",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy --workspace --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires this droplet to build and lint clean ALONE, and the loader ctor is consumed by two host crates.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore the compiled default at the gate call site so the declaration stops reaching it, and confirm the accept-vs-control case REDS. Restore and confirm green.",
-    "STATE THE DEFAULTS-LAYER FINDING RATHER THAN WORKING AROUND IT: the PDF-gate defaults are not assembled into the CLI config cascade today, so resolving caps on the ingest path can fail on a missing key. Report whether folding that layer in is required for this droplet, and if it is, say so instead of silently defaulting."
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config -p hylla-cli -p hylla-mcp. The host crates are in the command because the loader constructors live there.",
+    "THE ORACLE NEEDS THE NATIVE LIBRARY AND THE RUN IS NOT EVIDENCE WITHOUT IT. The production path binds pdfium before it can gate anything, and the existing real-loader tests SKIP - loudly, by design, naming the absent path - when the vendored dylib is missing. A loud skip still EXITS GREEN, so a green run does not by itself show the oracle ran. State the vendored library's presence explicitly and paste the line proving the accept-vs-control case EXECUTED; if it is absent, report the droplet UNVERIFIED rather than green.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy --workspace --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires this droplet to build and lint clean ALONE, and the loader ctor is consumed by two host crates plus a hylla-ingest test.",
+    "FALSIFIER, MUST BE RUN AND GO RED TWICE, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore the compiled default at the gate call site and confirm the accept-vs-control case REDS. Then map a typed config error to the compiled default and confirm the GUARD clause REDS. Restore and confirm green.",
+    "REVIEWABILITY ARGUMENT REQUIRED BY DL-242, since this droplet declares five production files: state why the change is reviewable as one unit - it is a single value threading from one resolver through one loader constructor to one gate call, with the host crates touched only at their constructor lines - or SPLIT it and say where.",
+    "STATE THE DEFAULTS-LAYER FINDING RATHER THAN WORKING AROUND IT: the PDF-gate defaults are not assembled into the CLI config cascade, and the MCP path constructs an empty cascade, so resolving caps can fail on a missing key. Report whether folding that layer in is required here; if it is, it is part of this droplet, not a silent assumption."
   ],
   "unknowns": [],
   "seams": [],
