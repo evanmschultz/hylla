@@ -228,6 +228,64 @@ def metachar_prose_survives_amendment() -> bool:
         return ok
 
 
+def create_and_replace_agree_on_paths() -> bool:
+    """THE ORACLE: one element list, two write verbs, one array.
+
+    A scope repaired by `replace` is graded by the concurrent-write rule, which compares
+    path elements for EQUALITY. Two spellings of one array mean the repaired half never
+    equals the created half and the rule goes blind on exactly the field being repaired.
+    """
+    label = "create and replace spell the SAME paths array from the same elements"
+    elements = ["--value", "a/x.rs,a/y.rs", "--value", "b/z.rs"]
+    want = ["a/x.rs", "a/y.rs", "b/z.rs"]
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        build_fixture(dst)
+        made = [("create", "--id", "PC-C1", "--cascade", "fx", "--structural-type",
+                 "droplet", "--kind", "build", "--title", "t", "--objective", "o",
+                 "--paths", "a/x.rs,a/y.rs", "--paths", "b/z.rs"),
+                ("create", "--id", "PC-C2", "--cascade", "fx", "--structural-type",
+                 "droplet", "--kind", "build", "--title", "t", "--objective", "o",
+                 "--paths", "stale/superseded.rs"),
+                ("replace", "--id", "PC-C2", "--field", "paths", *elements)]
+        for step in made:
+            rc, out = run(dst, *step)
+            if rc:
+                print(f"FAIL  [OK    ] {label} — {' '.join(step[:4])}: {out.strip()[:200]}")
+                return False
+        created, replaced = node(dst, "PC-C1")["paths"], node(dst, "PC-C2")["paths"]
+        ok = created == want and replaced == want
+        print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+        if not ok:
+            print(f"        create={created!r}\n        replace={replaced!r}")
+        return ok
+
+
+def value_file_flattens_into_a_path_shaped_field() -> bool:
+    """THE ORACLE: a scope supplied by file reaches the array spelled as `create` spells it.
+
+    A refuted scope is repaired from a file precisely when a shell must not touch it, so
+    the file route has to land the SAME elements the inline route lands — one per path,
+    the separator gone. A file that arrived whole would store a packed element the
+    concurrent-write rule can never match.
+    """
+    label = "a --value-file line reaches paths as one element per path"
+    want = ["crates/hylla-mcp/src/tools/gdd.rs", "crates/hylla-gdd/src/lib.rs"]
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        build_fixture(dst)
+        src = pathlib.Path(tmp) / "scope.txt"
+        src.write_text(",".join(want) + "\n")
+        rc, out = run(dst, "replace", "--id", "PC-B1", "--field", "paths",
+                      "--value-file", str(src))
+        got = node(dst, "PC-B1")["paths"] if not rc else None
+        ok = not rc and got == want
+        print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+        if not ok:
+            print(f"        rc={rc} paths={got!r}\n        {out.strip()[:200]}")
+        return ok
+
+
 # The refutation itself. `failed` is terminal, which is what wedges every dependent.
 REFUTE = ("outcome", "--id", "PC-plan-qa-falsification", "--verdict", "refuted (3 blocking)",
           "--status", "failed", "--ts", "2026-08-30")
@@ -400,6 +458,38 @@ R = [
          "replace", "--id", "PC-B1", "--field", "acceptance",
          "--value", f"names {chr(96)}apply{chr(96)} literally"),
 
+    # --- a REFUTED file scope is corrected in the array the concurrent-write rule reads,
+    # never only in prose beside it. paths and crates are path-shaped, so they flatten like
+    # `create`; prose stays whole, because a separator with no escape shreds a clause. ---
+    case("replace rewrites crates, flattening exactly as create does", "OK",
+         "replace", "--id", "PC-B1", "--field", "crates",
+         "--value", "hylla-model,hylla-storage", "--value", "hylla-mcp",
+         after=lambda d: node(d, "PC-B1")["crates"] ==
+         ["hylla-model", "hylla-storage", "hylla-mcp"]),
+    case("replace --field paths with no value still refuses — a truncated line "
+         "cannot blank a scope", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths",
+         out_has="an empty list is the state this verb repairs"),
+    case("a comma-bearing acceptance clause is still ONE clause after replace", "OK",
+         "replace", "--id", "PC-B1", "--field", "acceptance",
+         "--value", "returns zero, and the run exits 0",
+         after=lambda d: node(d, "PC-B1")["acceptance"] ==
+         ["returns zero, and the run exits 0"]),
+    # A separator alone flattens to nothing, so the emptying check only sees the truth
+    # once the split has already run. Reading the exit code alone would pass over a
+    # scope blanked on the way to the refusal.
+    case("replace --field paths with a separator-only value refuses and the scope "
+         "SURVIVES", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths", "--value", ",",
+         pre=("replace", "--id", "PC-B1", "--field", "paths", "--value", "a/x.rs,a/y.rs"),
+         out_has="an empty list is the state this verb repairs",
+         after=lambda d: node(d, "PC-B1")["paths"] == ["a/x.rs", "a/y.rs"]),
+    case("a comma-bearing validation step is still ONE step after replace", "OK",
+         "replace", "--id", "PC-B1", "--field", "validation_plan",
+         "--value", "run the suite, read the token, and expect 0 failures",
+         after=lambda d: node(d, "PC-B1")["validation_plan"] ==
+         ["run the suite, read the token, and expect 0 failures"]),
+
     # --- comments are append-only BY CONSTRUCTION ---
     case("comment appends and preserves prior entries", "OK",
          "comment", "--id", "PC-B1", "--author", "orchestrator",
@@ -519,6 +609,8 @@ R = [
          after=lambda d: unaccused(d, "PC-B9")),
 
     metachar_prose_survives_amendment(),
+    create_and_replace_agree_on_paths(),
+    value_file_flattens_into_a_path_shaped_field(),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")

@@ -44,7 +44,12 @@ SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"
 # repaired — and repair means correcting a wrong clause, which appending cannot do.
 # blocked_by is excluded: an ordering edge is the one thing a whole-list write can
 # silently drop, so it keeps `block`/`unblock`, one edge per verb.
-AMENDABLE = {"acceptance", "validation_plan"}
+# PATH_SHAPED elements flatten through `_split` exactly as `create` writes them: one field,
+# one spelling, or the concurrent-write detector's equality compare goes blind on the very
+# scope a refuted lens just repaired. Prose stays verbatim — a separator with no escape
+# shreds an author's clause.
+PATH_SHAPED = {"paths", "crates"}
+AMENDABLE = {"acceptance", "validation_plan"} | PATH_SHAPED
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
@@ -196,7 +201,7 @@ def cmd_set(a):
 
 
 def cmd_replace(a):
-    """Rewrite one AMENDABLE list whole, verbatim, never empty.
+    """Rewrite one AMENDABLE list whole, never empty. Prose verbatim, PATH_SHAPED split.
 
     REPLACE and not append, named in the verb so no call site can be read the other
     way — appending cannot retract a wrong clause, and a record graded against a
@@ -207,7 +212,8 @@ def cmd_replace(a):
 
     One `--value` per element, no separator character: a separator with no escape
     shreds any clause that legitimately contains it, silently, in a record that
-    stays valid JSON.
+    stays valid JSON. A PATH_SHAPED field is the exception and splits, because it
+    must reach the record spelled exactly as `create` spells it.
     """
     if a.field not in AMENDABLE:
         die(f"field {a.field!r} is not replaceable here (replaceable: {sorted(AMENDABLE)}). "
@@ -221,6 +227,8 @@ def cmd_replace(a):
         text = pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n")
         if text.strip():
             vals.append(text)
+    if a.field in PATH_SHAPED:
+        vals = _split(vals)
     if not vals:
         die(f"`replace --field {a.field}` needs at least one non-empty value — "
             "an empty list is the state this verb repairs, never one it may write")
@@ -539,9 +547,10 @@ r = common(sub.add_parser("replace"))
 r.add_argument("--field", required=True,
                help=f"one of {sorted(AMENDABLE)}; the whole list is rewritten")
 r.add_argument("--value", action="append",
-               help="ONE element; repeat the flag per element. Stored verbatim, never split")
+               help="ONE element; repeat the flag per element. Prose is stored verbatim; "
+                    f"{sorted(PATH_SHAPED)} also comma-split, as `create` does")
 r.add_argument("--value-file", dest="value_file", action="append",
-               help="ONE element read from a file, so no shell can substitute it")
+               help="one file, no shell substitution; a PATH_SHAPED field still comma-splits it")
 r.set_defaults(fn=cmd_replace)
 
 m = common(sub.add_parser("comment"))
