@@ -1,0 +1,47 @@
+{
+  "id": "DD-DOC-FIX2",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the doc-lock detects a deleted guarantee and stops pretending to read meaning",
+  "objective": "THE AFFIRMATIVE HALF BECOMES PRESENCE-ONLY. Delete the negation machinery entirely - the clause-versus-sentence split, the negator word set and the retractor word set - and require only that the canonical guarantee sentence APPEARS in the API-surface rustdoc of each of the three files. No word lists, no clause splitting, no sentence parsing. WHY, AND THIS IS A RULING RATHER THAN ANOTHER ITERATION. Four rounds have each refined the vocabulary and each been refuted by a sentence the previous round did not anticipate. Round four supplied the decisive pair, both following directly from the code's structure rather than from exotic prose: a FALSE sentence that PASSES, because a comma empties the trailing clause so the negator scan never sees the word that negates it while the sentence-wide retractor list does not contain that word either; and a TRUE sentence that FAILS, because it uses a retractor word in an innocent construction. One rule, one false positive, one false negative. That is not a gap in a word list. DECIDING WHETHER PROSE AFFIRMS A CLAIM IS NOT SOMETHING A SUBSTRING RULE CAN DO, and each round spent widening the vocabulary has bought a new hole rather than closed the old one. WHAT PRESENCE-ONLY STILL BUYS, and it is the realistic failure mode: it catches DELETION. The defect this lock exists for was a false claim that shipped and a guarantee that went unstated; an author removing or rewording the sentence away is caught, deterministically, forever. WHAT IT DOES NOT CATCH, AND THE TEST MUST SAY SO IN ITS OWN WORDS: a deliberately-worded denial sitting next to the guarantee. That is not the threat model. These are our own docs in our own repo; the hazard is accident - a stale sentence, a careless edit - not an author sabotaging their own documentation. A lock that admits its bound is honest; one that implies it decides meaning invites the next reader to trust it further than it goes, which is exactly how the original false claim survived review. THE DENIAL HALF IS UNCHANGED AND UNREFUTED across all four rounds: a fixed list of false ordering claims, matched WIDE over every comment including the test module. It is decidable because it names the exact wrong sentences we actually shipped once. Do not touch it, and do not fold the affirmative half into it. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX",
+    "DD-DOC-FIX-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "THE CANONICAL GUARANTEE SENTENCE IS PRESENT IN THE API-SURFACE RUSTDOC OF ALL THREE FILES, and its ABSENCE from any one of them REDS. Accept-vs-control in one run over synthetic sources: a source carrying it in API rustdoc PASSES, and the same source with it removed FAILS. NO NEGATION ANALYSIS REMAINS - assert positively that the negator and retractor word sets and the clause split are GONE from the file, because leaving them dead would leave the next reader believing the lock still decides meaning.",
+    "GUARD, and labelled one: the DENIAL half still REDS on a false ordering claim placed in an ORDINARY comment inside the test module. It can only say NO, and it is here so that narrowing the affirmative half cannot narrow the denial with it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config. Re-derive the baseline by running it BEFORE any edit; it is 182 passed and 1 skipped at HEAD, but confirm that rather than trusting it.",
+    "THE TEST'S OWN WHY-COMMENT MUST STATE THE BOUND IN PLAIN WORDS: this lock detects that the sentence is GONE, and does NOT decide whether surrounding prose affirms or denies it. Say why - four rounds of word lists produced a false positive and a false negative under one rule - without narrating the rounds as history.",
+    "NO PRODUCTION PROSE CHANGES. All three files already carry the sentence in API rustdoc; if the rule needs prose edited to pass, the rule is wrong. Report the diff and confirm it is confined to the test module.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE SOURCE UNDER TEST AND NEVER THE ASSERTION: remove the guarantee sentence from one file's API rustdoc and confirm the affirmative half REDS; separately place a false ordering claim in an ordinary comment inside the test module and confirm the DENIAL half REDS. Restore after each and confirm the total returns.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

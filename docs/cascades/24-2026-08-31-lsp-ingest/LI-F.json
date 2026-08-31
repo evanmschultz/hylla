@@ -7,7 +7,7 @@
   "lens": null,
   "title": "fork ruling: request sequence, determinism, and whether the unit is justified",
   "objective": "CONFLUENCE. Carry the ruling the two probes produce, and hold the build layer until it exists. WHAT THIS NODE DECIDES, from LI-P1's measured gap and LI-P2's executed comparison rather than from argument: which request sequence the resolution pass uses; whether determinism needs an indexing-complete wait before any edge is minted; and whether the measured recall gain justifies the unit at all, which is a REAL POSSIBLE OUTCOME and must stay available - a probe that shows the gap is small is a finding, not a failure, and this node must be able to rule the build layer unjustified without that reading as a defeat. THE FIRST CONSTRAINT IS PRESERVED HERE OR NOWHERE: an LSP raises RECALL and must not buy it by emitting an edge the server did not resolve. The no-fabrication mechanism is structural - an LSP Location becomes an edge ONLY when it lands inside a real indexed decl span, so no match means no edge by construction rather than by promise. Confirm that mechanism survives whichever sequence the probes select. NO BUILDER DISPATCHES ANYWHERE IN THIS CASCADE UNTIL THIS NODE HOLDS A RULING.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "LI-P1",
@@ -18,7 +18,14 @@
     "hylla-ingest",
     "hylla-settings"
   ],
-  "acceptance": [],
+  "acceptance": [
+    "ORACLE. A cross-file call whose callee did not arrive through a named import produces a calls edge from the enclosing function decl to the callee decl, on a real fixture through the PRODUCTION ingest path with a real registered rust-analyzer - and the SAME fixture ingested with NO registration produces ZERO calls edges. ONE OBSERVABLE: the from/to/relation-kind row set read out of real libsql, accept versus control. An inert change fails it, because control and accept would be identical.",
+    "ORACLE. IngestReport carries a per-language LSP disposition, and an ingest over a fixture with one registered and one unregistered language yields exactly one Resolved entry and one NotRegistered entry NAMING the unregistered language. ONE OBSERVABLE: the deserialized report value. An inert change yields a default report and fails. THIS IS THE FIELD ACCEPTANCE CLAUSE 2 NEEDS AND NOTHING CARRIES TODAY.",
+    "GUARD, inert-satisfied, can only say NO: no calls edge exists whose target is absent from this ingest's decl span index, and none whose target the server did not return. Vacuously true of an inert implementation, which is exactly why it is a guard and never the oracle.",
+    "ORACLE. A registration whose root markers are ABSENT produces a typed refusal for that language, reported in the disposition, with zero calls edges for it - while an explicitly EMPTY marker list proceeds and anchors at the ingest repo root. ONE OBSERVABLE: the disposition plus the per-language edge count across the two registrations. An inert implementation silently picks an anchor and proceeds, and fails.",
+    "ORACLE. The same fixture ingested twice against FRESH server processes yields byte-identical calls edge sets, and removing the readiness gate from production makes the first run's set EMPTY. ONE OBSERVABLE: set equality of the two runs. The falsifier is known to reach red - the probe measured ten of ten queries empty with no gate.",
+    "GUARD on the dispatch ruling: a dyn or interface-dispatched callee is minted to the DECLARATION, is not suppressed, and does not point at an impl."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
@@ -26,12 +33,55 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "LI-F ships no code and runs no Cargo command of its own. Its validation is python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/24-2026-08-31-lsp-ingest plus re-derivation of every file and line in the ruling against real bytes.",
+    "THE BUILD LAYER IS ONE CRATE LANE AND IS THEREFORE SERIAL BY CONSTRUCTION - a NAMED legitimate serializer, not an unordered plan. Every build droplet runs the same hylla-ingest command against the standing gate dir and they additionally share pipeline.rs, so each carries a blocked_by on its predecessor. The ONLY concurrent pair is the two assembly-site droplets, which are disjoint crates, disjoint files and disjoint commands.",
+    "Every LSP-touching tier runs against a REAL registered server on a REAL fixture per HYLLA.md section 3. A tier that cannot reach its server MUST report SKIP NAMING the absent server - never a false PASS and never a false FAIL.",
+    "Every droplet names a falsifier that MUST be executed and MUST go RED by mutating PRODUCTION code, never by loosening an assertion.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate pinned on every command. The report droplet adds a defaulted field to IngestReport and every out-of-crate construction site is a TEST using struct update syntax, so the change is non-breaking - verify that rather than assuming it."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE RULING. Every decision names the executed evidence that decides it and what would have changed it, because a ruling that cannot say what would have reversed it is an opinion.\n\nSCOPE NARROWS TO TWO CONSTRUCT CLASSES, and this is the largest decision here. Only the type-directed call and trait or interface dispatch are LSP work. THE OTHER THREE ARE NOT, and each is excluded for a measured reason rather than for cost: the re-export chain is ALREADY followed to the symbol's final home in both languages, so the residual is a dropped edge to the named facade module, which is an imports-pass concern no LSP request touches; the dynamic import produces NO ImportFact from bage at all, so no request can repair a fact that was never emitted; and the cfg-gated import is a STATIC RESOLVER defect, because all three production resolve call sites pass the literal static site kind, which makes the conditional taxonomy dead code that would discard an LSP answer anyway. WOULD HAVE CHANGED IT: any of the three showing a WRONG edge rather than a missing one, or the dynamic case showing an ImportFact that reached the resolver as ambiguous.\n\nTHE UNIT IS JUSTIFIED, AND THIS WAS NOT A FOREGONE CONCLUSION. The measured gain is not a marginal recall delta - it is the ENTIRE calls relation. The probe's fixture produced 120 edges across contains, imports and references, and ZERO calls edges; re-derived independently, the only occurrence of that relation name in the ingest crate is inside a test mutation macro, so no production emitter exists. WOULD HAVE CHANGED IT: the type-directed callee turning out to be reachable through the existing references pass; or no request sequence returning both call site and callee; or a single wrong callee anywhere in the executed set. Any one and this node would have ruled the layer unjustified, which was a real available outcome.\n\nREQUEST SEQUENCE: prepare call hierarchy AT THE ENCLOSING FUNCTION'S NAME, then outgoing calls - one pair per FUNCTION declaration, never per identifier and never at the call-site token. It wins on four measured grounds rather than by elimination, which matters because a warm definition ALSO reaches the callee: it is the only request returning the caller-side call span TOGETHER with the callee, and an edge needs both; it is one pair per function rather than one query per identifier; it is priming-independent on the TypeScript server where definition is not; and it became correct at or before every point definition did. It never returned a wrong callee - on an unresolvable case it OMITTED that callee and still returned the resolvable one. Anchor the target on the CALLEE's selection range, because the caller-side range width differs by server.\n\nDETERMINISM REQUIRES A READINESS WAIT AND IT MUST BE PROBE-UNTIL-ANSWERED. The answers are deterministic; the READINESS is not, and cold versus warm is total rather than a drift - ten of ten queries empty with no gate. No progress token is a valid gate: cache priming is neither necessary, since a query was already correct before it began, nor sufficient, since the query was still empty at its first end; and the indexing token does not exist at all, a wait on that name timing out after two minutes.\n\nTHE BAGE PREREQUISITE IS NOW SATISFIED, and the ruling depended on it. The planner correctly recorded that the readiness gate did not exist at the pin and that the build layer must not dispatch without it. Since that pass ran, bage v0.8.6 was tagged and hylla's pin bumped, delivering all three things the ruling needs: the readiness gate taking a caller-supplied probe position, a typed deadline distinct from the query deadline, and the corrected docstrings in all four query methods. Verified by the orchestrator: 359 bage tests pass, hylla builds clean on the new pin and its bage-consuming crates run 889 tests green.\n\nTRAIT AND INTERFACE DISPATCH: MINT THE EDGE TO THE DECLARATION. Do not suppress it, do not chase the impl, add no machinery. Both servers return the declaration, so the edge is exactly what the server resolved - which is the only property the no-fabrication constraint protects. THE ALTERNATIVES COST MORE FOR LESS: suppressing forfeits an entire measured construct class AND needs a classification pass to know what to suppress, so it is more code for less recall; chasing the impl is not callable at the pin at all, and returns the impl rather than the abstractly dispatched target, so on a trait with several impls it either fabricates one arbitrary edge or mints several the call site does not all reach. The honest cost of the choice: a calls edge to a trait method under-specifies which body runs. That is recorded as a known gap, not repaired, because the graph ALREADY carries the distinction - the callee's containment parent is the trait or interface declaration, so a consumer can tell a trait-method callee from a free-function callee by reading containment. A provenance flag would be speculative structure for information already present.\n\nABSENT ROOT MARKERS MEAN AN INCOMPLETE DECLARATION: report and refuse that language. An explicitly EMPTY list means no markers and anchors at the ingest repo root, which is the operator's own argument rather than a compiled default. The refusal costs no real user anything, and that is what makes it cheap rather than principled-but-painful: the CLI writer always supplies a list, so a null can only arrive from a raw insert. The type already distinguished three states; only the meaning assigned to one was wrong.\n\nMETHOD GRANULARITY IS NARROWER THAN THE LENS CLAIMED, AND THE ORCHESTRATOR RE-DERIVED BOTH HALVES. RUST IS FINE: a method in an impl is a function item, which IS in the candidacy list, so its own span is the innermost enclosing declaration and method-granularity targets are available today. TYPESCRIPT IS NOT: a method definition is absent from that list, so neither a source nor an LSP-located target can bind at method granularity and it lands in the enclosing class span - locked today by a test whose very name records the coarse attribution. PYTHON IS UNVERIFIED and must be MEASURED rather than assumed: the locked case is a DECORATOR use sitting outside the inner definition, and whether a use in a decorated method's BODY is also coarse was not executed. So this is ONE BOUNDED DROPLET AND THE FIRST ONE, not the largest item in the layer - which is a correction to what was recorded earlier from the lens.\n\nTHE REGISTRY REACHES INGEST BY CALLER INJECTION AND THE INGEST CRATE GAINS NO SETTINGS DEPENDENCY. The precedent is exact and already shipped in the same file: a with-runtime setter over a plain owned struct. Both production assembly crates already carry both dependencies. A CONSEQUENCE THAT MUST BE STATED IN THE REPORT RATHER THAN DISCOVERED: the FE api crate has the settings dependency only behind its devserver feature, so the FE ingest path gets NO registry and reports every language as not registered - correct and reported, not a defect.\n\nTHE BLOCKING CLIENT BRIDGES BY A SHARED POOL PLUS A BLOCKING TASK, AND THE RESOLUTION PASS RUNS AFTER THE PER-FILE FAN-OUT RATHER THAN INSIDE IT. The serialization cost is STRUCTURAL AND MUST BE PLANNED FOR, NOT DISCOVERED: the pool runs its closure under a per-server lock, so every concurrent caller on the same root and language serializes onto ONE server, and the effective concurrency is the number of registered languages regardless of how wide ingest fans out. Running it inside the fan-out would put every worker on one mutex.\n\nNO OPT-IN FLAG. The presence of a registration IS the declaration. A compiled default posture would be Hylla choosing policy, which the first rule forbids.\n\nTWO ESCALATIONS, BOTH OUTSIDE THIS CASCADE AND NEITHER OWNED BY ANY NODE. First, the settings crate's own docstrings assert the fallback-to-a-default-anchor behaviour this ruling reverses, and an ingest droplet must not silently diverge from prose in another crate. Second, and re-derived by the orchestrator against real bytes: the FE session manager hardcodes a git-directory anchor when the declared marker list is empty. That is a second, independent violation of the same hardcodes-nothing rule, on the GDD-IDE path, and nothing tracks it."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Planner estimate summed over the eight proposed build droplets, attributed to real call sites; plan-QA and build-QA re-derive per droplet and no count is a cap.",
+      "derived": {
+        "prod_symbols": 20,
+        "prod_loc": 785,
+        "test_loc": 1030,
+        "prod_files": 8
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 20
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 785
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 1030
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 8
+        }
+      }
+    }
+  ]
 }
