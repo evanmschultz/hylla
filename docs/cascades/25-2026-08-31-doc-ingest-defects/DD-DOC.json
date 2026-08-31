@@ -1,0 +1,41 @@
+{
+  "id": "DD-DOC",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the pdf gate doc claims the guarantee it actually has",
+  "objective": "crates/hylla-doc's module docs claim the pre-parse gate runs BEFORE pdfium binds its native library, and that the process-global OnceCell never initialises on a rejected input. Both are false: bind_to_library runs at loader construction, before any PDF byte is read, so the library is bound regardless of what any later gate decides. WHAT IS TRUE AND IS WORTH STATING PRECISELY: the gate runs on raw bytes before the document is handed to pdfium, so a hostile PDF is never PARSED - which is the property that matters, because the parser is the attack surface. Correct the docs to claim exactly that. DOCUMENTATION ONLY: change no ordering, no control flow and no signature. A reader must come away knowing the library is loaded but the bytes are not parsed. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-doc/src/loader.rs",
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "No sentence in crates/hylla-doc states or implies that pdfium's native library is unbound, unloaded or uninitialised when a PDF is rejected, and the docs state that the gate's guarantee is that rejected bytes are never PARSED. The claim is traceable to the real call order: binding at loader construction, gate before parse. Behaviour is byte-identical and the crate's pass count is unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. Record the pass count before and after; they must match, because a doc change that moves a test count is not a doc change. cargo doc -p hylla-doc --no-deps builds clean; cargo fmt --check exits 0.",
+    "THE FALSIFIER IS A READING, because the doc is the deliverable: show the bind_to_library call site and the gate call site with their real line numbers and their order in the execution path, and show the new wording is entailed by that order. Then show git diff touches only comment lines - any non-comment change REFUTES this droplet."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

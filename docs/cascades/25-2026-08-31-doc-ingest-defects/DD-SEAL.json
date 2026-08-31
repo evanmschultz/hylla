@@ -1,0 +1,31 @@
+{
+  "id": "DD-SEAL",
+  "cascade": "doc-ingest-defects",
+  "parent": null,
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: planning closed on the doc-ingest defects",
+  "objective": "Whole-tree seal per DL-212. No builder dispatches until both plan-QA lenses pass.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

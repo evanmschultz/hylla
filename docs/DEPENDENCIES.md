@@ -295,12 +295,25 @@ decision, not a shortage of effort.
   the gap it was proposed to close, and its core dep `magika` pulls onnxruntime plus a bundled neural
   net that `cargo xtask size` would report as zero. If ever wanted, it is a **user-declared external
   converter** the user installs and declares, never a shipped dep — so §2 never has to govern PyPI.
-- **Firecrawl** — **server REJECTED, SDK conditionally allowed.** The server is AGPL-3.0 and drives a
-  Playwright browser pool that EXECUTES REMOTE JAVASCRIPT, conflicting with the DL-1 ingest trust
-  boundary. The SDKs are MIT (Rust crate 2.17.0). Permitted only as a **user-declared option** for
-  URL/DOI ingest against a service the USER operates — never bundled, never spawned by us, never a
-  local document parser. Superseded in preference by the local-first design; see
-  `docs/design/LOCAL_WEB_INGEST.md`.
+- **Firecrawl** — **server REJECTED, SDK conditionally allowed.** The server is AGPL-3.0 and EXECUTES
+  REMOTE JAVASCRIPT. **The browser is a DETACHABLE SERVICE, not embedded**: the API holds no browser
+  and POSTs to `PLAYWRIGHT_MICROSERVICE_URL`, served by a separate `apps/playwright-service-ts`
+  container that runs `playwright install chromium`. That architecture — browser optional, supplied
+  out-of-process, never in the binary — is the one Hylla wants, and is why this entry is worth
+  keeping after the rejection.
+  **Their static-vs-dynamic strategy is a QUALITY WATERFALL, not detection:** 15 engines ranked
+  (`fetch` 5, `playwright` 20, `chrome-cdp` 50), tried cheapest-first, with the only content signal
+  applied post-hoc — `isLongEnough = checkMarkdown.trim().length > 0`. **No production system decides
+  client-rendered-vs-static from raw HTML alone**; Crawlee's adaptive crawler instead LEARNS per-site
+  by running both ways on a sample. **Do NOT copy their failure mode: thin SPA content returns
+  SUCCESS**, which is a silent cap — an empty extraction from a client-rendered page must be
+  REPORTED, never passed off as a result.
+  SDK licence is **MIT BY MANIFEST ONLY — `apps/rust-sdk/LICENSE` is 404** (verified at commit
+  `162e6604`, 2026-08-31); treat the MIT claim as weaker evidence than a licence file. crates.io
+  newest is 2.18.0 (2026-08-31); **pin stays 2.17.0** under §2's 72h rule. OSV: zero advisories,
+  positive control passed. Permitted only as a **user-declared option** for URL/DOI ingest against a
+  service the USER operates — never bundled, never spawned by us, never a local document parser.
+  Superseded in preference by the local-first design.
 - **The `epub` crate** — **REJECTED, GPL-3.0.** `rbook` (Apache-2.0) is the permissive alternative and
   is the one to use for the pure-Rust epub path. Recorded because `epub` is the obvious search hit and
   the licence is easy to miss.

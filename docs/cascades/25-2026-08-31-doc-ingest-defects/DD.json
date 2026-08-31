@@ -1,0 +1,40 @@
+{
+  "id": "DD",
+  "cascade": "doc-ingest-defects",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "PDF gate: say what it guarantees, honour what was declared",
+  "objective": "Two document-ingest defects surfaced by the DL-249/DL-250 conformance audit, kept in one cascade because both live in the PDF path and separate because they have different oracles. ONE: crates/hylla-doc's module docs state an ordering the code does not have - they say the pure-Rust pre-parse gate runs before pdfium binds its native library, and that the process-global pdfium OnceCell never initialises on a rejected input. Re-derived: binding happens at LOADER CONSTRUCTION, before any PDF byte exists, so a rejected PDF is never PARSED but the library is already loaded and mapped. UNPARSED IS NOT UNLOADED, and the gate's real guarantee is the valuable one - it must be stated accurately rather than overstated. TWO: the declared PDF gate caps are discarded. hylla_config::resolve_pdf_gate_caps has ZERO production callers and the loader passes PdfGateCaps::default(), so a user declaration is silently replaced by a compiled constant. That violates HYLLA.md's FIRST rule - Hylla hardcodes nothing and enforces declarations - and it is the silent half that makes it a defect rather than a gap: nothing tells the operator their declaration was ignored. NEITHER DROPLET CHANGES THE THREAT MODEL. Per DL-250 the PDF path stays as it is; RM22's subprocess plus OS-sandbox worker is roadmap and is NOT in scope here. EVERY PATH, SYMBOL AND LINE HERE IS A CLAIM TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-doc",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "The PDF gate's documentation states the guarantee the code actually provides - a rejected PDF is never parsed by pdfium - and does not claim the native library is unloaded or uninitialised, which it is not.",
+    "A declared PDF gate cap reaches the gate that enforces it, and a declaration that cannot be honoured is REPORTED rather than silently replaced by a compiled default."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND per droplet, pinned CARGO_TARGET_DIR=/private/tmp/hylla-gate. Lanes: hylla-doc and hylla-config.",
+    "Each droplet names a falsifier that MUST be run and MUST go RED by mutating PRODUCTION code, never by loosening an assertion."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

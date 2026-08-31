@@ -1,0 +1,44 @@
+{
+  "id": "DD-CAPS",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "declared pdf gate caps reach the gate",
+  "objective": "hylla_config::resolve_pdf_gate_caps has ZERO production callers: crates/hylla-config/src/pdf_gate.rs defines it, lib.rs re-exports it, and its own unit tests are the only callers. The loader passes PdfGateCaps::default() instead, so a user's declared caps are silently replaced by compiled constants. HYLLA.md's FIRST rule is that Hylla HARDCODES NOTHING and ENFORCES DECLARATIONS, and a compiled constant a user cannot override by declaration violates it even when its VALUE is the one we want. THE SILENT PART IS THE DEFECT: nothing tells the operator their declaration was ignored, which is also a NO-SILENT-CAPS violation. Route the resolved caps through to the gate. A declaration that cannot be honoured must FAIL LOUD or be REPORTED - never quietly defaulted. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/loader.rs",
+    "crates/hylla-config/src/pdf_gate.rs"
+  ],
+  "crates": [
+    "hylla-doc",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A PDF gate cap declared in configuration is the value the gate ENFORCES on the ingest path, demonstrated by a declaration whose value differs from the compiled default changing the gate's accept-or-reject decision on one fixture - accept-vs-control against the same fixture under the default. An inert change cannot satisfy this, because the control and the declared arm must disagree."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore PdfGateCaps::default() at the call site and confirm the declared-cap case reds because the declaration stops reaching the gate. Restore, and confirm green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
