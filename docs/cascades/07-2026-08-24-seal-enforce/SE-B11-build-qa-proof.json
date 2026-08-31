@@ -22,12 +22,12 @@
   ],
   "context_blocks": [
     {
-      "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:611",
-      "importance": "primary",
+      "ref": ".claude/skills/cascade/check_nodes.py:876",
       "anchor_state": "existing",
-      "anchor_text": "def _anchor_miss",
-      "label": "the anchor_text check under verification"
+      "kind": "code",
+      "label": "the anchor_text check under verification",
+      "importance": "primary",
+      "anchor_text": "def _anchor_miss"
     }
   ],
   "sizing": null,

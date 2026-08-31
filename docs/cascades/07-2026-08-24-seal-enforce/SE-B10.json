@@ -27,19 +27,19 @@
   ],
   "context_blocks": [
     {
-      "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:498",
-      "importance": "primary",
+      "ref": ".claude/skills/cascade/check_nodes.py:763",
       "anchor_state": "existing",
+      "kind": "code",
       "label": "PROSE_REF - READ IT, DO NOT WIDEN IT. The head-boundary test is the fix; the pattern is byte-identical.",
+      "importance": "primary",
       "anchor_text": "PROSE_REF = re.compile"
     },
     {
-      "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:608",
-      "importance": "supporting",
+      "ref": ".claude/skills/cascade/check_nodes.py:873",
       "anchor_state": "existing",
+      "kind": "code",
       "label": "CB_REF - anchored, consumes the WHOLE token, which is why the structured surface has none of the prose surface's bugs.",
+      "importance": "supporting",
       "anchor_text": "CB_REF = re.compile"
     }
   ],

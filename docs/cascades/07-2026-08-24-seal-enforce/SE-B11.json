@@ -27,12 +27,12 @@
   ],
   "context_blocks": [
     {
-      "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:608",
-      "importance": "primary",
+      "ref": ".claude/skills/cascade/check_nodes.py:873",
       "anchor_state": "existing",
-      "anchor_text": "CB_REF = re.compile",
-      "label": "CB_REF and the context_block validation loop below it"
+      "kind": "code",
+      "label": "CB_REF and the context_block validation loop below it",
+      "importance": "primary",
+      "anchor_text": "CB_REF = re.compile"
     }
   ],
   "sizing": {
