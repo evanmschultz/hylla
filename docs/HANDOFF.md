@@ -157,12 +157,37 @@ is same-family evidence and is recorded as such.**
 `python3 -B .claude/skills/cascade/check_nodes.py <dir>`; re-derive again before acting.**
 GREEN: `00-pdfcaps` 0. EMPTY: `02-demo-flag`, `04-doc-consol`.
 RED, with problem counts: `01-t0-eviction` 56 · `03-emb-batch` 193 · `05-tooling` 18 ·
-`06-gate-fix` 23 · `07-seal-enforce` 300 · `08-seal-migrate` 46 · `09-toolgate` 1587 ·
-`10-mcp-vector` 320 · `11-gdd-reach` 5 · `12-mvp-parallel` 19 · `13-d25-slice` 6 ·
+`06-gate-fix` 23 · `07-seal-enforce` 295 · `08-seal-migrate` 46 · `09-toolgate` 1587 ·
+`10-mcp-vector` 320 · `11-gdd-reach` 5 · `12-mvp-parallel` 22 · `13-d25-slice` 6 ·
 `14-temporal-proof` 381 · `15-capability-mint` 97 · `16-community-detection` 2 · `17-mv-defects` 65 ·
-`18-d25` 14 · `19-embed-split` 10 · `20-temporal-range` 16 · `21-run-assembly` 3 ·
-`22-web-ingest` 1 · `23-cascade-writes` 9.
-**22 cascade directories carry records; 1 GREEN, 21 RED, 3171 problems total.**
+`18-d25` 14 · `19-embed-split` 10 · `20-temporal-range` 16 · `21-run-assembly` 2 ·
+`22-web-ingest` 1 · `23-cascade-writes` 8 · `24-lsp-ingest` 3 · `25-doc-ingest-defects` 2.
+**24 cascade directories carry records; 1 GREEN, 23 RED, 3172 problems total.**
+
+**TWO RULINGS RESET THE INGEST TRUST MODEL — read DL-249 and DL-250 before touching ingest or
+writing any brief that mentions trust.**
+- **DL-250 (supersedes DL-249's never-execute clause): MVP ingestion RUNS CODE.** LSP-assisted edge
+  resolution is MVP-REQUIRED, and language servers execute `build.rs`, proc-macros and plugins.
+  MVP builds **NO trust machinery** on the ingest path and ASSUMES its input is trusted. **The
+  control is a WARNING, not a gate**, and it now ships on the `hylla_ingest` tool description and
+  `hylla ingest repo --help`. Per-artifact trust state (each artifact carrying its own trusted flag)
+  plus sandbox isolation are ROADMAP — together they are what REPLACES the assumption.
+- **The axis is EXECUTION, never visibility.** Reading bytes does not run them; GDD assumes an
+  already-trusted repo by construction. `HYLLA.md:248-249` already said falsifiers do NOT hunt
+  untrusted-repo exec vulns on GDD paths. **A prior session briefed three lenses that the GDD trust
+  boundary was "the one substantive risk" and all three confirmed the premise their briefs supplied.**
+  Those verdicts carry retraction comments; do not read them as three independent corroborations.
+  `.claude/skills/cascade/SKILL.md` now requires a brief to give the RULE and the BYTES, never the
+  conclusion, and never a pre-assigned severity.
+
+**`bage` IS PINNED AT `v0.8.5` (`Cargo.toml:44`), tagged at `3afa93e` on `main`.** It adds the
+PUBLIC TYPED LSP QUERY SURFACE — `definition`, `type_definition`, `prepare_call_hierarchy`,
+`outgoing_calls`, `position_at` — plus the persistent `LspPool` from PR #39, squash-merged. **The raw
+`call`/`notify` transport stays PRIVATE by design**: exporting it would let every caller invent its
+own request shapes. Verified end to end before the bump: bage 332/332 with fmt+clippy clean, CI
+watched to completion, then hylla `cargo check --workspace --all-targets --all-features` clean and
+889/889 across `hylla-ingest`/`hylla-gdd`/`hylla-mcp`. **`bage`'s own manifest still says `0.7.0` at
+this tag — resolve by TAG, never by its self-reported version.**
 
 **THE TOTAL IS DOMINATED BY ONE RULE THAT DOES NOT MODEL COMPLETION, so read it as telemetry and
 never as a defect inventory.** The shared-file collision rule emits 2857 of those problems, and 749
