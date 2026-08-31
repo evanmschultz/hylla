@@ -417,6 +417,16 @@ def downstream_of(root):
     for nid, n in nodes.items():
         for b in n.get("blocked_by") or []:
             after.setdefault(b, set()).add(nid)
+            # `require_children_complete` makes the parent a JOIN: it cannot finish until every
+            # child does, so blocking on the parent orders you after the whole subtree. Without
+            # this the file-overlap check reports collisions between a segment and another
+            # segment's child that are already strictly ordered, and a real edge gets added to
+            # silence a false positive.
+            p = nodes.get(b)
+            if p is not None and p.get("require_children_complete"):
+                for kid, k in nodes.items():
+                    if k.get("parent") == b:
+                        after.setdefault(kid, set()).add(nid)
     reached, stack = set(), [root]
     while stack:
         for nxt in after.get(stack.pop(), ()):
@@ -457,6 +467,24 @@ for nid, n in nodes.items():
             problems.append(
                 f"{nid}: blocked_by {dep!r}, which is FAILED and therefore terminal — this node "
                 f"can never start. Block on the replacement rerun, not the failed record")
+
+# A CHILD BLOCKED ON ITS OWN `require_children_complete` PARENT IS A DEADLOCK, and it is invisible
+# to the cycle check because the two edges live in DIFFERENT relations: `blocked_by` child->parent,
+# completion parent->child. Neither array alone holds a loop. The wedge is total, not local — every
+# node downstream of the parent segment is unreachable too, so one such edge can strand a whole
+# cascade while every other check reports GREEN.
+for nid, n in nodes.items():
+    par = n.get("parent")
+    if not par or par not in nodes:
+        continue
+    if par not in (n.get("blocked_by") or []):
+        continue
+    if not nodes[par].get("require_children_complete"):
+        continue
+    problems.append(
+        f"{nid}: blocked_by its OWN parent {par!r}, which has require_children_complete — "
+        f"DEADLOCK. The parent waits for this child to complete; this child waits for the "
+        f"parent to complete. Order against the parent's BLOCKERS, never the parent itself")
 
 # A DROPLET IS ATOMIC AND HAS ZERO CHILDREN (§4.1). Parenting one droplet under another reads as
 # decomposition the tree does not have, and ordering already has its own primitive — `blocked_by`.
@@ -1156,6 +1184,19 @@ for nid, n in sorted(nodes.items()):
                 f"fingerprint of ONE clause split on an unescaped separator. Bare fragments read "
                 f"as obligations and assert nothing; rejoin them into the clause the author wrote")
         run_len = 0
+
+# `paths`, `crates`, `blocked_by`, `seams` and `unknowns` have NO node.py writer, so a planner that
+# needs one records it as an OWED edit in a comment and the orchestrator applies it by hand. Nothing
+# forced that queue to drain: owed edits accumulated silently across rounds, in records that
+# otherwise validated clean, because a comment is inert to every other check here.
+for nid, n in nodes.items():
+    owed = sum(1 for c in (n.get("comments") or [])
+               if "OWED" in c.get("body", "") and "FIELD EDIT" in c.get("body", ""))
+    if owed:
+        advisories.append(
+            f"{nid}: {owed} comment(s) record an OWED non-writable FIELD EDIT. These name a field "
+            f"node.py cannot write, so only the orchestrator can apply them and nothing else here "
+            f"will notice if it does not. Apply and strike the comment, or say why it is dropped")
 
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}  "
       f"advisories={len(advisories)}")
