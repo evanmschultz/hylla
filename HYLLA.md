@@ -271,7 +271,7 @@ Decided, load-bearing every wave:
 
 Rust stable latest edition · tokio · cargo workspace (crate-per-bounded-domain, root glob
 members) · embedded libsql (FTS5 + native ANN) · `hylla-io/bage` tree-sitter parsing, **pinned
-`tag = "v0.8.4"` (`Cargo.toml:43`) — NOT `@main`; corrected 2026-08-09, and §7's bage-contract
+`tag = "v0.8.5"` (`Cargo.toml:44`) — NOT `@main`; and §7's bage-contract
 pointer carries the same stale `@main`** ·
 pdfium-render + bundled pdfium · rmcp stdio MCP · clap CLI (`--json`) · **FE = Tauri v2 +
 React 19 + TS (terax v0.8.5 hard-fork in `app/`, Apache-2.0 attribution kept; xterm.js,
@@ -630,7 +630,7 @@ re-added by hand. That divergence is invisible to every check in this repo.
 `graphify path`, or `graphify explain` to LOCATE,
 then read real bytes — graph augments, never replaces bytes. Next: live Rust via rust-analyzer
 LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node contract =
-`HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG `v0.8.4` (`Cargo.toml:43`) — read the
+`HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG `v0.8.5` (`Cargo.toml:44`) — read the
 contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
 
 **Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
@@ -795,7 +795,7 @@ Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
      because instrumented tests always execute.
   **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking libsql-ffi,
   20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
-  (bage `v0.8.4` ships **19** grammar crates — `tree-sitter-typescript` supplies two languages — so
+  (bage `v0.8.5` ships **19** grammar crates — `tree-sitter-typescript` supplies two languages — so
   20 grammars and `Lang::ALL` = 21 variants counting the grammar-free `Text` fallback.)
   **NO ECOSYSTEM ANSWER IS BEING MISSED:** ripgrep, rust-lang/cargo and tokio ship no local build
   tuning at all; rustc-dev-guide's own advice is to "check the size of the build directory from time
