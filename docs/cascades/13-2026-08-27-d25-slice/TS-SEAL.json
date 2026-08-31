@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "R64. TS plan-QA closes at round 2 under DL-237's cap, REFUTED by both lenses, and TS is recorded as a RETROSPECTIVE record rather than a plan that gated work. THE TWO LENSES CONTRADICTED EACH OTHER ON THE LOAD-BEARING FACT AND THE ORCHESTRATOR RE-DERIVED IT. The proof lens read commit DATES and concluded the observers post-date the plan; Sol read ANCESTRY and concluded they precede it. Sol is right: colliding_capability_hash_is_typed_refusal_not_first_row resolves in crates/hylla-audit/src/lib.rs at d0cfd444^, and d0cfd444 is the commit that introduced these records. Clauses 1-3 therefore grade work already landed, which makes them retrospective GUARDS and not plan ORACLES - an inert implementation passes them. No wording repairs that; it is what this record IS, so it is stated here rather than edited away, and no future reader may cite TS as evidence that a plan drove this work. REPAIRED HERE: the title asserted the retracted spawn-an-agent scope and both lenses caught it; clause 2 claimed a public constructor reuses a PRIVATE VALIDATOR that does not exist, the validation being inline in crates/hylla-config/src/providers.rs's public parse; clause 4 said 'the one AgentRoute that exists' when there are two, both in tests. CARRIED, NOT CLOSED: clause 4 occupies an acceptance slot while declaring itself non-gradeable, which FORMAT.md makes a real smell - the proof lens judged the placement defensible and Sol judged it a defect, and the honest record is that the two lenses disagree. Sol's reading of crates/hylla-workflow/src/engine.rs:1237 as production invoking a spawner was checked and is an OVERSTATEMENT: that line is the engine's own body calling an INJECTED spawner, which does not make the engine production-reachable, so HYLLA.md's zero-production-callers statement stands. The DL-212 barrier and the two split build-QA verdicts are TERMINAL state: complete and failed are both terminal in node.py, so no repair reaches them and this cascade cannot go checker-green. That is recorded, not worked around."
+    }
+  ],
   "outcome": null
 }
