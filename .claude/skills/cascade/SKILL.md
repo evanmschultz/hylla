@@ -202,6 +202,25 @@ is exact by construction.
 
 Check `wc -l` first — 80+ lines means it ran; a 0-exit EMPTY file is a FAILED run, never a PASS.
 
+**LAND THE VERDICT MECHANICALLY. NEVER RETYPE IT.**
+
+```
+python3 -B .claude/skills/cascade/sol_record.py --dir docs/cascades/<name> \
+  --id <the QA twin node id> --jsonl <capture>.jsonl --evidence docs/evidence/<NAME>.txt
+```
+
+Sol runs read-only because it grades a tree it must not be able to edit, which strands its verdict
+in a JSONL. An orchestrator who retypes it becomes a stenographer, and every finding lands in the
+scarcest context in the wave. `sol_record.py` copies the verdict text verbatim and sets the outcome,
+so no step exists where a summary can drift from what the lens said. It FAILS CLOSED and writes
+nothing on an empty capture, a provider-flagged run, or a first line carrying no `VERDICT:` token —
+a run that produced no verdict must never become a silent PASS.
+
+`codex exec` DOES take `-s workspace-write`, so Sol could write its own outcome directly. It is not
+given that today: the hook that confines Claude-family subagents does not apply to codex, so
+workspace-write would hand an unconfined process write access to the whole tree to save one
+deterministic script. Choose that deliberately, never by default.
+
 Keep the raw JSONL as a durable artifact outside model context; promote it into `docs/evidence/`
 when it backs an accepted verdict. The `cas_*_qa_falsification`
 personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /

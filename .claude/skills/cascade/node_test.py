@@ -89,8 +89,11 @@ def case(label, expect, *argv, after=None, pre=None, out_has=None, out_lacks=Non
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
         build_fixture(dst)
-        if pre:
-            prc, pout = run(dst, *pre)
+        # One step or several. A nested sequence is the only way to reach a state that
+        # takes more than one verb to build, and a rerun chain is exactly that.
+        steps = pre if pre and isinstance(pre[0], (list, tuple)) else ([pre] if pre else [])
+        for step in steps:
+            prc, pout = run(dst, *step)
             if prc:
                 print(f"FAIL  [setup ] {label} — pre-step refused: {pout.strip()[:160]}")
                 return False
@@ -225,7 +228,139 @@ def metachar_prose_survives_amendment() -> bool:
         return ok
 
 
+# The refutation itself. `failed` is terminal, which is what wedges every dependent.
+REFUTE = ("outcome", "--id", "PC-plan-qa-falsification", "--verdict", "refuted (3 blocking)",
+          "--status", "failed", "--ts", "2026-08-30")
+R2 = "PC-plan-qa-falsification-r2"
+
+
+def mint_round(rid):
+    return ("create", "--id", rid, "--cascade", "fx", "--structural-type", "droplet",
+            "--kind", "qa-falsification", "--title", "t", "--objective", "o",
+            "--target-id", "PC", "--qa-phase", "plan")
+
+
+def tree(dst) -> dict:
+    return {f.name: f.read_text() for f in dst.glob("*.json")}
+
+
+def rerun_leaves_the_refutation_byte_identical() -> bool:
+    """THE RECORD OF WHAT WAS FOUND SURVIVES. A rerun supersedes; it never edits or deletes.
+
+    Snapshotted after the refutation lands, so the comparison is against the real
+    terminal record rather than against the pristine pending one it replaced.
+    """
+    label = "rerun leaves the refuted record byte-identical and in place"
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        build_fixture(dst)
+        for step in (("block", "--id", "PC-P0", "--on", "PC-plan-qa-falsification"), REFUTE):
+            rc, out = run(dst, *step)
+            if rc:
+                print(f"FAIL  [setup ] {label} — {out.strip()[:160]}")
+                return False
+        was = (dst / "PC-plan-qa-falsification.json").read_text()
+        rc, out = run(dst, "rerun", "--id", "PC-plan-qa-falsification")
+        now = (dst / "PC-plan-qa-falsification.json").read_text()
+        ok = rc == 0 and now == was and json.loads(now)["status"] == "failed"
+        print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+        if not ok:
+            print("        " + out.strip()[:200])
+        return ok
+
+
+def rerun_refusal_leaves_the_tree_byte_identical() -> bool:
+    """A PARTIAL RE-POINT IS WORSE THAN NONE: half the dependents moved, silently.
+
+    Every refusal is checked against the WHOLE directory, not the named record — the
+    re-point writes files the caller never names, so that is where a leak would land.
+    """
+    label = "every rerun refusal leaves the whole tree byte-identical"
+    refusals = [
+        ("rerun", "--id", "PC-plan-qa-falsification"),   # still pending, not refuted
+        ("rerun", "--id", "PC-B1"),                      # not a lens at all
+        ("rerun", "--id", "PC-NOPE"),                    # no such record
+    ]
+    ok = True
+    for argv in refusals:
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = pathlib.Path(tmp) / "c"
+            build_fixture(dst)
+            was = tree(dst)
+            rc, out = run(dst, *argv)
+            if rc == 0 or tree(dst) != was:
+                print(f"FAIL  [REFUSE] {label} — {argv[-1]}: rc={rc}")
+                print("        " + out.strip()[:200])
+                ok = False
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    return ok
+
+
 R = [
+    # --- `rerun`: a refuted twin is terminal, so every dependent is stranded until it is
+    # moved onto the replacement. The move is the step a human forgets. ---
+    case("rerun re-points EVERY dependent, not only the seal", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification",
+         pre=[("block", "--id", "PC-P0", "--on", "PC-plan-qa-falsification"), REFUTE],
+         out_has="REPOINTED PC-SEAL",
+         after=lambda d: node(d, "PC-SEAL")["blocked_by"] == ["PC-plan-qa-proof", R2]
+         and node(d, "PC-P0")["blocked_by"] == [R2]),
+    case("the replacement carries target, lens, kind, phase, parent and objective", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification", pre=[REFUTE],
+         after=lambda d: [node(d, R2)[k] for k in
+                          ("kind", "target_id", "qa_phase", "parent", "objective", "cascade")]
+         == [FIXTURE["PC-plan-qa-falsification"][k] for k in
+             ("kind", "target_id", "qa_phase", "parent", "objective", "cascade")]),
+    case("the replacement starts pending with no outcome and no comments", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification", pre=[REFUTE],
+         after=lambda d: (node(d, R2)["status"], node(d, R2)["outcome"],
+                          node(d, R2)["comments"]) == ("pending", None, [])),
+    # THE 2-CYCLE. A plan twin blocking on its own target makes the seal's pair unorderable,
+    # so the edge is dropped and NAMED rather than carried forward.
+    case("a plan-QA replacement carries NO blocked_by", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification",
+         pre=[("block", "--id", "PC-plan-qa-falsification", "--on", "PC"), REFUTE],
+         out_has="DROPPED blocked_by 'PC'",
+         after=lambda d: node(d, R2)["blocked_by"] == []),
+    # The build lens is the opposite case: without the edge to its target it dispatches
+    # before the work exists.
+    case("a build-QA replacement KEEPS the edge to its target", "OK",
+         "rerun", "--id", "PC-B1-build-qa-proof",
+         pre=[("create", "--id", "PC-B1-build-qa-proof", "--cascade", "fx",
+               "--structural-type", "droplet", "--kind", "qa-proof", "--title", "t",
+               "--objective", "o", "--target-id", "PC-B1", "--qa-phase", "build",
+               "--blocked-by", "PC-B1"),
+              ("outcome", "--id", "PC-B1-build-qa-proof", "--verdict", "refuted",
+               "--status", "failed", "--ts", "2026-08-30")],
+         after=lambda d: node(d, "PC-B1-build-qa-proof-r2")["blocked_by"] == ["PC-B1"]),
+    # THE SUFFIX IS SCANNED, NEVER ASSUMED. A gap in the chain breaks the successor walk
+    # that decides which round a seal is still waiting on.
+    case("the round suffix increments past -r3 to -r4", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification-r3",
+         pre=[mint_round(R2), mint_round("PC-plan-qa-falsification-r3"),
+              ("outcome", "--id", "PC-plan-qa-falsification-r3", "--verdict", "refuted",
+               "--status", "failed", "--ts", "2026-08-30")],
+         after=lambda d: (d / "PC-plan-qa-falsification-r4.json").exists()),
+    # Naming a stale round still mints the NEXT unused one, so the chain stays contiguous.
+    case("naming an older round still mints max+1, never a duplicate", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification",
+         pre=[mint_round(R2), mint_round("PC-plan-qa-falsification-r3"), REFUTE],
+         after=lambda d: (d / "PC-plan-qa-falsification-r4.json").exists()),
+    case("rerun of a node that is not failed is REFUSED", "REFUSE",
+         "rerun", "--id", "PC-plan-qa-falsification",
+         out_has="not 'failed'"),
+    case("rerun of a failed BUILD droplet is REFUSED — only a lens has rounds", "REFUSE",
+         "rerun", "--id", "PC-B1",
+         pre=[("outcome", "--id", "PC-B1", "--verdict", "abandoned", "--status", "failed",
+               "--ts", "2026-08-30")],
+         out_has="not a QA lens"),
+    case("the replacement is a record the VALIDATOR accepts", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification", pre=[REFUTE],
+         after=lambda d: unaccused(d, R2)),
+
+    rerun_leaves_the_refutation_byte_identical(),
+    rerun_refusal_leaves_the_tree_byte_identical(),
+
     # --- status transitions are a state machine, not a free field ---
     case("pending -> in_progress", "OK",
          "set", "--id", "PC-B1", "--field", "status", "--value", "in_progress",

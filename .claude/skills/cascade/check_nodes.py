@@ -202,15 +202,15 @@ def require_twins(nid, phase, why):
                     f"{want}: UNRUN (no outcome verdict; status {q.get('status')!r}) while "
                     f"its target {nid!r} is complete — build-QA must RUN, not merely "
                     f"exist (DL-213)")
-        elif blockers:
-            problems.append(f"{want}: plan-QA twin must carry NO blocked_by, got "
-                            f"{blockers!r} — its target already exists on disk, and the "
-                            f"blocker is what closes the seal cycle (DL-236)")
+        # The plan-phase blocker case is NOT handled here. It belongs to the sweep below, which
+        # is a strict superset: this loop only ever derives the UNSUFFIXED twin id, so a rerun
+        # twin (`-r8`) escapes it entirely. Emitting from both places reported ONE cause TWICE and
+        # made "removing the blocker resolves exactly one problem" unsatisfiable — a test that can
+        # never pass teaches readers to ignore the suite.
 
-# The rule above derives the UNSUFFIXED twin id, so a rerun twin (`-r8`) never reached it and
-# could carry a blocker unchallenged. That is not cosmetic: the seal must block on every plan-QA
-# twin, so a twin blocking on its own target closes a 2-CYCLE the moment the seal's own pair is
-# wired — which is exactly how a whole cascade became unorderable.
+# The seal must block on every plan-QA twin, so a twin blocking on its own target closes a
+# 2-CYCLE the moment the seal's pair is wired — which is exactly how a whole cascade became
+# unorderable. Suffixed rerun twins are covered because this sweeps records, not derived ids.
 for nid, n in sorted(nodes.items()):
     if n.get("qa_phase") != "plan" or not str(n.get("kind", "")).startswith("qa"):
         continue
@@ -1189,9 +1189,12 @@ for nid, n in sorted(nodes.items()):
 # needs one records it as an OWED edit in a comment and the orchestrator applies it by hand. Nothing
 # forced that queue to drain: owed edits accumulated silently across rounds, in records that
 # otherwise validated clean, because a comment is inert to every other check here.
+# Striking one appends APPLIED BY ORCHESTRATOR rather than deleting the text, so the record keeps
+# both what was owed and what was done — the advisory clears on that marker, never on a rerun.
 for nid, n in nodes.items():
     owed = sum(1 for c in (n.get("comments") or [])
-               if "OWED" in c.get("body", "") and "FIELD EDIT" in c.get("body", ""))
+               if "OWED" in c.get("body", "") and "FIELD EDIT" in c.get("body", "")
+               and "APPLIED BY ORCHESTRATOR" not in c.get("body", ""))
     if owed:
         advisories.append(
             f"{nid}: {owed} comment(s) record an OWED non-writable FIELD EDIT. These name a field "

@@ -492,6 +492,46 @@ def persist_audit(_cwd: str, agent_id: str, toon: str) -> None:
         pass
 
 
+def render_digest(toon: str, agent_id: str) -> str:
+    """The exceptions plus a pointer, not the whole call table.
+
+    The full TOON is ~1.2k tokens and every finished agent injected one into the parent, so a
+    30-agent wave spent ~37k tokens on audits that were already on disk and permanently resident
+    thereafter. What a verdict actually turns on is narrow: did anything run outside the persona
+    allowlist, did anything mutate git, did calls error. Those ride inline; the call-by-call table
+    is one Read away and is only ever needed once something above is non-zero.
+
+    Falls back to the full TOON if the expected sections are absent — a parse miss must cost
+    tokens, never evidence.
+    """
+    path = hook_home() / "agent-audits" / f"agent-{agent_id}.toon"
+    try:
+        keep, section = [], None
+        for line in toon.splitlines():
+            head = line.split("[", 1)[0].split(":", 1)[0]
+            if head in ("git_mutations", "out_of_scope", "totals"):
+                section = head
+                empty = line.rstrip().endswith("[0]:")
+                if section == "totals" or not empty:
+                    keep.append(line)
+                else:
+                    section = None
+                continue
+            if section and line.startswith(("  ", "\t")) and line.strip():
+                keep.append(line)
+            elif not line.strip():
+                section = None
+        if not any(ln.startswith("totals") for ln in keep):
+            return toon
+        return ("AGENT AUDIT DIGEST — exceptions only. Full call-by-call stream:\n"
+                f"  {path}\n"
+                "Read it before accepting any result whose totals below are non-zero, and "
+                "whenever the agent's own account of what it did is load-bearing.\n"
+                + "\n".join(keep))
+    except Exception:
+        return toon
+
+
 def audit_file(path: Path, event: str = "sweep") -> str:
     """Render + persist one transcript's audit. Returns the TOON."""
     agent_id = re.sub(r"^agent-|\.jsonl$", "", path.name)
@@ -582,7 +622,7 @@ def main() -> int:
         if event == "PostToolUse":
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": event,
-                "additionalContext": toon,
+                "additionalContext": render_digest(toon, agent_id),
             }}))
         return 0
     except Exception:

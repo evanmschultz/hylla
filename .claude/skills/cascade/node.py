@@ -13,9 +13,11 @@ both this and its hook exemption once Hylla writes its own nodes (RM25).
     node.py outcome <dir> --id X --verdict supported --status complete [--evidence E ...]
     node.py block   <dir> --id X --on Y
     node.py unblock <dir> --id X --on Y
+    node.py rerun   <dir> --id X-plan-qa-falsification
     node.py sizing  <dir> --id X --by build-qa --prod-symbols 4 ... --why "re-derived from the diff"
 """
 import argparse, json, pathlib, re, sys
+from typing import NoReturn
 
 # `seal` is required by check_nodes.py on every cascade; omitting it here made the
 # only write path unable to create the node the validator demands.
@@ -60,7 +62,7 @@ def _split(vals) -> list:
     return out
 
 
-def die(msg: str):
+def die(msg: str) -> NoReturn:
     print(f"REFUSED: {msg}", file=sys.stderr)
     raise SystemExit(2)
 
@@ -374,6 +376,115 @@ def cmd_unblock(a):
     save(f, n)
 
 
+QA_KINDS = {"qa-proof", "qa-falsification"}
+ROUND = re.compile(r"-r(\d+)$")
+LENS_ID = re.compile(r"-qa-(proof|falsification)(?:-r\d+)?$")
+
+
+def _records(d: pathlib.Path) -> dict:
+    """Every record in <dir> as id -> (file, node).
+
+    A whole-tree read is the point: the re-point below has to reach nodes the caller
+    never names, and those are exactly the ones a human forgets.
+    """
+    out = {}
+    for f in sorted(d.glob("*.json")):
+        try:
+            n = json.loads(f.read_text())
+        except json.JSONDecodeError as e:
+            die(f"{f.name} is not valid JSON ({e}) — a tree that cannot be read whole "
+                f"cannot be re-pointed whole")
+        nid = n.get("id")
+        if not nid:
+            die(f"{f.name} carries no id — a tree that cannot be keyed cannot be re-pointed")
+        if nid in out:
+            die(f"id {nid!r} is in both {out[nid][0].name} and {f.name}")
+        out[nid] = (f, n)
+    return out
+
+
+def cmd_rerun(a):
+    """Supersede a REFUTED twin with its next round and move every dependent onto it.
+
+    `failed` is terminal (DL-212), so a node left blocked_by a refuted twin can never
+    start — and a seal blocks on every plan-QA twin, so one refutation wedges the whole
+    cascade. The replacement is what a dependent waits on; the refutation stays on disk
+    because the record of what was found is the reason the rerun exists.
+
+    VALIDATE-ALL-BEFORE-ANY-WRITE: a half-moved dependent set is a graph no reader can
+    interpret, and it is silent — worse than the wedge it was trying to clear.
+    """
+    d = pathlib.Path(a.dir)
+    if not d.is_dir():
+        die(f"{d} is not a directory")
+    recs = _records(d)
+    if a.id not in recs:
+        die(f"no node {a.id!r} in {d}")
+    _, old = recs[a.id]
+
+    if old.get("status") != "failed":
+        die(f"{a.id} is {old.get('status')!r}, not 'failed' — a rerun supersedes a REFUTED "
+            f"round. A live twin is amended in place, never replaced")
+    if old.get("kind") not in QA_KINDS:
+        die(f"{a.id} is kind {old.get('kind')!r}, not a QA lens {sorted(QA_KINDS)} — only a "
+            f"lens has rounds. A failed droplet is re-planned, never re-suffixed")
+    if not LENS_ID.search(a.id):
+        die(f"{a.id} does not name a lens — the id must end '-qa-proof' or "
+            f"'-qa-falsification', optionally '-rN'. The round chain is derived from the id")
+
+    base = ROUND.sub("", a.id)
+    family = re.compile(re.escape(base) + r"(?:-r(\d+))?$")
+    # The highest round WINS even when the caller names an older one: a gap in the chain
+    # breaks the successor walk that decides which twin a seal is still waiting on.
+    rounds = [int(m.group(1) or 1) for k in recs if (m := family.fullmatch(k))]
+    new_id = f"{base}-r{max(rounds) + 1}"
+    if new_id in recs:
+        die(f"{new_id} already exists — refusing to overwrite a round")
+
+    new = dict(old)
+    new["id"] = new_id
+    new["status"] = "pending"
+    new["comments"] = []
+    new["outcome"] = None
+    new.pop("sizing_rederived", None)
+    # A plan lens waits on nothing — its target is already on disk, and an edge back to it
+    # makes the seal's own pair a 2-cycle. A build lens is the opposite: the edge to its
+    # target is what stops the lens dispatching before the work exists.
+    dropped = []
+    if old.get("qa_phase") == "plan":
+        dropped = list(old.get("blocked_by") or [])
+        new["blocked_by"] = []
+    else:
+        carried = list(old.get("blocked_by") or [])
+        stale = [b for b in carried if recs.get(b, (None, {}))[1].get("status") == "failed"]
+        if stale:
+            die(f"{a.id} is blocked_by failed record(s) {stale} — rerun those first, or the "
+                f"replacement inherits a blocker that can never clear")
+        new["blocked_by"] = carried
+
+    # Every holder, in one pass, before a byte is written.
+    moves = []
+    for nid, (f, n) in sorted(recs.items()):
+        blockers = n.get("blocked_by") or []
+        if a.id not in blockers:
+            continue
+        if new_id in blockers:
+            die(f"{nid} is already blocked_by {new_id!r} while still blocked_by {a.id!r} — "
+                f"refusing to collapse two edges the caller wrote separately")
+        moves.append((nid, f, n, [new_id if b == a.id else b for b in blockers]))
+
+    (d / f"{new_id}.json").write_text(json.dumps(new, indent=2) + "\n")
+    print(f"OK {new_id}.json — supersedes {a.id} (left in place, {old.get('status')})")
+    for name in dropped:
+        print(f"DROPPED blocked_by {name!r} — a plan-QA twin carries none")
+    for nid, f, n, blockers in moves:
+        n["blocked_by"] = blockers
+        f.write_text(json.dumps(n, indent=2) + "\n")
+        print(f"REPOINTED {nid}: blocked_by {a.id} -> {new_id}")
+    if not moves:
+        print(f"NOTE no node was blocked_by {a.id} — nothing to re-point")
+
+
 p = argparse.ArgumentParser(prog="node.py", description=__doc__)
 sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -466,6 +577,8 @@ b.set_defaults(fn=cmd_block)
 u = common(sub.add_parser("unblock"))
 u.add_argument("--on", required=True)
 u.set_defaults(fn=cmd_unblock)
+
+common(sub.add_parser("rerun")).set_defaults(fn=cmd_rerun)
 
 if __name__ == "__main__":
     args = p.parse_args()
