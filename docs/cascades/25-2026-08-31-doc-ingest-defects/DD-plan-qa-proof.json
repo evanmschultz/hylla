@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof of DD",
   "objective": "Grade the planner node DD in docs/cascades/25-2026-08-31-doc-ingest-defects/. Read DD.json, DD-DOC.json, DD-CAPS.json and DD-SEAL.json; the siblings are part of what you grade.\n\nWHAT THIS CASCADE CLAIMS, stated as claims for you to settle rather than as findings:\n(a) crates/hylla-doc's module docs describe an ordering between the pure-Rust PDF pre-parse gate and pdfium's native-library binding. DD asserts the documented ordering differs from the real call order. DETERMINE THE ACTUAL ORDER YOURSELF from the call sites - where the library is bound, where the gate runs, and where bytes are handed to the parser - and judge whether the docs match it and whether DD-DOC's proposed wording would match it.\n(b) DD asserts that hylla_config::resolve_pdf_gate_caps has no production callers and that the loader uses a compiled default instead. Establish the caller set yourself.\n\nTHE GOVERNING RULES, cited so you apply them rather than take my characterisation:\n- HYLLA.md's FIRST rule: Hylla HARDCODES NOTHING and ENFORCES DECLARATIONS; a compiled constant a user cannot override by declaration violates it even when its VALUE is the one we want. Re-derive the rule's wording before applying it.\n- HYLLA.md's SEVEN INVARIANTS include NO SILENT CAPS. Decide for yourself whether a discarded declaration falls under it.\n- DL-250 governs the ingest trust posture. Read it. RM22's subprocess plus OS-sandbox worker is explicitly OUT of this cascade's scope; judge whether the acceptance stays inside that boundary.\n- DL-241: one seam, one oracle. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. DD-DOC is a documentation change, so ask what its oracle can actually be and whether the plan is honest about that.\n\nEVIDENCE RULES: RE-DERIVE every path, symbol and line before relying on it, including every one above; a citation that does not resolve is itself a finding. Use rg -n, never rg -r - the latter consumes the next token as a REPLACEMENT string and has produced three false findings this session. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Counts are telemetry, never grounds to fail a plan. Where you cannot settle something, say UNVERIFIED and say why. Assign severities yourself; none is assigned for you.\n\nEXECUTE, do not derive: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects and report it verbatim.\n\nYOUR LENS IS PROOF: is each claim SUPPORTED against the current tree? Trace every acceptance clause to something that actually runs or is actually written.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,5 +30,21 @@
   "target_id": "DD",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "PREMISES SUPPORTED. Real order VERIFIED: PdfiumDocLoader::bind_at loader.rs:143 -> Pdfium::bind_to_library loader.rs:145 (dlopen only, pdfium-render-0.9.2/src/pdfium.rs:147-160) -> Pdfium::new loader.rs:147 which calls FPDF_InitLibrary and SETS the process-global BINDINGS OnceCell (pdfium.rs:183-188), ALL at loader construction; gate() at loader.rs:165; parse at load_pdf_from_byte_vec loader.rs:179. bind < gate < parse.",
+      "BLOCKING 1: DD-DOC names no oracle; validation_plan 'THE FALSIFIER IS A READING' is inert-satisfied, violating DL-241 Amendment A (MVP_DECISIONS_LOG.md:8544-8546, single named assertion). A doc droplet CAN have a genuine oracle: an include_str!-based phrase-denylist test in crates/hylla-doc reds today on gate.rs:2, gate.rs:13, loader.rs:62, loader.rs:162 and greens after the edit; its falsifier is reinserting the phrase. Universal clause 'no sentence states or implies' stays a GUARD and must be labelled one.",
+      "BLOCKING 2: DD-DOC validation_plan 'pass count is unchanged' contradicts adding the doc-lock oracle test; record is internally inconsistent.",
+      "MAJOR 3: parent DD acceptance[0] says 'The PDF gate documentation' but DD-DOC scopes acceptance to crates/hylla-doc only; the identical false claim survives at crates/hylla-config/src/pdf_gate.rs:6 ('BEFORE pdfium ever binds'). Leaves do not compose into the parent outcome.",
+      "MAJOR 4: parent DD acceptance[1] second half ('a declaration that cannot be honoured is REPORTED') has no leaf oracle; DD-CAPS acceptance covers only the value reaching the gate.",
+      "MAJOR 5: DD-CAPS paths/crates omit the sites that must change. gate() has exactly ONE production call site, loader.rs:165, inside DocLoader::load(bytes, blobs) which takes no caps, so caps must ride on the loader -> ctor change at hylla-cli/src/cmd/ingest.rs:569 and hylla-mcp/src/tools/ingest.rs:709. Also PDF_GATE_DEFAULTS_TOML has ZERO production consumers (only hylla-config/src/pdf_gate.rs:127/207/222/239 tests) and no production cascade pushes it (hylla-cli/src/cmd/common.rs:70-77 pushes gdd/weights/embed only; rg pdf_gate over hylla-cli, hylla-mcp, hylla-fe-api, app/src-tauri = ZERO), so resolve_pdf_gate_caps would MissingKey on the ingest path unless the defaults layer is folded in. DD-CAPS validation_plan (-p hylla-doc -p hylla-config) cannot cover those crates.",
+      "MAJOR 6: sizing all-zero on DD-CAPS, a real code droplet; DL-241 keeps the measurement mandatory (MVP_DECISIONS_LOG.md:8456-8459).",
+      "MINOR 7: docs/DEFERRED.md:19 RM22 'KNOWN DEFECT IN THE SHIPPED HALF' goes stale when DD-CAPS lands; no droplet owns it.",
+      "MINOR 8: DD-DOC objective attributes the OnceCell to bind_to_library; pdfium.rs:184-188 shows Pdfium::new sets it and calls FPDF_InitLibrary.",
+      "VERIFIED claim (b): resolve_pdf_gate_caps callers = hylla-config/src/pdf_gate.rs:133,152,175,194,211,228,245,258, all under #[cfg(test)] at :119, plus the lib.rs:41 re-export. Value reaching the gate on the ingest path = PdfGateCaps::default() (loader.rs:165) = gate.rs:82-93 MAX_* constants. hylla-doc DEPENDS on hylla-config (Cargo.toml:15) but rg hylla_config crates/hylla-doc/src = ZERO.",
+      "check_nodes.py: nodes=6 qa_nodes=2 problems=0 advisories=1 RESULT: GREEN"
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

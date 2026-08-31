@@ -14,14 +14,19 @@
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",
-    "crates/hylla-config/src/pdf_gate.rs"
+    "crates/hylla-config/src/pdf_gate.rs",
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-cli/src/cmd/common.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
   ],
   "crates": [
     "hylla-doc",
-    "hylla-config"
+    "hylla-config",
+    "hylla-cli",
+    "hylla-mcp"
   ],
   "acceptance": [
-    "A PDF gate cap declared in configuration is the value the gate ENFORCES on the ingest path, demonstrated by a declaration whose value differs from the compiled default changing the gate's accept-or-reject decision on one fixture - accept-vs-control against the same fixture under the default. An inert change cannot satisfy this, because the control and the declared arm must disagree."
+    "A PDF gate cap DECLARED IN CONFIGURATION is the value the gate ENFORCES on the PRODUCTION ingest path - not merely on a directly-constructed loader. Proven accept-vs-control: one fixture, one declared cap whose value differs from the compiled default, decided differently under the declaration than under the default. A direct-loader test alone does NOT satisfy this clause, because production declarations could still be ignored while it passes."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,8 +36,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore PdfGateCaps::default() at the call site and confirm the declared-cap case reds because the declaration stops reaching the gate. Restore, and confirm green."
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config -p hylla-cli -p hylla-mcp. The host crates are in the command because the loader constructors live there and a change to the loader signature breaks them.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy --workspace --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires this droplet to build and lint clean ALONE, and the loader ctor is consumed by two host crates.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore the compiled default at the gate call site so the declaration stops reaching it, and confirm the accept-vs-control case REDS. Restore and confirm green.",
+    "STATE THE DEFAULTS-LAYER FINDING RATHER THAN WORKING AROUND IT: the PDF-gate defaults are not assembled into the CLI config cascade today, so resolving caps on the ingest path can fail on a missing key. Report whether folding that layer in is required for this droplet, and if it is, say so instead of silently defaulting."
   ],
   "unknowns": [],
   "seams": [],

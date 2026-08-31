@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the pdf gate doc claims the guarantee it actually has",
-  "objective": "crates/hylla-doc's module docs claim the pre-parse gate runs BEFORE pdfium binds its native library, and that the process-global OnceCell never initialises on a rejected input. Both are false: bind_to_library runs at loader construction, before any PDF byte is read, so the library is bound regardless of what any later gate decides. WHAT IS TRUE AND IS WORTH STATING PRECISELY: the gate runs on raw bytes before the document is handed to pdfium, so a hostile PDF is never PARSED - which is the property that matters, because the parser is the attack surface. Correct the docs to claim exactly that. DOCUMENTATION ONLY: change no ordering, no control flow and no signature. A reader must come away knowing the library is loaded but the bytes are not parsed. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "objective": "crates/hylla-doc's module docs, and crates/hylla-config/src/pdf_gate.rs's, claim the pre-parse gate runs BEFORE pdfium binds its native library and that the process-global never initialises on a rejected input. Both are false. Re-derived: the loader's construction path binds the library AND calls Pdfium::new, which is what actually sets the process-global - attributing it to the bind call alone is imprecise - and all of that happens before any PDF byte is read. The gate runs later, on raw bytes, and bytes reach the parser after that. WHAT IS TRUE AND IS THE GUARANTEE WORTH STATING: a rejected PDF is never PARSED, which is the property that matters because the parser is the attack surface. The library being resident is not. DOCUMENTATION ONLY: no ordering, control flow or signature moves. The one new test is a doc-lock that fails against today's bytes, which is what makes this droplet gradeable rather than guard-only. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,13 +14,16 @@
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",
-    "crates/hylla-doc/src/gate.rs"
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-config/src/pdf_gate.rs"
   ],
   "crates": [
     "hylla-doc"
   ],
   "acceptance": [
-    "No sentence in crates/hylla-doc states or implies that pdfium's native library is unbound, unloaded or uninitialised when a PDF is rejected, and the docs state that the gate's guarantee is that rejected bytes are never PARSED. The claim is traceable to the real call order: binding at loader construction, gate before parse. Behaviour is byte-identical and the crate's pass count is unchanged."
+    "ORACLE, enumerated and inert-failing: a doc-lock assertion in crates/hylla-doc names the false phrases and FAILS against the current bytes, then passes after the correction. The enumeration is the point - it reds today at every site it names, which an INERT change cannot do. Sites to cover, each re-derived: crates/hylla-doc/src/gate.rs, crates/hylla-doc/src/loader.rs, and crates/hylla-config/src/pdf_gate.rs, whose module doc carries the same false claim and is in scope precisely because leaves must compose into the parent.",
+    "GUARD, and LABELLED as one because an enumeration cannot settle a universal: a reading confirms no OTHER sentence in the touched files states or implies that pdfium's library is unbound, unloaded or uninitialised on rejection. A guard can only say NO; it does not stand as this droplet's oracle and must not be reported as one.",
+    "The correction is traceable to the real order - the native library is bound AND Pdfium::new initialises the process-global at LOADER CONSTRUCTION, the gate runs later on raw bytes, and bytes reach the parser after that. The guarantee stated is that REJECTED BYTES ARE NEVER PARSED. Behaviour is byte-identical: no ordering, control flow or signature moves, and the only new test is the doc-lock itself."
   ],
   "context_blocks": [],
   "sizing": {
@@ -30,8 +33,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. Record the pass count before and after; they must match, because a doc change that moves a test count is not a doc change. cargo doc -p hylla-doc --no-deps builds clean; cargo fmt --check exits 0.",
-    "THE FALSIFIER IS A READING, because the doc is the deliverable: show the bind_to_library call site and the gate call site with their real line numbers and their order in the execution path, and show the new wording is entailed by that order. Then show git diff touches only comment lines - any non-comment change REFUTES this droplet."
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config. The pass count RISES by exactly the doc-lock test; any other movement means the change was not documentation-only.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc -p hylla-config --all-targets -- -D warnings, and cargo fmt --all -- --check, both clean. DL-241 requires a droplet build and lint clean ALONE.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: reinsert one of the false phrases into its original file and confirm the doc-lock test REDS naming that file; restore and confirm green. That is what shows the oracle can fail.",
+    "For the GUARD clause, record the reading explicitly: list every file inspected and state that the guard is enumerated-not-universal, so a later sentence elsewhere is not covered."
   ],
   "unknowns": [],
   "seams": [],

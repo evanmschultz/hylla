@@ -10,8 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "DD-plan-qa-proof",
-    "DD-plan-qa-falsification"
+    "DD-plan-qa-proof-r2",
+    "DD-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],
