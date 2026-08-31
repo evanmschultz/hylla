@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS SUPPORTED with three MINORs, all executed, all worth keeping. ONE: --value-file IS covered by the guard - a file whose content is blank counts as supplied but not usable - and that was verified by execution, but NO SUITE CASE covers it, so the coverage exists in the code and not in the tests. TWO: the pre-existing emptying guard is PARTLY SHADOWED. A single whitespace --value now returns the new count message where it formerly returned the emptying message; the emptying guard still owns the no-value-at-all case. The behaviour is right either way, but the message a caller sees for that shape changed and nothing recorded that. THREE, AND IT IS THE SAME DEFECT ONE LEVEL DEEPER, re-homed to CW-N11: the splitter drops empty comma pieces, so a PATH_SHAPED value that is ONE non-blank element can still store fewer paths than were typed. Reproduced by the orchestrator: a value with an eaten middle piece supplied three pieces and stored two at exit 0; eaten trailing and eaten leading each supplied two and stored one; the control with no eaten piece stored both. CW-N10's guard counts ELEMENTS and cannot see inside one, so this is a residual of its class rather than a defect in its fix."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

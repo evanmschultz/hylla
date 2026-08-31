@@ -1,0 +1,45 @@
+{
+  "id": "CW-N11",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a value whose comma pieces were eaten is refused, not quietly shortened",
+  "objective": "A BLANK COMMA PIECE INSIDE ONE ELEMENT IS STILL SILENTLY DROPPED. CW-N10 made replace refuse a blank ELEMENT; this is the same defect one level deeper and the same hazard, because a,,b is exactly what a shell produces when it eats a variable between two commas. The splitter filters empty comma pieces, and CW-N10's guard counts ELEMENTS, so it cannot see inside one. REPRODUCED BY EXECUTION, not inferred. On a PATH_SHAPED field: a value with an eaten MIDDLE piece supplied three pieces and stored two, exit 0; an eaten TRAILING piece supplied two and stored one; an eaten LEADING piece supplied two and stored one; and the control with no eaten piece stored both. In every dropping case the caller is told OK while a narrower scope than they typed is on disk, which is the NO SILENT CAPS violation CW-N10 exists to remove. A DECISION THIS DROPLET MUST MAKE DELIBERATELY AND RECORD, rather than assume: a TRAILING comma is ambiguous - it may be a deliberate habit rather than an accident - while a doubled comma is unambiguously an accident. Decide whether all three shapes refuse or only the unambiguous ones, and say WHY in the record. Both answers are defensible; silence is not. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N10",
+    "CW-N10-build-qa-proof",
+    "CW-N10-build-qa-falsification"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A PATH_SHAPED value whose comma pieces do not all survive the split is REFUSED with a nonzero exit naming how many pieces were supplied and how many were usable, and the record on disk is byte-identical. A value whose pieces all survive still succeeds - that control is what stops a fix buying the clause by refusing every comma-bearing value."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py . Re-derive the baseline by running the suite BEFORE any edit; it has drifted repeatedly as sibling droplets landed. New cases must raise it.",
+    "COVER THE SHAPES SEPARATELY: eaten middle, eaten trailing, eaten leading, and the all-survive control. Whichever shapes the recorded decision refuses must red; whichever it accepts must stay green and be asserted as accepted, so the decision is test-locked rather than implicit.",
+    "PROSE FIELDS MUST NOT REGRESS: a comma inside an acceptance clause or a validation step is PROSE and stays one element. Assert that a comma-bearing prose value is still stored whole - this is the property a naive piece-counting fix would destroy.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: restore the silent piece-dropping and confirm the refusing shapes red while the control and the prose case stay green. Restore and confirm the suite returns to its raised total."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
