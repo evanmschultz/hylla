@@ -55,6 +55,8 @@ use crate::cmd::retraction::RetractionArgs;
 #[derive(Debug, Subcommand)]
 pub enum IngestAction {
     /// Ingest a repo/artifact/doc into the graph (`hylla ingest repo <repo>`).
+    /// WARNING: ingestion runs language servers, which EXECUTE code from the
+    /// ingested source. Ingest only trusted code.
     Repo(IngestArgs),
     /// Reconcile retraction-source facts into paper `veracity`
     /// (`hylla ingest retractions`) — see [`crate::cmd::retraction`].

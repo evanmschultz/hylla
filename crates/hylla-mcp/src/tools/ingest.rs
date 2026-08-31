@@ -587,9 +587,15 @@ impl HyllaServer {
     /// Privileged: ingests an artifact into the graph (`full` tier only —
     /// gated the same as every other mutating tool in this crate via
     /// [`crate::ScopeBinding::check_tool`]).
+    ///
+    /// The untrusted-code warning rides in the wire `description` because it is
+    /// the only control on this path: nothing here gates trust, so the caller
+    /// must carry the assumption.
     #[tool(
         name = "hylla_ingest",
-        description = "Privileged: ingests an artifact into the graph (full tier only)."
+        description = "Privileged: ingests an artifact into the graph (full tier only). \
+                       WARNING: ingestion runs language servers, which EXECUTE code from the \
+                       ingested source. Ingest only trusted code."
     )]
     async fn hylla_ingest_tool(
         &self,
