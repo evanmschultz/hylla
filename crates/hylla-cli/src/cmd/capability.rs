@@ -227,6 +227,11 @@ mod tests {
 
     /// The token is readable back by its HASH out of the real on-disk audit db, and
     /// feeds the REAL `workflow run` command tree unedited.
+    ///
+    /// Every scope value here is deliberately implausible as a compiled default —
+    /// no `main`, no `1`, no bare artifact name. A fixture that reuses a value a
+    /// fallback might invent cannot distinguish a STORED scope from a hardcoded
+    /// one, and hardcoding the scope is the exact defect this locks out.
     #[tokio::test]
     async fn capability_mint_token_is_admitted_and_feeds_workflow_run_verbatim() {
         let dir = tempfile::tempdir().unwrap();
@@ -234,10 +239,10 @@ mod tests {
         let token = run(
             Some(&config),
             MintArgs {
-                workflow_id: "wf1".to_owned(),
-                artifact_id: "art".to_owned(),
-                branch: "main".to_owned(),
-                snapshot: 1,
+                workflow_id: "wf-scope-lock-7ae1".to_owned(),
+                artifact_id: "github.com/hylla/never-a-default-artifact".to_owned(),
+                branch: "operator/typed-this-branch-9c1f".to_owned(),
+                snapshot: 618_033_988,
             },
         )
         .await
@@ -252,12 +257,15 @@ mod tests {
             .expect("lineage lookup")
         {
             AdmissionLineage::Unique(record) => {
-                assert_eq!(record.workflow_run_id, "wf1");
+                assert_eq!(record.workflow_run_id, "wf-scope-lock-7ae1");
                 // Stored scope IS the typed scope: a grant recorded against another
                 // artifact, branch or snapshot is authority nobody granted.
-                assert_eq!(record.artifact_id, "art");
-                assert_eq!(record.branch, "main");
-                assert_eq!(record.snapshot, 1);
+                assert_eq!(
+                    record.artifact_id,
+                    "github.com/hylla/never-a-default-artifact"
+                );
+                assert_eq!(record.branch, "operator/typed-this-branch-9c1f");
+                assert_eq!(record.snapshot, 618_033_988);
                 assert!(
                     !record.capability_hash.contains(&token),
                     "the stored digest is not the token"
@@ -270,13 +278,13 @@ mod tests {
             "hylla",
             "workflow",
             "run",
-            "wf1",
+            "wf-scope-lock-7ae1",
             "--artifact-id",
-            "a",
+            "github.com/hylla/never-a-default-artifact",
             "--branch",
-            "main",
+            "operator/typed-this-branch-9c1f",
             "--snapshot",
-            "1",
+            "618033988",
             "--capability",
             &token,
         ])

@@ -130,30 +130,6 @@ mod tests {
         (dir, db)
     }
 
-    /// Every column the admission INSERT writes, as its stored text. A spot check would pass a
-    /// token parked in whichever column the checker forgot.
-    fn all_eleven_columns(record: &AdmissionRecord) -> Vec<(&'static str, String)> {
-        vec![
-            ("workflow_run_id", record.workflow_run_id.clone()),
-            ("root_workflow_run_id", record.root_workflow_run_id.clone()),
-            (
-                "parent_workflow_run_id",
-                format!("{:?}", record.parent_workflow_run_id),
-            ),
-            (
-                "parent_agent_run_id",
-                format!("{:?}", record.parent_agent_run_id),
-            ),
-            ("depth", record.depth.to_string()),
-            ("definition_ancestry", record.definition_ancestry.clone()),
-            ("capability_hash", record.capability_hash.clone()),
-            ("created_ms", record.created_ms.to_string()),
-            ("artifact_id", record.artifact_id.clone()),
-            ("branch", record.branch.clone()),
-            ("snapshot", record.snapshot.to_string()),
-        ]
-    }
-
     async fn read_back(db: &AuditDb, minted: &MintedCapability) -> AdmissionRecord {
         match db
             .admission_by_capability_hash(&minted.record.capability_hash)
@@ -215,22 +191,38 @@ mod tests {
         );
     }
 
+    /// Scans the columns the admission table ACTUALLY has, read back off the stored row —
+    /// never a list maintained here. A hand-written list is blind to a column added later,
+    /// and the forgotten column is exactly where a token would sit unseen.
     #[tokio::test]
     async fn mint_and_record_persists_no_column_containing_the_token() {
         let (_dir, db) = on_disk().await;
         let minted = mint_and_record_root(&db, "wf-run-disk-2", "def-a", "art-1", "main", 3, 42)
             .await
             .expect("mint and record");
-        let stored = read_back(&db, &minted).await;
-        for (column, value) in all_eleven_columns(&stored) {
+        let cells = db
+            .admission_cells("wf-run-disk-2")
+            .await
+            .expect("read the persisted admission row back");
+        // Non-vacuity: an empty or short scan would pass the loop below without
+        // reading a single stored byte.
+        assert!(
+            cells.len() >= 11,
+            "the persisted row must be enumerated, got {cells:?}"
+        );
+        for (column, value) in &cells {
             assert!(
                 !value.contains(&minted.token),
                 "{column} leaked the capability token"
             );
         }
-        assert_eq!(
-            stored.capability_hash,
-            capability_hash(minted.token.as_bytes())
+        // The digest IS persisted, so the scan is demonstrably reading real cells.
+        let stored = read_back(&db, &minted).await;
+        let digest = capability_hash(minted.token.as_bytes());
+        assert_eq!(stored.capability_hash, digest);
+        assert!(
+            cells.iter().any(|(_, value)| value.contains(&digest)),
+            "the scan never saw the stored digest: {cells:?}"
         );
     }
 

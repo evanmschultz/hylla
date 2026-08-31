@@ -904,6 +904,48 @@ impl AuditDb {
         })
     }
 
+    /// Every PERSISTED cell of one admission row as `(column, text)`, in the
+    /// table's OWN column order — the columns `workflow_admissions` actually
+    /// has, never a list a caller maintains alongside it.
+    ///
+    /// Exists for the secret-leak lock: a scan driven by a hand-written column
+    /// list is blind to a column added later, so the very field that leaks a
+    /// token can be the one nobody added to the scan. Reading the row's real
+    /// shape back covers a new persisted field the moment it exists.
+    ///
+    /// Cells are rendered through [`Value`]'s `Debug`, so a NULL and a
+    /// non-text column are still scannable text rather than silently skipped.
+    ///
+    /// Empty vec = no such run; the caller decides whether that is an error.
+    ///
+    /// # Errors
+    /// Backend failures.
+    pub async fn admission_cells(
+        &self,
+        workflow_run_id: &str,
+    ) -> Result<Vec<(String, String)>, AuditError> {
+        let conn = self.acquire().await?;
+        let mut rows = conn
+            .query(
+                "SELECT * FROM workflow_admissions WHERE workflow_run_id = ?1",
+                [text(workflow_run_id)],
+            )
+            .await?;
+        let mut cells = Vec::new();
+        while let Some(row) = rows.next().await? {
+            for index in 0..row.column_count() {
+                let column = row
+                    .column_name(index)
+                    .ok_or_else(|| {
+                        AuditError::CorruptRow(format!("admission column {index} has no name"))
+                    })?
+                    .to_owned();
+                cells.push((column, format!("{:?}", row.get_value(index)?)));
+            }
+        }
+        Ok(cells)
+    }
+
     /// Borrows the shared in-memory connection (tests only). Memory-substrate
     /// only — the on-disk path has no single long-lived connection to borrow.
     #[cfg(test)]
