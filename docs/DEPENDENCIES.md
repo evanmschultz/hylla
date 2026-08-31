@@ -9,7 +9,7 @@
 
 | Item | Pin | Notes |
 |---|---|---|
-| rustc (stable) | **1.97.0** | released 2026-07-09 (GitHub release + rust blog, verified 2026-07-10). `rust-toolchain.toml` floats `channel = "stable"` ✓. On 2026-07-24 local Homebrew rustc 1.97.1 shadows rustup stable 1.97.0; coverage must put `/Users/evanschultz/.cargo/bin` first so the installed rustup `llvm-tools-preview` matches rustc |
+| rustc (stable) | **1.98.0** | released 2026-08-18, verified 2026-08-31 against both installed toolchains. `rust-toolchain.toml` floats `channel = "stable"` ✓. Homebrew rustc and rustup stable both report `1.98.0 (88d9e12ae 2026-08-18)`, so there is no version skew today; coverage must STILL put `/Users/evanschultz/.cargo/bin` first, because `llvm-tools-preview` ships per-installation and matching versions do not mean a matching toolchain |
 | edition | **2024** | stabilized in 1.85.0; `edition = "2024"` |
 
 ## Core + tooling
@@ -40,11 +40,11 @@
 | Crate | Pin | Notes |
 |---|---|---|
 | **libsql** | 0.9.30 | **Embedded SQLite-fork, production-ready.** `default-features=false, features=["core"]` → in-process, no server/container. FTS5 (bundled SQLite) + native vector (`F32_BLOB` + `vector_top_k`). **In-process-testable with NO Docker** — the fast test tier. Newest overall is pre-release 0.10.0-pre.4 (excluded by policy) |
-| turso | 0.6.1 | The Rust SQLite rewrite (ex-"Limbo", renamed 2024). Native vector + tantivy FTS, in-process — but **still BETA**, not production-ready. Acceptable for experiments, risky for the storage core today |
-| ~~limbo~~ | 0.0.22 | superseded by `turso` — do not use |
-| tantivy | 0.26.1 | pure-Rust keyword/FTS, in-process (also what turso uses) |
-| usearch | 2.25.3 | mature C++-backed HNSW vector index (FFI) |
-| hnsw_rs | 0.3.4 | pure-Rust ANN (no FFI) alternative |
+| ~~turso~~ | 0.6.1 | **NOT a dependency** — evaluated, not adopted. The Rust SQLite rewrite (ex-"Limbo", renamed 2024). Native vector + tantivy FTS, in-process — but **still BETA**, not production-ready. Acceptable for experiments, risky for the storage core today |
+| ~~limbo~~ | 0.0.22 | **NOT a dependency** — superseded by `turso`; do not use |
+| ~~tantivy~~ | 0.26.1 | **NOT a dependency** — pure-Rust keyword/FTS, in-process (also what turso uses). Historical row, retained so the evaluation is not repeated |
+| ~~usearch~~ | 2.25.3 | **NOT a dependency** — mature C++-backed HNSW vector index (FFI). Historical row |
+| ~~hnsw_rs~~ | 0.3.4 | **NOT a dependency** — pure-Rust ANN (no FFI) alternative. Historical row |
 
 ## Parsing + docs
 
@@ -80,12 +80,12 @@
 | **rmcp** | 2.1.0 | official Rust MCP SDK; `features=["server"]`, stdio transport supported. **The repo README's `0.16.0` snippet is STALE — pin 2.1.** ⚠ **A FULL MAJOR BEHIND: latest stable is 3.1.4** (2026-08-20, unyanked, MSRV 1.88, zero OSV advisories on a check with a positive control). **The 3.x "stateless" rework is Streamable-HTTP and client-lifecycle and does NOT apply to us — we are stdio on `serve()`, which 3.0 preserves.** What DOES hit us is MRTR: `ServerHandler::call_tool` returns MRTR-aware enums and we HAND-WRITE `call_tool` (`crates/hylla-mcp/src/lib.rs`). Blast radius 24 files referencing rmcp, of which 19 are in `hylla-mcp` and 5 in `hylla-harness`/`hylla-cli`; 38 `#[tool(` sites. **`lagom` carries ZERO rmcp — no lockstep upgrade needed.** Re-evaluation trigger: before the upgrade droplet dispatches, re-verify 3.1.4 is still latest and still unyanked |
 | tauri | 2.11.5 | + tauri-build 2.6.3 (versions independently) |
 | @tauri-apps/api | 2.11.1 | frontend IPC |
-| @tauri-apps/cli | 2.11.4 | |
+| @tauri-apps/cli | 2.11.2 | `app/package.json:123` `^2.11.2`, resolved `app/pnpm-lock.yaml:2861` |
 | ~~solid-js~~ | ~~1.9.14~~ | SUPERSEDED: FE = React 19 terax fork (dev ruling 2026-07-12); Solid rows historical |
-| vite | 8.1.3 | Vite 8 major — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
+| vite | 8.0.16 | `app/package.json:138` `^8.0.16`, resolved `app/pnpm-lock.yaml:5679`. Vite 8 major. UNVERIFIABLE-OFFLINE whether 8.0.16 is still latest stable — settles with an npm `dist-tags` fetch |
 | typescript | 6.0.3 | TS 6.0 line — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
 | @playwright/test | 1.61.1 | drives a browser, NOT the Tauri WebView (see e2e note) |
-| tauri-driver | 2.0.6 | WebDriver proxy for real Tauri e2e |
+| tauri-driver | 2.0.6 | **NOT INSTALLED** — a planned pin for the blessed Linux e2e path; no manifest in this tree declares it (`app/package.json`, `app/pnpm-lock.yaml`, `Cargo.lock` and `.github/` all lack it). WebDriver proxy for real Tauri e2e |
 | **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b proof is pushed/CI-green under DL-108/109; DL-110/DL-111 retain exact timing as a measured goal/regression signal, not an MVP, merge, or capability veto.** |
 | sigma | 3.0.3 | Superseded renderer; still installed only until FE3d removes it |
 | graphology | 0.26.0 | Retained semantic graph authority for `toGraphology`/`useFold`; Cosmos consumes its typed-array projection |
@@ -205,7 +205,7 @@ verification date, no re-evaluation trigger. **None has been live-fetched. Do NO
 as verified** — HYLLA.md §2 requires a concrete artifact check (release date, yanked flag, RUSTSEC
 advisory-db) and that work is OWED, not done. Listed so the gap is visible and closable.
 
-Derivation: `[workspace.dependencies]` in the root `Cargo.toml` = 40 entries; per-crate non-workspace
+Derivation: `[workspace.dependencies]` in the root `Cargo.toml` = 41 entries; per-crate non-workspace
 non-path deps = 5; total direct = 45. Diffed against the tables above.
 
 | crate | declared pin | declared at |
@@ -215,17 +215,17 @@ non-path deps = 5; total direct = 45. Diffed against the tables above.
 | `schemars` | 1.2 | `Cargo.toml:27` |
 | `time` | 0.3 (serde/formatting/parsing/macros) | `Cargo.toml:35` |
 | `smol_str` | 0.3 | `Cargo.toml:39` |
-| `rayon` | 1.10 | `Cargo.toml:45` |
-| `petgraph` | 0.8 | `Cargo.toml:47` |
-| `uuid` | 1.23 | `Cargo.toml:49` |
-| `image` | 0.25 | `Cargo.toml:52` |
-| `serde-sarif` | 0.8 | `Cargo.toml:54` |
-| `axum` | 0.8 | `Cargo.toml:56` |
-| `tempfile` | 3.27 | `Cargo.toml:86` |
-| `pretty_assertions` | 1.4 | `Cargo.toml:87` |
+| `rayon` | 1.10 | `Cargo.toml:46` |
+| `petgraph` | 0.8 | `Cargo.toml:48` |
+| `uuid` | 1.23 | `Cargo.toml:50` |
+| `image` | 0.25 | `Cargo.toml:53` |
+| `serde-sarif` | 0.8 | `Cargo.toml:55` |
+| `axum` | 0.8 | `Cargo.toml:57` |
+| `tempfile` | 3.27 | `Cargo.toml:87` |
+| `pretty_assertions` | 1.4 | `Cargo.toml:88` |
 | `libc` | 0.2.186 | `crates/hylla-harness/Cargo.toml:26` |
-| `unicode-normalization` | 0.1.25 | `crates/hylla-settings/Cargo.toml:21` |
-| **`focaccia`** | **2.0.0** | **`crates/hylla-settings/Cargo.toml:22`** |
+| `unicode-normalization` | 0.1.25 | `crates/hylla-settings/Cargo.toml:22` |
+| **`focaccia`** | **2.0.0** | **`crates/hylla-settings/Cargo.toml:23`** |
 
 **HIGHEST SEVERITY — `focaccia`.** It is the Unicode case-folding crate the **TRUST BOUNDARY** runs
 on (`crates/hylla-settings/src/trust.rs`, DL-14/DL-15, where DL-15 records a ratified "full-fold
@@ -238,8 +238,8 @@ Presence in the table records only that the pin exists and is unrecorded elsewhe
 about release date, yank status, or advisories, all of which `HYLLA.md` §2 requires before a pin counts
 as verified.
 
-**Trigger coverage, measured:** `rg -c 'trigger' docs/DEPENDENCIES.md` returned **1** before this
-edit (the `lagom-core` row) against ~45 direct pins. HYLLA.md §2 requires a dated or event-based
+**Trigger coverage, measured 2026-08-31:** four of 46 direct pins carry a re-evaluation trigger —
+`lopdf`, `rmcp`, `lagom-config` and `shlex`. HYLLA.md §2 requires a dated or event-based
 trigger **per recorded pin**. Two near-misses must NOT be counted as satisfying it: the file-level
 "re-verify before pinning if consumed later" (`:5`) and the vite/typescript-only "re-verify vs app/
 terax toolchain" note. **Recommended structural fix: add a `Trigger` column to all three tables**
