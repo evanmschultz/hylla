@@ -7,7 +7,7 @@
   "lens": null,
   "title": "replace refuses a partly-eaten value list instead of shrinking it",
   "objective": "cmd_replace SILENTLY DROPS a blank element when any other element is non-blank, and a writer that accepts N values and stores fewer without saying so is a SILENT CAP, which HYLLA.md's seven invariants forbid outright. REPRODUCED BY EXECUTION, not inferred: replace --field context_blocks with one valid --value and one empty --value exits 0 and stores ONE block of the two supplied. THE REFUSAL IS NOT MISSING, IT IS UNREACHABLE - the wholly-empty invocation still refuses and leaves the record byte-identical, so the guard only fires when EVERY value is blank. THE DEFECT IS NOT context_blocks-SPECIFIC AND MUST NOT BE FIXED AS IF IT WERE: the same invocation on --field paths also stores one of two, and paths predates CW-N3, so this is a pre-existing cmd_replace defect that the new field inherited rather than one that droplet introduced. WHY IT MATTERS BEYOND TIDINESS: the blank comes from a shell that ate a value, which is the exact hazard the backtick guard already exists to catch. A truncated command line currently SUCCEEDS at writing a smaller scope than the author typed, and the author is told OK. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N3-build-qa-proof"
@@ -38,5 +38,14 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "cmd_replace keeps a supplied list across both --value and --value-file and REFUSES before any split or parse when the usable count differs, naming both counts. The guard sits at the SHARED seam, before the PATH_SHAPED and context_blocks branches, so all three element routes are covered once rather than per field - which matters because the defect was never context_blocks-specific.",
+      "Suite 67/67 pre-edit, re-derived by the builder rather than taken from the record, to 74/74. Seven cases: mixed-blank REFUSE with a byte-identical record on paths, acceptance and context_blocks; the paired wholly-non-blank OK control for each; and a wholly-blank refusal.",
+      "FALSIFIER MUTATED PRODUCTION, NOT AN ASSERTION: disabling the guard restores the old drop-the-blanks behaviour and drops the suite to 71/74 with all three mixed-blank cases RED. THE THREE NON-BLANK CONTROLS STAYED GREEN UNDER THE MUTATION, which is what shows the red is about the silent DROP and not about refusing input generally. Restored 74/74.",
+      "ORCHESTRATOR RE-RAN THE PROBE THAT ORIGINALLY FOUND THE DEFECT: the mixed-blank call now exits 2 and the record still holds BOTH original blocks, byte-identical, where before it exited 0 having stored one of two. The same shape on --field paths also exits 2. 74/74 confirmed."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

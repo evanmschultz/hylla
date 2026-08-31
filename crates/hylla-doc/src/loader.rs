@@ -131,16 +131,19 @@ impl PdfiumDocLoader {
     /// in this workspace; a caller (or a test) resolves the directory and
     /// passes it in.
     ///
-    /// `Pdfium::new` sets a process-global `OnceCell` (asserting it is unset),
-    /// so this may succeed at most once per process — a second call in the same
-    /// process panics rather than silently rebinding. Both the bind and that
-    /// global therefore happen here, at construction, before any PDF byte is
-    /// read; the structural gate runs later, per load, and governs only what
-    /// reaches the parser.
+    /// `Pdfium::new` sets a process-global `OnceCell`, so this succeeds at most
+    /// once per process: on a second call `Pdfium::bind_to_library` sees the
+    /// global already set and returns
+    /// `PdfiumError::PdfiumLibraryBindingsAlreadyInitialized`, which `?`
+    /// propagates before `Pdfium::new` is reached — a typed error, not a
+    /// silent rebind. Both the bind and that global therefore happen here, at
+    /// construction, before any PDF byte is read; the structural gate runs
+    /// later, per load, and governs only what reaches the parser.
     ///
     /// # Errors
     /// Returns [`DocLoadError::Pdfium`] if no native library is found at
-    /// `lib_dir` (typically `PdfiumError::LoadLibraryError`). See
+    /// `lib_dir` (typically `PdfiumError::LoadLibraryError`), or if this
+    /// process already bound the library. See
     /// [`PDFIUM_MAC_ARM64_DOWNLOAD_URL`] for where to fetch the library.
     pub fn bind_at(lib_dir: &Utf8Path) -> Result<Self, DocLoadError> {
         let library_path = Pdfium::pdfium_platform_library_name_at_path(lib_dir.as_std_path());

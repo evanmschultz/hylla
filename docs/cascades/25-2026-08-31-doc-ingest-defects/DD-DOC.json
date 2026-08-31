@@ -44,7 +44,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "REPAIRED AFTER BUILD-QA REFUTATION. All three findings addressed, each with an executed falsifier that mutates production prose and never an assertion.\n\nBLOCKING, the affirmative oracle was a bare substring. It accepted a sentence that NEGATES the guarantee \u2014 \"the gate does not guarantee that rejected bytes are never parsed\" contains the literal and passed. The check now requires an occurrence whose LEADING CLAUSE, taken back to the previous sentence end and word-tokenised, carries none of not/never/no/cannot/without. PROVEN, and this is the one that mattered: substituting that exact negating sentence \u2014 the form that PASSED the old check \u2014 now REDS naming gate.rs. Restored green. The scope is a clause and a word set, deliberately not prose parsing; a general negation detector would be the wrong instrument here.\n\nMAJOR, the correction had introduced a NEW false claim, which is the defect this droplet exists to remove, reintroduced by its own fix. loader.rs said a second bind_at call PANICS. It does not: bind_to_library returns Err(PdfiumLibraryBindingsAlreadyInitialized) when the global is set, and ? propagates it before Pdfium::new \u2014 whose assert is the thing that would have panicked \u2014 is ever reached. Re-derived in the pdfium-render source by the builder and independently by the orchestrator. The docstring now states the typed error, and the Errors section names the already-bound case.\n\nMINOR, a denylist entry that could never fire, fixed AT ITS ROOT rather than by deleting the entry. The prose extractor now strips comment markers and normalises whitespace to one run, so a phrase wrapped across two comment lines is a single phrase. The formerly dead literal now FIRES: reinserted alone, without any other denylist phrase present so nothing else could account for the failure, it REDS naming loader.rs.\n\nA third falsifier is retained: deleting the guarantee with NO false claim inserted REDS naming the file. That is the case a denylist alone can never catch.\n\nORCHESTRATOR-VERIFIED INDEPENDENTLY: 180 tests run, 180 passed, 1 skipped \u2014 identical to the pre-repair baseline, so nothing behavioural was added; clippy over both crates with -D warnings clean; fmt clean; the panic claim is gone from loader.rs; states_guarantee is present; and git diff -U0 over loader.rs yields ZERO added non-comment lines.\n\nNOTE ON THE TWINS: the proof twin graded the PRE-repair bytes and its verdict stands as history \u2014 complete is terminal in node.py and it cannot be re-run. The falsification twin's replacement round grades the repaired state."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

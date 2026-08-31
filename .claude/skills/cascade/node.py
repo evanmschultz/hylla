@@ -230,19 +230,31 @@ def cmd_replace(a):
     stored as given: a block whose anchor_state a repair could drop is a block the
     checker's fabrication rule can no longer judge, so the refusal that guards it
     must live on this path too, and it can only be the same one.
+
+    A blank element among non-blank ones REFUSES the whole call rather than being
+    skipped: a blank is a value a shell ate, the same hazard the backtick guard
+    exists to catch, and storing the survivors writes a NARROWER scope than the
+    author typed while reporting OK. The counts are named so the caller can see
+    which element went missing.
     """
     if a.field not in AMENDABLE:
         die(f"field {a.field!r} is not replaceable here (replaceable: {sorted(AMENDABLE)}). "
             f"Scalars use `set`; ordering edges use `block`/`unblock`")
-    vals = [v for v in (a.value or []) if v.strip()]
+    supplied = list(a.value or [])
+    vals = [v for v in supplied if v.strip()]
     for v in vals:
         if BACKTICK_RUN.search(v):
             die("--value contains a backtick pair; a shell may already have eaten "
                 "its contents. Use --value-file.")
     for path in (a.value_file or []):
+        supplied.append(path)
         text = pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n")
         if text.strip():
             vals.append(text)
+    if len(vals) != len(supplied):
+        die(f"`replace --field {a.field}` was handed {len(supplied)} element(s), "
+            f"{len(vals)} usable — the rest are blank. Storing the usable ones would write "
+            "a narrower scope than was typed; nothing was written. Re-issue the whole list")
     if a.field in PATH_SHAPED:
         vals = _split(vals)
     elif a.field == "context_blocks":

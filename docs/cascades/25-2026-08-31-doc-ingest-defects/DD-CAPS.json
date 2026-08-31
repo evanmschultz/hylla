@@ -12,7 +12,7 @@
   "blocked_by": [
     "DD-DOC",
     "DD-DOC-build-qa-proof",
-    "DD-DOC-build-qa-falsification"
+    "DD-DOC-build-qa-falsification-r2"
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",

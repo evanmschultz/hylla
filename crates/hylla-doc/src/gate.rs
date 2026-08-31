@@ -648,16 +648,40 @@ mod tests {
     /// the guarantee unwritten and a denial-only lock would still pass.
     const PARSER_GUARANTEE: &str = "rejected bytes are never parsed";
 
-    /// Comment prose only. The lock reads its own file, so scanning whole
-    /// sources would match the literals below and never be satisfiable.
+    /// Comment prose as one whitespace-normalised run. The lock reads its own
+    /// file, so scanning whole sources would match the literals above and be
+    /// unsatisfiable; markers and line breaks are dropped so that a phrase
+    /// wrapped across two comment lines is still one phrase.
     fn comment_prose(source: &str) -> String {
         source
             .lines()
             .map(str::trim_start)
             .filter(|line| line.starts_with("//"))
+            .flat_map(|line| {
+                line.trim_start_matches('/')
+                    .trim_start_matches('!')
+                    .split_whitespace()
+            })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join(" ")
             .to_lowercase()
+    }
+
+    /// Words that invert the claim when they govern it. A bare substring test
+    /// is also satisfied by a sentence DENYING the very property it names, so
+    /// the affirmative half has to read the clause leading in.
+    const GUARANTEE_NEGATORS: [&str; 5] = ["not", "never", "no", "cannot", "without"];
+
+    /// Whether `prose` states the claim affirmatively: some occurrence whose
+    /// clause — text back to the previous sentence end — carries no negator.
+    fn states_guarantee(prose: &str) -> bool {
+        prose.match_indices(PARSER_GUARANTEE).any(|(at, _)| {
+            let lead = &prose[..at];
+            let clause = lead.rsplit_once('.').map_or(lead, |(_, tail)| tail);
+            !clause
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| GUARANTEE_NEGATORS.contains(&word))
+        })
     }
 
     #[test]
@@ -672,8 +696,8 @@ mod tests {
                 );
             }
             assert!(
-                lowered.contains(PARSER_GUARANTEE),
-                "{path} must state the guarantee it has: {PARSER_GUARANTEE:?}"
+                states_guarantee(&lowered),
+                "{path} must state, unnegated, the guarantee it has: {PARSER_GUARANTEE:?}"
             );
         }
     }

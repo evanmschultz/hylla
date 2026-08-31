@@ -520,6 +520,48 @@ R = [
          after=lambda d: node(d, "PC-B1")["validation_plan"] ==
          ["run the suite, read the token, and expect 0 failures"]),
 
+    # --- A blank beside a non-blank is a value the shell ate before this writer saw it.
+    # Keeping the survivors writes a scope narrower than the one typed and reports OK, so
+    # the whole call refuses and the record stays as it was. Each element kind reaches the
+    # record by its own route, so each is proven separately, and each refusal is paired
+    # with the same list minus the blank — a guard that refused everything would satisfy
+    # the refusal cases alone. ---
+    case("replace --field paths refuses a blank beside a real path, naming the counts, "
+         "and the record is byte-identical", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths",
+         "--value", "a/x.rs", "--value", "",
+         out_has="2 element(s), 1 usable",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("replace --field paths writes the same list once the blank is gone", "OK",
+         "replace", "--id", "PC-B1", "--field", "paths",
+         "--value", "a/x.rs", "--value", "a/y.rs",
+         after=lambda d: node(d, "PC-B1")["paths"] == ["a/x.rs", "a/y.rs"]),
+    case("replace --field acceptance refuses a blank beside a real clause and the "
+         "record is byte-identical", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "acceptance",
+         "--value", "the run exits 0", "--value", "   ",
+         out_has="2 element(s), 1 usable",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("replace --field acceptance writes both clauses once the blank is gone", "OK",
+         "replace", "--id", "PC-B1", "--field", "acceptance",
+         "--value", "the run exits 0", "--value", "the record is unchanged",
+         after=lambda d: node(d, "PC-B1")["acceptance"] ==
+         ["the run exits 0", "the record is unchanged"]),
+    case("replace --field context_blocks refuses a blank beside a real block and the "
+         "record is byte-identical", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "context_blocks",
+         "--value", CB_EXISTING, "--value", "",
+         out_has="2 element(s), 1 usable",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    case("replace --field context_blocks writes both blocks once the blank is gone", "OK",
+         "replace", "--id", "PC-B1", "--field", "context_blocks",
+         "--value", CB_EXISTING, "--value", CB_NEW,
+         after=lambda d: node(d, "PC-B1")["context_blocks"] == CB_WANT),
+    case("replace --field paths still refuses a wholly blank value, record byte-identical",
+         "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "paths", "--value", "  ",
+         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+
     # --- comments are append-only BY CONSTRUCTION ---
     case("comment appends and preserves prior entries", "OK",
          "comment", "--id", "PC-B1", "--author", "orchestrator",
