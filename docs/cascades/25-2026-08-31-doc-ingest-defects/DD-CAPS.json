@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "DD-DOC"
+    "DD-DOC",
+    "DD-DOC-build-qa-proof",
+    "DD-DOC-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",

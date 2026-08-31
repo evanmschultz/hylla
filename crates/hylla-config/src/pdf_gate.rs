@@ -2,8 +2,11 @@
 //! cascade (SPEC §12.24; HYLLA.md trust-boundary "pdfium hostile-PDF class").
 //!
 //! The pure-Rust structural gate in `hylla-doc` (unit P1a) rejects oversized
-//! files, object/page-count blow-ups, deep nesting, and decompression bombs
-//! BEFORE pdfium ever binds. P1a shipped the caps as in-code `MAX_*`
+//! files, object/page-count blow-ups, deep nesting, and decompression bombs so
+//! that rejected bytes are never parsed — pdfium's parser is the attack surface
+//! these caps keep hostile input away from, while the native library itself is
+//! bound and its process-global initialised earlier, when the loader is
+//! constructed. P1a shipped the caps as in-code `MAX_*`
 //! constants; P2 lifts them into the cascade so an operator can tune them
 //! per corpus (defaults < TOML < env), each value carrying [`Provenance`]
 //! for `hylla config show`-style diagnostics.

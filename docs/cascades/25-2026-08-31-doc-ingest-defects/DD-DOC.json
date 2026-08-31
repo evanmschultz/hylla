@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the pdf gate doc claims the guarantee it actually has",
   "objective": "crates/hylla-doc's module docs, and crates/hylla-config/src/pdf_gate.rs's, claim the pre-parse gate runs BEFORE pdfium binds its native library and that the process-global never initialises on a rejected input. Both are false. Re-derived: the loader's construction path binds the library AND calls Pdfium::new, which is what actually sets the process-global - attributing it to the bind call alone is imprecise - and all of that happens before any PDF byte is read. The gate runs later, on raw bytes, and bytes reach the parser after that. WHAT IS TRUE AND IS THE GUARANTEE WORTH STATING: a rejected PDF is never PARSED, which is the property that matters because the parser is the attack surface. The library being resident is not. DOCUMENTATION ONLY: no ordering, control flow or signature moves. The one new test is a doc-lock that fails against today's bytes, which is what makes this droplet gradeable rather than guard-only. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "DD-SEAL"
@@ -45,5 +45,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Documentation-only across three files plus one new doc-lock test; the orchestrator verified the diff carries no signature, ordering or control-flow change. THE ORACLE IS TWO-SIDED, which is what round 2 required: it DENIES five false phrases and REQUIRES the affirmative guarantee in each of the three sources, read through include_str! of the real bytes. RED BEFORE the doc edit naming gate.rs; GREEN after. BOTH FALSIFIER HALVES RUN AND RED, mutating production doc bytes and never the assertion: reinserting a false phrase reds naming hylla-config/src/pdf_gate.rs, and DELETING the guarantee while leaving no false claim reds naming hylla-doc/src/loader.rs - that second half is precisely the failure a denylist alone would miss. Restored green. A SUBTLETY THE BUILDER FOUND AND HANDLED: the lock's own file contains the denylist literals, so a whole-source scan can never be satisfied; it scans comment-prose lines only, and the first RED was that self-inclusion rather than a real defect. ORCHESTRATOR-VERIFIED INDEPENDENTLY: 180 tests run, 180 passed, 1 skipped - the skip is the pre-existing ignored native-pdfium test; clippy over both crates with -D warnings clean; cargo fmt --check clean. The only surviving denylist match in the tree is the literal inside the test array itself. THE GUARD IS ENUMERATED AND SAYS SO: three files, one keyword set. A sentence elsewhere, or phrased outside that vocabulary, is NOT covered and the guard cannot settle the universal."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

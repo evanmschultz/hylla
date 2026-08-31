@@ -1,5 +1,5 @@
 //! Pure-Rust STRUCTURAL pre-parse gate: the hostile-PDF cheap-reject layer that
-//! runs on raw bytes BEFORE `pdfium-render` ever binds its native library
+//! runs on raw bytes before those bytes reach pdfium's parser
 //! (SPEC §12.24; HYLLA.md trust-boundary "pdfium hostile-PDF class").
 //!
 //! pdfium is a large C++ codebase parsing an adversarial format in-process; a
@@ -9,8 +9,13 @@
 //! hostile shapes (oversized files, object-count / page-count / nesting
 //! blow-ups, decompression bombs) with a TYPED, fail-loud error that always
 //! names both the cap and the observed value — NO silent caps
-//! (SPEC §1.1.22). Only a PDF that survives the gate is handed to pdfium, so
-//! the process-global pdfium `OnceCell` never initialises on a rejected input.
+//! (SPEC §1.1.22). Only a PDF that survives the gate is handed to pdfium: the
+//! guarantee is that rejected bytes are never parsed, which is the property
+//! that matters because the parser is the attack surface. The native library
+//! is bound and its process-global initialised when
+//! [`crate::loader::PdfiumDocLoader`] is constructed, before any PDF byte is
+//! read, so library residency is outside this gate's reach and is not the
+//! hazard.
 //!
 //! It ALSO surfaces non-fatal *phishing/exfil* signals ([`PdfGateWarning`]) in
 //! the same single parse (zero extra work): JavaScript, auto-run actions,
@@ -615,5 +620,61 @@ mod tests {
         let bytes = build_pdf(|_, _| {});
         let report = gate(&bytes, &PdfGateCaps::default()).expect("clean pdf passes");
         assert!(!report.warnings.contains(&PdfGateWarning::Encrypted));
+    }
+
+    /// The three doc sites describing this gate, read as production bytes.
+    const GATE_DOC_SITES: [(&str, &str); 3] = [
+        ("crates/hylla-doc/src/gate.rs", include_str!("gate.rs")),
+        ("crates/hylla-doc/src/loader.rs", include_str!("loader.rs")),
+        (
+            "crates/hylla-config/src/pdf_gate.rs",
+            include_str!("../../hylla-config/src/pdf_gate.rs"),
+        ),
+    ];
+
+    /// Claims that overstate the gate. The library is bound and the
+    /// process-global initialised at loader construction, before any PDF byte
+    /// is read, so ordering the gate ahead of binding is false.
+    const FALSE_ORDERING_CLAIMS: [&str; 5] = [
+        "before pdfium binds",
+        "before pdfium ever binds",
+        "ever binds its native library",
+        "never initialises on",
+        "the native library is never handed",
+    ];
+
+    /// The property the gate actually supplies. Required as well as the denial
+    /// above, because deleting the false claim without stating this would leave
+    /// the guarantee unwritten and a denial-only lock would still pass.
+    const PARSER_GUARANTEE: &str = "rejected bytes are never parsed";
+
+    /// Comment prose only. The lock reads its own file, so scanning whole
+    /// sources would match the literals below and never be satisfiable.
+    fn comment_prose(source: &str) -> String {
+        source
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase()
+    }
+
+    #[test]
+    fn gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee() {
+        for (path, source) in GATE_DOC_SITES {
+            let lowered = comment_prose(source);
+            for claim in FALSE_ORDERING_CLAIMS {
+                assert!(
+                    !lowered.contains(claim),
+                    "{path} claims {claim:?}; pdfium is bound and its process-global \
+                     initialised at loader construction, before any PDF byte is read"
+                );
+            }
+            assert!(
+                lowered.contains(PARSER_GUARANTEE),
+                "{path} must state the guarantee it has: {PARSER_GUARANTEE:?}"
+            );
+        }
     }
 }

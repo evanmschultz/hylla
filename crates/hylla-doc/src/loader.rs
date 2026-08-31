@@ -59,8 +59,8 @@ pub enum DocLoadError {
     Blob(#[from] hylla_storage::StorageError),
 
     /// The pure-Rust structural pre-parse gate rejected these bytes as a hostile
-    /// PDF — this failure happens BEFORE pdfium binds, so the native library is
-    /// never handed an adversarial document (SPEC §12.24). See
+    /// PDF — rejected bytes are never parsed, so pdfium's parser, the attack
+    /// surface, is never handed an adversarial document (SPEC §12.24). See
     /// [`crate::gate::PdfGateError`].
     #[error("pdf rejected by structural gate: {0}")]
     Gate(#[from] PdfGateError),
@@ -131,10 +131,12 @@ impl PdfiumDocLoader {
     /// in this workspace; a caller (or a test) resolves the directory and
     /// passes it in.
     ///
-    /// pdfium-render binds its native library into a process-global
-    /// `OnceCell` (`Pdfium::new` asserts it is unset), so this may succeed
-    /// at most once per process — a second call in the same process panics
-    /// rather than silently rebinding.
+    /// `Pdfium::new` sets a process-global `OnceCell` (asserting it is unset),
+    /// so this may succeed at most once per process — a second call in the same
+    /// process panics rather than silently rebinding. Both the bind and that
+    /// global therefore happen here, at construction, before any PDF byte is
+    /// read; the structural gate runs later, per load, and governs only what
+    /// reaches the parser.
     ///
     /// # Errors
     /// Returns [`DocLoadError::Pdfium`] if no native library is found at
@@ -157,11 +159,13 @@ impl DocLoader for PdfiumDocLoader {
         bytes: Vec<u8>,
         blobs: &B,
     ) -> Result<LoadedDoc, DocLoadError> {
-        // Structural gate FIRST, on the raw bytes, BEFORE any pdfium touch or
-        // even the Layer0 store: a hostile PDF is rejected by pure-Rust lopdf so
-        // the process-global pdfium `OnceCell` never initialises on it and no
-        // blob is written for a doc we refuse (SPEC §12.24). Non-fatal warnings
-        // ride along on `GateReport`.
+        // Structural gate FIRST, on the raw bytes, before the parse and before
+        // even the Layer0 store: a hostile PDF is rejected by pure-Rust lopdf, so
+        // rejected bytes are never parsed and no blob is written for a doc we
+        // refuse (SPEC §12.24). The native library and its process-global are
+        // already live — they are set up in `bind_at` — and that residency is not
+        // the hazard; reaching pdfium's parser is. Non-fatal warnings ride along
+        // on `GateReport`.
         let report = gate(&bytes, &PdfGateCaps::default())?;
 
         // Layer0 next, before rendering: stores the document's original

@@ -1,0 +1,38 @@
+{
+  "id": "DD-DOC-build-qa-falsification",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of DD-DOC",
+  "objective": "Grade DD-DOC in docs/cascades/25-2026-08-31-doc-ingest-defects/, a documentation-only droplet whose deliverable is a corrected claim plus the test that locks it. WHAT IT CLAIMS TO HAVE ESTABLISHED, as claims for you to settle: that the pure-Rust PDF pre-parse gate does NOT run before pdfium's native library is bound, that the library and its process-global are set up at loader construction before any PDF byte is read, and that the guarantee the gate actually provides is that REJECTED BYTES ARE NEVER PARSED. Determine the real call order yourself from the call sites. THE ORACLE IS DELIBERATELY TWO-SIDED - it denies false phrases AND requires the affirmative guarantee - because a denylist alone is satisfied by DELETING the false sentences, which would pass the droplet while leaving the parent's guarantee unstated. Judge whether both halves really bite. ONE CLAUSE IS EXPLICITLY LABELLED A GUARD and is enumerated over three files and one keyword set. Judge whether that labelling is honest and whether the enumeration is complete for what it claims. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r - it consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Counts are telemetry. Say UNVERIFIED where you cannot settle something. Assign your own severities. EXECUTE, do not derive: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects. Report both verbatim. YOUR LENS IS FALSIFICATION: can it be FALSE? Consider, none pre-confirmed: a wording that trades one false claim for another; a doc-lock satisfiable without the guarantee; a scan scoping that hides a real violation; a surviving sentence in the touched files that still implies the library is unloaded on rejection; a behavioural change smuggled into a documentation diff. VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks - this is a local-first developer tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC",
+    "DD-DOC-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-doc/src/loader.rs",
+    "crates/hylla-config/src/pdf_gate.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
