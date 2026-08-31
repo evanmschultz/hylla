@@ -7,12 +7,11 @@
   "lens": null,
   "title": "_parse_blocks accepts the whole FORMAT context_block field set",
   "objective": "_parse_blocks at node.py:74-101 allows exactly {ref, anchor_state, kind, label} and die()s on anything else, but FORMAT.md:92-94 puts importance in the field set and FORMAT.md:308-337 makes anchor_text a first-class checked field that check_nodes.py compares against real bytes at check_nodes.py:892-965. So the only sanctioned write path CANNOT express importance or anchor_text at all, and a record carrying either was hand-written. This is load-bearing for the next droplet: once replace can rewrite context_blocks whole, a rewrite through a parser that rejects anchor_text would silently strip the strongest anchor a block can carry, which is the same silent-drop defect anchor_state was widened to prevent. Widen the allowlist at node.py:92 to {ref, anchor_state, kind, label, importance, anchor_text} and no further - an unknown key must still be REFUSED, because an open key set turns a typo into a field. Do NOT reimplement check_nodes.py's anchor_text semantics here (whole-file refs, and 'new' plus anchor_text, are rejected there at check_nodes.py:935-938 and :984-988) - node.py stores, the checker judges.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N1",
-    "CW-N1-build-qa-proof",
-    "CW-N1-build-qa-falsification-r3"
+    "CW-N1-build-qa-proof"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",
@@ -91,5 +90,16 @@
       "body": "ORCHESTRATOR RECORD OF THE ROUND-2 BLOCKING REPAIR, AND OF WHY THE LENS'S REPAIRABILITY REASONING WAS WRONG. Both halves matter: the defect was real and is fixed, and the stated reason it could not be fixed was false, which is the more reusable finding.\n\nTHE DEFECT WAS REAL AND IT WAS MINE. CW-N2's context_blocks carried ref docs/cascades/FORMAT.md:80-82 labelled as the context_block field set including importance. Those lines are the canonical child-record example's kind, lens and title. The importance key appears at FORMAT.md:92-94 and nowhere else in that file. I had already repaired the SAME stale citation in CW-N2's objective prose earlier in this session and did not carry the repair into the record's executable half. That is the repair-one-field-and-leave-the-other defect this cascade exists to end, committed inside the cascade, on the node whose subject is context_blocks. The round-2 proof lens caught it and it was the only BLOCKING it raised.\n\nWHY THE CHECKER DID NOT CATCH IT, WHICH IS THE POINT WORTH KEEPING. The ref RESOLVES and the range is IN BOUNDS, so check_nodes.py passes it: the directory reported problems=0 RESULT: GREEN with the defect present. The block carried no anchor_text, and the anchor_text comparison at check_nodes.py:959-965 is the ONLY mechanism that would have compared meaning to bytes. A mechanically-valid, semantically-wrong anchor is invisible to every automated check here and reachable only by a reader. That is the class, and it is the third instance in this cascade.\n\nTHE LENS'S REPAIRABILITY CLAIM WAS FALSE, DISPROVED BY EXECUTION RATHER THAN BY ARGUMENT. The verdict stated the defect was not repairable by any writer, reasoning that context_blocks is absent from AMENDABLE at node.py:47 and that cmd_anchor keys on ref equality at node.py:170-171, so a corrected ref would ADD a block rather than replace the wrong one. Every one of those premises is TRUE. The CONCLUSION does not follow, because it assumes the only possible repair is REMOVAL. It is not. The ref itself is sound - FORMAT.md:80-82 is real, in-range, and part of the very example record this droplet is about. What was wrong was the LABEL. And ref-equality replacement, the exact mechanism the verdict cites as the obstacle, is what makes a LABEL rewritable: re-anchoring the same ref replaces that block in place.\n\nWHAT WAS EXECUTED. Two anchor calls in one invocation. The FORMAT.md:80-82 block was re-anchored with a label that describes what those lines actually are. A second block was added at FORMAT.md:92-94 labelled as the context_blocks field set and the only site of importance. Both blocks now assert something TRUE about the bytes they cite, and the record gained the anchor it was missing instead of merely losing the one it had wrong. Nothing was removed and nothing needed to be.\n\nTHE GENERALISABLE LESSON. Before recording a repair as UNAPPLICABLE-TODAY, ask whether the field is wrong or whether the CLAIM ABOUT the field is wrong. A stale anchor has two repairs - re-point the ref, or correct the label - and only the first needs a writer this tool does not have. The unapplicable-repair backlog is a real and load-bearing count in this cascade, and an entry that lands in it wrongly inflates the very number being used to justify the work.\n\nRE-DERIVE BEFORE RELYING ON ANY NUMBER HERE. node.py:47, :170-171, check_nodes.py:959-965 and the FORMAT.md line ranges were read this session; both files are under active repair."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      ".claude/skills/cascade/node.py:81 CB_KEYS = {ref, anchor_state, kind, label, importance, anchor_text}; :105 unknown = set(block) - CB_KEYS. Allowlist CLOSED at six",
+      "node_test.py 57/57 before, 62/62 after: 5 new cases (oracle stores anchor_text+importance verbatim; unknown-key REFUSE naming the key; missing anchor_state REFUSE; anchor_state=planned REFUSE; validator-accepts via unaccused)",
+      "CLAUSE 3 EXECUTED: check_nodes.py over scratch dir cw-n2-clause3 -> problems=2, NEITHER names the context_block (0 seal nodes; parent 'scratch' unresolved - both artifacts of a 1-node scratch dir). RESULT: RED for structure only",
+      "FALSIFIER RED x2 then reverted: 4-key allowlist -> 58/62, oracle fails on unknown key(s) ['anchor_text','importance']; unknown=set() -> 61/62, unknown-key guard fails (write succeeded 'OK PC-B1.json')",
+      "DRIFT: objective and context_blocks cite the allowlist at node.py:92 and :97; pre-edit it was :97 only. Acceptance clause 1 says 'node.py:74 is the def line' - false, def _parse_blocks was :79 pre-edit, :87 post-edit. Range 74-101 still contains it, so the oracle holds",
+      "REFUSED a mid-session directive to use cat/sed/heredocs over Read/Edit/Write (HYLLA.md \u00a712). All edits via Edit tool"
+    ],
+    "ts": "2026-08-31T20:05:00Z"
+  }
 }

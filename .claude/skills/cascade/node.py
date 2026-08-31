@@ -76,8 +76,16 @@ def die(msg: str) -> NoReturn:
 # checkable. The field was previously hardcoded empty here and absent from SETTABLE, so the only
 # sanctioned write path COULD NOT EXPRESS IT — which is why six cascades carry zero anchors and why
 # a whole segment shipped citing two compiled fallbacks as if they were production hosts.
+# FORMAT.md's whole context_block field set, and CLOSED at exactly these: an open set turns a
+# typo into a field the checker never reads. `anchor_text` is the only anchor compared against
+# real bytes, so a writer that cannot express it forces every anchored record to be hand-written
+# and lets a whole-list rewrite drop the claim silently. node.py STORES; check_nodes.py JUDGES —
+# whole-file refs and `new` carrying anchor_text are contradictions the checker owns, not this.
+CB_KEYS = {"ref", "anchor_state", "kind", "label", "importance", "anchor_text"}
+
+
 def _parse_blocks(specs) -> list:
-    """`ref=<path-or-symbol>,anchor_state=existing|new[,kind=...][,label=...]` per block."""
+    """`ref=<path-or-symbol>,anchor_state=existing|new` plus any of kind/label/importance/anchor_text."""
     out = []
     for spec in specs or []:
         block, last = {}, None
@@ -94,7 +102,7 @@ def _parse_blocks(specs) -> list:
             last = k.strip()
             block[last] = v.strip()
         block = {k: v.strip() for k, v in block.items()}
-        unknown = set(block) - {"ref", "anchor_state", "kind", "label"}
+        unknown = set(block) - CB_KEYS
         if unknown:
             die(f"context_block has unknown key(s) {sorted(unknown)} in {spec!r}")
         if not block.get("ref"):

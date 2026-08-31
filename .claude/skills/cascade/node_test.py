@@ -113,6 +113,14 @@ def node(dst, nid):
     return json.loads((dst / f"{nid}.json").read_text())
 
 
+def block(dst, nid, ref):
+    """The one context_block on <nid> carrying <ref>, or {} when none does."""
+    for b in node(dst, nid).get("context_blocks") or []:
+        if b.get("ref") == ref:
+            return b
+    return {}
+
+
 def accusations(dst) -> set:
     """Every FAIL line the validator emits, or a sentinel if it never finished.
 
@@ -177,6 +185,13 @@ METACHAR_CLAUSE = ("run check_nodes.py; assert exit 0 (not 1) | "
                    "rg 'acceptance|validation_plan' shows both fields populated")
 METACHAR_STEP = ("python3 -B .claude/skills/cascade/node_test.py; "
                  "expect exit 0 (not 1) | rg 'FAIL|REFUSE' over the output is empty")
+
+
+# A REAL span of a REAL file, so the checker's anchor_text comparison actually runs against
+# bytes. `def` pins the line the way FORMAT.md asks: a declaration cannot drift out of its own
+# range while the function still exists.
+ANCHOR_REF = ".claude/skills/cascade/node.py:74-101"
+ANCHOR_TEXT = "def _parse_blocks"
 
 
 def _gate_allows(cmd: str) -> bool:
@@ -607,6 +622,38 @@ R = [
          "droplet", "--kind", "build", "--title", "t",
          "--objective", "o", "--blocked-by", "PC-B1",
          after=lambda d: unaccused(d, "PC-B9")),
+
+    # --- the context_block key set is FORMAT.md's, not a subset of it. A field the only
+    # sanctioned writer cannot express is a field every record carrying it was hand-written to
+    # get, and a whole-list rewrite through such a parser drops it silently. anchor_text is the
+    # strongest anchor a block has — it is the only one compared against real bytes. ---
+    case("anchor stores anchor_text and importance verbatim", "OK",
+         "anchor", "--id", "PC-B1", "--context-block",
+         f"ref={ANCHOR_REF},anchor_state=existing,anchor_text={ANCHOR_TEXT},"
+         "importance=primary",
+         after=lambda d: block(d, "PC-B1", ANCHOR_REF).get("anchor_text") == ANCHOR_TEXT
+         and block(d, "PC-B1", ANCHOR_REF).get("importance") == "primary"),
+    # An open key set turns a typo into a field: the record still validates and the anchor the
+    # author believed they wrote is not there.
+    case("an unrecognised context_block key is REFUSED, and named", "REFUSE",
+         "anchor", "--id", "PC-B1", "--context-block",
+         f"ref={ANCHOR_REF},anchor_state=existing,anchour_text=whatever",
+         out_has="anchour_text"),
+    case("a context_block with no anchor_state is REFUSED", "REFUSE",
+         "anchor", "--id", "PC-B1", "--context-block",
+         f"ref={ANCHOR_REF},anchor_text={ANCHOR_TEXT}",
+         out_has="anchor_state=existing|new"),
+    case("a context_block anchor_state outside existing|new is REFUSED", "REFUSE",
+         "anchor", "--id", "PC-B1", "--context-block",
+         f"ref={ANCHOR_REF},anchor_state=planned,importance=primary",
+         out_has="anchor_state=existing|new"),
+    # The stored shape is the one FORMAT describes, judged by the checker that reads the cited
+    # bytes — not by node.py agreeing with itself about what it just wrote.
+    case("the VALIDATOR accepts the anchor_text block node.py wrote", "OK",
+         "anchor", "--id", "PC-B1", "--context-block",
+         f"ref={ANCHOR_REF},anchor_state=existing,anchor_text={ANCHOR_TEXT},"
+         "importance=primary,kind=code,label=the parser under test",
+         after=lambda d: unaccused(d, "PC-B1")),
 
     metachar_prose_survives_amendment(),
     create_and_replace_agree_on_paths(),
