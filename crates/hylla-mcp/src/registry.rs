@@ -442,7 +442,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_ingest",
-        summary: "Privileged: ingests an artifact into the graph (full tier only).",
+        summary: "Privileged: ingests an artifact into the graph (full tier only). \
+                  WARNING: ingestion runs language servers, which EXECUTE code from the \
+                  ingested source. Ingest only trusted code.",
         category: ToolCategory::Ingest,
         mutating: true,
         authority: AuthorityClass::P,
