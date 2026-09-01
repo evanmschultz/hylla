@@ -204,9 +204,15 @@ Decided, load-bearing every wave:
   keyword because completion is a PERSISTED NODE FIELD, not a side store: the ready predicate reads
   `node.enrichment` from the committed band, so a restart re-offers only unsummarized nodes. A
   keyword grep is not a conformance oracle.
-- **Prompts fully customizable**: per node-TYPE × ACTION registered templates (NO generic
-  fallback — missing type = fail-loud), editable FE + orch MCP, persisted in settings.db;
-  untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
+- **Prompts fully customizable**: per node-TYPE × ACTION × **PROFILE** registered templates (NO
+  generic fallback — missing type = fail-loud; a profile NEVER silently falls back to another
+  profile's body), editable FE + orch MCP, persisted in settings.db. A PROFILE is a user-named set
+  chosen at ingest — `math-books`, `chem-epub`, `rust-project` — with no fixed vocabulary (DL-253).
+  Node-type coverage is defined over the USER-DECLARED semantic kinds (DL-195), never a compiled
+  enum. Untrusted content fenced ⟪HYLLA_DATA⟫: the fence lives IN the template body where an editor
+  will see it, carrying a short WHY, and the render path FAILS LOUD if a custom template
+  interpolates untrusted content without it — editable and improvable, never loseable by omission.
+  This reduces the injection surface; it does not close it, and nothing here claims otherwise.
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
   PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the

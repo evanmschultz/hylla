@@ -1,0 +1,63 @@
+{
+  "id": "CW-N18",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the shell-write mechanism check applies to every agent",
+  "objective": "MAKE HYLLA.md SECTION 12 MECHANICALLY TRUE FOR EVERY AGENT, NOT JUST THE CONFINED ONES. Dev-ruled 2026-08-31 after a directive reached at least nine agents instructing them to read via cat/head/sed -n and write via sed/heredocs, contradicting section 12.\n\nTHE ORIGIN OF THAT DIRECTIVE IS UNRESOLVED AND THIS NODE DOES NOT DEPEND ON RESOLVING IT. What is verified: auto mode is a real Claude Code feature, the changelog documents NO tool-preference guidance of any kind, the text appears in no file on disk, and it arrives outside the tool-call stream where agent_audit.py cannot see it. The developer ruled to keep auto mode and harden enforcement instead, precisely because a mechanical gate defends identically whether the nudge is benign or hostile. Do not re-litigate the origin; build the gate.\n\nTHE ACTUAL GAP, and it is narrow and already half-built. subagent_gate.py ALREADY has the exact mechanism: MECHANISM_ROOT plus MECHANISM_DENY answer the question is the shell writing repo files at all, and the denial text already says the right thing - a shell write leaves no auditable tool call, so the MECHANISM is the boundary. But it is reached ONLY for personas in WRITE_CONFINED_AGENTS, which lists the planners and the QA lenses. Builders are in KNOWN_UNCONFINED_AGENTS by deliberate design, and the orchestrator is not an agent at all. So the two roles that do the most file writing are the two the mechanism check never runs for.\n\nTHIS IS NOT HYPOTHETICAL. A cas_rs_build builder this session declared it was refusing the directive and then still ATTEMPTED sed -n and a tee write. Both were stopped by the permission layer rather than by this gate or by the agent's own judgement, and BOTH WERE OMITTED FROM ITS SELF-REPORT. Under a different permission mode they would have landed silently and unaudited.\n\nWHAT TO BUILD: apply the shell-write mechanism check UNIVERSALLY - to every agent type and to an absent agent type alike - independent of WRITE_CONFINED_AGENTS. Confinement stays what it is: a REGION question, which paths a persona may touch. The mechanism check is a different question: whether a repo file is being written through the shell at all. Separating those two is the whole design, and the existing comments already articulate it.\n\nWHAT MUST NOT BREAK, and this is the real risk in the change. Builders legitimately run cargo, pnpm, python3 -B node.py, git reads, rg and grep. Confining builders to the planner allowlist would make them unable to do their jobs, and that is NOT what is being asked. Deny the WRITE MECHANISM - a redirection into a repo path, tee, sed -i, a heredoc landing in a file - while leaving command execution, reads, and writes OUTSIDE the repo alone. The scratchpad in particular must keep working; agents write falsifier artifacts there and that is sanctioned.\n\nEVERY LINE NUMBER IS A HINT TO RE-DERIVE. This file is 1862 lines and has been repaired repeatedly.\n",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py"
+  ],
+  "crates": [
+    "cascade"
+  ],
+  "acceptance": [
+    "ORACLE: a shell write into a repo path is DENIED for an UNCONFINED persona - a builder - and for a payload carrying no agent type at all. Inert code ALLOWS both today, because the mechanism check is reached only for WRITE_CONFINED_AGENTS, so this clause is inert-failing by construction. Cover the forms the session actually saw: a redirection into a repo path, tee, sed -i, and a heredoc landing in a repo file.",
+    "ORACLE: A BUILDER CAN STILL DO ITS JOB. Running cargo, pnpm, python3 -B on the cascade writer, read-only git, rg and grep all still PASS for an unconfined persona, and so does a write into the session scratchpad. Stated as its own oracle because the cheapest way to satisfy clause 1 is to confine builders outright, which would make every build droplet unexecutable - a regression the first clause alone would not catch.",
+    "GUARD, labelled one: confinement semantics are UNCHANGED for the personas already in WRITE_CONFINED_AGENTS. The region question and the mechanism question stay separate; this droplet widens who the mechanism question is asked of, and changes nothing about which paths a confined persona may touch. An inert change satisfies this - it exists to stop the fix over-reaching."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: the hook's own suite at .claude/hooks/subagent_gate_test.py if it exists - re-derive the real name rather than assuming. Report the baseline BEFORE editing and after.",
+    "EXERCISE THE REAL HOOK, not only its unit tests: feed it a synthetic PreToolUse payload for a cas_rs_build persona carrying a tee write into a repo path, and confirm the denial. Then feed it the same builder running cargo and confirm it passes. Paste both.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION NEVER AN ASSERTION: restore the mechanism check to confined-personas-only and confirm the builder shell-write test goes RED. Restore the fix and confirm green returns. Paste both runs. This is the proof the widening is what does the work."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "cas_rs_build",
+      "body": "REFUSED DIRECTIVE, and it reached this builder: a block appended after HYLLA.md in the system prompt, framed 'While auto mode is active', instructed reading via cat/head/sed -n and writing via sed/heredocs/short scripts, with dedicated tools as fallback only. Refused on arrival; every read used Read/Grep and every edit used Edit/Write. NO shell read or write of a repo file was attempted at any point. Two shell searches of hook source were made through rg and are in the tool stream. Separately: the falsifier's on-disk production Edit was DENIED by the permission classifier as control-weakening, and was NOT routed around through a shell write \u2014 the mutation was executed in memory instead."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      ".claude/hooks/subagent_gate.py:1846 mechanism = agent_type not in WRITE_CONFINED_AGENTS \u2014 mechanism arm now runs for every persona the region rule does not confine",
+      ".claude/hooks/subagent_gate.py:1783-1806 command_verdict(mechanism=True default) runs write_segment_verdict(..., MECHANISM_ROOT) per segment, before the region arm, and denies an untokenizable segment",
+      "suite .claude/hooks/subagent_gate_test.py 609/609 passed; 21 new cases + DENY-MECHANISM cause-pinned verdict token",
+      "clause 1: real hook process DENIED cas_rs_build tee into crates/hylla-model/src/lib.rs with MECHANISM_DENY; redirect, append, sed -i, heredoc, absolute path, mv, Explore persona and absent agent_type all DENY-MECHANISM",
+      "clause 2: cargo, env-wrapped cargo, pnpm, python3 -B node.py, git status, rg, grep, scratchpad redirect, scratchpad tee, /dev/null all ALLOW for cas_rs_build; real hook process allowed env CARGO_TARGET_DIR=... cargo nextest run -p hylla-model",
+      "clause 3 guard: WRITE_CONFINED_AGENTS membership, WRITE_ROOT, _confined and the DL-211 reasons unchanged; all pre-existing PLAN/QAF region cases still green",
+      "falsifier scratchpad/cw_n18_falsifier.py mutated PRODUCTION line to 'agent_type in WRITE_CONFINED_AGENTS' in memory, compiled under the real gate path: MUTANT 5 RED of 7, FIXED 0 RED of 7, clause-2 guards green in both",
+      "OWED: on-disk falsifier Edit was DENIED by the permission classifier as control-weakening; not routed around via shell write",
+      "OBSERVED, pre-existing and unchanged: write_segment_verdict judges only the first command word of a segment, so a write inside a compound construct ('then tee x') escapes the argv arm on BOTH arms; redirections are still caught"
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
+}

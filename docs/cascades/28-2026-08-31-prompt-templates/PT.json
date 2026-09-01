@@ -1,0 +1,38 @@
+{
+  "id": "PT",
+  "cascade": "prompt-templates",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "prompts resolve from declaration per node-type, action and profile",
+  "objective": "MAKE PROMPTS RESOLVE FROM DECLARATION, PER NODE-TYPE x ACTION x PROFILE, WITH THE INJECTION FENCE VISIBLE IN THE TEMPLATE AND STRUCTURALLY ENFORCED. Dev-ruled 2026-08-31, recorded as DL-253 - read it, and read HYLLA.md section 1's prompt bullet, before decomposing anything.\n\nTHIS IS IN-MVP AND MUST LAND BEFORE THE FEATURE-COMPLETE E2E PASS. It is not deferred; DEFERRED.md has never deferred prompt customisation.\n\nWHAT IS ALREADY RULED AND MUST NOT BE REOPENED: DL-10/M0 ruled a settings.db row SHADOWS the built-in template, loudly, carrying a source Builtin-or-Settings field, with a miss in both fail-loud. DL-114 already created the RISKY PR1a deck for the effective-prompt resolution object carrying body, source, version or body-hash, and model/provider provenance. DL-195 ruled the node-type taxonomy is a USER-DECLARED raw-to-semantic map, never a compiled enum, and explicitly rejected expanding the compiled CodeBlockKind. SPEC INV-100/101/102 carry register discipline and the fence contract. This cascade IMPLEMENTS those; it does not re-litigate them.\n\nTHE MEASURED STARTING STATE - three halves designed to meet that never did. Verify all of it yourself before planning against it. crates/hylla-llm/src/prompts/mod.rs holds 19 compiled static-str templates behind an exhaustive match, with exactly ONE live production consumer, the pairwise analogy judge reached through crates/hylla-concept/src/analogy/verdict.rs. crates/hylla-settings/src/prompt.rs ships full CRUD over a prompt_templates table with a 479-line FE editor at app/src/settings/sections/PromptTemplatesSection.tsx, and ZERO readers on any model path. crates/hylla-config has no prompt key, no resolve_prompt, no cascade layer - and note its own models.rs already calls settings.db a FUTURE cascade layer, so no settings-to-cascade bridge exists for anything. A user can write a prompt row today and no model call will ever read it. THAT IS A LIVE HYLLA.md SECTION 1 VIOLATION: a compiled constant a user cannot override by declaration.\n\nTHE PROFILE AXIS IS GENUINELY NEW GROUND AND IS THE HARDEST PART. prompt_templates today has a two-column composite primary key of node_type plus action, and NO source, artifact, ingestion-type, profile or version column. No per-source or per-artifact scoping mechanism exists anywhere in the codebase; the only scoping idiom is keypath namespacing in the config cascade. A profile is a USER-INVENTED name selected at ingest - math-books, chem-epub, rust-project, ts-monorepo - with no fixed vocabulary and no cap on granularity. Design it; do not assume a shape. Unset resolves to the default profile. A node-type-times-action MISS stays FAIL-LOUD per INV-101, and a profile must NEVER silently fall back to another profile's body.\n\nTHE FENCE MOVES INTO THE TEMPLATE BODY, and the developer's reasoning is the operative one: a defence the user cannot see is a defence the user will accidentally contradict. Today fence_untrusted is applied inside Template::render, invisible to anyone editing a prompt. It becomes a visible, documented, editable section of the template text carrying a short WHY - what it defends against and how it works - so someone writing a chemistry-book prompt either improves it deliberately or at least does not unknowingly write instructions that fight it.\n\nBUT EDITABLE MUST NOT MEAN LOSEABLE BY ACCIDENT. The render path must VERIFY that interpolated untrusted content is enclosed by the fence markers and FAIL LOUD when a custom template interpolates without them. A user may restructure, reword or replace the fence with something better; a user must not end up without one by deleting a line they did not understand. This is SPEC INV-102's owed gate every_template_fences_interpolated_content, currently GATE-OWED - this cascade makes it load-bearing. Two sibling SPEC gates are also owed and in scope: every_node_type_has_a_registered_template and templates_pass_register_lint.\n\nWHAT HONESTY REQUIRES: SPEC.md's line that prompt-injection resistance is NOT defended and is NOT a ship blocker - the fence reduces the surface, it does not close it - STAYS TRUE AND STAYS IN THE SPEC. Nothing this cascade builds may be described as defending against prompt injection. Adversarial evaluation of the fence remains deferred.\n\nCOVERAGE IS DEFINED OVER THE DECLARED TAXONOMY, NOT A COMPILED LIST. DL-195 measured 92 distinct node kinds of which the registry recognises 3, with nine of ten CodeBlockKind variants unreachable and Test and ConfigBlock having no producing kind in any of the 21 grammars. So every-node-type-has-a-template is checkable only against the user-declared semantic map. If that map does not exist yet, say so and decide explicitly whether this cascade builds it, depends on it, or is blocked by it - do not quietly assume it.\n\nG12 ACCEPTANCE IS THE BAR, per HYLLA.md section 3: every required prompt must be current, sense-safe, and CONSUMED BY A PRODUCTION CALL PATH - registry presence alone is NOT acceptance - with the effective prompt's source, body-hash and version plus model and provider IDs persisted in the G12 manifest. Today's tree fails exactly that condition, and a plan that ends with a registry full of templates nobody calls has not done the work.\n",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A user-declared prompt is what a MODEL ACTUALLY RECEIVES. Accept-vs-control: a settings-db row for a given node-type, action and profile changes the text a production call path sends, and removing that row returns the built-in - with the resolved source, body-hash and version observable, not inferred. Registry presence is NOT acceptance; a template no production path calls has not landed.",
+    "PROFILES ARE REAL AND DO NOT LEAK. Two profiles carrying different bodies for the same node-type and action each resolve to their own, and a profile with no row for a node-type-times-action FAILS LOUD rather than borrowing another profile's body or a generic fallback.",
+    "THE FENCE IS VISIBLE AND CANNOT BE LOST BY OMISSION. It is present in the template body an editor sees, and a custom template that interpolates untrusted content without the markers is REFUSED with a named error rather than silently sent."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMANDS, pinning CARGO_TARGET_DIR=/private/tmp/hylla-gate: cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings -p hylla-concept. Re-derive every baseline BEFORE any edit and report the numbers.",
+    "THE THREE OWED SPEC GATES ARE THE CASCADE'S OWN ORACLES and must be written and RUN: every_template_fences_interpolated_content, every_node_type_has_a_registered_template, and templates_pass_register_lint. All three are currently GATE-OWED; a plan that leaves them owed has not closed INV-100 through INV-102."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

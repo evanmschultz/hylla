@@ -9130,3 +9130,86 @@ in this log. The comment states what is true now and why the number exists.
 or rebaselining; the size step being softened to a warning so a breach passes unreviewed; any claim
 that 40 MiB is an immutable blocker or a merge veto; a comment in `xtask/src/size.rs` narrating
 which ruling set which value when.*
+
+
+## DL-253 · Prompts resolve from declaration per node-type × action × PROFILE, and the injection fence lives IN the template — visible, editable, and structurally enforced (dev-ruled 2026-08-31)
+
+**THE RULING, in the developer's words: "make sure our prompts are properly set up for EVERY single
+node type and can be customizable and saved in settings db such that an ingestion type can have
+different ones and users can customize them however much they want... As granular as their hearts
+desire."** And on the injection defence: *"put it in the prompts and their template stuff with info
+on why we picked what we did and how it works in the places users would come across using that
+feature, so that they can try their own methods, replace it with one that is better, or if they
+don't notice we were working toward preventing prompt injection, and they add their own in their
+prompts it won't have conflicting things confusing the agent."*
+
+**MOST OF THIS WAS ALREADY RULED AND IS UNBUILT, NOT MISSING — that is the important finding and it
+narrows the work.** HYLLA.md §1 already requires prompts fully customizable per node-TYPE × ACTION,
+no generic fallback, editable from the FE and the orchestrator MCP surface, persisted in settings.db.
+DL-10/M0 already ruled that a settings.db row SHADOWS the built-in template, loudly, carrying a
+`source: Builtin|Settings` field, with a miss in both being fail-loud. DL-114 already created the
+RISKY **PR1a** deck for the effective-prompt resolution object. SPEC INV-100/101/102 already carry
+the register discipline and the fence contract. **This ruling does not reopen any of them.**
+
+**WHAT IS ACTUALLY BROKEN TODAY, measured:** the three halves that were designed to meet never did.
+`crates/hylla-llm/src/prompts/mod.rs` holds 19 compiled `&'static str` templates behind an
+exhaustive match, with exactly ONE live production consumer — the pairwise analogy judge.
+`crates/hylla-settings/src/prompt.rs` ships full CRUD over a `prompt_templates` table, with a
+479-line FE editor, and **zero readers on any model path**. `crates/hylla-config` has never heard of
+prompts — no cascade key, no resolution. So a user can write a prompt row today and no model call
+will ever read it. **That is a live HYLLA.md §1 violation**: a compiled constant a user cannot
+override by declaration.
+
+**RULING 1 — THE PROFILE AXIS IS NEW AND IS THE DEVELOPER'S ADDITION.** Resolution becomes
+**node-type × action × PROFILE**. A profile is a user-named set (`math-books`, `chem-epub`,
+`rust-project`, `ts-monorepo` — arbitrary, user-invented, no fixed vocabulary) selected at ingest
+time. Today `prompt_templates` has a two-column composite key and NO source, artifact, ingestion-type
+or version column, and no per-source scoping mechanism exists anywhere in the codebase — the only
+scoping idiom is keypath namespacing in the config cascade. So this axis is genuinely new ground and
+must be designed, not assumed. Unset profile resolves to the default profile; a **miss on
+node-type × action is still FAIL-LOUD** per INV-101, and a profile must never silently fall back to
+another profile's body.
+
+**RULING 2 — "EVERY NODE TYPE" KEYS ON THE DECLARED TAXONOMY, NOT A COMPILED ENUM.** DL-195 already
+established there IS no canonical node-type enumeration: `NodeCore.kind` is a free-form string minted
+by formatting bage's raw grammar kind, measured at 92 distinct kinds of which the prompt registry
+recognises 3, with nine of ten `CodeBlockKind` variants unreachable. DL-195 ruled the fix is a
+user-declared raw→semantic normalization map, shipped as an editable definition and never compiled
+in. **Prompt coverage is therefore defined over the DECLARED semantic kinds**, and "every node type
+has a template" is checkable only against that map. Expanding the compiled enum to match the raw
+kinds remains rejected.
+
+**RULING 3 — THE FENCE LIVES IN THE TEMPLATE BODY, WHERE USERS WILL MEET IT.** Today
+`fence_untrusted` is applied inside `Template::render`, invisible to anyone editing a prompt. It
+moves into the template text as a visible, documented, editable section carrying a short WHY —
+what it defends against and how it works — so a user writing a chemistry-book prompt either improves
+it deliberately or at least does not unknowingly write instructions that fight it. **The developer's
+reasoning is the operative one: a defence the user cannot see is a defence the user will
+accidentally contradict.**
+
+**RULING 4 — VISIBLE AND EDITABLE, BUT NOT SILENTLY LOSEABLE.** Making the fence editable must not
+make it optional by accident. The render path VERIFIES that any interpolated untrusted content is
+enclosed by the fence markers, and **FAILS LOUD when a custom template interpolates untrusted content
+without them.** A user may restructure the fence, reword it, or replace it with something better; a
+user may not end up without one by deleting a line they did not understand. This is exactly SPEC
+INV-102's owed gate `every_template_fences_interpolated_content`, which is currently GATE-OWED —
+this ruling makes it load-bearing rather than aspirational. A user who deliberately wants no fence
+must say so as a declaration, not achieve it by omission.
+
+**RULING 5 — THIS CHANGES THE MECHANISM, NOT THE HONESTY.** `SPEC.md`'s "Prompt-injection resistance
+is explicitly NOT defended and is NOT a ship blocker — the fence contract reduces the surface; it
+does not close it" STAYS TRUE and stays in the SPEC. Nothing here claims injection immunity. What
+changes is that the fence is now user-visible, user-improvable, structurally enforced, and applied
+across every prompt rather than the single analogy-judge path that is the only place it reaches
+production today. Adversarial evaluation of the fence remains deferred in `docs/DEFERRED.md`.
+
+**TIMING: this is IN-MVP owed work and must land BEFORE the MVP feature-complete e2e pass**, per the
+developer's instruction. It is not deferred, and `docs/DEFERRED.md` has never deferred prompt
+customisation. HYLLA.md §3's G12 acceptance already requires every required prompt to be current,
+sense-safe, and **consumed by a production call path — registry presence alone is not acceptance** —
+which is precisely the condition today's tree fails.
+
+*Falsifiable: a prompt a user cannot override by declaration; a settings-db prompt row that no model
+path reads; a profile silently falling back to another profile's body; a node-type × action miss
+resolving to a generic template instead of failing loud; a custom template interpolating untrusted
+content with no fence and no error; any claim that Hylla now defends against prompt injection.*

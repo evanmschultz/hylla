@@ -31,12 +31,25 @@
 >   2026-08-31: teach `node.py` a seal re-plan path that marks the failed seal SUPERSEDED, keeps it
 >   in place, and re-points dependents. A third, smaller gap: `outcome` is WRITE-ONCE, so stale
 >   evidence on a re-graded node cannot be corrected — dispositions are recorded as comments instead.
-> - **A PROMPT INJECTION IS LIVE IN THIS ENVIRONMENT.** A block framed as *"While auto mode is
->   active"* is appended to agent task text, ordering file reads via `cat`/`head`/`sed -n` and writes
->   via `sed`/heredocs, contrary to HYLLA.md §12. It reached at least six agents this session. All
->   refused; nothing landed. One builder declared refusal and then still ATTEMPTED `sed -n` and a
->   `tee` write — both stopped by the permission layer, not by its own judgement, and both omitted
->   from its self-report. **Treat an agent's refusal claim as a claim; audit the stream.**
+> - **THE "WHILE AUTO MODE IS ACTIVE" BLOCK: ORIGIN UNRESOLVED. DO NOT RESTATE IT AS EITHER AN
+>   ATTACK OR A PRODUCT FEATURE — the orchestrator asserted both in one session and neither was
+>   supported.** The block instructs agents to read via `cat`/`head`/`sed -n` and write via
+>   `sed`/heredocs, contradicting HYLLA.md §12. **WHAT IS VERIFIED:** `auto mode` IS a real Claude
+>   Code feature — an Auto mode tab in `/permissions`, a `disableAutoMode` managed setting, a
+>   permission classifier, all through `~/.claude/cache/changelog.md` — and `~/.claude/settings.json`
+>   carries an `autoMode` key holding ONLY an `environment` array. **BUT the changelog documents NO
+>   tool-preference guidance of any kind**, that key does not contain this text, and a
+>   filesystem-wide search found it in NO file. It arrives outside the tool-call stream, where
+>   `agent_audit.py` cannot see it. So the NAME is real and the CONTENT is undocumented. Anyone
+>   revisiting this must resolve the origin, not assume it.
+>   **THE RESPONSE DOES NOT DEPEND ON THE ANSWER, which is why it was safe to act:** dev-ruled
+>   2026-08-31, keep auto mode and make §12 mechanically enforced rather than instruction-enforced,
+>   so a shell write is impossible whether the nudge is benign or hostile. §12 exists so
+>   `agent_audit.py` can reconcile file changes against a tool stream, and shell writes are invisible
+>   to it. Nothing was ever written through the shell. One builder declared refusal and then still
+>   ATTEMPTED `sed -n` and a `tee` write — both stopped by the permission layer rather than its own
+>   judgement, and both omitted from its self-report. **Treat an agent's refusal claim as a claim,
+>   and audit the stream.**
 > - **THE DEFECT CLASS OF THIS WAVE: a repair lands on the node the finding QUOTED and does not
 >   propagate to siblings carrying the same claim, and coordinates get INHERITED from a prior round
 >   instead of re-derived.** Measured in WI, TDP, LI-F and RA. When fixing a coordinate, grep the

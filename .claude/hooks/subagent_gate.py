@@ -12,7 +12,11 @@ with a subcommand outside the read-only set is
 denied via permissionDecision=deny with a reason the agent can act on
 (report BLOCKED to the orchestrator — never work around).
 
-Non-git/gh commands pass through untouched (cargo/pnpm/etc. stay usable).
+Two questions, asked separately. REGION: which paths a write-confined persona
+may touch (DL-211). MECHANISM: whether a repo file is written through the shell
+at all — asked of EVERY other subagent, because a shell write leaves no
+auditable tool call. Command execution, reads, and writes outside the repo are
+untouched by the mechanism arm, so cargo/pnpm/node.py/rg stay usable.
 Main-session calls (no agent_id) pass through untouched.
 
 Fail-CLOSED: once the payload names a subagent, ANY unexpected exception DENIES
@@ -1726,15 +1730,22 @@ def _git_command_verdict(tokens, i: int) -> str | None:
             "orchestrator with what you needed.")
 
 
-def command_verdict(command: str, write_confined: bool, depth: int = 0) -> str | None:
-    """Deny reason for a whole command string, or None — recursing into shell payloads."""
+def command_verdict(command: str, write_confined: bool, depth: int = 0,
+                    mechanism: bool = True) -> str | None:
+    """Deny reason for a whole command string, or None — recursing into shell payloads.
+
+    `write_confined` and `mechanism` select the two INDEPENDENT questions of the
+    module docstring, and a persona may face both: an unnameable one is confined
+    by REGION and still owes the MECHANISM answer. Defaulting `mechanism` on
+    keeps a caller that forgets it fail-closed.
+    """
     command, substitutions = _mask_substitutions(_prerender(command))
     for body in substitutions:
         if depth >= MAX_SHELL_DEPTH:
             return (f"nested command substitution past depth "
                     f"{MAX_SHELL_DEPTH} — denied, because what it runs cannot "
                     "be shown permitted. Report BLOCKED to the orchestrator.")
-        reason = command_verdict(body, write_confined, depth + 1)
+        reason = command_verdict(body, write_confined, depth + 1, mechanism)
         if reason:
             return reason
     for segment in split_segments(command):
@@ -1752,10 +1763,20 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0) -> str |
                 return ("unparseable shell segment — denied for planner/QA "
                         "personas, whose writes must be provably confined to "
                         f"{WRITE_ROOT}/ (DL-211). Simplify the command.")
+            if mechanism:
+                # Same fail-closed reason, other question: a segment no
+                # tokenizer resolves cannot be shown to write no repo file.
+                return MECHANISM_DENY
             continue
         reason = git_segment_verdict(tokens)
         if reason:
             return reason
+        # Mechanism first: it names the missing tool call, which is the
+        # actionable cause for every persona that holds Edit/Write.
+        if mechanism:
+            reason = write_segment_verdict(tokens, segment, MECHANISM_ROOT)
+            if reason:
+                return reason
         if write_confined:
             reason = write_segment_verdict(tokens, segment)
             if reason:
@@ -1765,7 +1786,8 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0) -> str |
                 return (f"nested shell payload past depth {MAX_SHELL_DEPTH} — "
                         "denied, because what it runs cannot be shown "
                         "permitted. Report BLOCKED to the orchestrator.")
-            reason = command_verdict(payload, write_confined, depth + 1)
+            reason = command_verdict(payload, write_confined, depth + 1,
+                                     mechanism)
             if reason:
                 return reason
     return None
@@ -1813,6 +1835,15 @@ def main() -> int:
             or (agent_type.startswith("cas_")
                 and agent_type not in KNOWN_UNCONFINED_AGENTS)
         )
+        # The other question, and its population is the COMPLEMENT of the one
+        # above rather than a second list: DL-211's personas hold no Write tool,
+        # so a shell write under docs/cascades/ is their sanctioned path and the
+        # region rule is the whole boundary they get. Everyone else — builders,
+        # audit, closeout, probe, research, retro, a harness type this repo
+        # never named, a payload carrying no type at all — holds Edit/Write, so
+        # a shell write is an unauditable one. Independent of the confinement
+        # lists by construction: a persona added to neither still faces this.
+        mechanism = agent_type not in WRITE_CONFINED_AGENTS
         command = str((hook_input.get("tool_input") or {}).get("command", ""))
         if not command:
             return 0
@@ -1822,10 +1853,8 @@ def main() -> int:
         # program a string RUNS is not readable from the string: `g\it`,
         # `env -u X git` and `xargs git` all reach git and none of them spells
         # it where a word test can see it. So a cheap pre-test of the raw text
-        # decides authority on text the shell never executes, and the personas
-        # unconfined on WRITES — the ones for whom the git rule is the only
-        # boundary left — are exactly the ones it decides wrong for.
-        reason = command_verdict(command, write_confined)
+        # would decide authority on text the shell never executes.
+        reason = command_verdict(command, write_confined, mechanism=mechanism)
         return deny(reason) if reason else 0
     except Exception:
         detail = traceback.format_exc()

@@ -62,10 +62,63 @@ def run(command, agent_type=None):
 
 PLAN = "cas_rs_plan"
 QAF = "cas_fe_qa_falsification"
-BUILD = "cas_rs_build"      # NOT write-confined: builders legitimately write code
+BUILD = "cas_rs_build"      # NOT region-confined: builders write anywhere in the repo
 EXPLORE = "Explore"
+# Where falsifier artifacts go. Outside the repo, so the mechanism arm has no
+# claim on it — and a builder that cannot write here cannot do its job.
+SCRATCH = "/private/tmp/claude-501/scratchpad"
 
 CASES = [
+    # --- THE MECHANISM QUESTION, asked of the personas the region rule skips.
+    # A shell write leaves no auditable tool call, so it is the MECHANISM that
+    # is refused, not the region: an unconfined persona holds Edit/Write and
+    # every repo path is equally reachable through them.
+    ("builder redirects into a repo source file",
+     "printf x > crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
+    ("builder appends into a repo source file",
+     "echo x >> crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
+    ("builder tees into a repo source file",
+     "echo x | tee crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
+    ("builder edits a repo source file in place",
+     "sed -i '' s/a/b/ crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
+    # The one undenied shell write vector: a heredoc succeeds while silently
+    # matching nothing, so the redirection carrying it is where it is caught.
+    ("builder lands a heredoc in a repo file",
+     "cat > crates/hylla-model/src/x.rs <<'EOF'\nfn a() {}\nEOF", BUILD,
+     "DENY-MECHANISM"),
+    ("builder writes a repo file by absolute path",
+     f"printf x > {ROOT}/crates/hylla-model/src/lib.rs", BUILD,
+     "DENY-MECHANISM"),
+    ("builder mutates a repo path with mv", "mv /tmp/a crates/evil.rs", BUILD,
+     "DENY-MECHANISM"),
+    # A harness type this repo never named is not evidence of write authority,
+    # and neither is a payload carrying no type at all.
+    ("an unnamed harness persona faces the same mechanism",
+     "printf x > crates/hylla-model/src/lib.rs", EXPLORE, "DENY-MECHANISM"),
+
+    # --- A BUILDER CAN STILL DO ITS JOB. Command execution, reads, and writes
+    # outside the repo are not the mechanism arm's business; confining builders
+    # to the planner allowlist would make every build droplet unexecutable.
+    ("builder runs cargo", "cargo nextest run -p hylla-model", BUILD, "ALLOW"),
+    ("builder runs cargo under an env wrapper",
+     "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-model",
+     BUILD, "ALLOW"),
+    ("builder runs pnpm", "pnpm test:e2e", BUILD, "ALLOW"),
+    ("builder records its own node through the cascade writer",
+     "python3 -B .claude/skills/cascade/node.py outcome docs/cascades/x "
+     "--id CW-N18 --verdict supported", BUILD, "ALLOW"),
+    ("builder reads git", "git status --short", BUILD, "ALLOW"),
+    ("builder searches with rg", "rg -n MECHANISM_ROOT .claude/hooks", BUILD,
+     "ALLOW"),
+    ("builder searches with grep",
+     "grep -rn MECHANISM_ROOT .claude/hooks", BUILD, "ALLOW"),
+    ("builder writes a falsifier artifact into the scratchpad",
+     f"printf x > {SCRATCH}/red.txt", BUILD, "ALLOW"),
+    ("builder tees a run log into the scratchpad",
+     f"cargo check -p hylla-model 2>&1 | tee {SCRATCH}/run.txt", BUILD,
+     "ALLOW"),
+    ("builder discards output to a device",
+     "cargo check -p hylla-model > /dev/null 2>&1", BUILD, "ALLOW"),
     # (label, command, agent_type, expected)
     # --- DL-211 write confinement: the whole point ---
     # Node records are written ONLY through node.py, so field authority is
@@ -93,10 +146,12 @@ CASES = [
      f"cat > {RECORD[:-5]}.Json", PLAN, "DENY-RECORD"),
     ("suffixless link onto a node record — THE LINK-TO-RECORD BYPASS",
      f"cat > docs/cascades/{RECORD_LINK.name}", PLAN, "DENY-RECORD"),
-    # The record rule is asked only of write-confined personas, so ordinary JSON
-    # elsewhere keeps its existing verdict.
-    ("an unconfined persona still writes ordinary JSON outside the root",
-     "cat > app/package.json", BUILD, "ALLOW"),
+    # The record rule is asked only of write-confined personas. An unconfined
+    # persona reaches ordinary JSON through the MECHANISM arm instead, so the
+    # verdict matches but the cause must not: it holds Write, and the reason has
+    # to send it there rather than to node.py.
+    ("an unconfined persona's ordinary JSON write is a MECHANISM refusal",
+     "cat > app/package.json", BUILD, "DENY-MECHANISM"),
     # An outside absolute path that merely CARRIES the write root as a
     # substring, and a link inside the root that resolves out of it.
     ("absolute outside path carrying the marker — THE SUBSTRING BYPASS",
@@ -505,15 +560,18 @@ CASES = [
     ("planner reads", "cat crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
     ("planner lists", "ls -la docs/cascades", PLAN, "ALLOW"),
     ("planner reads git log", "git log --oneline -5", PLAN, "ALLOW"),
-    # --- personas NOT write-confined keep full write access ---
-    ("builder writes code (must NOT be gated)",
-     "cat > crates/hylla-model/src/lib.rs", BUILD, "ALLOW"),
+    # --- personas NOT write-confined face the MECHANISM question instead ---
+    # They hold Edit/Write, so the shell is not how they reach a repo file. The
+    # region question is not asked of them at all: where the write lands inside
+    # the repo is irrelevant once the mechanism is the boundary.
+    ("builder writes code through the shell",
+     "cat > crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
     ("builder runs python", "python3 -B foo.py", BUILD, "ALLOW"),
     # Each non-builder unconfined persona is named LITERALLY: confining one by
     # omission disables the work it is assigned. cas_probe executes GF-P1.
     ("cas_probe runs python3", "python3 -B probe.py", "cas_probe", "ALLOW"),
-    ("cas_closeout writes outside docs/cascades",
-     "cat > docs/HANDOFF.md", "cas_closeout", "ALLOW"),
+    ("cas_closeout writes a doc through the shell",
+     "cat > docs/HANDOFF.md", "cas_closeout", "DENY-MECHANISM"),
     ("Explore agent writes tmp", "cat > /tmp/x", EXPLORE, "ALLOW"),
     # --- the pre-existing git rule must survive the change ---
     ("planner git commit still denied", "git commit -m x", PLAN, "DENY"),
@@ -1128,7 +1186,10 @@ CASES = [
     # argument. Without it, `git` after any such word reads as a command.
     ("git as a grep argument stays an argument", "grep -r git .", BUILD, "ALLOW"),
     ("a keyword in argument position is a word", "echo done", BUILD, "ALLOW"),
-    ("a word after a keyword-shaped argument", "rm -rf done", BUILD, "ALLOW"),
+    # A READ carries the keyword-shaped word: the oracle is that `done` stays an
+    # argument, and a command that MUTATES it would answer the mechanism
+    # question instead and prove nothing about tokenizing.
+    ("a word after a keyword-shaped argument", "wc -l done", BUILD, "ALLOW"),
     ("a keyword-shaped argument does not open a command",
      "echo do git push", BUILD, "ALLOW"),
     # Parens break a word only where a shell accepts them. An interior `(` is a
@@ -1318,6 +1379,26 @@ CWD_GONE = ("import os,sys;d=sys.argv[1];os.chdir(d);os.rmdir(d);"
             "os.execv(sys.executable,[sys.executable,'-B',sys.argv[2]])")
 
 
+def _cause_verdict(payload, marker):
+    """DENY only when the gate denies for the cause `marker` names.
+
+    A bare DENY is satisfied by the internal-failure handler and by whichever
+    other rule happens to fire first, so a case about WHICH question was asked
+    has to read the reason.
+    """
+    got, reason = _invoke(json.dumps(payload))
+    return (got if got != "DENY" or marker in reason else "DENY-OTHER-CAUSE",
+            reason)
+
+
+def _mechanism_verdict(payload):
+    return _cause_verdict(payload, "MECHANISM is the boundary")
+
+
+def _confinement_verdict(payload):
+    return _cause_verdict(payload, "write outside")
+
+
 def _cwd_gone_verdict(command, agent_type):
     d = tempfile.mkdtemp()
     try:
@@ -1389,6 +1470,23 @@ EXTRA = [
     ("agent_id with an EMPTY agent_type is confined",
      lambda: _invoke(json.dumps(_payload("cat > /tmp/x", "", "test-agent"))),
      "DENY"),
+    # A payload carrying no agent type is confined by REGION and still owes the
+    # MECHANISM answer, so a repo write refuses for the mechanism — the cause an
+    # actor holding Edit/Write can act on. Both shapes of "no type" are
+    # expressible, and both must reach the same verdict.
+    ("no agent_type key: a repo write is a MECHANISM refusal",
+     lambda: _mechanism_verdict(
+         _payload("printf x > crates/hylla-model/src/lib.rs", None,
+                  "test-agent")), "DENY"),
+    ("EMPTY agent_type: a repo write is a MECHANISM refusal",
+     lambda: _mechanism_verdict(
+         _payload("printf x > crates/hylla-model/src/lib.rs", "",
+                  "test-agent")), "DENY"),
+    # The region rule survives underneath it: outside the repo the mechanism arm
+    # has no claim, so the DL-211 cause is what such a payload still hears.
+    ("no agent_type key: an outside write keeps the CONFINEMENT cause",
+     lambda: _confinement_verdict(
+         _payload("cat > /tmp/x", None, "test-agent")), "DENY"),
     ("a confined persona with NO agent_id still denies",
      lambda: _invoke(json.dumps(_payload("cat > /tmp/x", PLAN, None))),
      "DENY"),
@@ -1418,11 +1516,9 @@ EXTRA = [
      lambda: _cwd_gone_verdict("cat > /tmp/escape_probe.txt", PLAN), "DENY"),
 ]
 
-# --- MECHANISM ARM, exercised by DIRECT IMPORT. main() does not yet pass this
-# root, so an end-to-end payload cannot reach the arm and the evidence would
-# belong to whichever node wires it up. Importing the real gate keeps the
-# attribution here. RED-BEFORE: the third parameter does not exist, so every
-# case raises TypeError.
+# --- MECHANISM ARM, exercised by DIRECT IMPORT at SEGMENT granularity. The
+# end-to-end cases above prove main() reaches this arm; these enumerate the
+# write shapes one segment can carry, which a payload-per-shape would not.
 _spec = importlib.util.spec_from_file_location("subagent_gate", GATE)
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)
@@ -1632,6 +1728,11 @@ try:
             # verdict with the internal-failure handler would let a crash in the
             # option parser satisfy the very cases that parser exists to answer.
             ok = got == "DENY" and "cannot be determined" in reason
+        elif expected == "DENY-MECHANISM":
+            # WHICH question was asked is the whole claim. A region reason
+            # reaching a persona that holds Edit/Write would name docs/cascades
+            # to an actor with no business there, and would satisfy a bare DENY.
+            ok = got == "DENY" and "MECHANISM is the boundary" in reason
         elif expected == "DENY-RECORD":
             # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
             # reason and send the agent hunting a path bug it does not have, so

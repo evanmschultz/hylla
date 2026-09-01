@@ -6,7 +6,7 @@
   "kind": "research",
   "lens": null,
   "title": "Where an out-of-domain pdf-gate cap must fail loud when no doc loader is built",
-  "objective": "DECIDE, DO NOT BUILD. On both production ingest surfaces a doc loader is constructed only when doc.pdfium_lib_path is DECLARED: crates/hylla-cli/src/cmd/ingest.rs:564-566 and crates/hylla-mcp/src/tools/ingest.rs:700-702 return Ok(None) BEFORE any cap resolution, so on the unset branch an out-of-domain doc.pdf_gate declaration - 0, negative, non-integer - is accepted SILENTLY on both. That is a NO SILENT CAPS violation that the pdfcaps cascade deliberately scopes OUT: cascade acceptance clause 4 is qualified to the loader-constructed branch and PC-P1 records the residual. THIS NODE EXISTS SO THE RESIDUAL IS A NODE RATHER THAN A SENTENCE - work that is not a node cannot be found missing. The naive repair is REFUTED IN ADVANCE and must not be re-proposed: moving cap resolution above the early returns makes every NON-PDF ingest fail on a pdf-gate cap, and the PC-B3 and PC-B5 ordering guards forbid it. Produce a DESIGN FORK with options and evidence for the orchestrator to rule on - candidates include validating the declared doc.pdf_gate table wherever the cascade is built regardless of loader construction, and a validate-on-declaration pass in hylla-config that is independent of any consumer - and state for each what it costs a non-PDF ingest. RULE NOTHING; escalate the fork.",
+  "objective": "DECIDE, DO NOT BUILD. On both production ingest surfaces a doc loader is constructed only when doc.pdfium_lib_path is DECLARED: crates/hylla-cli/src/cmd/ingest.rs:566-568 and crates/hylla-mcp/src/tools/ingest.rs:706-708 return Ok(None) - at :567 and :707 respectively - BEFORE any cap resolution, so on the unset branch an out-of-domain doc.pdf_gate declaration (0, negative, non-integer) is accepted SILENTLY on both. ALL FOUR NUMBERS ARE RE-DERIVED AT HEAD 59d73762 AND ARE HINTS; acceptance[0] requires re-derivation from bytes. That is a NO SILENT CAPS violation that the pdfcaps cascade deliberately scopes OUT: cascade acceptance clause 4 is qualified to the loader-constructed branch and PC-P1 records the residual. THIS NODE EXISTS SO THE RESIDUAL IS A NODE RATHER THAN A SENTENCE - work that is not a node cannot be found missing. The naive repair is REFUTED IN ADVANCE and must not be re-proposed: moving cap resolution above the early returns makes every NON-PDF ingest fail on a pdf-gate cap, and the PC-B3 and PC-B5 ordering guards forbid it. Produce a DESIGN FORK with options and evidence for the orchestrator to rule on - candidates include validating the declared doc.pdf_gate table wherever the cascade is built regardless of loader construction, and a validate-on-declaration pass in hylla-config that is independent of any consumer - and state for each what it costs a non-PDF ingest. RULE NOTHING; escalate the fork.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -30,22 +30,32 @@
   ],
   "context_blocks": [
     {
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:560-570",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:561-576",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the CLI early return on an unset doc.pdfium_lib_path - re-derive the exact line; cap resolution never runs on this branch"
+      "importance": "primary",
+      "label": "resolve_doc_loader at :561 - the CLI early return on an unset doc.pdfium_lib_path is :566-568 with the return at :567, before the bind_at at :569. Cap resolution never runs on this branch. Re-derive the exact line"
     },
     {
-      "ref": "crates/hylla-mcp/src/tools/ingest.rs:696-710",
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:702-711",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the MCP resolve_doc_loader early return on the same condition - the second half of the residual"
+      "importance": "primary",
+      "label": "resolve_doc_loader at :702 - the MCP early return on the same condition is :706-708 with the return at :707, before the bind_at at :709. The second half of the residual"
     },
     {
-      "ref": "docs/cascades/00-2026-08-09-pdfcaps/cascade.json:46",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:91-104",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "resolve_cap - the domain rule that never runs on the unset branch, and the fn any validate-on-declaration option would have to reach"
+    },
+    {
+      "ref": "docs/cascades/00-2026-08-09-pdfcaps/cascade.json:1",
       "anchor_state": "existing",
       "kind": "doc",
-      "label": "cascade acceptance clause 4 - the qualification that scopes the unset-lib-path branch OUT of pdfcaps and hands it to this node"
+      "importance": "primary",
+      "label": "cascade acceptance clause 4 - the qualification that scopes the unset-lib-path branch OUT of pdfcaps and hands it to this node. Cited by CLAUSE and not by line, because a record line number is as rot-prone as a source one"
     }
   ],
   "sizing": {

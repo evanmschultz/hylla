@@ -1,0 +1,31 @@
+{
+  "id": "PC-plan-qa-proof-r12",
+  "cascade": "PC",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "PC-SEAL plan-QA proof r11",
+  "objective": "Is the claim supported? TARGET PC-SEAL, ROUND 11.\n\nROUND 11 ON THE SEAL. Round 10 refuted on both lenses and the remediation since is substantial. CHECK IT; DO NOT ACCEPT IT.\n\n(1) TWO VALIDATION COMMANDS WERE UNQUOTED AND GRADED NOTHING -- they searched a bare token sequence, so one returned no match at HEAD while the correctly quoted form returns four, and the other could not detect a real occurrence at all. Both are now QUOTED and are ENUMERATE-AND-CLASSIFY reads rather than count vetoes. A silent zero-match command reads as a passing check, which is worse than an absent one -- hunt for more of the shape.\n(2) AN EXACT-COUNT INVARIANT WAS REMOVED. A clause called counts telemetry and then imposed a total, so an unrelated conforming test tripped a finding while proving nothing. Grading is now SEMANTIC MEMBERSHIP against named classes.\n(3) A CLAUSE LABELLED GUARD WAS A SECOND ORACLE -- its refuting trigger was a string that EXISTS at HEAD, so an inert tree FAILED it. Folded into one observable over one file. The seal's recorded guard-sweep result was corrected from one to TWO, with the shape named: a REFUTED BY whose trigger exists at HEAD is an oracle wearing a guard label.\n(4) A REPLACEMENT RED WAS ONLY CONDITIONALLY COMPILE-STABLE. It is now spelled type-agnostically, AND the owning record PINS the field type. That pinning is a DESIGN DECISION the remediation flagged rather than took silently -- grade whether pinning or leaving it open is right.\n(5) A no-sayer step could refute a CONFORMING implementation because nothing orders the blocks in the file; a carve-out was added to both steps.\n(6) STALE CLAIMS were struck across several records, and two probe descriptors were corrected under the standing rule that a satisfied clause's OBLIGATION is frozen while a factual DESCRIPTOR of the evidence is correctable and MUST be corrected when false.\n\nGRADE THE SEAL AS A WHOLE-TREE SWEEP: acyclic blocker graph, every blocked_by resolving, no duplicate id, no orphan droplet, leaf acceptance composing into the cascade outcome, and the seam-deferral hunt. RE-DERIVE every line you cite. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. A required RED mutates PRODUCTION with the assertion FIXED and MUST BE COMPILE-STABLE. A fixture-adequacy CONTROL is labelled and excluded from the required-RED set. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. COUNTS ARE TELEMETRY, NEVER A VETO -- lenses have disagreed on counts in this cascade and both were partly wrong, so re-derive your own and adopt nobody's figure.\n\nNOTE RULING R41: a twin fence is an OBLIGATION at plan time and an EDGE at twin-mint time. Do not report a missing blocked_by onto a build-QA twin that does not exist yet; grade whether the record CARRIES THE OBLIGATION.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-SEAL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
