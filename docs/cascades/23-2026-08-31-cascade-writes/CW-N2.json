@@ -28,62 +28,64 @@
       "ref": ".claude/skills/cascade/check_nodes.py:892-965",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the checker that already reads anchor_text against real bytes",
-      "anchor_text": "def _anchor_text_unusable("
+      "anchor_text": "def _anchor_text_unusable(",
+      "label": "the checker that already reads anchor_text against real bytes"
     },
     {
       "ref": "docs/cascades/FORMAT.md:80-82",
       "anchor_state": "existing",
       "kind": "doc",
+      "anchor_text": "\"title\": \"Eviction reaches locator-less rows\"",
       "label": "the canonical child record example - kind/lens/title - the shape node.py writes at create"
     },
     {
       "ref": "docs/cascades/FORMAT.md:92-94",
       "anchor_state": "existing",
       "kind": "doc",
+      "anchor_text": "\"context_blocks\": [",
       "label": "the context_blocks field set and the only place importance appears in FORMAT.md"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:113",
+      "ref": ".claude/skills/cascade/node.py:126",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "CB_KEYS - the key set CLOSED at exactly FORMAT.md's context_block field set",
-      "anchor_text": "CB_KEYS = {"
+      "anchor_text": "CB_KEYS = {",
+      "label": "CB_KEYS - the key set CLOSED at exactly FORMAT.md's context_block field set"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:125",
+      "ref": ".claude/skills/cascade/node.py:138",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the definition line of _parse_blocks - the one place a block's shape is defined",
-      "anchor_text": "def _parse_blocks("
+      "anchor_text": "def _parse_blocks(",
+      "label": "the definition line of _parse_blocks - the one place a block's shape is defined"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:130-134",
+      "ref": ".claude/skills/cascade/node.py:146",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "a label is prose and prose contains commas - the continuation branch",
-      "anchor_text": "if \"=\" not in part:"
+      "anchor_text": "if \"=\" not in part:",
+      "label": "a label is prose and prose contains commas - the continuation branch"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:135",
+      "ref": ".claude/skills/cascade/node.py:148",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the leading not-key-equals-value refusal",
-      "anchor_text": "is not key=value in"
+      "anchor_text": "is not key=value in",
+      "label": "the leading not-key-equals-value refusal"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:141-144",
+      "ref": ".claude/skills/cascade/node.py:155",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the unknown-key refusal that keeps the allowlist closed",
-      "anchor_text": "unknown = set(block) - CB_KEYS"
+      "anchor_text": "unknown = set(block) - CB_KEYS",
+      "label": "the unknown-key refusal that keeps the allowlist closed"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:147-149",
+      "ref": ".claude/skills/cascade/node.py:161",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the anchor_state refusal - existing MUST resolve against real bytes",
-      "anchor_text": "needs anchor_state=existing|new"
+      "anchor_text": "needs anchor_state=existing|new",
+      "label": "the anchor_state refusal - existing MUST resolve against real bytes"
     }
   ],
   "sizing": {

@@ -25,46 +25,46 @@
   ],
   "context_blocks": [
     {
-      "ref": ".claude/skills/cascade/node.py:67-71",
+      "ref": ".claude/skills/cascade/node.py:71",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "AMENDABLE, the set replace consults",
-      "anchor_text": "AMENDABLE = {"
+      "anchor_text": "AMENDABLE = {",
+      "label": "AMENDABLE, the set replace consults"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:341-348",
+      "ref": ".claude/skills/cascade/node.py:361",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the context_blocks branch this droplet added to replace",
-      "anchor_text": "elif a.field == \"context_blocks\":"
+      "anchor_text": "elif a.field == \"context_blocks\":",
+      "label": "the context_blocks branch this droplet added to replace"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:214",
+      "ref": ".claude/skills/cascade/node.py:231",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "cmd_anchor, which replaces by REF EQUALITY and can never DROP a block",
-      "anchor_text": "def cmd_anchor("
+      "anchor_text": "def cmd_anchor(",
+      "label": "cmd_anchor, which replaces by REF EQUALITY and can never DROP a block"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:293",
+      "ref": ".claude/skills/cascade/node.py:310",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "cmd_replace, the whole-list rewrite",
-      "anchor_text": "def cmd_replace("
+      "anchor_text": "def cmd_replace(",
+      "label": "cmd_replace, the whole-list rewrite"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:147-149",
+      "ref": ".claude/skills/cascade/node.py:161",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the anchor_state refusal that runs before the record is loaded",
-      "anchor_text": "needs anchor_state=existing|new"
+      "anchor_text": "needs anchor_state=existing|new",
+      "label": "the anchor_state refusal that runs before the record is loaded"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:328-331",
+      "ref": ".claude/skills/cascade/node.py:346",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the backtick guard on a replace value",
-      "anchor_text": "BACKTICK_RUN.search(v)"
+      "anchor_text": "BACKTICK_RUN.search(v)",
+      "label": "the backtick guard on a replace value"
     }
   ],
   "sizing": {
