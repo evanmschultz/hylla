@@ -1,38 +1,40 @@
-//! Pure-Rust STRUCTURAL pre-parse gate: the hostile-PDF cheap-reject layer that
-//! runs on raw bytes before those bytes reach pdfium's parser
-//! (SPEC §12.24; HYLLA.md trust-boundary "pdfium hostile-PDF class").
-//!
-//! pdfium is a large C++ codebase parsing an adversarial format in-process; a
-//! malicious PDF that reaches it can trigger memory-unsafe bugs the pure-Rust
-//! layer above cannot contain. This gate is the first, cheapest line of
-//! defence: it parses only with pure-Rust [`lopdf`] and rejects the obvious
-//! hostile shapes (oversized files, object-count / page-count / nesting
-//! blow-ups, decompression bombs) with a TYPED, fail-loud error that always
-//! names both the cap and the observed value — NO silent caps
-//! (SPEC §1.1.22). Only a PDF that survives the gate is handed to pdfium: the
-//! guarantee is that rejected bytes are never parsed, which is the property
-//! that matters because the parser is the attack surface. The native library
-//! is bound and its process-global initialised when
-//! [`crate::loader::PdfiumDocLoader`] is constructed, before any PDF byte is
-//! read, so library residency is outside this gate's reach and is not the
-//! hazard.
-//!
-//! It ALSO surfaces non-fatal *phishing/exfil* signals ([`PdfGateWarning`]) in
-//! the same single parse (zero extra work): JavaScript, auto-run actions,
-//! `/Launch`, embedded files, rich media, XFA, AcroForm, encryption. These
-//! NEVER block on their own — `pdfium-render` executes no JavaScript and takes
-//! no document actions, so their only value is as reportable signal for the
-//! caller/agent, carried out on [`GateReport`].
-//!
-//! Caps are checked cheap→expensive so a hostile file dies at the smallest
-//! possible cost: raw file size (no parse at all) → parse → object count →
-//! page count → structural nesting → decompression bombs (actual inflate).
-//!
-//! Default caps follow the norms used by hardened PDF tooling — Didier
-//! Stevens' `pdfid.py` / `pdf-parser.py` treat these same object names as the
-//! triage surface, and `pdfcpu`'s validator bounds object/page counts and
-//! stream expansion similarly; the concrete numbers here are conservative
-//! ceilings well above any legitimate document.
+/*!
+ * Pure-Rust STRUCTURAL pre-parse gate: the hostile-PDF cheap-reject layer that
+ * runs on raw bytes before those bytes reach pdfium's parser
+ * (SPEC §12.24; HYLLA.md trust-boundary "pdfium hostile-PDF class").
+ *
+ * pdfium is a large C++ codebase parsing an adversarial format in-process; a
+ * malicious PDF that reaches it can trigger memory-unsafe bugs the pure-Rust
+ * layer above cannot contain. This gate is the first, cheapest line of
+ * defence: it parses only with pure-Rust [`lopdf`] and rejects the obvious
+ * hostile shapes (oversized files, object-count / page-count / nesting
+ * blow-ups, decompression bombs) with a TYPED, fail-loud error that always
+ * names both the cap and the observed value — NO silent caps
+ * (SPEC §1.1.22). Only a PDF that survives the gate is handed to pdfium: the
+ * guarantee is that rejected bytes are never parsed, which is the property
+ * that matters because the parser is the attack surface. The native library
+ * is bound and its process-global initialised when
+ * [`crate::loader::PdfiumDocLoader`] is constructed, before any PDF byte is
+ * read, so library residency is outside this gate's reach and is not the
+ * hazard.
+ *
+ * It ALSO surfaces non-fatal *phishing/exfil* signals ([`PdfGateWarning`]) in
+ * the same single parse (zero extra work): JavaScript, auto-run actions,
+ * `/Launch`, embedded files, rich media, XFA, AcroForm, encryption. These
+ * NEVER block on their own — `pdfium-render` executes no JavaScript and takes
+ * no document actions, so their only value is as reportable signal for the
+ * caller/agent, carried out on [`GateReport`].
+ *
+ * Caps are checked cheap→expensive so a hostile file dies at the smallest
+ * possible cost: raw file size (no parse at all) → parse → object count →
+ * page count → structural nesting → decompression bombs (actual inflate).
+ *
+ * Default caps follow the norms used by hardened PDF tooling — Didier
+ * Stevens' `pdfid.py` / `pdf-parser.py` treat these same object names as the
+ * triage surface, and `pdfcpu`'s validator bounds object/page counts and
+ * stream expansion similarly; the concrete numbers here are conservative
+ * ceilings well above any legitimate document.
+ */
 
 use lopdf::{DecompressError, Document, LoadOptions, Object};
 
@@ -648,19 +650,43 @@ mod tests {
     /// the guarantee unwritten and a denial-only lock would still pass.
     const PARSER_GUARANTEE: &str = "rejected bytes are never parsed";
 
+    /// A block comment's continuation-line gutter asterisk removed, else the
+    /// line unchanged.
+    ///
+    /// An asterisk is also prose — Markdown emphasis and bullets both open with
+    /// one — so the gutter is recognised only in its own shape: leading space,
+    /// the asterisk, then space or end of line. `*emphasis*` keeps its
+    /// asterisk, because eating prose is the worse failure of the two.
+    fn strip_gutter(line: &str) -> &str {
+        let line = line.trim_start();
+        match line.strip_prefix('*') {
+            Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => rest,
+            _ => line,
+        }
+    }
+
     /// Doc-bearing lines as one whitespace-normalised run. Markers and line
     /// breaks are dropped so a phrase wrapped across two lines is still one
     /// phrase, and a trailing Markdown hard-break backslash goes with them
     /// because rustdoc renders it as a break rather than as a character of the
     /// sentence.
+    ///
+    /// A conventional block comment gutters its continuation lines with an
+    /// asterisk, which would otherwise interpose a token mid-phrase and hide a
+    /// wrapped claim from the denial half. The gutter is stripped only where no
+    /// line-comment introducer was found, so a bullet or emphasis written in a
+    /// `//!` line keeps its asterisk — there the marker already proves the
+    /// asterisk is content, not structure.
     fn normalise<'a>(lines: impl Iterator<Item = &'a str>) -> String {
         lines
             .flat_map(|line| {
-                line.trim_end()
-                    .trim_end_matches('\\')
-                    .trim_start_matches('/')
-                    .trim_start_matches('!')
-                    .split_whitespace()
+                let line = line.trim_end().trim_end_matches('\\');
+                if line.starts_with('/') {
+                    line.trim_start_matches('/').trim_start_matches('!')
+                } else {
+                    strip_gutter(line)
+                }
+                .split_whitespace()
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -676,13 +702,20 @@ mod tests {
     ///
     /// BOUND, TAKEN DELIBERATELY: string literals are not tracked, so a `//` or
     /// `/*` inside a literal opens a span here. The lock reads three files this
-    /// repo owns, and the error direction is toward reading MORE prose — the
-    /// denial half can only widen, the affirmative half only gains surface to
-    /// find its sentence in. The one asymmetric hazard is an UNTERMINATED `/*`
-    /// inside a literal, which would swallow the rest of the file and drag code
-    /// into the denial half's haystack; that would red loudly rather than pass
-    /// silently. Tracking literals means raw-string hash counting and escape
-    /// rules — a second lexer, bought for nothing at this scope.
+    /// repo owns, and the error direction is toward reading MORE prose. Both
+    /// halves now read one source, so widening reaches both — with OPPOSITE
+    /// consequences, which is the part to hold onto. The denial half only gains
+    /// haystack, so it can only red, loudly. The affirmative half is a bare
+    /// presence check and this file is one of its own sites, spelling the
+    /// guarantee needle as a CODE string literal: an UNTERMINATED `/*` above
+    /// that literal swallows the remainder of the file into one span, the
+    /// needle is then found in "prose", and the affirmative half passes on this
+    /// file with every doc comment deleted — SILENTLY GREEN. That, not the
+    /// denial half's loud red, is the hazard of the untracked literal, and
+    /// nothing locks it: it is inert only because the first `/*` here opens the
+    /// module documentation and every literal `/*` below is balanced. Tracking
+    /// literals means raw-string hash counting and escape rules — a second
+    /// lexer, bought for nothing at this scope.
     fn comment_spans(source: &str) -> Vec<&str> {
         let bytes = source.as_bytes();
         let mut spans = Vec::new();
@@ -718,18 +751,6 @@ mod tests {
         spans
     }
 
-    /// Every comment, line and block form alike. Comments only: the lock reads
-    /// its own file, so admitting code would match the literals above and be
-    /// unsatisfiable.
-    fn all_comment_prose(source: &str) -> String {
-        normalise(
-            comment_spans(source)
-                .into_iter()
-                .flat_map(str::lines)
-                .map(str::trim_start),
-        )
-    }
-
     /// The string body of a `doc` attribute line, else `None`.
     ///
     /// `#![doc = "…"]` IS module documentation to rustdoc, so a rule reading
@@ -743,10 +764,25 @@ mod tests {
         line.get(start..end)
     }
 
-    /// Every comment and every `doc` attribute body in the file, normalised.
+    /// THE ONE PROSE SOURCE BOTH HALVES READ: every comment, line and block
+    /// form alike, plus every `doc` attribute body, normalised into one run.
+    ///
+    /// Sole entry point BY DESIGN. Every miss this lock has ever shipped was
+    /// the two halves disagreeing about what counts as prose, so a false claim
+    /// written in a form only the affirmative half read escaped the denial
+    /// half. With one source a form feeds BOTH halves or neither, and the
+    /// asymmetry cannot be reintroduced without deleting this function.
+    ///
+    /// Comments and `doc` attributes only: the lock reads its own file, so
+    /// admitting code would match the literals above and be unsatisfiable.
     /// Asserts NO position — see the lock's own statement of its bound.
     fn documentation_prose(source: &str) -> String {
-        let comments = all_comment_prose(source);
+        let comments = normalise(
+            comment_spans(source)
+                .into_iter()
+                .flat_map(str::lines)
+                .map(str::trim_start),
+        );
         let attributes = normalise(
             source
                 .lines()
@@ -754,6 +790,15 @@ mod tests {
                 .filter_map(doc_attribute_text),
         );
         format!("{comments} {attributes}")
+    }
+
+    /// The denial half's verdict for one site: the first denied ordering
+    /// phrase found anywhere in the file's documentation prose, else `None`.
+    fn false_claim_present(source: &str) -> Option<&'static str> {
+        let prose = documentation_prose(source);
+        FALSE_ORDERING_CLAIMS
+            .into_iter()
+            .find(|claim| prose.contains(claim))
     }
 
     /// The affirmative half's verdict for one site: `None` when the guarantee
@@ -769,9 +814,10 @@ mod tests {
         ))
     }
 
-    /// WHAT THIS LOCK DECIDES: no denied ordering phrase appears in any comment
-    /// of the three sites, and the guarantee sentence appears SOMEWHERE in each
-    /// site's comments or `doc` attributes. It therefore detects the sentence
+    /// WHAT THIS LOCK DECIDES: over ONE prose source per site — every comment
+    /// and every `doc` attribute body — no denied ordering phrase appears, and
+    /// the guarantee sentence appears SOMEWHERE. It therefore detects the
+    /// sentence
     /// being deleted or reworded away wholesale, and nothing beyond that.
     ///
     /// WHAT IT DOES NOT DECIDE: that the sentence sits in reader-visible
@@ -787,10 +833,8 @@ mod tests {
     #[test]
     fn gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee() {
         for (path, source) in GATE_DOC_SITES {
-            let every_comment = all_comment_prose(source);
-            for claim in FALSE_ORDERING_CLAIMS {
-                assert!(
-                    !every_comment.contains(claim),
+            if let Some(claim) = false_claim_present(source) {
+                panic!(
                     "{path} claims {claim:?}; pdfium is bound and its process-global \
                      initialised at loader construction, before any PDF byte is read"
                 );
@@ -799,6 +843,28 @@ mod tests {
                 panic!("{defect}");
             }
         }
+    }
+
+    /// Keeps the lexer's block branch load-bearing for the affirmative half at
+    /// a REAL site rather than only at a synthetic fixture. Reflowing this
+    /// file's module documentation to `//!` would leave the lock above green
+    /// while the block branch stopped deciding anything real — a silent loss of
+    /// coverage, which is the failure this asserts against.
+    #[test]
+    fn the_real_site_states_the_guarantee_in_a_block_comment() {
+        let (path, source) = GATE_DOC_SITES[0];
+        let block_prose = normalise(
+            comment_spans(source)
+                .into_iter()
+                .filter(|span| span.starts_with("/*"))
+                .flat_map(str::lines)
+                .map(str::trim_start),
+        );
+        assert!(
+            block_prose.contains(PARSER_GUARANTEE),
+            "{path}: no block comment carries {PARSER_GUARANTEE:?}, so the block \
+             branch of the lexer decides nothing at any real site"
+        );
     }
 
     /// A synthetic file in the shape of the real sites: `module_doc` verbatim,
@@ -941,8 +1007,9 @@ mod tests {
             &format!("//! {}", stated_sentence()),
             &format!("// {claim}"),
         );
-        assert!(
-            all_comment_prose(&source).contains(claim),
+        assert_eq!(
+            false_claim_present(&source),
+            Some(claim),
             "a false claim is wrong wherever it sits, so the denial half stays wide"
         );
     }
@@ -954,8 +1021,9 @@ mod tests {
             &format!("//! {}", stated_sentence()),
             &format!("/* {claim} */"),
         );
-        assert!(
-            all_comment_prose(&source).contains(claim),
+        assert_eq!(
+            false_claim_present(&source),
+            Some(claim),
             "a false claim is wrong in every comment form, block included"
         );
     }
@@ -970,10 +1038,77 @@ mod tests {
             &format!("//! {}", stated_sentence()),
             &format!("/* outer /* inner */ {claim} */"),
         );
-        assert!(
-            all_comment_prose(&source).contains(claim),
+        assert_eq!(
+            false_claim_present(&source),
+            Some(claim),
             "block comments nest: the span runs to the OUTER terminator"
         );
+    }
+
+    #[test]
+    fn denial_half_reaches_a_claim_wrapped_across_a_block_comment_gutter() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        let (head, tail) = claim.split_at(claim.find(' ').expect("claim is several words"));
+        // The idiomatic multi-line block: every continuation line opens with an
+        // asterisk gutter. Leaving it in place puts a token INSIDE the claim, so
+        // the phrase never matches and the false claim ships.
+        let source = synthetic_site(
+            &format!("//! {}", stated_sentence()),
+            &format!("/* The gate runs {head}\n     *{tail}. */"),
+        );
+        assert_eq!(
+            false_claim_present(&source),
+            Some(claim),
+            "a gutter is comment structure, not a word of the sentence it wraps"
+        );
+    }
+
+    #[test]
+    fn denial_half_reaches_a_claim_written_as_a_doc_attribute() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        // `#![doc = "…"]` IS module documentation to rustdoc, and the
+        // affirmative half has always read it. A denial half that did not
+        // would leave this form as a hole a false claim could be written into.
+        let source = synthetic_site(
+            &format!("#![doc = \"{} The gate runs {claim}.\"]", stated_sentence()),
+            "// note",
+        );
+        assert_eq!(
+            false_claim_present(&source),
+            Some(claim),
+            "both halves read one prose source: a form either feeds both or neither"
+        );
+    }
+
+    #[test]
+    fn affirmative_half_accepts_the_guarantee_in_every_form_the_denial_half_reads() {
+        // The mirror of the clause above. Unifying must not narrow the
+        // affirmative half onto the denial half's older, comments-only view.
+        let sentence = stated_sentence();
+        let gutter = format!("/* The guarantee is that\n     * {PARSER_GUARANTEE}. */");
+        for module_doc in [
+            format!("//! {sentence}"),
+            format!("/*! {sentence} */"),
+            gutter,
+            format!("#![doc = \"{sentence}\"]"),
+        ] {
+            assert_eq!(
+                guarantee_absent("synthetic", &synthetic_site(&module_doc, "// note")),
+                None,
+                "the affirmative half must still accept {module_doc:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_asterisk_that_begins_content_survives_normalisation() {
+        // Emphasis binds to its word, so no whitespace follows the asterisk and
+        // the gutter shape never matches it.
+        assert_eq!(normalise(["*never* parsed"].into_iter()), "*never* parsed");
+        // A bullet DOES take the gutter shape. The line-comment introducer is
+        // what separates them: a `//!` line has no gutter, so its asterisk is
+        // content.
+        assert_eq!(normalise(["//! * a bullet"].into_iter()), "* a bullet");
     }
 
     #[test]

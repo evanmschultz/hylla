@@ -1,0 +1,41 @@
+{
+  "id": "DD-DOC-FIX7-build-qa-proof",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: the asterisk-gutter strip in the doc-lock",
+  "objective": "IS THE BUILD'S CLAIM SUPPORTED? DD-DOC-FIX7 taught the doc-lock's normalise step to read through a block comment's ASTERISK GUTTER, closing a hole where a guttered false ordering claim escaped the denial half. Its builder reports both falsifiers run RED and restored. THE THING TO CHECK IS THE OVER-REACH DIRECTION, because it is the failure this fix invites and it fails SILENTLY. An asterisk is also markdown emphasis and a bullet. A gutter strip that is too eager EATS REAL PROSE, and prose eaten is a claim that stops being checked - which looks green. Construct lines whose content legitimately begins with an asterisk and confirm they normalise to their full text. Then confirm the intended case still works. Re-derive the normalise bounds yourself rather than reading the diff's summary of them.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX8"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - the normalise bounds, the over-reach cases actually constructed, and an executed suite count - not what the builder's report asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. Report the count you get; do not carry a number forward from a record."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,42 @@
+{
+  "id": "DD-DOC-FIX7-build-qa-falsification",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: the asterisk-gutter strip in the doc-lock",
+  "objective": "CAN THE BUILD'S CLAIM BE FALSE? Attack DD-DOC-FIX7's gutter handling in the doc-lock. PRIMARY HUNT, and it is the silent direction: a gutter strip that eats REAL prose. An asterisk begins markdown emphasis and bullets. Find input where legitimate content is destroyed - because a claim whose prose was eaten simply stops being checked, and the suite goes green for the wrong reason. That is strictly worse than the miss this droplet fixed. SECOND HUNT: incomplete coverage of the gutter forms actually in use - varying leading whitespace, a gutter with no trailing space, a gutter on the closing line, tabs rather than spaces, and a line that is nothing but a gutter. THIRD: does the fix touch only normalise, or did it perturb the lexer an earlier lens already attacked and cleared? A regression there would be invisible if the lexer's own cases still pass for unrelated reasons. KNOWN AND ALREADY OWNED, do NOT re-report: the denial half sees comments only while the affirmative half also unions doc-attribute bodies. That asymmetry is DD-DOC-FIX8's, not this droplet's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX8",
+    "DD-DOC-FIX7-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - the normalise bounds, the over-reach cases actually constructed, and an executed suite count - not what the builder's report asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. Report the count you get; do not carry a number forward from a record."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
