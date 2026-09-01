@@ -10,6 +10,7 @@
 //! crate's "thin projection" design documented at the crate root.
 
 pub mod concept_group;
+pub(crate) mod endpoint;
 pub mod god_nodes;
 pub mod shortest_path;
 pub mod stats;

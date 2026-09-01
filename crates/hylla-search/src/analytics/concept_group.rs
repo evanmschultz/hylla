@@ -26,7 +26,7 @@ use hylla_model::{EdgeQuery, NodeId, NodeQuery, Scope, SnapshotPredicate};
 use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
-use crate::SearchError;
+use crate::{SearchError, analytics::endpoint::open_node_ids};
 
 /// The structural kind of a physical concept node (matches
 /// `hylla-concept/src/handlers/submit.rs`'s literal).
@@ -89,16 +89,22 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// another GDD session's in-flight membership even where an open working window
 /// would straddle the pin — the same guard [`crate`]'s node reads apply.
 ///
+/// An `expresses` edge outlives its source node — storage closes node and edge
+/// windows independently and declines to guarantee otherwise — so membership is
+/// filtered through [`open_node_ids`], one drain shared by every concept.
+///
 /// Both streams are drained to completion (SPEC §1.1.22 NO SILENT CAPS) — a
 /// concept with a thousand members is never silently cut short.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from either stream.
+/// Propagates any [`hylla_storage::StorageError`] from any stream.
 pub async fn get_concept_group_bounded(
     storage: &dyn Storage,
     member_scope: Option<Scope>,
     member_at: Option<SnapshotPredicate>,
 ) -> Result<Vec<ConceptGroup>, SearchError> {
+    let present = open_node_ids(storage, member_scope.clone(), member_at).await?;
+
     let mut concepts = storage.nodes(NodeQuery {
         scope: Some(Scope::Corpus),
         kinds: vec![CONCEPT_NODE_KIND.into()],
@@ -123,6 +129,9 @@ pub async fn get_concept_group_bounded(
             if edge.version.version_start.is_working() {
                 continue;
             }
+            if !present.contains(&edge.from) {
+                continue;
+            }
             members.push(edge.from);
         }
 
@@ -143,6 +152,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         Snapshot, SnapshotWindow,
     };
+    use hylla_storage::{WorkingOpen, WorkingSetOp};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
@@ -292,6 +302,141 @@ mod tests {
             .await
             .expect("get_concept_group");
         assert!(groups.is_empty());
+    }
+
+    /// The dangling-endpoint defence: a member whose NODE window closed while
+    /// its `expresses` edge stayed OPEN is not membership, and the surviving
+    /// sibling proves the filter drops only the dangling endpoint.
+    #[tokio::test]
+    async fn a_member_whose_node_window_closed_leaves_the_group_while_its_edge_stays_open() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let concept = concept_node("closed-endpoint");
+        let gone = member_node(&artifact, "gone.rs");
+        let live = member_node(&artifact, "live.rs");
+
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![gone.clone(), live.clone()],
+                edges: vec![
+                    expresses_edge(scope.clone(), &gone, &concept),
+                    expresses_edge(scope.clone(), &live, &concept),
+                ],
+            })
+            .await
+            .expect("member apply");
+
+        // Node-only retirement: a pre-closed window with NO eviction, so nothing
+        // touches the incident edges (`close_incident_edges` runs on eviction).
+        let mut closed = gone.clone();
+        closed.version = SnapshotWindow::open(Snapshot::committed(2).unwrap())
+            .close(Snapshot::committed(3).unwrap())
+            .expect("close window");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![closed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("close apply");
+
+        let mut open_edge_sources = Vec::new();
+        let mut edges = storage.edges(EdgeQuery {
+            kinds: vec![EXPRESSES_EDGE_KIND.into()],
+            to: Some(concept.core.id.clone()),
+            ..Default::default()
+        });
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("edge row");
+            assert!(edge.version.is_open(), "the expresses edges stay open");
+            open_edge_sources.push(edge.from);
+        }
+        assert!(
+            open_edge_sources.contains(&gone.core.id),
+            "the retired member's expresses edge is still open — the exclusion \
+             must come from the node read, not from a closed edge"
+        );
+
+        let groups = get_concept_group(&storage)
+            .await
+            .expect("get_concept_group");
+        assert_eq!(
+            groups[0].members,
+            vec![live.core.id],
+            "the closed-node member is gone; the open-node member remains"
+        );
+    }
+
+    /// Pin semantics mirror `get_node` / `hylla-skill`'s `node_exists_at`: a
+    /// working-band row is in-flight session state at a committed pin, and
+    /// present at HEAD.
+    #[tokio::test]
+    async fn a_working_band_member_counts_at_head_but_not_at_a_committed_pin() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let concept = concept_node("in-flight-endpoint");
+        let mut wip = member_node(&artifact, "wip.rs");
+        wip.version = SnapshotWindow::open(Snapshot::working(1, 1).unwrap());
+
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![expresses_edge(scope.clone(), &wip, &concept)],
+            })
+            .await
+            .expect("edge apply");
+        storage
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: wip.clone() })])
+            .await
+            .expect("working open");
+
+        let head = get_concept_group(&storage).await.expect("head");
+        assert_eq!(
+            head[0].members,
+            vec![wip.core.id.clone()],
+            "HEAD counts the working-band row as present"
+        );
+
+        let pinned = get_concept_group_bounded(
+            &storage,
+            Some(scope),
+            Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap())),
+        )
+        .await
+        .expect("pinned");
+        assert_eq!(pinned.len(), 1, "the corpus concept is still listed");
+        assert!(
+            pinned[0].members.is_empty(),
+            "a committed pin never counts another session's working row as present"
+        );
     }
 
     /// AC2/AC4: a concept expressed from BOTH branches — a bound membership
