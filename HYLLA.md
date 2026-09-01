@@ -891,6 +891,19 @@ Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
   surprising in EITHER direction, `cargo clean -p <crate>` and re-run before believing it**, and
   prefer a clean of the specific package to churning the whole dir. Do not run the clean while other
   agents hold that lane; the build lock serialises but a mid-flight clean forces their rebuilds.
+- **HOMEBREW'S `rustc` SHADOWS RUSTUP'S AND BREAKS THE GATE'S COVERAGE STEP — measured 2026-09-01,
+  and the error message names the wrong cause.** `cargo xtask ci` dies at `test + coverage` with
+  *"failed to find llvm-tools-preview, please install llvm-tools-preview"*. **INSTALLING IT DOES NOT
+  HELP: it is already installed and already pinned** — `rust-toolchain.toml` requests it and
+  `rustup component list --installed` shows `llvm-tools-aarch64-apple-darwin`. The real cause is that
+  `rustc --version` reports `(Homebrew)`, so a Homebrew Rust is ahead of rustup on PATH and does not
+  ship those tools in the layout `cargo-llvm-cov` probes. **WORKAROUND, verified to get the gate
+  through:** point the tools at the rustup toolchain for the invocation —
+  `B=~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin` then
+  `LLVM_COV=$B/llvm-cov LLVM_PROFDATA=$B/llvm-profdata cargo xtask ci`. **Treat that as a workaround,
+  not a fix, and know its risk: instrumentation from one toolchain with `profdata` from another can
+  yield wrong or refused coverage data.** The real fix is PATH order — put rustup's shims ahead of
+  `/opt/homebrew/bin` — and that is the developer's shell, not an agent's to change.
 - **THE COLLISION CHECK MUST ASK WHO *EXECUTES* A FILE, NOT ONLY WHO WRITES IT — measured
   2026-09-01, a near-miss.** A builder was dispatched to edit `.claude/skills/cascade/node.py` while
   FOUR planners were concurrently writing records THROUGH it. One planner's `node.py replace` died

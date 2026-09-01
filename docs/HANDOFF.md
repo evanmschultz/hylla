@@ -130,6 +130,19 @@
 >   because `node.py` was quiesced for a concurrent builder. **The durable lesson is the second-order
 >   one: an anchor pinned to `anchor_text` would have survived this edit untouched, and a
 >   line-number-only citation cannot.** Prefer `anchor_text` on every new context block.
+> - **📍 GATE STATE, MEASURED 2026-09-01 AFTER A 6-COMMIT CHECKPOINT: everything is committed, the
+>   tree is CLEAN, and the ONLY thing standing between here and a push is the deliberate leak probe.**
+>   19 commits ahead of `origin/main`, working tree empty. `cargo xtask ci` passes `env-guard`,
+>   `doc-counts`, `fmt --check` and `clippy -D warnings`, then reports:
+>   `2687/2959 tests run: 2685 passed, 2 failed, 17 skipped` — and **BOTH failures are
+>   `probe_deleted_node_vector_leak`**, which is RED BY DESIGN and is the oracle for leak 1.
+>   **CAVEAT, stated because the number invites over-reading: 272 tests DID NOT RUN**, because nextest
+>   stops on failure. So the correct claim is "the only OBSERVED failures are the two oracles", NOT
+>   "the suite is green". Use `--no-fail-fast` before making the stronger claim.
+>   **So the push sequence is now short and fully known:** land the EV builders that close leak 1 →
+>   the two probes flip GREEN → re-run the gate with `--no-fail-fast` to clear the 272 → push. Note
+>   the coverage step needs the `LLVM_COV`/`LLVM_PROFDATA` workaround recorded in HYLLA §11, or it
+>   fails before any test runs and the error names the wrong cause.
 > - **✅ GAP (1) IS NOW PROVEN BY EXECUTION, NOT DESCRIBED — and it is the reason six cascades sit
 >   RED.** `CW-N11` and `CW-N12` are `status=complete` with `outcome.verdict=supported`, while their
 >   ROUND-5 falsification lenses returned REFUTED. Under DL-212 one lens refuting IS the verdict, so
