@@ -14,10 +14,9 @@
 > material under it is accurate ABOUT THE `emb-batch` CASCADE and is kept for that reason, but it
 > describes a tree state that no longer holds. **RE-DERIVE THE TWO THINGS IT ASSERTS ABOUT THE TREE
 > BEFORE TRUSTING ANYTHING HERE: whether the worktree is clean (`git status --porcelain`) and what
-> HEAD is (`git log --oneline -1`).** As of the cascade-29 block below, production code from `EV-1`,
-> `EV-1-FIX` and `EV-3` is IN THE WORKTREE AND UNCOMMITTED, so "the tree is clean" is false right
-> now — and that is a state which flips on every commit, which is exactly why it must be re-derived
-> rather than read.
+> HEAD is (`git log --oneline -1`).** Tree state flips on every commit and on every builder in
+> flight, which is exactly why it is re-derived rather than read out of this file — no block here
+> states whether the tree is clean.
 >
 > - **THE §2.1 GATE PASSED AND THE WAVE WAS PUSHED.** All 16 steps, no skipped tier: 2942 tests,
 >   coverage 93.79/89.60/94.34, CLI 37.82 MiB, tauri 363 passed, e2e 115 passed / 68 skipped. CI
@@ -30,16 +29,20 @@
 > - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity` IS BUILDING, AND ITS ONE INVARIANT HAS NOW BEEN
 >   REFUTED THREE TIMES.** This is the push-critical path: the gate's only test-tier failures were two
 >   probes committed RED BY DESIGN at `f6f72cba`, and one of them is now green.
->   **`EV-1`, `EV-1-FIX`, `EV-1-FIX2` AND `EV-3` ARE COMMITTED** — the earlier "worktree only, not
->   committed" warning here is RETIRED. Re-derive `git status --porcelain` and `git log --oneline -1`
->   anyway; that state flips on every commit, which is why it is never read from this file.
->   `-p hylla-storage-libsql` stands at **395 run / 394 pass / 1 fail**, measured by the round-3 lens
->   after a package clean. That one failure,
+>   **`EV-1`, `EV-1-FIX`, `EV-1-FIX2` AND `EV-3` ARE COMMITTED** — production code at `4652c323`
+>   (`apply.rs`, `vector.rs`, and the `apply_cas_*`/`sweep_cardinality` tests) and `8dd7af6d`
+>   (`analytics/endpoint.rs`). Re-derive `git status --porcelain` and `git log --oneline -1` anyway.
+>   `-p hylla-storage-libsql` stood at **395 run / 394 pass / 1 fail** after a package clean —
+>   QUOTED from `docs/evidence/EV1FIX2_BQA_SOL_FALSIFICATION.txt:93`, not re-measured here, and
+>   **already stale**: `EV-1-FIX3` has since added `tests/apply_cas_multi_close.rs` and mutated two
+>   src files. `hylla-search` 71/71, `docs/evidence/EV3_BQA_SOL_FALSIFICATION.txt:45`. That one
+>   failure,
 >   `probe_gdd_commit_route_deleted_node_still_returned_by_top_k`, is **`EV-2`'s scope and RED BY
 >   DESIGN** — NOT a regression, and a run in which it PASSES means someone wired `promote_working`
->   out of scope. `EV-3` added `crates/hylla-search/src/analytics/endpoint.rs`; `hylla-search` 71/71.
->   **THREE REFUTATIONS OF ONE INVARIANT, EACH ON A DIFFERENT DIMENSION, AND EACH AFTER A PROOF LENS
->   HAD ALREADY PASSED THE NODE 6/6 OR 7/7.** This is the single most instructive record in the repo:
+>   out of scope. `EV-3` added `crates/hylla-search/src/analytics/endpoint.rs`.
+>   **THREE REFUTATIONS OF ONE INVARIANT ACROSS TWO CLASSES, EACH AFTER A PROOF LENS HAD ALREADY
+>   PASSED THE NODE.** Two classes, not three — and that is the point, because the second class was
+>   NAMED as owed and then missed anyway. This is the single most instructive record in the repo:
 >   (1) `EV-1` — **CALL-SITE** coverage: `apply_cas` never called the sweep. A route-agnostic helper
 >   called from one route of three is a helper, not an invariant.
 >   (2) `EV-1-FIX` — **INPUT-FORM** coverage: a batch mixing a committed close with a `working(1,1)`
@@ -51,9 +54,16 @@
 >   with `.max()`, and `vector.rs` binds `close_value` ONCE and writes it to EVERY orphan, so a batch
 >   closing node A at `committed(1)` and node B at `committed(2)` left A's embedding valid across the
 >   gap — executed: `left: [(7, Some(2000000))]` vs `right: [(7, Some(1000000))]`.
->   **`EV-1-FIX3` OWNS THE REPAIR AND DESIGNS THE CLASS OUT RATHER THAN PATCHING A FOURTH SITE:** each
->   orphan retires at ITS OWN node's close endpoint, read in the same query that finds it, so no
->   caller supplies an endpoint at all. **Re-derive every line number above before acting on it.**
+>   The aggregate class was NAMED as owed on `EV-1.json` after round 2 — *"any other place a per-batch
+>   AGGREGATE stands in for a per-node property"* — and (3) is exactly that, found one layer down a
+>   round later. **Naming a class as owed is not covering it.**
+>   **`EV-1-FIX3` OWNS THE REPAIR AND MOVES THE ENDPOINT PER-NODE RATHER THAN PATCHING A FOURTH SITE:**
+>   each orphan retires at ITS OWN node's close endpoint, read in the same query that finds it, so no
+>   caller supplies an endpoint at all. **That is an ORACLE for the multi-close case and a GUARD for
+>   the general no-aggregate claim — the node says so itself: it cannot prove a future writer will not
+>   reintroduce a scalar, and must not be read as proving it.**
+>   **Re-derive every line number above before acting on it** — `apply.rs:562` is HEAD, and the
+>   in-flight `EV-1-FIX3` has already moved it.
 >   **THIS IS THE CASE FOR THE ASYMMETRIC TWINS, three times over.** Every one of these was found by
 >   the falsification twin on a different model family, after the proof twin ran the same suite and
 >   reported SUPPORTED. A single-lens acceptance would have shipped the bug the cascade exists to
@@ -61,14 +71,25 @@
 >   **A SECOND, MAJOR `EV-1` DEFECT, REPAIRED:** the invalid-close fail-loud arm returned early on an
 >   EMPTY ORPHAN SET before validating the snapshot, silently accepting a negative or GDD-working
 >   `close_at` in that state.
->   **⚠ `EV-1-FIX-build-qa-falsification` IS FROZEN AND CANNOT BE REPAIRED.** A lens wrote its own
->   outcome record as `complete`/`refuted`; `complete` is terminal so `set` refuses the transition and
->   `rerun` refuses a non-`failed` node. It therefore reports a permanent SPLIT VERDICT. The cause is
->   closed at source — the cascade SKILL now forbids any lens writing under `docs/` — but this node
->   stays red. Do not try to "fix" it by editing the record.
->   **The two probe blobs still match the ids held OUTSIDE this repo** (`f1018ede…`, `98e60543…`) —
->   no in-tree anchor for them can exist, so that comparison is the only integrity check that means
->   anything. **Never make a probe pass by editing it.**
+>   **CASCADE 29 REPORTS `RESULT: RED` WITH THREE PROBLEMS — NAME ALL THREE, because a reader who
+>   reconciles this file against `check_nodes.py` and finds an unexplained extra failure will assume
+>   the file is stale.** (a) `EV-1-FIX-build-qa-falsification` is `complete`/`refuted`; (b) `EV-1-FIX`
+>   SPLIT VERDICT; (c) `EV-1-FIX2` SPLIT VERDICT — honest, since it WAS refuted and `EV-1-FIX3`
+>   supersedes it, and clearable by a further round.
+>   **⚠ `EV-1-FIX-build-qa-falsification` IS FROZEN, BUT IT IS NOT A DEAD END.** A lens wrote its own
+>   outcome as `complete`/`refuted`; `complete` is terminal so `set` refuses the transition and `rerun`
+>   refuses a non-`failed` node. **Neither `set` nor `rerun` is the exit — minting `-r2` under the same
+>   base id is**, and the latest-round collapse then discharges the frozen record. Do not edit the
+>   frozen record itself.
+>   **The self-write is closed BY BRIEF TEXT ONLY, NOT AT SOURCE, and the distinction is load-bearing.**
+>   The cascade SKILL forbids a lens writing under `docs/`, but `-s workspace-write` is still granted
+>   on every Sol dispatch — it must be, or cargo cannot run — so the capability remains and only the
+>   prompt withholds it. Treat it as an instruction that can be ignored, not a boundary that cannot.
+>   **The two probe blobs still match the ids held OUTSIDE this repo** (`f1018ede…`, `98e60543…`).
+>   Those ids now also appear in-tree here and in `docs/evidence/`, so the anchor is not literally
+>   external — what makes the external copy the one that counts is that an in-tree anchor is editable
+>   by the same actor that could edit the probe, so it buys nothing.
+>   **Never make a probe pass by editing it.**
 >   **A GUARD RULING THAT MUST NOT BE RE-DISCOVERED:** `EV-3`'s pin-semantics clause is a GUARD, not
 >   an ORACLE, established independently by the builder and the proof lens — libsql ALREADY excludes
 >   a working `version_start` from an `At(committed)` read via `push_snapshot_predicate`, so the
@@ -114,16 +135,21 @@
 >   real work, never by review.
 >   **`CW-N14`'s objective asserts the split check "compares the BASE pair", which is byte-false, so
 >   its first acceptance half is INERT-SATISFIED and it must NOT be dispatched unamended** — recorded
->   on the node. The seven split verdicts in cascade 23 are UNANSWERED refutations, cleared by
->   re-running those lenses until one seals, not by any code change.
->   (1) **A REFUTED LENS IS RERUNNABLE; THE FROZEN HALF IS THE `complete` PROOF TWIN.** `rerun`
->   requires `status == "failed"`, so a terminal refuted twin is exactly what it accepts, and the
->   split check keeps the HIGHEST round per lens — a later round that SEALS discharges the earlier
->   refutation (commit `08a05ac0`; executed on cascade 29, where an r4 that sealed cleared three
->   refuted rounds). What is frozen is the AGREEING half: `node.py` gives `complete` an empty
->   legal-transition set and `rerun` refuses a `complete` twin, so a proof twin cannot be re-pointed
->   at an amended contract. **Consequence for practice: a droplet refuted at build-QA is answered by
->   a `-FIX` SIBLING plus a rerun of the falsification lens, never by reopening the original.**
+>   on the node. The THREE split verdicts in cascade 23 (`CW-N2`, `CW-N3`, `CW-N23`) are UNANSWERED
+>   refutations, cleared by re-running those lenses until one seals, not by any code change.
+>   (1) **`rerun` TAKES A `failed` LENS; A `complete` ONE IS FROZEN — AND THAT IS ABOUT STATUS, NOT
+>   ABOUT WHICH TWIN IT IS.** `rerun` requires `status == "failed"`, so a terminal refuted twin is
+>   exactly what it accepts. `node.py` gives `complete` an empty legal-transition set and `rerun`
+>   refuses a `complete` node, so ANY lens written `complete` is frozen — usually the agreeing proof
+>   twin, but `EV-1-FIX-build-qa-falsification` is a frozen `complete` REFUTING twin, written by a
+>   lens that recorded its own outcome. **Do not read this as "only proof twins freeze".**
+>   **NEITHER KIND IS A DEAD END.** The split check keeps the HIGHEST round per lens, so a later
+>   round that SEALS discharges an earlier refutation (commit `08a05ac0`; executed on cascade 29,
+>   where an r4 that sealed cleared three refuted rounds). **The exit from a frozen lens is therefore
+>   to MINT A FRESH ROUND under the same base id — `<lens-id>-r2` — and let the latest-round collapse
+>   discharge it.** `node.py create` imposes no round-suffix restriction and the pattern is already in
+>   use in this cascade. **Consequence for practice: a droplet refuted at build-QA is answered by a
+>   `-FIX` SIBLING plus a further round of the falsification lens, never by reopening the original.**
 >   (2) A SEAL THAT CORRECTLY FAILS CAN NEVER BE RE-RUN — `failed`
 >   is terminal, a seal is not a lens so it has no rounds (`rerun` refuses: *"only a lens has
 >   rounds"*), and minting a replacement trips the one-seal check. Dev-ruled 2026-08-31: teach
