@@ -16,7 +16,17 @@
     ".claude/skills/cascade/node_test.py"
   ],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "PROVENANCE OF THIS ARRAY, STATED BECAUSE IT WAS FILLED AFTER THE BUILD AND THAT IS NORMALLY A DEFECT: this node shipped with acceptance EMPTY, which makes it ungradeable and is itself the finding. Every clause below is transcribed from THE ORACLES paragraph and the seven numbered defects ALREADY PRESENT IN THIS NODE OBJECTIVE, which predates the build. Nothing here was derived from the shipped bytes. Any clause a reader cannot trace back to that objective is a defect in this array.",
+    "DEFECT THREE, THE CYCLE FAMILY RANGES RATHER THAN ENUMERATES - and the objective calls this the properly fixable one. Cases must NOT be bounded by the fixture size. A cycle of depth N requires N records, so the fixture is GENERATED at the depth the case needs. ORACLE as the objective states it: cap the ancestry walk at a depth ABOVE the current fixture size and prove the generated deeper case STILL REDDENS. A cap that the suite tolerates because no case reaches that depth is the exact defect being closed.",
+    "DEFECT FOUR, REFUSAL ATOMICITY IS ASSERTED BY BYTE IDENTITY, not by the walk chain alone. The cycle cases must assert the record is BYTE-IDENTICAL across the refusal, by hash, as sibling refusal cases elsewhere in the file already do. ORACLE: mutate production to write a field BEFORE refusing and prove a cycle case reddens ON BYTE IDENTITY. A refusal that mutates before refusing is a wrong answer that passes when only the tail parent is checked.",
+    "DEFECT FIVE, THE OPEN CALL IS MODE-AWARE rather than name-listed. A read-mode open on a record path is NOT flagged as a second writer, while a write-mode open on the SAME path IS. ORACLE exactly as the objective states it: prove both halves. Classifying every attribute call absent from a read set as a write is wrong for any call whose MODE decides its direction, and adding one more name to a list is explicitly NOT the repair.",
+    "DEFECT ONE, THE LABEL IS HONEST: the second-writer check is labelled a GUARD, not an ORACLE, because an INERT tree with no second writer at all satisfies it. The mislabel was the finding - the guard itself is legitimate and wanted. No acceptance clause anywhere may rest on it being an oracle. THIS IS A GUARD and there is no red to observe; the check is that the text matches the bytes.",
+    "DEFECT TWO, THE STATED SCOPE IS TRUE. The docstring names the classes the analysis does NOT follow and says plainly that it is a best-effort detector over common spellings. A class-attribute writer and a two-level returned-path writer both mutated a real record while the suite stayed green, so the previous docstring claimed coverage the analysis did not deliver. THE REPAIR IS NOT TO ADD TRACKING AND RE-CLAIM TOTALITY - a static taint analysis over an unrestricted language has no total form. Cheap extensions are permitted ONLY if the docstring remains TRUE afterwards rather than aspirational. A docstring that says LESS and is TRUE is worth more than one that says MORE and is false.",
+    "DEFECT SIX, SECTION 8: the new helpers say WHY rather than narrating their own mechanics, and NO docstring recounts decision history - the previous oracle docstring recited the removal of the former test-file exclusion, which is banned outright. The previous droplet reported this residual corrected and that claim was FALSE against the bytes, so this clause is graded against bytes and not against any report. AND THE CORRECTION ITSELF MUST NOT BE RESTATED ANYWHERE - writing that a comment was fixed is the same violation.",
+    "DEFECT SEVEN, CITATIONS RESOLVE: the node record cites coordinates that actually point at the helpers named. Re-derived, not carried forward.",
+    "SUITE: re-derive the count yourself and report what YOU observe. Do NOT carry 103 or 107 forward as fact - the objective says so in terms, and the count has already drifted once in this chain."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
@@ -24,7 +34,17 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py",
+    "RE-DERIVE THE SUITE COUNT AND REPORT WHAT YOU OBSERVE. Do not carry a prior figure forward - the objective forbids it by name and the count has drifted in this chain already.",
+    "FALSIFIER FOR DEFECT THREE, the ranging property. MUTATION: cap the ancestry walk in .claude/skills/cascade/node.py at a depth ABOVE the current fixture size. STATE IT LEAVES: cycles deeper than the cap are accepted. OBSERVED BY: the generated case at a depth beyond that cap, which goes RED. REACHED because the generator mints the records the case needs rather than borrowing the fixture, so the deeper case EXISTS. STAYS GREEN: the shallower generated cases, because the cap does not reach them - and that surviving green is what shows the family ranges rather than enumerates.",
+    "FALSIFIER FOR DEFECT FOUR, refusal atomicity. MUTATION: make production WRITE a field before refusing the cycle. STATE IT LEAVES: the record is altered by a call that then reports refusal. OBSERVED BY: a cycle case asserting BYTE IDENTITY by hash, which goes RED. STAYS GREEN: any case checking only the tail parent - which is precisely why the byte-identity assertion had to be added, and a run where the byte assertion does NOT redden means it is not really comparing bytes.",
+    "FALSIFIER FOR DEFECT FIVE, mode awareness. Prove BOTH halves in one run: a read-mode open on a record path is NOT flagged, and a write-mode open on the SAME path IS. One half alone proves nothing - a detector that flags everything passes the second half, and one that flags nothing passes the first.",
+    "DEFECTS ONE, TWO, SIX AND SEVEN HAVE NO RED TO OBSERVE and the objective says so. They are HONESTY repairs, graded by reading the text against the bytes. Do not invent a mutation for them, and do not report them as passing merely because the suite is green.",
+    "MUTATE PRODUCTION ONLY, and confine every mutation to a PRIVATE COPY outside the repository as the previous rounds on this file did. NEVER loosen a test assertion. THE REPOSITORY COPY OF node.py MUST NOT BE EDITED - every planner, every QA landing and the orchestrator own comment and outcome calls execute it, and a torn read there makes the write path for every cascade record unreliable.",
+    "DO NOT CREATE ANY FILE UNDER .claude/skills/cascade/ - the second-writer guard globs that directory on the REAL tree, so a stray file there makes the suite report a false SECOND WRITER. This is a genuine hazard, not a formality.",
+    "DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. You do not record your own outcome and you do not set your own status."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
