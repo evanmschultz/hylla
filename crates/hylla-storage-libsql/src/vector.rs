@@ -733,11 +733,12 @@ async fn node_embeddings_table_present(tx: &Transaction) -> Result<bool, LibsqlE
 /// One open `node_embeddings` row paired with the node window that BOUNDS it —
 /// the generation the embedding belongs to.
 ///
-/// Node windows for one identity are non-overlapping and forward-only, so the
-/// window containing an embedding's start snapshot is UNIQUE and travels with
-/// the row. Any value reduced over the identity's whole history is wrong for
-/// every generation but the last, which is how a stale embedding stays valid
-/// across a reopened identity.
+/// The window containing an embedding's start snapshot must be UNIQUE, and
+/// [`open_embedding_windows_with_bounding_node`] refuses rather than assumes it:
+/// the `nodes` primary key forbids duplicate STARTS, not overlapping WINDOWS.
+/// Any value reduced over the identity's whole history is wrong for every
+/// generation but the last, which is how a stale embedding stays valid across a
+/// reopened identity.
 struct BoundedEmbeddingWindow {
     node_id: NodeId,
     version_start: i64,
@@ -745,6 +746,9 @@ struct BoundedEmbeddingWindow {
     /// vector schema carries no foreign key, so an unparented row is reachable
     /// — and dropping it silently leaves it open at HEAD forever.
     bounded: bool,
+    /// The bounding window's start, `None` when unbounded. Carried so a
+    /// multi-window refusal can NAME the conflicting windows.
+    node_open: Option<i64>,
     /// The bounding window's endpoint, `None` while that window is still open:
     /// then this embedding IS the live generation and is not an orphan.
     node_close: Option<i64>,
@@ -757,8 +761,15 @@ struct BoundedEmbeddingWindow {
 /// write route nobody has written yet is covered without editing this query.
 /// Carries no row bound: a bounded read would make the sweep and its
 /// verification agree on a lie above the bound. Carries no aggregate either:
-/// the correlation is one-to-one, so there is no set for a wrong element to be
-/// picked from.
+/// one-to-one is ENFORCED here, so no set reaches the caller for a wrong
+/// element to be picked from.
+///
+/// The join is one-to-one only while node windows for one identity are
+/// non-overlapping, and the `nodes` primary key does not give that: it forbids
+/// duplicate STARTS. So an embedding matching MORE THAN ONE window is refused
+/// LOUD, naming both — picking among the duplicates would classify one row as
+/// both live and retired and commit the result silently, and no selection rule
+/// can be right when the windows themselves are corrupt.
 ///
 /// A NEGATIVE `version_end` does not terminate a window, because it is not a
 /// valid endpoint; it is corruption, surfaced to the caller instead of making
@@ -766,7 +777,8 @@ struct BoundedEmbeddingWindow {
 ///
 /// # Errors
 /// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
-/// if a stored `node_id` is unparseable.
+/// if a stored `node_id` is unparseable; [`LibsqlError::CasDrift`] when
+/// overlapping node windows multiply one embedding.
 async fn open_embedding_windows_with_bounding_node(
     tx: &Transaction,
     scope_kind: &str,
@@ -779,7 +791,8 @@ async fn open_embedding_windows_with_bounding_node(
 
     let mut rows = tx
         .query(
-            "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL, n.version_end
+            "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
+                    n.version_start, n.version_end
              FROM node_embeddings AS e
              LEFT JOIN nodes AS n
                ON n.scope_kind = e.scope_kind
@@ -791,33 +804,75 @@ async fn open_embedding_windows_with_bounding_node(
                    OR n.version_end < 0
                    OR e.version_start < n.version_end)
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
-               AND e.version_end IS NULL",
+               AND e.version_end IS NULL
+             ORDER BY e.node_id, e.version_start, n.version_start",
             (scope_kind, artifact_id, branch),
         )
         .await?;
-    let mut bounded = Vec::new();
+    let mut bounded: Vec<BoundedEmbeddingWindow> = Vec::new();
     while let Some(row) = rows.next().await? {
-        bounded.push(BoundedEmbeddingWindow {
+        let candidate = BoundedEmbeddingWindow {
             node_id: parse_node_id(&row.get::<String>(0)?)?,
             version_start: row.get::<i64>(1)?,
             bounded: row.get::<i64>(2)? != 0,
-            node_close: row.get::<Option<i64>>(3)?,
-        });
+            node_open: row.get::<Option<i64>>(3)?,
+            node_close: row.get::<Option<i64>>(4)?,
+        };
+        // The ORDER BY puts an embedding's duplicate matches adjacent, so one
+        // comparison decides it and both conflicting windows are in hand to
+        // name. Scoped to THIS embedding's start: an identity holding several
+        // windows is the ordinary multi-generation case and stays legal.
+        if let Some(prior) = bounded.last()
+            && prior.node_id == candidate.node_id
+            && prior.version_start == candidate.version_start
+        {
+            return Err(LibsqlError::CasDrift {
+                id: candidate.node_id.clone(),
+                detail: format!(
+                    "open embedding row at {} lies inside more than one node window: {} and {}",
+                    candidate.version_start,
+                    describe_node_window(prior),
+                    describe_node_window(&candidate)
+                ),
+            });
+        }
+        bounded.push(candidate);
     }
     Ok(bounded)
+}
+
+/// Half-open `[start,end)` rendering of a bounding node window for a refusal
+/// message, `HEAD` for the open end. Only ever reached on a bounded row, so an
+/// absent start would itself be the corruption and is rendered rather than
+/// coerced.
+fn describe_node_window(window: &BoundedEmbeddingWindow) -> String {
+    let start = window
+        .node_open
+        .map_or_else(|| "?".to_string(), |value| value.to_string());
+    window.node_close.map_or_else(
+        || format!("[{start},HEAD)"),
+        |end| format!("[{start},{end})"),
+    )
 }
 
 /// Every open embedding row in the scope triple that NO open node window
 /// covers — the verification read, deliberately a different shape from the
 /// sweep's own query.
 ///
-/// It shares no correlation predicate with the sweep, so it can observe a row
-/// the sweep query never returned; reusing that query would make a green
-/// verification evidence only of the query's own blind spots.
+/// A different SHAPE, not the sweep's query renamed: an anti-join over OPEN
+/// node windows rather than a correlation to the bounding one, so it can
+/// observe a row that query never returned. It DOES reuse the `version_start`
+/// comparison, deliberately — that comparison is what makes the check
+/// generation-aware, and dropping it would pass any row whose identity is live
+/// at HEAD however stale the embedding's own generation.
 ///
-/// What it still cannot see: rows outside this scope triple, and the difference
-/// between an embedding covered by its OWN generation and one covered by a
-/// later window that happens to start at or before it.
+/// What it cannot see: rows outside this scope triple; the difference between
+/// an embedding covered by its OWN generation and one covered by a later window
+/// that happens to start at or before it; and — the blind spot it SHARES with
+/// the sweep — a row multiplied by OVERLAPPING node windows, whose overlapping
+/// OPEN window satisfies this `NOT EXISTS`. That shape never reaches here:
+/// [`open_embedding_windows_with_bounding_node`] refuses it before any
+/// classification runs.
 ///
 /// # Errors
 /// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
@@ -875,8 +930,9 @@ async fn open_embeddings_without_live_node(
 ///
 /// # Errors
 /// [`LibsqlError::CasDrift`], rolling the caller's whole transaction back, on an
-/// embedding no node window bounds, a corrupt negative bounding close, a row
-/// that changed underfoot, or any uncovered row surviving the sweep.
+/// embedding no node window bounds, an embedding inside MORE THAN ONE node
+/// window, a corrupt negative bounding close, a row that changed underfoot, or
+/// any uncovered row surviving the sweep.
 /// [`LibsqlError::Backend`] on a libsql failure.
 pub(crate) async fn sweep_orphan_embedding_windows(
     tx: &Transaction,
@@ -4732,6 +4788,99 @@ mod tests {
         assert!(
             hits.iter().any(|hit| hit.id == live.core.id),
             "OVER-SWEEP: the live identity left HEAD recall: {hits:?}"
+        );
+    }
+
+    /// Overlapping node windows multiply ONE embedding into several candidate
+    /// generations, one reaching the live-generation skip and another the
+    /// retirement update — the same row classified live and retired, committed
+    /// silently. Picking among them is what makes that silent, so the sweep
+    /// refuses: an overlap means the forward-only window invariant is already
+    /// broken upstream.
+    #[tokio::test]
+    async fn an_embedding_inside_two_node_windows_fails_loud_rather_than_being_picked() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/sweep-overlap", "main").unwrap();
+        let storage = store_with_no_orphan_embeddings(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
+        let (sk, aid, br) = scope_columns(&scope);
+        let s3 = Snapshot::committed(3).expect("committed(3)");
+        let s4 = Snapshot::committed(4).expect("committed(4)");
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        // CLOSED [s1,s4) plus OPEN [s3,HEAD), both containing an embedding at
+        // s3. Seeded by direct SQL because the `nodes` primary key forbids
+        // duplicate STARTS and permits overlapping WINDOWS.
+        close_node_raw(&tx, &scope, &sound, s4.value()).await;
+        insert_open_node_raw(&tx, &scope, &sound, s3.value()).await;
+        rewrite_open_embedding_start(&tx, &scope, &sound, s3.value()).await;
+        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br)
+            .await
+            .expect_err("an embedding inside two node windows must fail loud");
+        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
+        drop(tx);
+
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if *id == sound
+                    && detail.contains("more than one node window")
+                    && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
+                    && detail.contains(&format!("[{},HEAD)", s3.value()))),
+            "overlap is a typed per-node CasDrift naming both windows: {error:?}"
+        );
+        assert_eq!(
+            windows,
+            vec![(s3.value(), None)],
+            "the refusal stamps no endpoint on a multiplied row"
+        );
+    }
+
+    /// A REOPENED identity is live at HEAD yet has ZERO open embedding rows once
+    /// its stale prior generation retires, so it is ABSENT from recall until it
+    /// is re-embedded. Serving generation-1 content under a live identity is the
+    /// worse failure, so absence is the wanted consequence — asserted here so a
+    /// change that makes such an identity silently reappear is caught.
+    #[tokio::test]
+    async fn a_reopened_identity_leaves_head_recall_until_it_is_re_embedded() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-reopened-recall", "main").unwrap();
+        let storage = store_with_no_orphan_embeddings(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
+        let (sk, aid, br) = scope_columns(&scope);
+        let reopen = Snapshot::committed(2).expect("committed(2)");
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        close_node_raw(&tx, &scope, &sound, reopen.value()).await;
+        insert_open_node_raw(&tx, &scope, &sound, reopen.value()).await;
+        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
+            .await
+            .expect("a bounded prior generation is this sweep's work");
+        tx.commit().await.expect("commit the retirement");
+
+        assert_eq!(swept, 1, "the stale prior-generation embedding is retired");
+        assert!(
+            !open_node_starts(&storage, &scope, &sound).await.is_empty(),
+            "the reopened identity is live at HEAD"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &sound).await,
+            vec![(s1().value(), Some(reopen.value()))],
+            "no open embedding row survives the reopen"
+        );
+        let hits = scoped_hits(&storage, &scope).await;
+        assert!(
+            !hits.iter().any(|hit| hit.id == sound),
+            "a live identity with no open embedding must stay OUT of HEAD recall \
+             rather than reappear carrying stale content: {hits:?}"
         );
     }
 
