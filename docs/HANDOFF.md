@@ -23,11 +23,59 @@
 >   fails on a breach because that failure is the review trigger, but a breach is answered by
 >   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
 >   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
+> - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity` IS SEALED AND BUILDING, AND ONE OF THE TWO
+>   DELIBERATE RED PROBES IS NOW GREEN.** This is the push-critical path: the gate's only test-tier
+>   failures were two probes committed RED BY DESIGN at `f6f72cba`.
+>   **`EV-1` landed** — embedding retirement is now an invariant of the COMMITTED WRITE TRANSACTION
+>   rather than a property of the `evict_file_paths` route, so `-p hylla-storage-libsql` moved from
+>   387 pass / 2 fail to **389 pass / 1 fail**. The remaining failure,
+>   `probe_gdd_commit_route_deleted_node_still_returned_by_top_k`, is **`EV-2`'s scope and is still
+>   RED BY DESIGN** — it is NOT a regression. **`EV-3` landed** the shared
+>   `crates/hylla-search/src/analytics/endpoint.rs` mechanism (`hylla-search` 69 → 71).
+>   Both build-QA proof twins returned SUPPORTED; the falsification twins are the remaining gate.
+>   **The two probe blobs still match the ids held OUTSIDE this repo** (`f1018ede…`, `98e60543…`) —
+>   no in-tree anchor for them can exist, so that comparison is the only integrity check that means
+>   anything. **Never make a probe pass by editing it.**
+>   **A GUARD RULING THAT MUST NOT BE RE-DISCOVERED:** `EV-3`'s pin-semantics clause is a GUARD, not
+>   an ORACLE, established independently by the builder and the proof lens — libsql ALREADY excludes
+>   a working `version_start` from an `At(committed)` read via `push_snapshot_predicate`, so the
+>   prescribed falsifier could not go red. It is INERT with respect to EV-3's change and must never
+>   be counted as evidence for it.
+> - **NINE `node.py` WRITE GAPS NOW, AND GAP (7)'S RECOGNISER FAILS IN BOTH DIRECTIONS.** The count
+>   below says seven; two more were found the same way as the rest — by being blocked by them while
+>   doing real work. **(8) THE OWED-EDIT QUEUE CANNOT BE DRAINED.** `comment` only APPENDS and the
+>   checker counts each comment individually, so a comment recording that an owed edit was APPLIED
+>   cannot attach itself to the comment that recorded the debt — writing the strike marker adds an
+>   advisory rather than clearing one. There is no strike verb. **(9) `set` HAS NO `--value-file`.**
+>   `comment` has `--body-file`, `replace` has `--value-file`, `outcome` has `--evidence-file`; `set`
+>   alone does not, and `set` is the ONLY writer for `objective` and `title` — the two longest prose
+>   fields a node carries, stored with LITERAL backslash-n sequences in them. A planner correctly
+>   REFUSED to retype a 4 KB objective onto a command line rather than risk a torn write. Until `set`
+>   takes a file, a long-prose correction is orchestrator-only and must use an anchored-replacement
+>   script that asserts the exact old text is present and REFUSES on a miss — a workaround for a
+>   write-surface gap must fail LOUDER than the surface it works around, never quieter.
+>   **AND GAP (7) IS WORSE THAN RECORDED:** it is described below as failing SILENT (a mention of the
+>   marker counts as struck). The opposite also fires — the recogniser matches any comment containing
+>   both `OWED` and `FIELD EDIT`, so VERDICT LEDGERS that merely MENTION owed edits are counted as
+>   debts forever. Measured on cascade 28: fifteen advisories, of which only three were genuine owed
+>   headers and **all nine actionable items were already applied**. It is one defect — a recogniser
+>   matching TEXT PRESENCE rather than STRUCTURE — and it fails in both directions.
 > - **SEVEN `node.py` WRITE GAPS. SIX ARE OWNED BY `CW-N14`; GAP (7) IS OWNED BY `CW-N17`.** Four
 >   cascades are confirmed blocked by the seal/split-verdict pair (PT, LI, SZ, TDP) — note that is
 >   confirmed for the GAPS' existence and for those cascades being RED, not independently proven to
 >   be the sole cause of each seal being held. Every gap was found by an agent hitting it while doing
->   real work, never by review. (1) A SPLIT VERDICT is unresolvable once both twins are terminal, and
+>   real work, never by review. **⚠ GAP (1) IS NOW PARTLY FIXED AND THIS TEXT OVERSTATES IT —
+>   RE-DERIVE BEFORE ACTING.** `check_nodes.py`'s split check collapses each lens to its LATEST
+>   round before partitioning into refuters and sealers, so **re-running a refuted falsification lens
+>   and having the new round SEAL does discharge the refutation and clear the split** — landed in
+>   commit `08a05ac0`. Executed on cascade 29: three refuted rounds discharged by an r4 that sealed,
+>   and the directory went GREEN with no exception granted. What REMAINS true is the narrower half:
+>   a `complete` PROOF twin still cannot be re-pointed at an amended contract. **`CW-N14`'s objective
+>   still asserts the split check "compares the BASE pair", which is byte-false at HEAD, so its first
+>   acceptance half is now INERT-SATISFIED and it must NOT be dispatched unamended** — that is
+>   recorded on the node. The seven remaining split verdicts in cascade 23 are genuinely UNANSWERED
+>   refutations, cleared by re-running those lenses until one seals, not by any code change.
+>   (1) A SPLIT VERDICT is unresolvable once both twins are terminal, and
 >   a `complete` lens cannot be re-pointed at an amended contract — ONE gap, not two: `rerun` refuses
 >   a `complete` twin and `node.py:34` gives `complete` an empty legal-transition set, so the
 >   agreeing half is frozen. (An earlier revision of this block counted that mechanism twice and said

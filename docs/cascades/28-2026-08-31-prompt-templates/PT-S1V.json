@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-S1"
+    "PT-S1",
+    "PT-M"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs",
@@ -79,6 +80,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-round-7",
+      "body": "ROUND-7 MAJOR, WORKSPACE-SUITE SERIALISATION: PARTIALLY CLOSED FROM THIS SIDE, AND THE REST IS AN OWED EDIT ON RECORDS THIS PLANNER MAY NOT WRITE. This node mandates cargo check --workspace --all-targets --all-features, which compiles every workspace crate; PT-M, PT-G7, PT-G1 and PT-T3 run the identical workspace check, so an unordered pair either blocks on the target-directory lock or compiles a crate a sibling is mutating. CLOSED HERE: blocked_by gains PT-M through node.py block. PT-M is blocked only by PT-SEAL, so the edge is cycle-free, and PT-S2 already carried it. PT-S2 inherits the same ordering transitively through its existing blocked_by on PT-S1V. NOT CLOSED, AND DELIBERATELY NOT CLOSED BY AN EDGE FROM THIS SIDE: PT-G7, PT-G1 and PT-T3. The ordering must run FORWARD, PT-S first, because the reverse edge is a CYCLE HAZARD I can see but cannot rule out: PT-G7 blocks on PT-R3, PT-R3 on PT-R2, PT-R2 on PT-R1, and a sibling planner repairing PT-R concurrently may legitimately add PT-R1 blocked_by PT-S2 - PT-R3 resolves prompt bodies over the profile-keyed repo this branch builds. Had I written PT-S1V blocked_by PT-G7, that one sibling edit would have closed a cycle through PT-S2. OWED NON-WRITABLE FIELD EDIT, EXACT TEXT, three records outside this branch: on PT-G7.json, PT-G1.json and PT-T3.json add PT-S1V and PT-S2 to blocked_by - python3 -B .claude/skills/cascade/node.py block docs/cascades/28-2026-08-31-prompt-templates --id PT-G7 --on PT-S1V, then --on PT-S2, and the same two calls for --id PT-G1 and --id PT-T3. RATIONALE TO CARRY WITH THE EDIT: PT-S1V and PT-S2 are upstream of the whole PT-R chain in build order and both run the workspace all-features check, so putting the workspace-check consumers after them is the direction that keeps the graph acyclic. VERIFIED AT WRITE TIME: PT-M blocked_by PT-SEAL only; PT-G7 blocked_by PT-R3, PT-SEAL, PT-R5, PT-R6; PT-G1 blocked_by PT-R3, PT-G7, PT-R6; PT-T3 blocked_by PT-R2, PT-T; PT-R1 blocked_by PT-SEAL only at this moment. Re-derive before applying. PROCESS: graphify first; every file read through Read, every location through grep; every write through node.py. No instruction preferring shell file I/O reached me in this session."
+    }
+  ],
   "outcome": null
 }

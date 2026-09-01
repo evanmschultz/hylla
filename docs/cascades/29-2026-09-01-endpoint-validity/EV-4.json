@@ -68,7 +68,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T16:00:00Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR - A DEFECT IN THE SHARED HELPER THIS NODE IS ABOUT TO CALL. Carried forward from EV-3's build-QA proof, which graded the mechanism EV-4 and EV-5 consume. It is UNREACHED at HEAD, which is exactly why it must be recorded before a caller reaches it.\n\nTHE DEFECT. crates/hylla-search/src/analytics/endpoint.rs computes its working-band skip as `let skip_working = at.is_some();` - RE-DERIVE the line, the proof lens observed it at :45. That CONFLATES \"a pin was supplied\" with \"the pin is COMMITTED\". They are not the same: crates/hylla-storage-libsql/src/reads.rs keeps the working overlay at an At(working) pin - re-derive, observed around :685-690 - so at a WORKING pin the helper answers differently from get_node. The helper excludes working rows whenever ANY pin is present; get_node includes them when the pin is itself in the working band.\n\nWHY IT IS UNREACHED TODAY AND WHY THAT IS NOT REASSURING. EV-3's only caller passes either None or a committed pin, so the divergence has no live path and every EV-3 test is honestly green. The moment a caller passes a WORKING pin - which is precisely what a GDD session does - the two surfaces disagree about whether a node exists, and the disagreement is silent. A node visible through get_node would be treated as an absent endpoint and its membership dropped.\n\nWHAT THIS NODE OWES. Before wiring this helper, decide explicitly which semantics you want and make the code SAY it rather than infer it from is_some(). If the intent is \"committed pins skip the working band\", the condition must test the pin's BAND, not its presence. If the intent is to mirror get_node exactly, then mirror it and say so. Either way the acceptance must carry an arm that DISCRIMINATES the working-pin case - a clause that only ever exercises None and committed pins cannot fail on this defect and will certify it as correct.\n\nTHE RELATED RULING YOU INHERIT, so it is not rediscovered a third time. EV-3's pin-semantics clause is a GUARD, not an ORACLE, and both the builder and the proof lens independently established it: the storage layer ALREADY excludes a working version_start from an At(committed) read via push_snapshot_predicate, so the prescribed falsifier could not go red and the clause is INERT with respect to EV-3's change. The builder reported that honestly instead of working around it, and the proof lens byte-confirmed it in reads.rs. DO NOT COUNT PIN SEMANTICS AS EVIDENCE FOR YOUR OWN CHANGE EITHER - if you need it graded, it needs a clause the storage layer does not already satisfy.\n\nSTATUS: MINOR under 5.3b - recorded, owned here, never blocking. It becomes BLOCKING the moment a working-band pin reaches this helper."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {
