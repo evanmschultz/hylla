@@ -34,11 +34,12 @@ const DEFAULT_PROFILE_LITERAL: &str = "default";
 /// Why a string cannot be a profile key.
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum ProfileNameError {
-    /// The name was empty or nothing but whitespace. Both CLI and SQLite accept
-    /// such a string today, and it would bind an invisible profile that
-    /// fail-louds at every enrichment — a declaration Hylla cannot enforce.
-    /// Carries the offending input so the caller can echo what was typed.
-    #[error("profile name {input:?} is empty or whitespace-only")]
+    /// The name carried no visible character — empty, whitespace, zero-width
+    /// formatting, or any mix of those. Both CLI and SQLite accept such a string
+    /// today, and it would bind an invisible profile that fail-louds at every
+    /// enrichment — a declaration Hylla cannot enforce. Carries the offending
+    /// input so the caller can echo what was typed.
+    #[error("profile name {input:?} carries no visible character")]
     Blank {
         /// The rejected input, exactly as supplied.
         input: String,
@@ -54,6 +55,47 @@ pub enum ProfileNameError {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProfileName(String);
 
+/// Unicode's `Default_Ignorable_Code_Point` derived property, transcribed in
+/// full at UCD 17.0.
+///
+/// Hand-written because no crate this one already depends on exposes the
+/// property, and the whole range set is transcribed rather than the code points
+/// that motivated the rule: a subset is a sample, and an untranscribed
+/// invisible code point mints exactly the blank-looking key the refusal exists
+/// to stop.
+const DEFAULT_IGNORABLE: &[(char, char)] = &[
+    ('\u{ad}', '\u{ad}'),
+    ('\u{34f}', '\u{34f}'),
+    ('\u{61c}', '\u{61c}'),
+    ('\u{115f}', '\u{1160}'),
+    ('\u{17b4}', '\u{17b5}'),
+    ('\u{180b}', '\u{180f}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{206f}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{fe00}', '\u{fe0f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{ffa0}', '\u{ffa0}'),
+    ('\u{fff0}', '\u{fff8}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0000}', '\u{e0fff}'),
+];
+
+/// Whether `c` renders anything a reader can see.
+///
+/// The rule is about visible CONTENT, never about forbidden characters: ZWNJ
+/// and ZWJ carry meaning inside Indic words and compose emoji sequences, so a
+/// name containing them is a real declaration and only a name made ENTIRELY of
+/// such characters is unenforceable.
+fn is_visible(c: char) -> bool {
+    !c.is_whitespace()
+        && !DEFAULT_IGNORABLE
+            .iter()
+            .any(|&(low, high)| c >= low && c <= high)
+}
+
 impl ProfileName {
     /// Normalizes `raw` into a profile key: NFC, then surrounding whitespace
     /// removed.
@@ -63,11 +105,14 @@ impl ProfileName {
     /// profile indistinguishable from the first.
     ///
     /// # Errors
-    /// [`ProfileNameError::Blank`] when nothing remains.
+    /// [`ProfileNameError::Blank`] when no character is visible. `trim` alone
+    /// cannot decide this: it keys on `White_Space`, which the zero-width
+    /// format characters are not, so they survive it and would key a profile
+    /// nothing renders.
     pub fn parse(raw: &str) -> Result<Self, ProfileNameError> {
         let normalized: String = raw.nfc().collect();
         let trimmed = normalized.trim();
-        if trimmed.is_empty() {
+        if !trimmed.chars().any(is_visible) {
             return Err(ProfileNameError::Blank {
                 input: raw.to_owned(),
             });
@@ -164,6 +209,38 @@ mod tests {
         let double = ProfileName::parse("strasse").expect("double s");
         assert_ne!(sharp, double);
         assert_ne!(sharp.as_str(), double.as_str());
+    }
+
+    /// A name every one of whose characters renders nothing is refused on the
+    /// same terms as an empty one: it would bind a key indistinguishable from
+    /// blank in every surface that displays it. `trim` cannot see these — they
+    /// are format characters, not `White_Space`.
+    #[test]
+    fn names_with_no_visible_character_are_refused() {
+        for raw in ["\u{200b}", "\u{feff}", "\u{2060}", "\u{200b} \u{200b}"] {
+            let err = ProfileName::parse(raw).expect_err("invisible must be refused");
+            assert_eq!(
+                err,
+                ProfileNameError::Blank {
+                    input: raw.to_owned()
+                }
+            );
+        }
+    }
+
+    /// Zero-width characters are not forbidden, only insufficient. A Devanagari
+    /// name whose ZWNJ blocks a ligature, and a ZWJ-composed emoji, are real
+    /// declarations Hylla enforces rather than vetoes — both construct and reach
+    /// storage byte-identical to what was typed.
+    #[test]
+    fn a_visible_character_keeps_interior_zero_width_names_valid() {
+        for raw in [
+            "\u{915}\u{94d}\u{200c}\u{937}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+        ] {
+            let name = ProfileName::parse(raw).expect("visible content is accepted");
+            assert_eq!(name.as_str(), raw);
+        }
     }
 
     /// Surrounding whitespace is not a second profile.
