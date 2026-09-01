@@ -25,6 +25,7 @@
 
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 /// The reserved default profile's spelling. Private: the only way to name the
 /// default is [`DEFAULT_PROFILE`], so no surface can restate the literal and
@@ -35,7 +36,8 @@ const DEFAULT_PROFILE_LITERAL: &str = "default";
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum ProfileNameError {
     /// The name carried no visible character — empty, whitespace, zero-width
-    /// formatting, control characters, or any mix of those. Both CLI and SQLite
+    /// formatting, control characters, base-less combining marks, or any mix of
+    /// those. Both CLI and SQLite
     /// accept such a string today, and it would bind an invisible profile that
     /// fail-louds at every enrichment — a declaration Hylla cannot enforce. Carries the offending
     /// input so the caller can echo what was typed.
@@ -56,10 +58,18 @@ pub enum ProfileNameError {
 pub struct ProfileName(String);
 
 /// Unicode's `Default_Ignorable_Code_Point` derived property, transcribed in
-/// full and verified COMPLETE against an independent UCD 16.0 range list. No
-/// 17.0 list was reachable, so equality with 17.0 is unverified; the version the
-/// table is pinned to, and what a bump obliges, live in
-/// `ignorable_table_is_pinned_to_the_reviewed_unicode_version`.
+/// full.
+///
+/// Verified by expanding these ranges to a scalar set and comparing it against
+/// the same property expanded from independently fetched `DerivedCoreProperties.txt`
+/// at UCD 16.0 AND 17.0: equal at both — 4174 code points, zero missing, zero
+/// extra, no range wrongly bounded — and the 17 ranges here coalesce 27 adjacent
+/// UCD records without changing membership.
+///
+/// That is a transcription check against those two revisions and NOTHING more:
+/// a later revision may add ranges, and the version pin in
+/// `ignorable_table_is_pinned_to_the_reviewed_unicode_version` is the only thing
+/// that detects the drift.
 ///
 /// Hand-written because no crate this one already depends on exposes the
 /// property, and the whole range set is transcribed rather than the code points
@@ -86,21 +96,33 @@ const DEFAULT_IGNORABLE: &[(char, char)] = &[
     ('\u{e0000}', '\u{e0fff}'),
 ];
 
-/// Whether `c` is outside all three invisibility classes this recogniser knows:
-/// `White_Space`, the transcribed [`DEFAULT_IGNORABLE`] property, and the `Cc`
-/// control category.
+/// Whether `c` is outside all four invisibility classes this recogniser knows:
+/// `White_Space`, the transcribed [`DEFAULT_IGNORABLE`] property, the `Cc`
+/// control category, and `General_Category=Mark`.
+///
+/// The mark class is exactly what `unicode_normalization::char::is_combining_mark`
+/// answers, so it is `Mn` ∪ `Mc` ∪ `Me` and this recogniser DOES NOT separate
+/// them. A spacing `Mc` mark — a Devanagari matra — does occupy width, so
+/// calling it non-visible is deliberately over-broad, and its one consequence is
+/// that a name of NOTHING BUT matras is refused. Nothing available here can draw
+/// the finer line: `canonical_combining_class` is 0 for `Mc`, for `Me` U+20DD and
+/// for `Mn` marks alike, so it cannot stand in for the category.
 ///
 /// A BOUNDED recogniser, not a judgement about rendering. Anything invisible in
 /// a given font, or invisible under a Unicode revision newer than the table,
-/// reads as visible here.
+/// reads as visible here. It also says nothing about clusters: a mark's WIDTH
+/// depends on the base it attaches to, and this looks at one scalar at a time.
 ///
 /// The rule is about visible CONTENT, never about forbidden characters: ZWNJ
-/// and ZWJ carry meaning inside Indic words and compose emoji sequences, and a
-/// control character can sit inside an otherwise-visible name, so only a name
-/// made ENTIRELY of such characters is unenforceable.
+/// and ZWJ carry meaning inside Indic words and compose emoji sequences, a
+/// control character can sit inside an otherwise-visible name, and marks are how
+/// most of the world's scripts spell — a name holding ANY visible base keeps
+/// every mark it was typed with. Only a name made ENTIRELY of such characters is
+/// unenforceable.
 fn is_visible(c: char) -> bool {
     !c.is_whitespace()
         && !c.is_control()
+        && !is_combining_mark(c)
         && !DEFAULT_IGNORABLE
             .iter()
             .any(|&(low, high)| c >= low && c <= high)
@@ -117,8 +139,8 @@ impl ProfileName {
     /// # Errors
     /// [`ProfileNameError::Blank`] when no character is visible. `trim` alone
     /// cannot decide this: it keys on `White_Space`, which the zero-width
-    /// format characters and the control characters are not, so they survive it
-    /// and would key a profile nothing renders.
+    /// format characters, the control characters and the combining marks are
+    /// not, so they survive it and would key a profile nothing renders.
     pub fn parse(raw: &str) -> Result<Self, ProfileNameError> {
         let normalized: String = raw.nfc().collect();
         let trimmed = normalized.trim();
@@ -255,6 +277,39 @@ mod tests {
         }
     }
 
+    /// A combining mark has no base to sit on when it is the whole name, so it
+    /// renders as nothing and keys a zero-width profile — the same unenforceable
+    /// declaration an all-zero-width or all-control name would bind. None of the
+    /// other three classes reaches it: a mark is not `White_Space`, not `Cc`, and
+    /// not `Default_Ignorable_Code_Point`. `Mn` and `Me` are covered here because
+    /// they are what a base-less mark realistically is.
+    #[test]
+    fn names_of_only_combining_marks_are_refused() {
+        for raw in ["\u{301}", "\u{323}", "\u{20dd}", "\u{301}\u{323}"] {
+            let err = ProfileName::parse(raw).expect_err("mark-only must be refused");
+            assert_eq!(
+                err,
+                ProfileNameError::Blank {
+                    input: raw.to_owned()
+                }
+            );
+        }
+    }
+
+    /// The refusal is about a name with NO base, never about marks themselves —
+    /// most of the world's scripts spell with them. A Latin base carrying a
+    /// combining acute that NFC has no precomposed form for, and a Devanagari
+    /// syllable whose matra is a SPACING `Mc` mark, both construct and store
+    /// byte-identical to what was typed. A fix that refused any name containing a
+    /// mark would refuse both.
+    #[test]
+    fn a_base_character_keeps_its_combining_marks() {
+        for raw in ["q\u{301}", "\u{915}\u{93e}", "\u{915}\u{94b}\u{903}"] {
+            let name = ProfileName::parse(raw).expect("a base keeps its marks");
+            assert_eq!(name.as_str(), raw);
+        }
+    }
+
     /// Zero-width characters are not forbidden, only insufficient. A Devanagari
     /// name whose ZWNJ blocks a ligature, a ZWJ-composed emoji, and a name
     /// carrying an interior control character are real declarations Hylla
@@ -274,9 +329,8 @@ mod tests {
     }
 
     /// The normalisation dependency's UCD as of the last review of
-    /// [`super::DEFAULT_IGNORABLE`]. Not a claim that the table was checked
-    /// against a 17.0 range list — that list was unreachable, and the table's
-    /// docstring records what WAS verified.
+    /// [`super::DEFAULT_IGNORABLE`], whose docstring records the scalar-set
+    /// check the table passed at this revision.
     const PINNED_UCD: (u8, u8, u8) = (17, 0, 0);
 
     /// [`super::DEFAULT_IGNORABLE`] is a snapshot, and a UCD revision that ADDS a
