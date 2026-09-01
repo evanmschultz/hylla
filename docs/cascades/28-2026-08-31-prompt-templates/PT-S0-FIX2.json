@@ -1,0 +1,52 @@
+{
+  "id": "PT-S0-FIX2",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Refuse control characters and make the ignorable table drift loud",
+  "objective": "TWO MINORS FROM THE PT-S0-FIX PROOF LENS, BOTH REAL AND BOTH CHEAP, PLUS THE DRIFT ANSWER THAT LENS SUPPLIED. RE-DERIVE EVERY LINE NUMBER. FIRST, THE HOLE IS WIDER THAN THE RESIDUAL I RECORDED. is_visible at crates/hylla-settings/src/profile_name.rs:92 is exactly not-whitespace AND not-default-ignorable, and the DEFAULT_IGNORABLE table at :66 CONTAINS NO Cc RANGE. C0 and C1 CONTROL CHARACTERS - U+0001 through U+0008, U+007F, U+0080 through U+009F - are neither White_Space nor default-ignorable, so is_visible returns TRUE for them and a name made ONLY of a control character CONSTRUCTS SUCCESSFULLY. That is the same class of invisible key PT-S0-FIX exists to refuse, and it is MORE REACHABLE than either case I named in that residual, because a control character is pasteable rather than requiring a deliberate zero-width insertion. SECOND, THE DOCSTRING AT :86 OVERCLAIMS: it says the predicate decides whether a character renders anything a reader can see, which is a UNIVERSAL phrasing over a BOUNDED recogniser, and a declared scope wider than the actual recogniser is the defect this cascade has been refuted for twice. The ERROR TEXT does NOT overclaim and is not in scope - it enumerates its cases honestly. THIRD, THE UCD LABEL AT :59 IS UNVERIFIED. The table is verified COMPLETE against an independent UCD 16.0 source; no UCD 17.0 default-ignorable range list was reachable, so unchanged 16.0 to 17.0 is SUSPECTED and not proven. The label must say what was actually verified. FOURTH, AND THIS IS THE PART THAT CONVERTS A SILENT FAILURE INTO A LOUD ONE: the table is a snapshot, and a future Unicode revision that ADDS a range leaves it unrecognised with nothing in the build detecting the drift - it fails SILENTLY AND PERMISSIVELY, minting exactly the blank-looking key the refusal exists to stop. The proof lens found the cheap detector: unicode-normalization PUBLICLY re-exports UNICODE_VERSION, so a test pinning that constant goes RED the moment the dependency is bumped to a new UCD, forcing a re-transcription review AT EXACTLY THE EVENT that can invalidate the table. NO NEW DEPENDENCY. THE OBVIOUS ALTERNATIVE IS RULED OUT AND MUST NOT BE ATTEMPTED: a dev-dependency test comparing against the regex-syntax table is IMPOSSIBLE because that crate declares its unicode_tables module PRIVATE. THE VISIBLE-CONTENT RULE IS NOT WEAKENED AND DL-266 IS NOT REOPENED: a name carrying at least one visible character is still accepted whatever else it contains, and the construction path still calls no case-folding routine.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-FIX"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A name composed ONLY of control characters is REFUSED with the same typed error carrying the offending input. NAMED CASES: U+0001 alone, U+007F alone, U+0085 alone, and a control character mixed with an ordinary space. An inert change leaves every one of these constructing successfully, so this is an ORACLE.",
+    "THE ACCEPTANCE DIRECTION IS UNBROKEN, and this arm is what stops the fix becoming a character blacklist: a name with at least one VISIBLE character is still accepted and round-trips BYTE-IDENTICALLY even when it also contains control or zero-width characters. Re-assert the Devanagari interior-ZWNJ case and the ZWJ emoji case, and add one carrying an interior control character.",
+    "THE DOCSTRING NAMES THE RECOGNISER RATHER THAN THE CATEGORY: it states which Unicode properties the predicate consults instead of claiming to decide what a reader can see. A reviewer must be able to tell from the docstring alone what the check does NOT cover (GUARD)",
+    "THE TABLE LABEL STATES WHAT WAS VERIFIED - complete against UCD 16.0 - rather than asserting an unverified UCD 17.0 provenance. If a 17.0 range list is obtained and checked, say so and cite it; otherwise the honest label stands.",
+    "A TEST PINS THE UNICODE VERSION OF THE NORMALISATION DEPENDENCY so the table cannot go stale silently: it goes RED when that dependency is bumped to a new UCD, and its failure message SAYS what is owed - re-transcribe the default-ignorable ranges and re-verify them. State plainly in the node what this does NOT detect: a UCD release Hylla has not yet pulled. This is a GUARD - it can only say NO - and it is the only cheap detector available.",
+    "THE EXISTING ARMS ARE UNTOUCHED: NFC identity, the empty and whitespace-only refusal, the all-zero-width refusal, DEFAULT_PROFILE minting through the same constructor, the ASCII case pair and the stra\u00dfe/strasse pair still DISTINCT, and ZERO case-folding routines on the construction path."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 15,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E test(profile_name)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "FALSIFIER 1, with its four-part 6.4b record. MUTATION: remove the control-character arm from the visibility predicate. STATE IT LEAVES: a name of only U+0001 constructs successfully and becomes an invisible key. OBSERVED BY: the control-character refusal assertion, which goes RED by receiving Ok instead of the typed error. REACHED because the test calls the sole constructor directly with that input. STAYS GREEN: the zero-width refusals, because the ignorable table still covers them, and the acceptance cases, because each carries a visible character. COMPILE-ABSORPTION CHECK: boolean-for-boolean at one site, so it cannot be absorbed by a compile error.",
+    "FALSIFIER 2, GUARDING AGAINST THE OVER-REACHING REPAIR. MUTATION: widen the refusal to reject any name CONTAINING a control character. STATE IT LEAVES: a visible name with an interior control character is refused. OBSERVED BY: the interior-control acceptance assertion, which goes RED by receiving the typed error instead of Ok. STAYS GREEN: every all-invisible refusal case. IF THIS DOES NOT GO RED the fix is a forbidden-character list rather than a visible-content rule.",
+    "FALSIFIER 3, aimed at the drift GUARD. MUTATION: change the pinned Unicode version constant in the test to a different value. STATE IT LEAVES: the pin no longer matches the dependency. OBSERVED BY: the pinning test, which goes RED. This confirms the guard is wired to the real constant rather than to itself. STAYS GREEN: every behavioural assertion, since no predicate changed.",
+    "Every falsifier MUST MUTATE PRODUCTION SOURCE and NEVER loosen a test assertion, except falsifier 3 which necessarily edits the pin it grades - say so explicitly rather than presenting it as a production mutation. Restore all and show GREEN, reporting the filter count before and after."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
