@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "render-or-refuse at the MCP boundary, so the fence is reachable on the summary path",
-  "objective": "SEAM THREE OF THREE ON THE MCP SUMMARY PATH, and the reason DL-253 RULING 5 would otherwise be UNREACHABLE here. RULING 5 applies the fence across EVERY prompt, not only the analogy-judge path. But on the summary path the model call happens INSIDE a spawned harness agent (DL-193), not inside Hylla, so if the server hands back a prompt body and the node content as two separate fields the agent concatenates them itself and the PT-R2 enclosure predicate never runs anywhere in production. THIS DROPLET MAKES THE SERVER RUN IT: the prompt field PT-C1 added carries the PT-R2 CHECKED RENDER over the node content, and a stored body that interpolates untrusted content with NEITHER declared slot family is REFUSED with the PT-R2 named typed error, naming the offending key, BEFORE anything leaves the server.\\n\\nTHE DECLARED-UNFENCED FORM IS GRADED HERE, NOT MERELY PERMITTED (DL-263, docs/MVP_DECISIONS_LOG.md:9845, amended into SPEC INV-102 at SPEC.md:363-364). Condition 1 DECLARED and condition 2 VISIBLE AT EVERY SURFACE are what this seam owes: a stored body carrying the PT-R5 declared UNFENCED slot MUST RENDER SUCCESSFULLY at this surface and the MCP RESPONSE MUST REPORT UNFENCED, carried as an explicit discriminant a host can read rather than inferred from the absence of markers. Without that arm a handler could convert every non-fenced render into an error, or strip the UNFENCED report and return only bytes, and every clause would stay green - which is exactly the defect round 4 found. Conditions 3 (never the default and never inherited) and 4 (both marker families is a typed refusal) are PT-R5 to own inside the render; this droplet only requires that whatever the render decided arrives INTACT at the wire, and it may not re-decide any of it. A TypeScript or agent-side reimplementation of the enclosure predicate is forbidden for the same reason PT-W forbids it: a second implementation is a second thing that must never disagree.\\n\\nSCOPE FENCE: the pre-existing content field at crates/hylla-mcp/src/tools/enrich.rs:271 is NOT removed or reshaped here - dropping a wire field is a contract break outside this cascade - so the node content appears both raw in content and enclosed inside the rendered prompt. THAT REDUNDANCY IS DELIBERATE AND IS FLAGGED TO ORCH as owed follow-up, not hidden. THIS DROPLET DOES NOT re-decide the None-settings branch (PT-C2) and does not touch the analogy path (PT-C4). THE SINGLE ORACLE IS THE RESPONSE TO ONE hylla_enrichment_context REQUEST ACROSS THREE STORED BODIES THAT DIFFER ONLY IN WHICH DECLARED SLOT FAMILY THEY CARRY.",
+  "objective": "SEAM THREE OF THREE ON THE MCP SUMMARY PATH, and the reason DL-253 RULING 5 would otherwise be UNREACHABLE here. RULING 5 applies the fence across EVERY prompt, not only the analogy-judge path. But on the summary path the model call happens INSIDE a spawned harness agent (DL-193), not inside Hylla, so if the server hands back a prompt body and the node content as two separate fields the agent concatenates them itself and the PT-R2 enclosure predicate never runs anywhere in production. THIS DROPLET MAKES THE SERVER RUN IT: the prompt field PT-C1 added carries the PT-R2 CHECKED RENDER over the node content, and a stored body that interpolates untrusted content with NEITHER declared slot family is REFUSED with the PT-R2 named typed error, naming the offending key, BEFORE anything leaves the server.\\n\\nTHE DECLARED-UNFENCED FORM IS GRADED HERE, NOT MERELY PERMITTED. Anchors re-derived against HEAD this session: DL-253 RULING 5 at docs/MVP_DECISIONS_LOG.md:9199 under the DL-253 entry at :9135; DL-263 at docs/MVP_DECISIONS_LOG.md:9886, its ruling sentence at :9902 and its FOUR required conditions at :9904, :9906, :9910 and :9913, closing at :9914; amended into SPEC INV-102 at SPEC.md:363 with its falsifier and guard line at :364. Condition 1 DECLARED and condition 2 VISIBLE AT EVERY SURFACE are what this seam owes: a stored body carrying the PT-R5 declared UNFENCED slot MUST RENDER SUCCESSFULLY at this surface and the MCP RESPONSE MUST REPORT UNFENCED, carried as an explicit discriminant a host can read rather than inferred from the absence of markers. Without that arm a handler could convert every non-fenced render into an error, or strip the UNFENCED report and return only bytes, and every clause would stay green - which is exactly the defect round 4 found. Conditions 3 (never the default and never inherited) and 4 (both marker families is a typed refusal) are PT-R5 to own inside the render; this droplet only requires that whatever the render decided arrives INTACT at the wire, and it may not re-decide any of it. A TypeScript or agent-side reimplementation of the enclosure predicate is forbidden for the same reason PT-W forbids it: a second implementation is a second thing that must never disagree.\\n\\nSCOPE FENCE: the pre-existing content field at crates/hylla-mcp/src/tools/enrich.rs:271 is NOT removed or reshaped here - dropping a wire field is a contract break outside this cascade - so the node content appears both raw in content and enclosed inside the rendered prompt. THAT REDUNDANCY IS DELIBERATE AND IS FLAGGED TO ORCH as owed follow-up, not hidden. THIS DROPLET DOES NOT re-decide the None-settings branch (PT-C2) and does not touch the analogy path (PT-C4). THE SINGLE ORACLE IS THE RESPONSE TO ONE hylla_enrichment_context REQUEST ACROSS THREE STORED BODIES THAT DIFFER ONLY IN WHICH DECLARED SLOT FAMILY THEY CARRY.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -55,13 +55,6 @@
       "label": "DL-195 - the raw kind universe is open; the refusal must name the key rather than fold it"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
-      "anchor_state": "existing",
-      "kind": "ruling",
-      "importance": "critical",
-      "label": "DL-263 THE RULING - the four required conditions run :9886 to :9898, the entry itself beginning at :9870; conditions 1 and 2 are what this seam must report at the wire, and condition 4 (both marker families present is a typed REFUSAL) is relayed here from the PT-R5 render rather than decided here. The earlier :9845 citation was stale and sat inside DL-262."
-    },
-    {
       "ref": "SPEC.md:363",
       "anchor_state": "existing",
       "kind": "spec",
@@ -74,6 +67,13 @@
       "kind": "code",
       "importance": "high",
       "label": "HYLLA_DATA_OPEN - the marker family PT-R5 fourth slot joins and this surface reports on"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 THE RULING - re-derived at HEAD this session. The entry heading is :9886; the ruling sentence is :9902 and the FOUR required conditions are :9904 DECLARED, :9906 VISIBLE, :9910 NEVER-DEFAULT and :9913 to :9914 BOTH-FAMILIES-REFUSED. Conditions 1 and 2 are what this seam must report at the wire; condition 4 is relayed from the PT-R5 render rather than decided here."
     }
   ],
   "sizing": {
@@ -97,6 +97,11 @@
       "ts": "2026-09-01T00:00:00Z",
       "author": "planner-conformance-sweep",
       "body": "VERDICT: CONFORMED. The single executable clause tested only fenced-success against undeclared marker deletion, so a handler could convert every non-fenced render into an error, or strip the discriminant and return bytes only, with everything green - the round-4 BLOCKING finding. The oracle is now ONE response across THREE stored bodies differing only in declared slot family: fenced arm reports FENCED with content between the markers, DECLARED-UNFENCED arm RENDERS and the response REPORTS UNFENCED as an explicit discriminant, undeclared arm is the PT-R2 typed refusal with no prompt bytes. Two extra falsifier directions added, both required to go RED: error-on-every-non-fenced-render, and drop-the-report-while-keeping-the-bytes. blocked_by gained PT-R5, which is where the declared slot is minted; that edge is a WAIT and not a shared command, since PT-R5 runs -p hylla-llm and this droplet -p hylla-mcp. sizing re-derived 45/110 to 55/150 for the wire discriminant and the third arm. Parent PT-C acceptance[1] carried the same shape and was conformed in the same sweep."
+    },
+    {
+      "ts": "2026-09-01T18:02:00Z",
+      "author": "planner-ptc-repair",
+      "body": "VERDICT: MINOR CLOSED - stale anchors, ALL re-derived against real bytes this session, never trusted from the brief. objective cited DL-263 at docs/MVP_DECISIONS_LOG.md:9845, which sits inside DL-262. TRUE at HEAD: DL-263 entry heading :9886, ruling sentence :9902, four conditions :9904 DECLARED, :9906 VISIBLE, :9910 NEVER-DEFAULT-NEVER-INHERITED, :9913 to :9914 BOTH-FAMILIES-REFUSED. objective now carries those. The DL-263 context block was ALSO wrong in a second way the brief did not name - it claimed the conditions run :9886 to :9898 and the entry begins :9870 - and its label is rewritten with the re-derived spans. Verified unchanged and correct: DL-253 RULING 5 :9199 under the entry at :9135; DL-195 :5001; SPEC INV-102 carve-out SPEC.md:363 with falsifier and guard at :364; crates/hylla-llm/src/fence.rs:17 HYLLA_DATA_OPEN. EXECUTABLE HALF CHECKED, NOT ASSUMED: acceptance[0] and validation_plan cite DL-263 by CONDITION NUMBER and never by line, so no executable field carried the stale anchor and none needed rewriting - stated here so the next lens does not have to re-derive that negative."
     }
   ],
   "outcome": null,

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "concept group membership is endpoint-validated by one shared set read",
   "objective": "GET_CONCEPT_GROUP RETURNS MEMBERS WHOSE NODE WINDOW IS CLOSED, AND THIS DROPLET ALSO MINTS THE SHARED MECHANISM EV-4 AND EV-5 CALL. get_concept_group_bounded (crates/hylla-search/src/analytics/concept_group.rs:97-138) reads expresses edges into the concept, skips working-band edges (crates/hylla-search/src/analytics/concept_group.rs:123), and pushes edge.from (crates/hylla-search/src/analytics/concept_group.rs:126) without ever reading the member node. Storage DECLINES to guarantee this write-side and says so explicitly - endpoint existence is READ-SIDE-DEFENDED, never write-side-guaranteed (crates/hylla-storage-libsql/src/apply.rs:1837-1841) - and close_incident_edges cannot cover it anyway, since it runs only when evict_file_paths is non-empty and its re-added arm deliberately excludes expresses. So the read side is the correct layer and a write-side fix is OUT OF SCOPE and must not be attempted. MINT ONE CRATE-PRIVATE HELPER, crates/hylla-search/src/analytics/endpoint.rs, exposing a SET read: given a storage handle, an optional scope and an optional snapshot predicate, drain the nodes stream ONCE and return the set of node ids present at that pin, applying the SAME working-band rule the sibling defence uses - a committed pin skips working-band rows, HEAD counts them, matching get_node. Then filter membership through it. WHY A SET AND NOT A PER-ID POINT READ, and this is the cascade design ruling: hylla-skill defends via GraphSource::node_exists_at (crates/hylla-skill/src/group.rs:52-74), but every production implementation of that method is a FULL SCOPE SCAN with a linear id compare (crates/hylla-mcp/src/tools/skill.rs:113-136), because NodeQuery carries no id filter at all (crates/hylla-model/src/query.rs:79-95). Calling it once per member is order members times scope size. One drain per call is the shape both leaking consumers need, and both live in THIS crate, so the helper is crate-private here rather than a cross-crate abstraction - hylla-search and hylla-skill do not depend on each other and hylla-storage is a port crate. hylla-skill is NOT touched by this droplet. RANGE, NOT ENUMERATION: the filter is set membership against the open-node set, so a member reached by a route nobody has written yet, of a kind nobody has declared yet, is still excluded the moment its node row is not open at the pin. Do NOT implement it as a list of known-bad ids or a kind check. PRESERVE WHAT ALREADY WORKS: the working-band edge guard stays, both streams stay fully drained (SPEC NO SILENT CAPS - a concept with a thousand members is never cut short), concept METADATA stays global and unfiltered so the catalogue does not vary by who is asking, and get_concept_group keeps delegating to the bounded form.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-SEAL"
@@ -91,6 +91,25 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "builder",
+      "body": "validation_plan item 5 (SECOND FALSIFIER) is not runnable as written against real libsql: reads.rs:19-23 and push_snapshot_predicate (reads.rs:645-660) already exclude working-band version_start from an At(committed) read, so the helper's skip_working cannot be observed in that direction; the mutation stayed GREEN. The rule is still asserted in the other direction (skip_working=true -> RED, concept_group.rs:422) and the committed-pin exclusion is asserted by the set filter itself (FALSIFIER 1 -> RED at concept_group.rs:433). Recommend EV-4/EV-5 briefs carry the same correction. Also observed: one transient clippy run failed compiling hylla-storage-libsql with E0061 (sibling crate mid-edit); immediate re-run clean, nothing edited outside EV-3 paths."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "crates/hylla-search/src/analytics/endpoint.rs:42 open_node_ids - set read of open node ids at pin; the one NodeQuery drain answering endpoint validity in analytics/",
+      "crates/hylla-search/src/analytics/concept_group.rs:129 membership filtered by present.contains(&edge.from); :106 one drain per call",
+      "oracle test concept_group.rs:300 a_member_whose_node_window_closed_leaves_the_group_while_its_edge_stays_open - real in-memory libsql, asserts edge.version.is_open() for the retired member before asserting absence",
+      "guard test concept_group.rs:378 a_working_band_member_counts_at_head_but_not_at_a_committed_pin - working row minted via production advance_working_set(WorkingSetOp::Open)",
+      "hylla-search nextest 69 pass before -> 71 pass after; clippy -p hylla-search --all-targets --all-features -D warnings clean; cargo fmt --check clean",
+      "FALSIFIER 1 (remove endpoint filter, prod): RED on both new tests, 4 pre-existing concept_group tests GREEN",
+      "FALSIFIER 3 (open_node_ids returns empty set, prod): RED on lists_a_concept_with_its_expressing_members + bounded_to_a_branch + both new tests",
+      "FALSIFIER 2 AS WRITTEN CANNOT GO RED: skip_working=false at a committed pin left all tests GREEN because libsql already excludes working version_start from an At(committed) read (crates/hylla-storage-libsql/src/reads.rs:19-23,:645-660). Discriminating substitute run: skip_working=true unconditionally -> RED at concept_group.rs:422 (HEAD must count the working row). Committed-pin half additionally covered by FALSIFIER 1 (RED at concept_group.rs:433)."
+    ],
+    "ts": "2026-09-01T00:00:00Z"
+  }
 }

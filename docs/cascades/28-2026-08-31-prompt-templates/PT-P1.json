@@ -13,7 +13,8 @@
     "PT-S3",
     "PT-P3",
     "PT-P6",
-    "PT-P9"
+    "PT-P9",
+    "PT-P10"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"

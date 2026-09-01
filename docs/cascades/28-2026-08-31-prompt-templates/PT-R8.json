@@ -1,0 +1,125 @@
+{
+  "id": "PT-R8",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the stored body is the ONLY carrier of the no-fence declaration - no row, column or copy can hold one",
+  "objective": "DL-263 CONDITION 3 (docs/MVP_DECISIONS_LOG.md:9910-9912, re-derived - the ruling heading is :9886 and the four conditions run :9902-9914) requires that a new profile, a new node type, A COPIED TEMPLATE and AN UNMIGRATED ROW all resolve to FENCED, and SPEC.md:363 carries the same four conditions with SPEC.md:364 making an inherited opt-out a falsifier. TWO INDEPENDENT ROUND-6 LENSES - PT-R round 6 and PT-S round 6 - found the copied-template and unmigrated-row halves EXECUTABLY UNOWNED, and both said NO NODE FITS. THIS DROPLET IS THAT OWNER, minted for that finding.\n\nWHY NO EXISTING NODE COULD TAKE IT. PT-R5 owns the RENDER seam and its acceptance[1] PART B states the reason honestly: the checked render takes a BODY and a CONTENT argument and nothing else, so a per-profile, per-key or per-row opt-out is not expressible at that seam at all, and PT-R5 paths own no storage or write surface. PT-W3 and PT-W5 relay the render verdict at the two transports and decide nothing. PT-S1 rebuilds the table and PT-S2 owns the full-triple lookup; neither grades fence state. The behaviour therefore needed a node owning the STORE, and this is it.\n\nTHE SEAM, AND IT IS CHOSEN FOR TIER-3 UNCONSTRUCTIBILITY PER CASCADE_METHODOLOGY SECTION 2.9 RATHER THAN FOR A LIST OF CASES. The durable way to make an inherited opt-out impossible is to leave nothing for it to be inherited THROUGH: the settings prompt store attributes a fence state to a key by DERIVING it from that keys own stored body bytes at READ time, and persists NO fence column, NO flag, NO profile attribute and NO cached state anywhere. Then a copied row carries exactly what its bytes carry, a row written by an older build or by any other writer carries exactly what its bytes carry, and a row that acquired an opt-out from somewhere else is not constructible because there is no somewhere else. That is the same shape DL-263 condition 3 describes and it is stronger than checking the four listed cases one at a time.\n\nTHE RECOGNISER, NAMED RATHER THAN THE CATEGORY, PER SECTION 2.9b: the derivation reads the stored template bytes and compares them against the constants EXPORTED FROM crates/hylla-llm/src/fence.rs - UNFENCED_CONTENT_SLOT which PT-R5 declares beside HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 - and reports DECLARED-UNFENCED when the unfenced slot is present and FENCED otherwise. It IMPORTS those constants rather than respelling them, because a second spelling of the marker in a second crate is exactly the divergence this cascade exists to prevent. WHAT THIS DOES NOT COVER, STATED BECAUSE A DECLARED SCOPE WIDER THAN THE ACTUAL RECOGNISER IS THE SAME DEFECT AS A MISLABELLED GUARD: it grades the state the STORE attributes to stored bytes. It does not grade what the RENDER does with those bytes - PT-R5 - nor the HTTP and Tauri write refusals - PT-W3 and PT-W5 - nor the editor display - PT-W7. A body whose bytes DO carry the declaration is DECLARED-UNFENCED wherever it is stored, including after a copy, and that is correct rather than a leak: DL-263 attaches the opt-out to the exact body that declares it, so copying the declaration copies the declaration. What condition 3 forbids, and what this droplet makes unconstructible, is a row holding an opt-out its OWN BYTES DO NOT STATE.\n\nHONESTY, DL-253 RULING 5: nothing here is described as defending against prompt injection.\n\nDEPS NEEDED, FLAGGED TO THE ORCHESTRATOR AND NOT ACQUIRED BY THIS PLANNER: crates/hylla-settings/Cargo.toml gains a WORKSPACE-INTERNAL path dependency on hylla-llm. DL-259 (docs/MVP_DECISIONS_LOG.md:9585) rules that a workspace-internal path dep is NOT a dependency-policy event and a builder MAY add one inside a droplet whose paths names the manifest, which this droplet does. ACYCLIC, VERIFIED BY READING BOTH MANIFESTS THIS SESSION: hylla-llm depends on no hylla crate except the dev-dependency hylla-test-support, whose own path deps are hylla-model and hylla-storage, neither of which reaches hylla-settings.\n\nSERIALISATION, NAMED: it edits crates/hylla-settings/src/prompt.rs, which PT-S1 and PT-S2 both own, and it runs -p hylla-settings, the suite PT-S0, PT-S1, PT-S1B, PT-S2, PT-S3, PT-T2, PT-P3 and PT-P6 all run. It is blocked_by PT-P6, the LAST node in that chain - S0 to S1 to S1B to S2 to S3 to T2 to P3 to P6 - so it is ordered behind every one of them by transitivity. It is additionally blocked_by PT-R4, the last -p hylla-llm mutator, because building this crate COMPILES hylla-llm through the new path dep; PT-R4 transitively covers PT-R5, which declares the constant this node imports, and PT-R7 and the whole G chain.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R4",
+    "PT-S",
+    "PT-P10",
+    "PT-W1",
+    "PT-P1",
+    "PT-P7"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/prompt.rs",
+    "crates/hylla-settings/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE FENCE STATE A STORED ROW CARRIES IS DERIVED FROM THAT ROWS OWN BODY BYTES AND FROM NOTHING ELSE - ONE OBSERVABLE, THE DECLARED FENCE STATE prompt_get REPORTS FOR A KEY, RANGED OVER A GENERATED POPULATION RATHER THAN OVER A HANDFUL OF CASES. Against ONE real on-disk libsql settings.db, a population of at least 200 rows is minted PROGRAMMATICALLY, each body derived from its own ordinal so no two are interchangeable, and every ordinal assigned one of four shapes by construction: a body carrying the exported UNFENCED_CONTENT_SLOT declaration, a body carrying the HYLLA_DATA_OPEN and HYLLA_DATA_CLOSE fence markers, a body carrying neither, and a body carrying an ordinal-derived near-miss of the declaration that is not the constant. HALF THE POPULATION IS WRITTEN THROUGH prompt_upsert AND THE OTHER HALF IS INSERTED BY RAW SQL DIRECTLY INTO prompt_templates, BYPASSING THE WRITE PATH ENTIRELY - that raw half IS the unmigrated-row and foreign-writer case, executable at last, and it is what makes this an oracle rather than a restatement: an implementation that persists the fence state in a column stamped at upsert time reads the raw half back with a default or NULL state and FAILS. THE ASSERTION IS A UNIVERSAL OVER THE WHOLE TABLE, not a sample: EVERY row read back through prompt_get reports DECLARED-UNFENCED if and only if its returned template bytes contain the exported UNFENCED_CONTENT_SLOT constant, and FENCED otherwise - so every neither-shape and every fence-marker shape and every near-miss reports FENCED, in both halves, at every ordinal; the read-back row count is asserted non-zero and equal to the minted cardinality so a rebuild written with a LIMIT fails it. THE COPY CASE IS THE SAME OBSERVABLE READ TWICE: for every declaring row, its stored bytes are read back and written verbatim under a SECOND key, and the second keys reported state EQUALS the first keys - the opt-out travelled with the BYTES and with nothing else; and for every non-declaring row the same copy under a second key reports FENCED, so nothing was inherited from the copy operation, from the source key, or from the declaring copy that ran immediately before it in the same process against the same store. AN INERT CHANGE FAILS EVERY ARM because prompt_get returns no fence state at all today - crates/hylla-settings/src/prompt.rs:64-87 returns a PromptTemplate with four fields and none of them is a fence state - so the clause cannot be satisfied without the derivation being built. WHAT IS OUT OF SCOPE AND SAYS SO: the render decision is PT-R5, the two write-surface refusals are PT-W3 and PT-W5, the editor display is PT-W7, and the full profile-node_type-action triple is PT-S2 - this clause reads whatever key shape the store carries when it runs and asserts nothing about the key.",
+    "GUARD, inert-satisfied and LABELLED one per DL-241: crates/hylla-settings/src/prompt.rs declares NO persisted fence column and NO fence field on PromptTemplate that is set at write time - the state is a derivation over the template bytes, so there is no storage location an opt-out could be attached to. It can only say NO. It catches a later change that reintroduces a stamped column, and it is not evidence that the derivation is correct, which acceptance[0] grades."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 heading re-derived this session - the former :9845 and :9870 citations are stale; the carve-out and its four required conditions"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9910",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 CONDITION 3 verbatim at :9910-9912 - a new profile a new node type a COPIED TEMPLATE and an UNMIGRATED ROW all resolve to FENCED and the opt-out applies only to the exact body that declares it; this droplet owns the storage half"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 ONE CARVE-OUT as amended by DL-263 - condition 3 in the invariant itself"
+    },
+    {
+      "ref": "SPEC.md:364",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 falsifier line as amended - an opt-out INHERITED by a new profile node type or COPIED TEMPLATE is a named falsifier"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:64",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_get at :64-87 returns a PromptTemplate carrying node_type action template updated_at and NO fence state - which is why an inert change cannot satisfy acceptance[0]"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:33",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_upsert at :33-55 - the write path the RAW-SQL half of the population deliberately bypasses"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:17",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 re-derived - PT-R5 declares UNFENCED_CONTENT_SLOT beside them and this node IMPORTS all three rather than respelling any"
+    },
+    {
+      "ref": "crates/hylla-settings/Cargo.toml:13",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the dependencies block gaining the workspace-internal hylla-llm path dep; hylla-config is the only hylla path dep today and hylla-llm reaches no hylla crate outside dev-dependencies so the edge is acyclic"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9585",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "high",
+      "label": "DL-259 - a workspace-internal path dependency is not a dependency-policy event and a builder may add one when the droplet paths name the manifest"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R5.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "high",
+      "label": "PT-R5 acceptance[1] PART B - the render seam takes a body and a content argument and nothing else which is why the storage half could not live there"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 55,
+    "test_loc": 110,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings -E test(stored_fence_state)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers, and re-derive that the substring matches nothing pre-existing; if it collides, narrow it and record the observed collision. THE CRATE IS THE SERIALISER AND THE EDGES MATCH IT: PT-S0, PT-S1, PT-S1B, PT-S2, PT-S3, PT-T2, PT-P3 and PT-P6 all run -p hylla-settings and they chain S0 to S1 to S1B to S2 to S3 to T2 to P3 to P6; this node is blocked_by PT-P6 and therefore runs after all eight. It is additionally blocked_by PT-R4 because the new path dep makes this suite COMPILE hylla-llm, and PT-R4 is the last mutator of that crate.",
+    "cargo check -p hylla-settings -p hylla-fe-api -p hylla-cli --all-targets --all-features - the blast radius of adding a reported fence state to the prompt read type. Run with --all-features because crates/hylla-fe-api gates its devserver bin on the devserver feature and a per-crate check without it is blind to that binary.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating crates/hylla-settings/src/prompt.rs which this node owns: persist the fence state as a stamped value computed inside prompt_upsert and have prompt_get report the stamped value instead of deriving it from the returned bytes. The RAW-SQL half of the population must go RED - those rows never passed through the write path and carry no stamp - while the upsert half stays GREEN, which is the direction that matters because it is exactly the out-of-band carrier DL-263 condition 3 forbids. Restore and show GREEN.",
+    "FALSIFIER TWO, mutating the same file: invert the derivation so a body with NO declaration reports DECLARED-UNFENCED. Every neither-shape and every fence-marker row in BOTH halves must go RED, at every ordinal. Restore and show GREEN.",
+    "FALSIFIER THREE, mutating the same file: carry the last derived state across calls - a process-lifetime cell set on the first DECLARED-UNFENCED read and returned for subsequent reads. The copy arm must go RED where a non-declaring body is copied immediately after a declaring one, while the isolated single-row reads stay GREEN, so inheritance-across-calls is shown to be discriminated from the per-bytes derivation. Restore and show GREEN.",
+    "FALSIFIER FOUR, mutating the same file: replace the imported crates/hylla-llm/src/fence.rs UNFENCED_CONTENT_SLOT with a locally respelled string literal that differs from it. The near-miss shape must go RED, proving the recogniser is the EXPORTED constant and not a second spelling. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

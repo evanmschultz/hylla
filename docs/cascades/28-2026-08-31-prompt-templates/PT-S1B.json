@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-S1"
+    "PT-S1",
+    "PT-S1V"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs"
@@ -19,8 +20,8 @@
     "hylla-settings"
   ],
   "acceptance": [
-    "A settings.db positioned in the half-applied V12 shape - the rebuild table present holding the copied rows, the original prompt_templates already dropped, the rename not applied - is re-opened and migrates to a readable schema 12, and the row count read back after recovery EQUALS the count recorded on the rebuild table BEFORE the recovery call, rather than the migration reporting already-migrated and leaving no prompt_templates table at all. The population is the SAME generated over-1500-row fixture PT-S1 uses, so the recovery path is graded over ROW COUNT and not over an enumerated handful; a recovery that renames a truncated survivor fails the count equality just as PT-S1 forward path does. One on-disk database, one migration call, one end state, and the state the measured defect produced is the input, so a probe that asks whether the profile column exists fails by skipping the step.",
-    "GUARD, inert-satisfied and LABELLED one per DL-241: a BUSY database returns the typed fail-loud error with no retry and no partial write, per the posture recorded at crates/hylla-settings/src/migrate.rs:607-613. It can only say NO - it catches a retry loop being added to a rebuild step, and it is not evidence that the rebuild is correct."
+    "A settings.db positioned in the half-applied V12 shape - the rebuild table present holding the copied rows, the original prompt_templates already dropped, the rename not applied - is re-opened and migrates to a readable schema 12, and the row count read back after recovery EQUALS the count recorded on the rebuild table BEFORE the recovery call, rather than the migration reporting already-migrated and leaving no prompt_templates table at all. The population is the SAME generated over-1500-row fixture PT-S1V builds, so the recovery path is graded over ROW COUNT and not over an enumerated handful; a recovery that renames a truncated survivor fails the count equality. One on-disk database, one migration call, one end state, and the state the measured defect produced is the input, so a probe that asks whether the profile column exists fails by skipping the step. SCOPE: this clause grades RECOVERY FROM THE HALF-APPLIED SHAPE. The forward-path key is PT-S1 and forward-path content preservation is PT-S1V.",
+    "GUARD, inert-satisfied and LABELLED one per DL-241: a BUSY database returns the typed fail-loud error with no retry and no partial write, per the posture recorded at crates/hylla-settings/src/migrate.rs:607-613 - re-derive that span. It can only say NO - it catches a retry loop being added to a rebuild step, and it is not evidence that the rebuild is correct."
   ],
   "context_blocks": [
     {

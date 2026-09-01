@@ -1,0 +1,50 @@
+{
+  "id": "EV-3-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-3 build-QA proof: is the endpoint-validity claim supported by real-infra evidence",
+  "objective": "IS EV-3'S CLAIM SUPPORTED? Re-run the gates, read the real diff, and verify each acceptance clause against executed evidence rather than against the builder's report. EV-3 shipped crates/hylla-search/src/analytics/endpoint.rs with pub(crate) async fn open_node_ids(storage, scope, at) -> HashSet<NodeId>, wired it into analytics/concept_group.rs with ONE call per invocation placed BEFORE the concept loop rather than per concept, and filters members with a set-membership test on edge.from. It reports hylla-search 69 -> 71 tests, clippy --all-targets --all-features -D warnings clean, fmt clean, no manifest change. RE-DERIVE EVERY LINE NUMBER; the builder's are hints. THE BUILDER SELF-REPORTED A FALSIFIER THAT CANNOT GO RED, AND THAT REPORT IS ITSELF A CLAIM TO CHECK. It states F2 as written - mutate the helper to count working rows at a committed pin by setting skip_working = false - left ALL SIX tests GREEN, because libsql ALREADY excludes a working version_start from an At(committed) read in crates/hylla-storage-libsql/src/reads.rs via push_snapshot_predicate. If that is true, the pin-semantics GUARD is satisfied by the STORAGE LAYER and not by this droplet's code, so the clause is inert with respect to the change under review and must be labelled that way rather than counted as evidence for it. The builder ran a discriminating substitute instead - skip_working = true unconditionally - which went RED on the HEAD half. VERIFY BOTH HALVES BY EXECUTION: that the as-written mutation really cannot redden, and that the substitute really does.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3"
+  ],
+  "paths": [
+    "crates/hylla-search/src/analytics/endpoint.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "THE ORACLE IS RE-EXECUTED, NOT READ: a concept whose expresses edge is still OPEN but whose MEMBER NODE window has closed at the pin is absent from the members list, over a REAL embedded libsql fixture. Confirm the test asserts the EDGE IS STILL OPEN before asserting the member is gone - without that assertion the test cannot distinguish the intended fix from simply closing the edge, and it would pass for the wrong reason.",
+    "THE COUNTS ARE RE-DERIVED: hylla-search reports 71 passing after, and the four pre-existing concept_group tests are among them. Report the numbers you observe, not the numbers claimed. A count that disagrees with the builder's is the finding.",
+    "THE FILTER RANGES RATHER THAN ENUMERATES: the predicate references only the open-node set at the pin - no id list, no kind list, no write-route name - so a member closed by a route added later is excluded with no edit to this code.",
+    "ONE DRAIN, NOT PER CONCEPT: open_node_ids is called ONCE per invocation before the concept loop. A call sited inside the loop is an unbounded per-concept drain and a performance defect the acceptance does not license.",
+    "NO SILENT CAP: both streams stay fully drained, and a concept whose members have all closed still appears with an EMPTY membership rather than vanishing from the catalogue.",
+    "clippy -p hylla-search --all-targets --all-features -D warnings and fmt --check are GREEN when YOU run them."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-search --all-targets --all-features -- -D warnings",
+    "READ THE DIFF: git diff on crates/hylla-search/src/analytics/ - read-only git. Verify every claimed edit exists in bytes and that NOTHING outside EV-3's three declared paths was touched.",
+    "DO NOT EDIT ANY FILE. If a falsifier must be run to check a claim, restore the byte state immediately and say so."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

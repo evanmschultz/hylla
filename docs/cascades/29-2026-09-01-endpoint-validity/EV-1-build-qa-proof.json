@@ -1,0 +1,52 @@
+{
+  "id": "EV-1-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-1 build-QA proof: is committed-txn embedding retirement supported by executed evidence",
+  "objective": "IS EV-1'S CLAIM SUPPORTED? Re-run the gates, read the real diff, verify every acceptance clause against executed output rather than the builder's report. EV-1 made embedding retirement an invariant of the committed write transaction rather than a property of the evict route. It reports edits to crates/hylla-storage-libsql/src/vector.rs and src/apply.rs plus a new test file tests/sweep_cardinality.rs, and counts moving from 389 tests / 387 pass / 2 fail to 390 / 389 pass / 1 fail. The single remaining failure is probe_gdd_commit_route_deleted_node_still_returned_by_top_k, which is EV-2's scope and is RED BY DESIGN. RE-DERIVE EVERY LINE NUMBER; the builder's are hints, never facts. THE PROBE FILES ARE THE ORACLE AND THEY ARE OFF LIMITS. crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs must be BYTE-UNCHANGED. Their blob ids are anchored OUTSIDE this repository and are compared independently: the leak probe is f1018ede99508abc98dee435b558fe92a3cbeee5 and the control is 98e6054362a0830adec18631e7acc7f867ae52f3. VERIFY BOTH with git ls-files -s (read-only git) and report what you observe. A probe edited, ignored or weakened to make a gate pass is the one failure that invalidates this entire cascade.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/tests/sweep_cardinality.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE ROUTE-2 ORACLE PASSES ON AN UNMODIFIED PROBE: after a committed apply closes a node window with an EMPTY evict_file_paths, the deleted identity has ZERO open node_embeddings rows and top_k at HEAD does not return it - observed by probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k PASSING while its file is byte-identical to the anchored blob.",
+    "THE VERIFICATION READ EXISTS AND IS INSIDE THE TRANSACTION: the helper ends, after sweeping, with a read that re-runs the orphan anti-join and returns a typed fail-loud CasDrift that rolls the whole transaction back if ONE open node_embeddings row still lacks an open node. Confirm it is in the SAME transaction - a verification that commits first proves nothing.",
+    "NO ROW BOUND ANYWHERE: the enforcing statement carries no LIMIT, no OFFSET, no batch size, no bounded ORDER BY and no rowid cursor, and names no write route - not evict_file_paths, promote_working, rename or reingest. READ THE SQL and say so explicitly. This is the clause a LIMIT-1024 counter-implementation must fail.",
+    "THE SOURCE-SHAPE GUARD IS HONEST: the record labels the two-calls-one-function construction a SOURCE-SHAPE GUARD, relabelled from a false UNCONSTRUCTIBLE. Confirm the label is still GUARD and that the construction is what it claims - ONE crate-private function returning the orphan set, called TWICE from ONE body on the SAME LOCALS, the verifier composing no SQL of its own.",
+    "THE CONTROL STILL PASSES UNMODIFIED: control_evict_route_retires_the_embedding_window is GREEN and its file is byte-identical to the anchored blob, so the eviction route still retires precisely.",
+    "THE VECTOR-LESS STORE STILL APPLIES: a store with no node_embeddings table is a valid vector-less store and the sweep INCLUDING its verification read is a no-op there, so an unconfigured handle can still apply.",
+    "COUNTS RE-DERIVED AND clippy -p hylla-storage-libsql --all-targets --all-features -D warnings plus fmt --check are GREEN when YOU run them. Report what you observe; a disagreement with the builder's numbers IS the finding."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets --all-features -- -D warnings",
+    "git ls-files -s on both probe paths, and git diff on crates/hylla-storage-libsql - READ-ONLY git, never add/commit/stash/checkout.",
+    "DO NOT EDIT ANY FILE. If a check requires a mutation, restore the byte state immediately and say so explicitly."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

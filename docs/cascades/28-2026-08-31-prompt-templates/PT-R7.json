@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "a DEFERRED key is REFUSED by name, and no stored row can revive it",
-  "objective": "DL-260 (docs/MVP_DECISIONS_LOG.md:9631, re-derived this session) DEFERS Extract, Refine and CrossJudge as RM32 and rules that RESOLVING a deferred key returns a TYPED ERROR NAMING THE KIND AND RM32 - never a builtin, never a default profile, never any other template. Round 4 and round 5 both found that refusal named in PT-R3 prose as a deferral it must not violate, and graded by nothing. THIS DROPLET IS THAT OWNER.\\n\\nWHY IT IS A SEPARATE DROPLET RATHER THAN A FOURTH ARM ON PT-R3. DL-262 (docs/MVP_DECISIONS_LOG.md:9821) rules key resolution and body resolution ORTHOGONAL, and THREE distinct failures now exist on this path: PT-T3 refuses an unregistered (raw kind, action) pair before a body key exists; PT-R3 continues settings-then-builtin and fails loud only when both miss; and THIS node refuses a key that resolves perfectly well and has a builtin body, on the ground that the FEATURE is deferred. Each has its own falsifier, so under DL-241 each is its own oracle. Implementing any one of them as another is exactly the confusion DL-262 names.\\n\\nSHAPE, and it is chosen for tier-3 UNCONSTRUCTIBILITY per CASCADE_METHODOLOGY section 2.9 rather than for a list: a production classifier over PromptKind written as an EXHAUSTIVE MATCH returning the deferral for a deferred kind and nothing for a live one, so a PromptKind added tomorrow FAILS TO COMPILE until somebody classifies it. The resolver consults that classifier BEFORE it consults any layer, so a deferred key cannot be revived by storing a settings row for it - which is the failure mode DL-260 actually forbids, and the one an after-the-layers check would miss.\\n\\nSCOPE FENCE: no new layer, no change to the ladder, no taxonomy work. PT-R3 owns the ladder and lands first; PT-T3 owns the key mapping. SERIALISATION, NAMED: it extends crates/hylla-llm/src/prompts/effective.rs which PT-R3 creates and PT-R4 also edits, and it runs -p hylla-llm, the crate PT-R1, PT-R2, PT-R5, PT-R6, PT-R3, PT-R4, PT-T3, PT-G1, PT-G2, PT-G3, PT-G5 and PT-G7 all run - it is blocked_by PT-R3 and may never be co-scheduled with any of them.",
+  "objective": "DL-260 (docs/MVP_DECISIONS_LOG.md:9631, re-derived this session) DEFERS Extract, Refine and CrossJudge as RM32 and rules that RESOLVING a deferred key returns a TYPED ERROR NAMING THE KIND AND RM32 - never a builtin, never a default profile, never any other template. Round 4 and round 5 both found that refusal named in PT-R3 prose as a deferral it must not violate, and graded by nothing. THIS DROPLET IS THAT OWNER.\n\nWHY IT IS A SEPARATE DROPLET RATHER THAN A FOURTH ARM ON PT-R3. DL-262 (docs/MVP_DECISIONS_LOG.md:9768, re-derived - the former :9821 citation was stale) rules key resolution and body resolution ORTHOGONAL, and THREE distinct failures now exist on this path: PT-T3 refuses an unregistered (raw kind, action) pair before a body key exists; PT-R3 continues settings-then-builtin and fails loud only when both miss; and THIS node refuses a key that resolves perfectly well and has a builtin body, on the ground that the FEATURE is deferred. Each has its own falsifier, so under DL-241 each is its own oracle.\n\nSHAPE, chosen for tier-3 UNCONSTRUCTIBILITY per CASCADE_METHODOLOGY section 2.9 rather than for a list: a production classifier over PromptKind written as an EXHAUSTIVE MATCH returning the deferral for a deferred kind and nothing for a live one, so a PromptKind added tomorrow FAILS TO COMPILE until somebody classifies it. The resolver consults that classifier BEFORE any layer, so a deferred key cannot be revived by storing a settings row for it - the failure mode DL-260 actually forbids and the one an after-the-layers check would miss.\n\nTHE ROUND-6 REPAIR, AND IT IS IN THE EXECUTABLE HALF: exhaustiveness forces every variant to be CLASSIFIED and does not force it to be classified CORRECTLY. The previous acceptance derived its expected DEFERRED and LIVE sets from the classifier under test, so the mandatory reclassification falsifier could not go red. The acceptance now carries an INDEPENDENT expectation written from the ruling rather than from the code: the three deferred kinds and the LIVE AnalogyJudge are NAMED LITERALLY in the test, asserted against the RESOLVER return, and a reclassification of any of the four goes RED while the enum cardinality is untouched.\n\nSCOPE FENCE: no new layer, no change to the ladder, no taxonomy work. PT-R3 owns the ladder and lands first; PT-T3 owns the key mapping.\n\nSERIALISATION, NAMED AND NOW EFFECTIVE: it extends crates/hylla-llm/src/prompts/effective.rs which PT-R3 creates and PT-R4 also edits, and it runs -p hylla-llm, the crate PT-R1, PT-R2, PT-R3, PT-R4, PT-R5, PT-R6, PT-T3, PT-G1, PT-G2, PT-G3, PT-G5 and PT-G7 all run. Round 6 found the single PT-R3 edge INEFFECTIVE - it left this node concurrent with PT-G7 and PT-G1, and let PT-G4 start while this node compiled through the crates/hylla-config PT-G4 mutates. It is now additionally blocked_by PT-G2, the last hylla-llm holder before PT-R4, which transitively orders it behind PT-G7, PT-G1, PT-G4, PT-G5 and PT-G3; PT-R4 already waits on this node, so the chain is R3 -> G7 -> G1 -> G4 -> G5 -> G3 -> G2 -> R7 -> R4 with no unordered pair on that suite.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-R3"
+    "PT-R3",
+    "PT-G2"
   ],
   "paths": [
     "crates/hylla-llm/src/prompts/effective.rs"
@@ -19,7 +20,7 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "ONE RESOLVER CALL, RANGED OVER THE WHOLE PromptKind POPULATION RATHER THAN OVER THE THREE NAMES THE RULING HAPPENS TO LIST TODAY. The test iterates crates/hylla-llm/src/prompts/mod.rs PromptKind::ALL - re-derive, :143 is a hint - asserting the iterated count is non-zero and equal to the enum cardinality, and for EVERY kind it calls the resolver THREE TIMES, once with the settings outcome FOUND carrying a body, once ABSENT, once NOT CONSULTED. For every kind the production classifier marks DEFERRED, all three calls return the typed refusal, that refusal NAMES the kind and RM32 in its rendered message, and NO EffectivePrompt and NO body is returned - so a stored settings row cannot revive a deferred key, which is the only revival route that exists. For every kind the classifier marks LIVE, all three calls resolve normally per the PT-R3 ladder. THE CLASSIFIER IS AN EXHAUSTIVE MATCH OVER PromptKind, so a kind added tomorrow does not fall through to LIVE by default - it fails to compile until it is classified, which is UNCONSTRUCTIBLE rather than merely checked. ONE FALSIFIER FAMILY COVERS EVERY ARM because every arm reads the same observable, the resolver return for one kind under one settings outcome. An implementation that checks the deferral AFTER consulting settings fails the FOUND arm on the deferred kinds; one that returns the builtin for a deferred kind fails all three; one that refuses a LIVE kind fails the live arms; and one that replaces the exhaustive match with a hardcoded list fails the cardinality assertion."
+    "ONE RESOLVER CALL, GRADED BY AN EXPECTATION THE PRODUCTION CLASSIFIER DOES NOT SUPPLY, AND THEN RANGED OVER THE WHOLE PromptKind POPULATION. THE INDEPENDENT HALF COMES FIRST BECAUSE ROUND 6 REFUTED THE PREVIOUS WORDING AS SELF-CERTIFYING: it derived the expected DEFERRED and LIVE sets from the classifier under test, so a classifier marking only one kind DEFERRED left the cardinality unchanged and the mandatory third falsifier stayed GREEN exactly where it promised RED. THE REPAIR IS A LITERAL EXPECTATION READ OFF DL-260, NOT OFF THE CODE: the test NAMES the three deferred kinds in its own bytes - PromptKind::Concept(ConceptPhase::Extract), PromptKind::Concept(ConceptPhase::Refine) and PromptKind::Concept(ConceptPhase::CrossJudge), the exact set DL-260 defers at docs/MVP_DECISIONS_LOG.md:9631 and re-states at :9642 - and asserts that resolving EACH of those three returns the typed RM32 refusal; and it NAMES PromptKind::AnalogyJudge, which DL-260:9658-9659 rules is NOT deferred and stays required, asserting it resolves NORMALLY. Those four assertions read the RESOLVER RETURN and never the classifier, so a classifier that reclassifies any one of the three as LIVE, or AnalogyJudge as DEFERRED, goes RED no matter what the classifier says about itself. THE RANGED HALF IS THE SECOND ASSERTION OVER THE SAME OBSERVABLE, and it exists so a kind added tomorrow is covered by construction: the test iterates the population produced by an EXHAUSTIVE match over PromptKind - NOT by PromptKind::ALL, because DL-260:9664-9669 records that ALL only DEDUPES and a variant missing from it still passes, so a coverage claim keyed on ALL would be the projects dominant defect wearing a hat - and for EVERY kind it calls the resolver THREE TIMES: once with the settings outcome FOUND carrying a body, once ABSENT, once NOT CONSULTED. For every kind the three returns must be THE SAME, which is what forbids revival: a stored settings row is the only revival route that exists, and a deferred kind whose FOUND arm differs from its ABSENT arm fails here. For a kind the classifier marks DEFERRED all three returns are the typed refusal, that refusal NAMES the kind and RM32 in its rendered message, and NO EffectivePrompt and NO body is returned; for a kind it marks LIVE all three resolve per the PT-R3 ladder. The iterated count is additionally asserted non-zero and equal to PromptKind::ALL.len(), as a CONSISTENCY check between the match and the list - never as the universality mechanism, which is the exhaustive match itself, where a new variant FAILS TO COMPILE until somebody classifies it. ONE OBSERVABLE SERVES EVERY CLAUSE: the resolver return for one kind under one settings outcome. An implementation that checks the deferral AFTER consulting settings fails the FOUND arm on the three named kinds; one that returns the builtin for a deferred kind fails all three arms and the message assertion; one that refuses AnalogyJudge fails the named LIVE assertion; one that reclassifies Extract as LIVE fails the named DEFERRED assertion while leaving the cardinality untouched; and one that replaces the exhaustive match with a hardcoded list fails the cardinality assertion."
   ],
   "context_blocks": [
     {
@@ -27,21 +28,42 @@
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-260 - Extract Refine and CrossJudge deferred as RM32 and resolution REFUSES a deferred key rather than falling back"
+      "label": "DL-260 heading re-derived - Extract Refine and CrossJudge deferred as RM32 and resolution REFUSES a deferred key rather than falling back"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9821",
+      "ref": "docs/MVP_DECISIONS_LOG.md:9642",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-262 - taxonomy resolves the KEY and layers resolve the BODY; this refusal is a THIRD failure and may not be implemented as either"
+      "label": "the DL-260 ruling sentence naming the three deferred kinds - the INDEPENDENT expectation the test writes literally instead of reading it off the classifier"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9658",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-260 SCOPE - AnalogyJudge is NOT deferred and stays required; the test names it LIVE literally and a classifier deferring it goes RED"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9664",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "high",
+      "label": "DL-260 - PromptKind::ALL only DEDUPES so a coverage claim keyed on it is not exhaustive; the universality mechanism here is the exhaustive match and ALL.len() is only a consistency cross-check"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9768",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 heading re-derived - taxonomy resolves the KEY and layers resolve the BODY; this refusal is a THIRD failure and may not be implemented as either"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:143",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "PromptKind::ALL - the population the classifier and the test range over; re-derive"
+      "label": "PromptKind::ALL at :143 and the enum itself at :127 - re-derived; ALL is the consistency cross-check and NOT the population the classifier ranges over"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:27",
@@ -55,7 +77,7 @@
       "anchor_state": "new",
       "kind": "code",
       "importance": "critical",
-      "label": "PT-R3 resolver - the function this refusal branches inside, before any layer is consulted"
+      "label": "PT-R3 resolver - the function this refusal branches inside before any layer is consulted"
     }
   ],
   "sizing": {
@@ -66,8 +88,8 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm -E test(deferred_kind_refusal)",
-    "Re-derive that filter baseline BEFORE editing and report both numbers, and re-derive that the substring matches nothing pre-existing. The filter is disjoint from PT-R3 test(prompts::effective) + test(effective_prompt) and from PT-R4, but the CRATE is the real serialiser: this droplet is blocked_by PT-R3 and may never be co-scheduled with any node running -p hylla-llm.",
-    "FALSIFIER, must be RUN and go RED, all three mutations in crates/hylla-llm/src/prompts/effective.rs which this node owns. ONE: move the deferral check to AFTER the settings layer is consulted, so a FOUND settings row is served for a deferred kind - the FOUND arm must go RED on the deferred kinds while the ABSENT and NOT-CONSULTED arms stay GREEN, which is the direction that matters because it is the only revival route. TWO: make a deferred kind fall through to the builtin body - all three arms for those kinds must go RED and the refusal message assertion must go RED with them. THREE: replace the exhaustive PromptKind match in the classifier with a hardcoded list of one kind - the cardinality assertion must go RED and the compile-time coverage claim with it. Restore all three and show GREEN."
+    "Re-derive that filter baseline BEFORE editing and report both numbers, and re-derive that the substring matches nothing pre-existing. The filter is disjoint from PT-R3 test(prompts::effective) + test(effective_prompt) and from PT-R4, but THE CRATE IS THE REAL SERIALISER AND THE EDGES NOW MATCH THAT CLAIM: PT-R1, PT-R2, PT-R3, PT-R4, PT-R5, PT-R6, PT-T3, PT-G1, PT-G2, PT-G3, PT-G5 and PT-G7 all run -p hylla-llm. This droplet is blocked_by PT-R3 (it extends the effective.rs PT-R3 creates) and by PT-G2, which is the LAST hylla-llm node before PT-R4 in the stored order - PT-G2 waits on PT-G3, PT-G3 on PT-G1/PT-G5/PT-G4, PT-G5 on PT-G1/PT-G4, PT-G4 on PT-G1/PT-R3/PT-T/PT-T3, PT-G1 on PT-R3/PT-G7/PT-R6 - so the single PT-G2 edge serialises this node behind PT-G7, PT-G1, PT-G4, PT-G5 and PT-G3 as well, and behind PT-G4 in particular, which mutates crates/hylla-config and is compiled through by this crate tree. PT-R4 already waits on PT-R7, so the hylla-llm chain closes R3 -> G7 -> G1 -> G4 -> G5 -> G3 -> G2 -> R7 -> R4 with no unordered pair.",
+    "FALSIFIER, must be RUN and go RED, all three mutations in crates/hylla-llm/src/prompts/effective.rs which this node owns. ONE: move the deferral check to AFTER the settings layer is consulted, so a FOUND settings row is served for a deferred kind - the FOUND arm must go RED on the three NAMED kinds while the ABSENT and NOT-CONSULTED arms stay GREEN, which is the direction that matters because it is the only revival route. TWO: make a deferred kind fall through to the builtin body - all three arms for the named kinds must go RED and the refusal message assertion with them. THREE, AND THIS IS THE ROUND-6 REPAIR - IT DISCRIMINATES ONLY BECAUSE THE EXPECTATION IS INDEPENDENT: reclassify PromptKind::Concept(ConceptPhase::Extract) as LIVE in the classifier, leaving the exhaustive match exhaustive and PromptKind::ALL untouched - the named DEFERRED assertion for Extract must go RED while the cardinality assertion stays GREEN, proving the clause does not read its expectation off the classifier; then separately mark PromptKind::AnalogyJudge DEFERRED - the named LIVE assertion must go RED, which is the DL-260:9658 falsifier. FOUR: replace the exhaustive PromptKind match in the classifier with a hardcoded list of one kind - the cardinality assertion must go RED and the compile-time coverage claim with it. Restore all four and show GREEN."
   ],
   "unknowns": [],
   "seams": [],

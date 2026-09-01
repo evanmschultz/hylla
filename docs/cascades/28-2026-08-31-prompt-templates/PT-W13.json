@@ -20,7 +20,7 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "ORACLE ON THE TAURI LIST ROW, one command, three arms, every value read OFF the wire row and none inferred from bytes. Against a real on-disk settings.db: (1) with a settings row stored under a generated profile P whose body carries the PT-R5 declared no-fence marker, the prompt list command for P returns that key badged Settings AND reports its fence state as UNFENCED; (2) with a row for the SAME key under P whose body carries the enclosure markers instead, the same call reports FENCED; (3) DL-263 CONDITION 3 ON THE READ PATH: deleting the unfenced override from arm 1 and repeating the byte-identical call returns that key badged Default with the REGISTRY bytes and reports FENCED, because every builtin stays fenced and the opt-out attaches to the exact body bytes that declared it - so an implementation that stores the fence state as a column, caches it per key or per profile, or lets it survive the body it came from FAILS. THIS RANGES OVER THE RETURNED ROWS RATHER THAN OVER SAMPLED KEYS: the assertion walks EVERY row the command returns and requires each to carry a fence state the render also produces for that row resolved body, so a command that fills the field for the key the test stored and leaves it absent or constant elsewhere FAILS. The fence state is the one the PT-R2 and PT-R5 checked render produced, so a rule that render gains tomorrow reaches this surface with no edit here. WHAT IT DOES NOT COVER, NAMED: it observes the Tauri wire row only. No Playwright run in this cascade renders this row, so desktop EDITOR visibility is not observed by this droplet and is not claimed by it. An inert change fails: a DATED WITNESS re-derived 2026-09-01, PromptTemplateWire (app/src-tauri/src/settings_cmds.rs:91) has no fence-state field of any kind and prompt_list_impl (:265) takes only a SettingsDb."
+    "ORACLE ON THE TAURI LIST ROW, one command, FOUR arms, every value read OFF the wire row and none inferred from bytes. THE FENCE-STATE FIELD IS THE CHECKED-RENDER OUTCOME DISCRIMINANT AND IS THEREFORE THREE-VALUED, NOT A BOOLEAN: PT-R2 and PT-R5 give the render exactly three outcomes for a body plus content - FENCED, declared UNFENCED, and the named REFUSAL when content is interpolated with NEITHER family declared - and this row carries whichever one the render produced. Against a real on-disk settings.db: (1) with a settings row stored under a generated profile P whose body carries the PT-R5 declared no-fence marker, the prompt list command for P returns that key badged Settings AND reports its fence state as UNFENCED; (2) with a row for the SAME key under P whose body carries the enclosure markers instead, the same call reports FENCED; (3) DL-263 CONDITION 3 ON THE READ PATH: deleting the unfenced override from arm 1 and repeating the byte-identical call returns that key badged Default with the REGISTRY bytes and reports FENCED, because every builtin stays fenced and the opt-out attaches to the exact body bytes that declared it - so an implementation that stores the fence state as a column, caches it per key or per profile, or lets it survive the body it came from FAILS; (4) THE DELEGATION ARM, minted in round 7 because the round-6 lens proved the former falsifier could not discriminate: with a row under P whose body interpolates content while declaring NEITHER the enclosure markers NOR the PT-R5 no-fence marker, the row reports the render REFUSAL discriminant - a THIRD value, distinct from both FENCED and UNFENCED and byte-identical to the outcome the checked render produces for those bytes. A LOCAL ENCLOSURE-MARKER SUBSTRING TEST CANNOT PRODUCE THAT VALUE AT ALL, so a rival LOCAL authority now FAILS a listed arm instead of passing every one, and the delegation is executable rather than described. THIS RANGES OVER THE RETURNED ROWS RATHER THAN OVER SAMPLED KEYS: the assertion walks EVERY row the command returns and requires each to carry a fence state the render also produces for that row resolved body, so a command that fills the field for the key the test stored and leaves it absent or constant elsewhere FAILS. The fence state is the one the checked render produced, so a rule that render gains tomorrow reaches this surface with no edit here. WHAT IT DOES NOT COVER, NAMED: it observes the Tauri wire row only. No Playwright run in this cascade renders this row; the DESKTOP EDITOR half of DL-263 condition 2 is owned by PT-W14, which grades the indication derivation over rows carried by BOTH transport legs under vitest, and this droplet supplies the Tauri rows that derivation is exercised against. An inert change fails: a DATED WITNESS re-derived 2026-09-01, PromptTemplateWire (app/src-tauri/src/settings_cmds.rs:91) has no fence-state field of any kind and prompt_list_impl (:265) takes only a SettingsDb."
   ],
   "context_blocks": [
     {
@@ -67,7 +67,7 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E test(prompt_list_fence_state_tauri) - the ONLY evidence for this workspace-EXCLUDED crate, so the workspace all-features check is blind to it. Re-derive the filter baseline BEFORE editing and report both numbers. NARROWEST-COMMAND DISJOINTNESS: the filter is disjoint from PT-W4, PT-W5 and PT-W9, but all four run the same manifest-path command against the same target dir and the first three edit the SAME file, so the chain W4 then W5 then W9 then W13 is strictly serial and this droplet is the tail.",
-    "FALSIFIER, must be RUN and go RED, every mutation in app/src-tauri/src/settings_cmds.rs which this droplet owns: (1) hardcode the fence state to FENCED for every row - arm 1 must go RED; (2) compute it once for the first resolved row and reuse it - the every-row half must go RED once the listing holds one unfenced and one fenced body, which proves the field is derived per row; (3) compute it with a local substring test for the enclosure markers rather than the checked render - arm 3 must go RED for a body declaring neither family, because the local test cannot produce the typed outcome the render does; (4) cache the state per (profile, key) so it survives deletion of the override - arm 3 must go RED by reporting UNFENCED for a row now serving the fenced builtin, which is DL-263 condition 3 directly. Restore all four and show GREEN."
+    "FALSIFIER, must be RUN and go RED, every mutation in app/src-tauri/src/settings_cmds.rs which this droplet owns: (1) hardcode the fence state to FENCED for every row - arm 1 must go RED; (2) compute it once for the first resolved row and reuse it - the every-row half must go RED once the listing holds one unfenced and one fenced body, which proves the field is derived per row; (3) THE DELEGATION MUTATION, REWRITTEN IN ROUND 7 BECAUSE THE FORMER ONE COULD NOT GO RED: replace the checked-render call with a LOCAL substring test for the enclosure markers, mapping present to FENCED and absent to UNFENCED, and run it against the arm-4 row whose body declares NEITHER family - ARM 4 must go RED, because the local test answers UNFENCED where the render produces the REFUSAL discriminant, and it must go red WHILE ARMS 1 AND 2 STAY GREEN, which proves the two are discriminated rather than co-varying; (4) cache the state per (profile, key) so it survives deletion of the override - arm 3 must go RED by reporting UNFENCED for a row now serving the fenced builtin, which is DL-263 condition 3 directly; (5) collapse the field to a boolean, mapping the refusal outcome onto FENCED - arm 4 must go RED, the direction proving the field carries the render outcome rather than a yes-or-no of its own. Restore all five and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -75,5 +75,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T15:05:00Z",
+      "by": "planner-round7-repair",
+      "basis": "round-6 MAJOR repair added acceptance arm 4 (the neither-family body reporting the render REFUSAL discriminant) and a fifth falsifier; production is unchanged, the added assertions are test-side.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 40,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 85,
+          "measured": 110
+        }
+      }
+    }
+  ]
 }

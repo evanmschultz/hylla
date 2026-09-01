@@ -1,0 +1,49 @@
+{
+  "id": "EV-3-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-3 build-QA falsification: can the endpoint-validity claim be made false",
+  "objective": "CAN EV-3'S CLAIM BE FALSE? Attack it. EV-3 shipped crates/hylla-search/src/analytics/endpoint.rs with pub(crate) async fn open_node_ids(storage, scope, at) -> HashSet<NodeId>, wired it into analytics/concept_group.rs with ONE call per invocation placed BEFORE the concept loop rather than per concept, and filters members with a set-membership test on edge.from. It reports hylla-search 69 -> 71 tests, clippy --all-targets --all-features -D warnings clean, fmt clean, no manifest change. RE-DERIVE EVERY LINE NUMBER; the builder's are hints. THE BUILDER SELF-REPORTED A FALSIFIER THAT CANNOT GO RED, AND THAT REPORT IS ITSELF A CLAIM TO CHECK. It states F2 as written - mutate the helper to count working rows at a committed pin by setting skip_working = false - left ALL SIX tests GREEN, because libsql ALREADY excludes a working version_start from an At(committed) read in crates/hylla-storage-libsql/src/reads.rs via push_snapshot_predicate. If that is true, the pin-semantics GUARD is satisfied by the STORAGE LAYER and not by this droplet's code, so the clause is inert with respect to the change under review and must be labelled that way rather than counted as evidence for it. The builder ran a discriminating substitute instead - skip_working = true unconditionally - which went RED on the HEAD half. VERIFY BOTH HALVES BY EXECUTION: that the as-written mutation really cannot redden, and that the substitute really does.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3-build-qa-proof",
+    "EV-3"
+  ],
+  "paths": [
+    "crates/hylla-search/src/analytics/endpoint.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ATTACK THE ONE-AND-ONLY-PLACE CLAUSE AT ITS STATED SCOPE, NOT WIDER. EV-3 claims endpoint.rs is the only place in crates/hylla-search/src/analytics/ that drains a NODE stream TO ANSWER ENDPOINT VALIDITY, and the builder reports four NodeQuery drains in that directory - endpoint.rs, stats.rs for counting, god_nodes.rs for ranking, concept_group.rs for the catalogue - conceding that a raw grep does NOT discriminate and that only purpose does. Per section 2.9b that narrowed claim is ACCEPTABLE if it is truthful: a drain serving a DIFFERENT purpose is NOT a refutation. Find a rival ENDPOINT-VALIDITY drain, or confirm none exists.",
+    "ATTACK THE PIN SEMANTICS. At a committed pin a working-band member must NOT count as present; at HEAD it must. Try to construct a member row that is counted at a committed pin, and a HEAD read that misses a working row.",
+    "ATTACK BY SET MEMBERSHIP DRIFT: construct a member whose node window closes by a route the filter never names and show it is still returned. If you cannot, the ranging clause holds.",
+    "ATTACK THE FIXTURE FOR PASSING BY THE WRONG REASON: does the oracle still pass if the member's EDGE is closed instead of its NODE? It must not - that is a different defect wearing the same green.",
+    "GRADE THE F2 REPORT. A guard satisfied by the storage layer rather than by this droplet is INERT with respect to this change. Say plainly whether the pin-semantics clause is an ORACLE here or a GUARD, and whether the record labels it correctly."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search",
+    "A falsifier MUST MUTATE PRODUCTION and never loosen an assertion. Restore every mutation and confirm the tree is byte-clean when you finish.",
+    "Report CONFIRMED or REFUTED per clause with the executed output that decides it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

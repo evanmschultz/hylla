@@ -16,8 +16,7 @@
     "PT-T2",
     "PT-T3",
     "PT-P5",
-    "PT-P8",
-    "PT-P10"
+    "PT-P8"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/enrich.rs",

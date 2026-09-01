@@ -12,10 +12,12 @@
   "blocked_by": [
     "PT-W8",
     "PT-W3",
-    "PT-R5"
+    "PT-R5",
+    "PT-W6"
   ],
   "paths": [
     "app/src/settings/sections/PromptTemplatesSection.tsx",
+    "app/src/lib/hylla/client.ts",
     "app/src/lib/hylla/types.ts",
     "app/tests/e2e/settings-prompts.spec.ts"
   ],
@@ -23,8 +25,8 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "ORACLE. Against a real running devserver, saving a template body carrying the PT-R5 declared no-fence marker succeeds AND the editor renders a fence-state indication on that row whose text is BYTE-IDENTICAL to the fence discriminant carried on the save response captured in the same test. Saving the SAME body with the enclosure markers restored instead succeeds and renders the FENCED discriminant, byte-identical in the same way, and no unfenced indication remains from the previous save. HOW THE DEPENDENCY ON PT-R5 IS GRADED, CORRECTED: the marker is SPELLED IN THE SPEC, because no path this droplet owns exposes the Rust constant to TypeScript and none is invented here - and the spelling is graded BY THE BACKEND rather than by an import, since the first arm requires the save response to REPORT UNFENCED for that body. A spelling that drifts from the PT-R5 exported UNFENCED_CONTENT_SLOT makes the backend report FENCED or refuse the save, and the arm goes RED. The former wording, that the marker is constructed from the value the backend exposes, described a surface that does not exist and is STRUCK. This is an IDENTITY RENDER quantified over the discriminant the backend actually returned, not an assertion restating a known string, so a third fence-state value added tomorrow renders with no edit to the component and no edit to this clause. The indication is present and readable at 375x667, 768x1024 and 1280x800 and is exposed to assistive technology rather than conveyed by colour alone. An inert change fails - a DATED WITNESS re-derived 2026-09-01, not a check the builder runs: the save path in app/src/settings/sections/PromptTemplatesSection.tsx renders no fence state at all today and the PromptTemplate DTO (app/src/lib/hylla/types.ts:378) has no field to read one from. SCOPE, NAMED AND NOW OWNED ELSEWHERE RATHER THAN LEFT AS A HOLE: this clause observes the SAVE RESPONSE only. Visibility after a RELOAD needs the fence state on the LIST row, which is PT-W11 on the HTTP transport and PT-W13 on the Tauri transport, and the reloaded editor indication is PT-W12 - the round-5 lens was right that leaving it out of scope contradicted DL-263 condition 2, and the answer is those three droplets, not a wider claim here. Playwright drives the HTTP transport only, so the Tauri arm of the same client path is NOT exercised by this droplet; PT-W5 grades the Tauri result carrying the discriminant.",
-    "GUARD - inert-satisfied, labelled as one, can only say NO. No fence-state VALUE is spelled in the component: run rg -n --fixed-strings FENCED and rg -n --fixed-strings UNFENCED over app/src/settings/sections/PromptTemplatesSection.tsx and each returns ZERO matches, and rg -n --fixed-strings HYLLA_UNFENCED_CONTENT over app/src returns ZERO EXCEPT for the Playwright spec app/tests/e2e/settings-prompts.spec.ts, which is outside app/src and is where the marker is deliberately spelled - the editor never names the marker, so it cannot hold a second authority over DL-263. This is the structural half of the ranging argument above: it forbids the two-value conditional that would silently stop rendering a third value. WHAT IT MISSES, NAMED BY ATTEMPT because a declared scope wider than the actual scope is the same defect as a mislabelled guard: these are FIXED-STRING SYNTAX RECOGNISERS over ONE file plus one token over app/src, so a display mapping imported from a sibling module, a value assembled by template literal or concatenation, a lookup keyed on an enum defined elsewhere, and a lowercase or localised spelling all evade them. Only the ORACLE catches a mapping that handles todays values and collapses a new one."
+    "ORACLE, AND THE SEAM NOW INCLUDES THE CLIENT METHOD THAT CARRIES THE VALUE, because round 6 was right that this clause was unreachable from the bytes this node owned: app/src/lib/hylla/client.ts:218 declares promptUpsert returning Promise of void and its two arms at :443 and :447 DISCARD the response, so no editor could read a save discriminant however the component were written. THIS DROPLET NOW OWNS client.ts and is ordered after PT-W6, which owns the same file. FIRST HALF, THE CLIENT SEAM: promptUpsert returns the SAVE RESULT rather than void, on BOTH transports, carrying the fence discriminant PT-W3 puts on the HTTP accept response and PT-W5 puts on the Tauri accept result - one field, same name on both legs, present on the FENCED accept and on the UNFENCED accept alike - so the editor has ONE value to render and no transport-shaped special case exists to write. SECOND HALF, THE EDITOR: against a real running devserver, saving a template body carrying the PT-R5 declared no-fence marker succeeds AND the editor renders a fence-state indication on that row whose text is BYTE-IDENTICAL to the discriminant on the value promptUpsert RETURNED, captured in the same test. Saving the SAME body with the enclosure markers restored instead succeeds and renders the FENCED discriminant, byte-identical in the same way, and no unfenced indication remains from the previous save - which is reachable only because PT-W3 arm 2 now carries the discriminant on the fenced accept instead of a bodyless 204. HOW THE DEPENDENCY ON PT-R5 IS GRADED: the marker is SPELLED IN THE SPEC, because no path this droplet owns exposes the Rust constant to TypeScript and none is invented here - and the spelling is graded BY THE BACKEND, since the first arm requires the save response to REPORT UNFENCED for that body. A spelling that drifts from the PT-R5 exported UNFENCED_CONTENT_SLOT makes the backend report FENCED or refuse the save, and the arm goes RED. This is an IDENTITY RENDER quantified over the discriminant the backend actually returned, not an assertion restating a known string, so a third fence-state value added tomorrow renders with no edit to the component and no edit to this clause. The indication is present and readable at 375x667, 768x1024 and 1280x800, is exposed to assistive technology rather than conveyed by colour alone, and the run reports ZERO console errors. An inert change fails - a DATED WITNESS re-derived 2026-09-01, not a check the builder runs: promptUpsert returns Promise of void at app/src/lib/hylla/client.ts:218-222, the save path in app/src/settings/sections/PromptTemplatesSection.tsx:133 discards its result, the component renders no fence state at all, and the PromptTemplate DTO (app/src/lib/hylla/types.ts:378) has no field to read one from. SCOPE, NAMED AND OWNED ELSEWHERE RATHER THAN LEFT AS A HOLE: this clause observes the SAVE RESULT only. Visibility after a RELOAD needs the fence state on the LIST row, which is PT-W11 on the HTTP transport and PT-W13 on the Tauri transport, and the reloaded editor indication is PT-W12. Playwright drives the HTTP transport, so the Tauri arm of the client path this droplet edits is NOT exercised here - PT-W5 grades the Tauri result and PT-W14 grades the desktop-leg derivation.",
+    "GUARD - inert-satisfied, labelled as one, can only say NO. No fence-state VALUE is spelled in the component: run rg -n --fixed-strings FENCED and rg -n --fixed-strings UNFENCED over app/src/settings/sections/PromptTemplatesSection.tsx and each returns ZERO matches, and rg -n --fixed-strings HYLLA_UNFENCED_CONTENT over app/src returns ZERO EXCEPT for the Playwright spec app/tests/e2e/settings-prompts.spec.ts, which is outside app/src and is where the marker is deliberately spelled - the editor never names the marker, so it cannot hold a second authority over DL-263. This is the structural half of the ranging argument above: it forbids the two-value conditional that would silently stop rendering a third value. WHAT IT MISSES, NAMED AS A RECOGNISER RATHER THAN AS A CATEGORY per CASCADE_METHODOLOGY section 2.9b, because the round-6 lens was right that the former imported-mapping wording named a category the scan actually catches: these are CASE-SENSITIVE FIXED-STRING scans over ONE file plus one token over app/src, so what evades them is exactly A COMPONENT-SIDE SPELLING THAT DOES NOT CONTAIN THE SEARCHED FIXED STRING - a value assembled by template literal or concatenation, a lowercase or localised spelling, and a lookup whose keys and values are both defined in another module and are never named in this file. A mapping IMPORTED under a name that itself contains FENCED or UNFENCED IS caught, and saying otherwise overstated the gap. Once the boundary is stated this narrowly a spelling outside it is an enhancement request, not a refutation. Only the ORACLE catches a mapping that handles todays values and collapses a new one."
   ],
   "context_blocks": [
     {
@@ -85,9 +87,9 @@
   },
   "validation_plan": [
     "env -C app pnpm test:e2e settings-prompts.spec.ts - against a real running devserver per HYLLA.md section 9; the script lives in app/package.json, there is NO root package.json. ONE Playwright agent at a time - port 4952 and the corpus are shared with PT-W6, PT-W7, PT-W8 and PT-W12, and the blocked_by chain W6 then W7 then W8 then W10 then W12 is what serializes all five. Re-derive the spec-file baseline BEFORE editing and report both numbers.",
-    "env -C app pnpm check-types and env -C app pnpm lint - the DTO gains a field and neither is covered by any Cargo command.",
+    "env -C app pnpm check-types and env -C app pnpm lint - the DTO gains a field and the promptUpsert signature changes from Promise of void to a returned save result on the HyllaClient interface and both transport arms; neither is covered by any Cargo command and a stale caller is a type error rather than a runtime surprise.",
     "THE GUARD CLAUSE, run and REPORTED with its output: rg -n --fixed-strings FENCED and rg -n --fixed-strings UNFENCED over app/src/settings/sections/PromptTemplatesSection.tsx and rg -n --fixed-strings HYLLA_UNFENCED_CONTENT over app/src, each ZERO matches. A GUARD has no falsifier by construction - it is inert-satisfied and can only say NO - so it is reported, never claimed to have gone red.",
-    "FALSIFIER, must be RUN and go RED, and BOTH mutations are in app/src/settings/sections/PromptTemplatesSection.tsx, which is production code THIS droplet owns - the round-5 lens was right that the former first mutation targeted app/src/lib/hylla/client.ts, which PT-W6 owns, and it is STRUCK: (1) drop the fence discriminant where the component reads it off the save response, so the indication renders from undefined - the identity assertion must go RED on the declared-unfenced save; (2) hardcode the indication text while leaving the widened DTO in place - the identity assertion must go RED on the FENCED save because the two saves then render the same string. Restore both and show GREEN."
+    "FALSIFIER, must be RUN and go RED, and EVERY mutation is in production this droplet OWNS after the round-6 path widening: (1) in app/src/lib/hylla/client.ts make promptUpsert discard the response again and return void, leaving the component reading undefined - the identity assertion must go RED on BOTH saves, and this is the mutation that proves the clause now reaches the client seam it depends on; (2) in app/src/settings/sections/PromptTemplatesSection.tsx drop the fence discriminant where the component reads it off the returned save result, so the indication renders from undefined - the identity assertion must go RED on the declared-unfenced save; (3) in the same component hardcode the indication text while leaving the widened DTO and the widened client signature in place - the identity assertion must go RED on the FENCED save because the two saves then render the same string. Restore all three and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -95,5 +97,36 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T15:00:00Z",
+      "by": "planner-round7-repair",
+      "basis": "round-6 BLOCKING 1 repair widened paths to include app/src/lib/hylla/client.ts: promptUpsert changes from Promise of void to a returned save result on the HyllaClient interface plus both transport arms, so one more production file and one more changed top-level symbol than the record carried.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 70,
+        "test_loc": 70,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 45,
+          "measured": 70
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 70
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 3
+        }
+      }
+    }
+  ]
 }

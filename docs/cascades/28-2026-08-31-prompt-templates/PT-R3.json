@@ -27,18 +27,25 @@
   ],
   "context_blocks": [
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "ref": "docs/MVP_DECISIONS_LOG.md:9768",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-262 PART 2 - the builtin is a LAYER available to every profile and fail loud fires only when ALL layers miss; the correction block at :9793 removes the config layer so the MVP order is settings then builtin"
+      "label": "DL-262 heading RE-DERIVED this session - the former :9757 was stale. PART 2 - the builtin is a LAYER available to every profile and fail loud fires only when ALL layers miss; the correction block at :9804 removes the config layer so the MVP order is settings then builtin"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9804",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "the DL-262 CORRECTION RE-DERIVED - crates/hylla-config has ZERO prompt surface so the MVP order is settings then builtin and NO node may be graded on a config arm"
     },
     {
       "ref": "docs/MVP_DECISIONS_LOG.md:9631",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-260 - Extract Refine CrossJudge deferred as RM32 and resolution REFUSES a deferred key with a typed error rather than falling back"
+      "label": "DL-260 - Extract Refine CrossJudge deferred as RM32 and resolution REFUSES a deferred key with a typed error rather than falling back; PT-R7 owns that refusal"
     },
     {
       "ref": "docs/MVP_DECISIONS_LOG.md:9149",
