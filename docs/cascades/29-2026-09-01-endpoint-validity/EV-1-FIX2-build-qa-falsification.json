@@ -1,0 +1,49 @@
+{
+  "id": "EV-1-FIX2-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-1-FIX2 build-QA falsification: is there a third form that skips the sweep",
+  "objective": "CAN EV-1-FIX2'S CLAIM BE FALSE? Two lenses have already broken this invariant on two different dimensions. Find the third. EV-1-FIX2 repaired the SECOND refutation of one invariant. History, because it decides how hard to push: EV-1 claimed retirement is an invariant of the committed write transaction and was refuted on CALL-SITE coverage (apply_cas never called the sweep). EV-1-FIX wired apply_cas and was refuted on INPUT-FORM coverage (a mixed committed/working batch skipped the sweep because the gate keyed on the batch's MAXIMUM version_start). BOTH REFUTATIONS CAME FROM A CROSS-FAMILY FALSIFICATION LENS AFTER A PROOF LENS HAD PASSED THE NODE. EV-1-FIX2 moves the gate to key on committed node windows ACTUALLY CLOSED - re-derive around crates/hylla-storage-libsql/src/apply.rs:562, BatchWriteOutcome.committed_node_closes around :56-63, filled per node in write_batch around :1553-1580. Builder reports 395 run / 394 pass / 1 fail, the failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k which is EV-2's scope and RED BY DESIGN. RE-DERIVE EVERY LINE NUMBER. THE PROBE FILES ARE THE CASCADE'S ORACLE AND ARE OFF LIMITS: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs must be BYTE-UNCHANGED, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Verify with git ls-files -s and REPORT WHAT YOU SEE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX2",
+    "EV-1-FIX2-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/tests/apply_cas_mixed_band.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ENUMERATE THE INPUT-FORM DIMENSION EXPLICITLY - it is what broke the last repair and no round has yet enumerated it. Mixed committed/working batches in BOTH orderings; batches whose extremal element differs from the element whose window closes; batches closing several windows in different bands; empty and single-element batches. Find one that closes a committed window and leaves an embedding open.",
+    "ATTACK THE GATE FOR A SURVIVING AGGREGATE: any remaining place where a per-batch summary statistic stands in for a per-node property, in this route or another.",
+    "ATTACK THE OVER-SWEEP GUARD FROM THE OTHER SIDE: construct a case where the fix retires an embedding whose node window is still OPEN. That is a worse defect than the leak.",
+    "ATTACK THE FOUR-PART REACHABILITY RECORDS. For each falsifier the node claims, check whether the stated observing assertion is really reached and whether the assertions claimed GREEN really stay green. A false reachability argument is a BLOCKING finding under 6.4b.",
+    "CONFIRM EV-2'S PROBE STILL FAILS and both probe files are untouched."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "Every falsifier MUST MUTATE PRODUCTION, never loosen an assertion. RESTORE every mutation, DELETE every temp file, and confirm with read-only git that the tree is byte-clean apart from what was modified when you started.",
+    "Report CONFIRMED or REFUTED per clause with the executed output that decides it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,51 @@
+{
+  "id": "EV-1-FIX2-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-1-FIX2 build-QA proof: does the sweep gate key on what was actually closed",
+  "objective": "IS EV-1-FIX2'S CLAIM SUPPORTED? Re-run the gates, read the diff, verify each clause against executed output. EV-1-FIX2 repaired the SECOND refutation of one invariant. History, because it decides how hard to push: EV-1 claimed retirement is an invariant of the committed write transaction and was refuted on CALL-SITE coverage (apply_cas never called the sweep). EV-1-FIX wired apply_cas and was refuted on INPUT-FORM coverage (a mixed committed/working batch skipped the sweep because the gate keyed on the batch's MAXIMUM version_start). BOTH REFUTATIONS CAME FROM A CROSS-FAMILY FALSIFICATION LENS AFTER A PROOF LENS HAD PASSED THE NODE. EV-1-FIX2 moves the gate to key on committed node windows ACTUALLY CLOSED - re-derive around crates/hylla-storage-libsql/src/apply.rs:562, BatchWriteOutcome.committed_node_closes around :56-63, filled per node in write_batch around :1553-1580. Builder reports 395 run / 394 pass / 1 fail, the failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k which is EV-2's scope and RED BY DESIGN. RE-DERIVE EVERY LINE NUMBER. THE PROBE FILES ARE THE CASCADE'S ORACLE AND ARE OFF LIMITS: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs must be BYTE-UNCHANGED, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Verify with git ls-files -s and REPORT WHAT YOU SEE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX2"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/tests/apply_cas_mixed_band.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE MIXED-BATCH ORACLE RE-EXECUTES: a Structural apply_cas batch closing a COMMITTED node window while carrying a working-band sibling leaves ZERO open node_embeddings rows for the closed identity, and top_k at HEAD does not return it. Confirm the test asserts the window is CLOSED AT THE COMMITTING SNAPSHOT, not merely absent from top_k.",
+    "THE GATE READS WHAT WAS CLOSED, NOT A SUMMARY OF THE INPUT. Read the decision expression: it must reference committed node windows actually closed by this transaction and reference NO batch-wide maximum, minimum, first or last element, and no count. This is the whole repair - a per-batch aggregate cannot express a per-node property.",
+    "IT DID NOT BUY THE ORACLE BY OVER-SWEEPING: a batch closing ONLY working-band rows still performs no committed retirement, so live working embeddings are not retired (GUARD).",
+    "EV-2'S PROBE STILL FAILS. A run in which probe_gdd_commit_route_... PASSES means promote_working was wired, which is out of scope and a defect, not a bonus (GUARD).",
+    "NO REGRESSION AND NO DUPLICATION: probe_plain_apply_empty_evict_..., the evict control, sweep_cardinality and apply_cas_sweep all still pass with both probe files byte-unchanged, and the crate still contains ONE sweep (GUARD).",
+    "THE FOUR-PART REACHABILITY RECORD IS REAL, NOT DECORATIVE. Section 6.4b requires each falsifier to record the mutation, the state it leaves, WHICH ASSERTION OBSERVES IT AND WHY IT IS REACHED, and which assertions stay GREEN and why. The evidence claims both falsifiers carry it. CHECK THE REASONING AGAINST THE CONTROL FLOW - a plausible-sounding argument that is wrong is worse than none, and two sibling branches had exactly that.",
+    "Counts, clippy -p hylla-storage-libsql --all-targets --all-features -D warnings and fmt --check are GREEN when YOU run them. Report what YOU observe."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets --all-features -- -D warnings",
+    "git ls-files -s on both probe paths and git diff on the crate - READ-ONLY git.",
+    "DO NOT EDIT ANY FILE. Restore immediately and say so if a check needs a mutation."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

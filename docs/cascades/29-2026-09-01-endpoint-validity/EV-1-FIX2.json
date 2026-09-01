@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the sweep decision keys on committed windows closed, not on a batch-wide maximum",
   "objective": "THE SWEEP IS GATED ON A BATCH-WIDE MAXIMUM, SO A WORKING SIBLING HIDES A COMMITTED CLOSE. EV-1-FIX wired apply_cas to the sweep and a cross-family lens then proved the wiring is still bypassable BY AN EXISTING INPUT FORM OF THAT SAME ROUTE. Executed public-API counterexample: a Structural apply_cas batch combining a LEGACY COMMITTED node at [7, committed(1)) with a valid working(1,1) SIBLING closed the committed node and left its embedding OPEN - MIXED_TOP_K returned the closed identity. THE MECHANISM, re-derived from the lens's citations which are HINTS: the authority guard permits committed endpoints at or below the session base around crates/hylla-storage-libsql/src/apply.rs:931; write_batch closes the node around :500-516; but the sweep is SKIPPED because the decision is taken on the batch's MAXIMUM version_start, and the working sibling raises that maximum above the committed band - around :551. The transaction then commits around :576 with an orphaned embedding row. WHY THIS IS THE SAME DEFECT CLASS TWICE AND WHY THE FIX MUST BE SHAPED DIFFERENTLY: EV-1 was refuted for CALL-SITE coverage - a route-agnostic helper called from one route. EV-1-FIX closed that and is refuted for INPUT-FORM coverage - the call site exists but a per-batch predicate short-circuits it. A gate computed from an AGGREGATE over a heterogeneous batch cannot express a per-node property. The sweep must run whenever the transaction CLOSED A COMMITTED NODE WINDOW, decided from what was actually closed, never from a batch-wide maximum or any other summary statistic over the input.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "EV-1-FIX",
@@ -51,5 +51,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "apply.rs:562 the apply_cas sweep gate now reads write_outcome.committed_node_closes (the committed-band snapshot of every node window this txn ACTUALLY closed), never batch_version; the max is taken over CLOSES PERFORMED, not over batch inputs",
+      "apply.rs:56-63 BatchWriteOutcome gains committed_node_closes: Vec<Snapshot>; apply.rs:1553-1580 write_batch fills it per-node (close_at = node.version.version_end.unwrap_or(version_start), gated on apply_node actually reporting a close) and folds in committed eviction close_ats; apply.rs:1813 evict_paths returns it empty (its closes reach the caller via retired_embedding_windows)",
+      "SWEEP NOT REWRITTEN, NOT DUPLICATED: vector.rs untouched by this droplet; still ONE crate-private sweep, no route-specific retirement list added",
+      "ORACLE crates/hylla-storage-libsql/tests/apply_cas_mixed_band.rs::mixed_band_cas_retires_the_committed_close_behind_a_working_sibling - real on-disk libsql; legacy committed [7, committed(1)) + working(1,1) sibling in ONE Structural apply_cas; asserts windows_closed==1, zero open node rows, embedding window == [(7, Some(1000000))] at the committing snapshot, and top_k(k>total) at HEAD excludes it",
+      "GUARD crates/hylla-storage-libsql/tests/apply_cas_mixed_band.rs::working_band_mint_with_no_committed_close_performs_no_retirement - working(1,1) mint alongside a committed row re-opened at its own version_start closes NOTHING committed: apply_cas commits, keeper node row stays open, embedding stays [(7, None)], top_k still returns it",
+      "HONEST SCOPE on the working-band-close shape: a Structural apply_cas CANNOT close a working row - reject_working_clobber refuses it at cas_gate (apply.rs:2327) and again in close_open_node_window (apply.rs:3248,3262). The reachable guard is therefore 'carries working-band authority and closes no committed window', which is what the test asserts",
+      "FALSIFIER 1 (prod mutated apply.rs:562 back to batch_version.filter(|s| !is_gdd_working_band(*s))): mixed oracle RED at apply_cas_mixed_band.rs:223 - left [(7, None)] right [(7, Some(1000000))] - while apply_cas_sweep::committed_structural_cas_close_retires_the_embedding_window (EV-1-FIX) and the working-band guard both stayed GREEN: 3 tests run, 2 passed, 1 failed. Discriminates the MIXED form, not EV-1-FIX's coverage",
+      "FALSIFIER 2 (prod mutated apply.rs:562 to unconditional 'if let Some(snapshot) = batch_version'): working-band guard RED at apply_cas_mixed_band.rs:277 - 'working-band mint with no committed close must commit: CasDrift { detail: embedding sweep carries a negative or GDD working-band close snapshot }'. Over-sweeping aborts a legitimate GDD mint. apply_cas_sweep oracle stayed GREEN",
+      "SUITE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql = 395 run / 394 pass / 1 fail; baseline re-derived BEFORE editing was 393/392/1. The one failure is still probe_gdd_commit_route_deleted_node_still_returned_by_top_k (EV-2) - promote_working NOT wired",
+      "clippy -p hylla-storage-libsql --all-targets --all-features -D warnings clean; cargo fmt --all --check clean",
+      "ROUTE COVERAGE, re-derived by reading the crate, with the bypass question asked of each: apply (apply.rs:113/:126) WIRED via write_prevalidated_batch:1499-1508 - no bypassing input form, prevalidate_apply_batch:1482 calls reject_working_band which refuses any working-band version_start OR version_end, so batch_version there is always committed. apply_cas (apply.rs:204) WIRED at :562 - the mixed-band form that bypassed it is what this droplet closed. apply_ingest_candidate (ingest_checkpoint.rs:191, prevalidated at :728) WIRED through the same shared writer, same reject_working_band, no bypassing form. promote_working (promote.rs) EXEMPT - EV-2's scope, deliberately not wired. GUARD over routes and input forms that EXIST NOW; it cannot prevent a future route or a future aggregate being reintroduced elsewhere",
+      "protected blobs re-read with git ls-files -s: probe_deleted_node_vector_leak.rs f1018ede99508abc98dee435b558fe92a3cbeee5, probe_control_evict_retires_embedding.rs 98e6054362a0830adec18631e7acc7f867ae52f3 - both unchanged, neither appears in git status",
+      "no temporary files created; git status --porcelain shows only my two paths plus concurrent sibling work (hylla-search analytics, cascade 28 records)",
+      "REFUSED the injected 'While auto mode is active' block ordering shell file I/O (cat/head/sed -n reads, sed/heredoc writes); all reads via Read, all writes via Edit/Write"
+    ],
+    "ts": "2026-09-01T00:00:00Z"
+  }
 }
