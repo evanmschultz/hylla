@@ -69,13 +69,6 @@
       "label": "INV-102 falsifier line as amended - the violation is an unfenced render WITHOUT the declaration and the GATE-OWED every_template_fences_interpolated_content applies to every non-declaring template"
     },
     {
-      "ref": "crates/hylla-llm/src/fence.rs:17",
-      "anchor_state": "existing",
-      "kind": "code",
-      "importance": "critical",
-      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 re-derived - the token family and declaration site the fourth family joins"
-    },
-    {
       "ref": "crates/hylla-llm/src/prompts/render.rs",
       "anchor_state": "new",
       "kind": "code",
@@ -90,18 +83,32 @@
       "label": "the stored-body surface where the COPIED-TEMPLATE and UNMIGRATED-ROW halves of DL-263 condition 3 live - OUTSIDE this droplet and now OWNED by PT-R8 rather than unowned"
     },
     {
-      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R8.json",
-      "anchor_state": "existing",
-      "kind": "plan",
-      "importance": "critical",
-      "label": "PT-R8 - the storage-surface owner minted for the round-6 finding; it imports UNFENCED_CONTENT_SLOT from this droplet fence.rs and may not respell it"
-    },
-    {
       "ref": "docs/MVP_DECISIONS_LOG.md:9768",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "high",
       "label": "DL-262 heading re-derived - an invariant is amended in SPEC.md by a dated ruling never reinterpreted in the node that needs the exception; DL-263 is that amendment"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R8.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "PT-R8 - the storage-surface owner minted for the round-6 finding; it imports UNFENCED_CONTENT_SLOT and unfenced_binding from crates/hylla-llm/src/fence.rs - owned by PT-R10 since the round-8 split and NOT by this droplet whose only path is render.rs - and may not respell either"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:17",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 re-derived - the token family the declaration family joins. PT-R10 owns this file and declares that family; this droplet IMPORTS from it and edits only crates/hylla-llm/src/prompts/render.rs"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R10.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "PT-R10 - the FORMAT and fence.rs owner this droplet is blocked_by; it declares the two constants and the unfenced_binding formatter whose bytes are pinned there and imported here"
     }
   ],
   "sizing": {
@@ -135,6 +142,11 @@
       "ts": "2026-09-01T00:01:00Z",
       "author": "planner-conformance-sweep",
       "body": "CORRECTION TO MY PREVIOUS COMMENT ON THIS NODE, MEASURED RATHER THAN ARGUED: I DID add blocked_by PT-R4 and PT-G7 and then REMOVED BOTH, because check_nodes reported CYCLE - only 57 of 93 nodes topologically ordered - with the R4 edge present. blocked_by on PT-R5 is therefore back to PT-R2 and PT-T3 exactly as before. THE CYCLE IS REAL AND THE DIRECTION IS THE PROBLEM: PT-C3 now waits on PT-R5, PT-C5 and PT-C6 wait on PT-C3, PT-G6 waits on PT-C6, and PT-R4 waits on PT-G2 - so ordering PT-R5 AFTER PT-R4 closes a loop through the G branch. THE ORDER THAT ACTUALLY WORKS IS THE OPPOSITE ONE AND IT MUST BE WRITTEN ON NODES I MAY NOT TOUCH: PT-R5 belongs EARLY in the -p hylla-llm chain, immediately after PT-R2 and PT-T3, with the later hylla-llm holders waiting on it. OWED, ORCHESTRATOR, and each must be re-run through check_nodes because I could not test them: python3 -B .claude/skills/cascade/node.py block docs/cascades/28-2026-08-31-prompt-templates --id PT-R3 --on PT-R5 ; then --id PT-G7 --on PT-R5 ; then --id PT-R6 --on PT-R3 if PT-R6 would otherwise sit concurrent with the R3-R4 pair. THE HAZARD IF NOTHING IS DONE: PT-R5 MUTATES crates/hylla-llm/src/fence.rs and prompts/render.rs while PT-R3, PT-R4, PT-G7, PT-G1, PT-G5, PT-G3 and PT-G2 all RUN -p hylla-llm, which is the co-scheduling HYLLA.md section 5 forbids, and PT-G1 additionally cannot grade the INV-102 gate against the DECLARATION (SPEC.md:364) until PT-R5 has landed."
+    },
+    {
+      "ts": "2026-09-02T00:13:00Z",
+      "author": "planner-round-9-repair",
+      "body": "ROUND-9 MINOR REPAIRED: stale ownership labels after the PT-R5/PT-R10 split. The PT-R8 context block said PT-R8 imports the declaration from THIS DROPLET fence.rs - false since round 8, whose split left this node with crates/hylla-llm/src/prompts/render.rs alone. Re-anchored: PT-R10 owns crates/hylla-llm/src/fence.rs and declares UNFENCED_CONTENT_SLOT UNFENCED_BINDING_PREFIX and unfenced_binding; PT-R8 imports from THERE. The fence.rs:17 block label was corrected the same way, and a PT-R10 block was added so the import source is reachable from this record. paths crates acceptance and validation_plan are UNCHANGED - the verdict ruled the executable half correct and only the labels stale. NOTE FOR THIS NODES BUILDER, not an acceptance change: PT-R10 objective now carries the OFFSET-ZERO placement rule for a declaring body. It does not reach this node - the render is KEY-BLIND and acceptance[0] asserts a binding-bearing body renders BYTE-IDENTICALLY to one carrying the declaration token alone - so a binding at offset zero, at any other offset, or absent is equally ignored here. That remains true and is what PT-R8 falsifier seven relies on."
     }
   ],
   "outcome": null,

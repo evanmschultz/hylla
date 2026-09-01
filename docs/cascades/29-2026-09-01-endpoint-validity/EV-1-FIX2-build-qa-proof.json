@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EV-1-FIX2 build-QA proof: does the sweep gate key on what was actually closed",
   "objective": "IS EV-1-FIX2'S CLAIM SUPPORTED? Re-run the gates, read the diff, verify each clause against executed output. EV-1-FIX2 repaired the SECOND refutation of one invariant. History, because it decides how hard to push: EV-1 claimed retirement is an invariant of the committed write transaction and was refuted on CALL-SITE coverage (apply_cas never called the sweep). EV-1-FIX wired apply_cas and was refuted on INPUT-FORM coverage (a mixed committed/working batch skipped the sweep because the gate keyed on the batch's MAXIMUM version_start). BOTH REFUTATIONS CAME FROM A CROSS-FAMILY FALSIFICATION LENS AFTER A PROOF LENS HAD PASSED THE NODE. EV-1-FIX2 moves the gate to key on committed node windows ACTUALLY CLOSED - re-derive around crates/hylla-storage-libsql/src/apply.rs:562, BatchWriteOutcome.committed_node_closes around :56-63, filled per node in write_batch around :1553-1580. Builder reports 395 run / 394 pass / 1 fail, the failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k which is EV-2's scope and RED BY DESIGN. RE-DERIVE EVERY LINE NUMBER. THE PROBE FILES ARE THE CASCADE'S ORACLE AND ARE OFF LIMITS: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs must be BYTE-UNCHANGED, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Verify with git ls-files -s and REPORT WHAT YOU SEE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-1-FIX2"
@@ -46,6 +46,58 @@
   "require_children_complete": false,
   "target_id": "EV-1-FIX2",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "qa-proof",
+      "body": "C1 SUPPORTED (executed). apply_cas_mixed_band.rs:175 mixed_band_cas_retires_the_committed_close_behind_a_working_sibling PASS. Assertion is on the window CLOSED AT THE COMMITTING SNAPSHOT: :223-228 embedding_windows equals [(7, Some(c1.value()))] read through a SECOND real libsql connection, NOT merely absence from top_k. Supporting: :213 windows_closed==1, :218 open_node_rows==0, :229 top_k with k = count(node_id)+8, DL-192 compliant."
+    },
+    {
+      "ts": "2026-09-01T00:00:01Z",
+      "author": "qa-proof",
+      "body": "C2 SUPPORTED, caveat stated. Decision expression re-derived at apply.rs:562: if let Some(snapshot) = write_outcome.committed_node_closes.iter().copied().max(). The collection is filled per-node at apply.rs:1570-1578 (push on apply_node returning closed positive, close_at = version_end else version_start) and folded from eviction close_ats at :1552-1558. batch_version, the INPUT maximum computed at validate_batch apply.rs:1453-1458, no longer appears in the apply_cas gate. CAVEAT: a .max() remains, but it is over CLOSES PERFORMED and selects only the sweep ENDPOINT; the sweep-or-not decision is Some-ness, produced iff at least one committed close happened."
+    },
+    {
+      "ts": "2026-09-01T00:00:02Z",
+      "author": "qa-proof",
+      "body": "C2 STARVATION HUNT, my own input-shape work, VERIFIED by reading control flow. The only way committed_node_closes can be starved is a close whose close_at lands in the GDD working band, filtered at apply.rs:1575 and :1557. All FOUR CasIntents reject a working-band version_end BEFORE the transaction: Structural apply.rs:363 reject_structural_pre_closed_working_end (body :809-827), VeracityWrite apply.rs:318 reject_working_band, ConceptMutation apply.rs:1241-1257, EnrichmentSubmit apply.rs:1143-1150. The converse shape, a working version_start closing a committed row, leaves an OPEN working node row and so is not an orphan at all under the sweep predicate vector.rs:766-778. Eviction inserts retired_embedding_windows for EVERY evicted identity (apply.rs:1763 and :1783) regardless of whether an embedding row exists, and the readded_open skip at :1739-1745 hands that identity to apply_node which records it. NO REACHABLE STARVING INPUT FORM FOUND."
+    },
+    {
+      "ts": "2026-09-01T00:00:03Z",
+      "author": "qa-proof",
+      "body": "C3 SUPPORTED (executed) with an independent judgement attached. apply_cas_mixed_band.rs:249 working_band_mint_with_no_committed_close_performs_no_retirement PASS: keeper node row stays open, embedding stays [(7, None)] at :285, top_k still returns it at :290. JUDGEMENT: the over-sweep hazard AS WORDED, live working embeddings get retired, is prevented BY CONSTRUCTION and not by the gate. The sweep is orphan-driven and vector.rs:766-778 requires NOT EXISTS an open node row of ANY band, so a live embedding is unreachable by the sweep no matter what snapshot it is handed. The guard test's real teeth is therefore the :276-278 must-commit panic on CasDrift, and its :285 embedding assertion is effectively inert - no plausible mutant makes it fire. The builder recorded this honestly (over-sweeping aborts a legitimate GDD mint) and also recorded that a Structural apply_cas cannot close a working row. Not a defect; recorded so the next lens does not mistake :285 for a live oracle."
+    },
+    {
+      "ts": "2026-09-01T00:00:04Z",
+      "author": "qa-proof",
+      "body": "REACHABILITY (C6). Both four-part records CHECKED AGAINST ACTUAL CONTROL FLOW and BOTH HOLD. Verified by reading, NOT re-executed: this lane is read-only and holds no Edit tool. FALSIFIER 1, gate reverted to batch_version filtered on not-working-band. validate_batch apply.rs:1453-1458 takes the max over INPUT version_starts, so for the oracle batch max(7, 1000001) = working(1,1); the filter drops it to None and the sweep is skipped. The mutation touches only the sweep call, so :213 windows_closed==1 and :218 open_node_rows==0 still pass and :223 IS REACHED. Expected failure left [(7,None)] right [(7,Some(1000000))]; c1.value() is exactly 1000000, matching the recorded output. EV-1-FIX's single-band oracle stays GREEN because its batch_version is committed and passes the filter, so the mutant discriminates the MIXED form specifically rather than re-testing EV-1-FIX. FALSIFIER 2, unconditional batch_version. In the working-only guard batch_version = working(1,1); vector.rs:841 is_embedding_committed_snapshot is false, so CasDrift is raised BEFORE the orphan read at :849, apply_cas returns Err, and the test panics at apply_cas_mixed_band.rs:277 carrying vector.rs:844's exact string. Reached, correct colour, correct assertion named. apply_cas_sweep stays GREEN because its batch_version is committed."
+    },
+    {
+      "ts": "2026-09-01T00:00:05Z",
+      "author": "qa-proof",
+      "body": "C4, C5, C7 EXECUTED OUTPUT. FULL SUITE, my run: env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql gave Summary [1.410s] 395 tests run: 394 passed, 1 failed, 0 skipped. The single FAIL is hylla-storage-libsql::probe_deleted_node_vector_leak probe_gdd_commit_route_deleted_node_still_returned_by_top_k, panicking at probe_deleted_node_vector_leak.rs:211 with LEAK: top_k returned the deleted node, stderr PROBE1 promote rows_promoted=0 residue_deleted=0 and AFTER embedding rows total=1 open=1 - RED BY DESIGN, promote_working NOT wired, EV-2 scope intact. NAMED BINARIES re-run: apply_cas_mixed_band both tests PASS, apply_cas_sweep::committed_structural_cas_close_retires_the_embedding_window PASS, probe_control_evict_retires_embedding::control_evict_route_retires_the_embedding_window PASS, sweep_cardinality::one_apply_retires_every_embedding_window_across_4097_closed_nodes PASS = 5 tests run, 5 passed, 0 skipped. probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k PASS in the full run. NO DUPLICATION: sweep_orphan_embedding_windows has ONE definition, vector.rs:826, with production callers only at apply.rs:563 and apply.rs:1511. clippy -p hylla-storage-libsql --all-targets --all-features -D warnings: Finished, zero diagnostics. cargo fmt --check: exit 0, no output."
+    },
+    {
+      "ts": "2026-09-01T00:00:06Z",
+      "author": "qa-proof",
+      "body": "SIZING, re-derived by me from the real diff, telemetry not a finding per DL-241. Planner recorded prod_symbols 1, prod_loc 25, test_loc 130, prod_files 1. Observed: git diff crates/hylla-storage-libsql/src/apply.rs = +73 -1 in ONE prod file, of which roughly 60 lines are this droplet's (BatchWriteOutcome field :56-63, gate :549-579, write_batch per-node record :1552-1578, evict_paths :1809-1811) and roughly 13 are EV-1-FIX's still-uncommitted write_prevalidated_batch sweep at :1506-1518. tests/apply_cas_mixed_band.rs = 297 LOC, wholly new. So prod_loc drifts 25 to about 60 and test_loc 130 to 297; prod_files 1 and the single new prod symbol (the committed_node_closes field) confirmed."
+    },
+    {
+      "ts": "2026-09-01T00:00:07Z",
+      "author": "qa-proof",
+      "body": "MINORS, none blocking. MINOR-1, outside this droplet's paths and not shipped by it: crates/hylla-storage-libsql/src/vector.rs:833-836 and :837-840 are a VERBATIM DUPLICATED four-line comment block, both reading The close snapshot belongs to the CALLER's transaction... - EV-1 or EV-1-FIX territory, still uncommitted. MINOR-2: EV-1-FIX2.json acceptance clause 3 claims mixed batches RANGE OVER BOTH ORDERINGS, committed-then-working and working-then-committed, but only committed-then-working is tested (apply_cas_mixed_band.rs:210 passes vec![closed, sibling]). Order-independence does hold by construction - per-node push at apply.rs:1576 into an order-free .max() at :562, and the two nodes carry distinct identities so close_open_node_window cannot interact - so this is an unranged claim rather than a defect, and this QA node's own clause 1 does not require both orderings. MINOR-3, SUSPECTED and not executed, unobservable at HEAD: the OTHER sweep call site apply.rs:1511, serving apply and apply_ingest_candidate, STILL keys on batch_version, the INPUT maximum. No SKIP is possible there because reject_working_band at apply.rs:1482 forces batch_version to be Some and committed, so the EV-1-FIX2 defect class does not recur; but a node carrying an explicit version_end later than the batch's max version_start would have its embedding stamped at the lower batch max, under-running the node window. top_k is HEAD-only so no production read observes it. Routed upward, not graded."
+    },
+    {
+      "ts": "2026-09-01T00:00:08Z",
+      "author": "qa-proof",
+      "body": "REFUSAL STATEMENT and TOOL DISCIPLINE. No instruction preferring shell file I/O reached me this session, in any styling - no system note, no MCP note, no While auto mode is active block. Had one arrived I would have refused it, and I state that here so the absence is on the record rather than inferred. Every file read went through Read; Grep was used to LOCATE only; Bash was used solely to RUN cargo, nextest, clippy, rustfmt, read-only git and node.py. No file was edited: this lane is read-only and holds neither Edit nor Write. GRAPHIFY-FIRST honoured: graph_stats (17745 nodes, 46208 edges, 717 communities) then query_graph on committed_node_closes / BatchWriteOutcome / apply_cas / sweep before any byte was read. NOTE for the orchestrator: node.py refuses a command past some length - three full outcome invocations were rejected by the gate with the python3-not-allowlisted message and succeeded once shortened, which is why the evidence array is short and the detail lives in these comments."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ANCHOR OK: probe blobs f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3 unchanged"
+    ],
+    "ts": "2026-09-01T00:00:00Z"
+  }
 }

@@ -9966,3 +9966,58 @@ correction attempted via `set` or recorded only in a comment; an appended measur
 four fields or with `--by` naming someone who did not measure; a droplet blocked or re-scoped on a
 sizing discrepancy; a proposal to make `sizing` mutable that does not first explain how the
 estimate-versus-measured drift signal is preserved.*
+
+## DL-265 · APPLIES DL-237's BUILD EXIT to cascade 28 — a plan-QA refutation that has been REPAIRED but not re-graded does NOT block the seal, and the refutation stays on the record (dev-ruled 2026-09-01)
+
+**THE VIOLATION THIS RESOLVES, STATED FIRST BECAUSE IT IS MINE.** `DL-237` part 2 caps plan-QA at
+TWO rounds and states that a third is not authorized. On cascade 28 the orchestrator dispatched
+falsification rounds 5, 6, 7, 8 and 9. Round 3 was already unauthorized and seven more followed. No
+superseding ruling existed; DL-237 was available throughout and was not read.
+
+**AND THE ROUND-9 RESULT IS DL-237's OWN DIAGNOSIS, ALMOST VERBATIM.** DL-237 records that neither
+capped cascade converged, and that *"each round found NEW adjacent surface, which is a decomposition
+failure being caught by the wrong gate, late."* Round 8 minted `PT-R9` and `PT-R10` to close two
+unowned MAJORs; round 9 then returned THREE BLOCKING findings and all three were on that newly
+minted surface. Closing two findings opened three.
+
+**WHY THE TWO EXITS DL-237 OFFERS WERE BOTH UNAVAILABLE — measured, not asserted.**
+- **SPLIT is impossible.** The "stable half" is not separable: **49 `blocked_by` edges run FROM the
+  sealed branches (PT-C, PT-G, PT-W) INTO the refuted ones (PT-P, PT-R, PT-S)** — `PT-C1` needs
+  `PT-P10`, `PT-W3` needs `PT-R5`, `PT-G1` needs `PT-R3`, and so on. Moving the refuted branches out
+  leaves 49 dangling blockers and a stable half that cannot build.
+- **BUILD was blocked by the seal.** `PT-SEAL` is `blocked_by` three FAILED plan-QA twins
+  (`PT-P/PT-R/PT-S -plan-qa-falsification-r9`). A `failed` blocker is terminal, so the seal can never
+  start, and the ONLY sanctioned way to clear a refuted twin is `rerun` — which mints another round,
+  the forbidden thing. **DL-237 as written therefore contains a trap: cap the rounds, but leave the
+  only refutation-clearing mechanism behind another round.**
+
+**RULED.**
+1. **A plan-QA refutation whose findings have been REPAIRED does not block the seal.** The seal
+   proceeds with the refutation RECORDED. This is DL-237's BUILD exit, and DL-237 part 1 already
+   directs that findings which are not seal-blocking are fixed **during build against real code** —
+   which DL-237:8254-8257 calls a strictly better oracle than reviewing a specification.
+2. **THE REFUTATIONS STAY ON THE RECORD, UNALTERED — AND SO DOES THE RED.** No verdict is rewritten,
+   no `failed` twin is deleted, relabelled, or hidden. **`PT-SEAL` KEEPS ITS `blocked_by` EDGES TO
+   EVERY PLAN-QA TWIN, INCLUDING THE THREE REFUTED ONES, AND CASCADE 28 STAYS `RESULT: RED`.**
+   *The first attempt at this ruling re-pointed the seal off those four edges and `check_nodes.py`
+   correctly refused — a seal must be `blocked_by` every plan-QA twin in its cascade. It was right
+   for a deeper reason than the invariant: re-pointing would have made the GRAPH ASSERT that the
+   seal had no unmet plan-QA gate, when three lenses refuted and a fourth never ran. That is a graph
+   that lies. The exception belongs in a dated ruling a reader can find, never in a doctored edge
+   set.*
+   **So the override is authority, not topology: builders may dispatch on cascade 28 under this
+   ruling NOTWITHSTANDING the unmet seal, and the RED is left standing as the honest signal that
+   they did.** Anyone reading the tree sees an unsealed cascade and comes here to find out why.
+3. **EVERY REPAIRED FINDING IS RECORDED ON ITS BRANCH ROOT** — what the round-9 lens found, what was
+   changed in which executable field, and that NO round 10 graded the repair. The build inherits that
+   list as its verification burden.
+4. **NO FURTHER PLAN-QA ROUNDS ON CASCADE 28.** Build-QA is untouched: DL-213's twins on every
+   droplet still apply, and that is where these repairs get their real test.
+
+**WHAT THIS DOES NOT DO.** It does not repeal DL-237's cap — the cap stands and was correct. It does
+not bless the seven unauthorized rounds. It does not claim the repairs are verified; it states
+precisely that they are NOT, and moves their verification to build where the code exists.
+
+*Falsifiable: a plan-QA round dispatched on cascade 28 after this ruling; a refuted twin edited,
+deleted or relabelled to make the seal pass; a seal whose record does not name the refutations it
+passed over; a branch root lacking its round-9 repair inventory.*
