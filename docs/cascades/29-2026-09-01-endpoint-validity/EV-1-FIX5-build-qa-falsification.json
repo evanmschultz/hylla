@@ -1,0 +1,52 @@
+{
+  "id": "EV-1-FIX5-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-1-FIX5 build-QA falsification: the sixth attempt",
+  "objective": "CAN EV-1-FIX5 CLAIM BE FALSE? YOU ARE THE SIXTH FALSIFICATION ATTEMPT ON ONE INVARIANT AND THE PREVIOUS FIVE ALL SUCCEEDED, each after a proof lens had passed the node: CALL-SITE coverage, INPUT-FORM coverage, a batch-scalar ENDPOINT, a per-IDENTITY max standing in for a per-GENERATION value, and an unenforced UNIQUENESS assumption that let overlapping windows multiply one embedding into two candidates and silently commit the wrong classification. EV-1-FIX5 adds a fail-loud refusal for that multiplication. RE-DERIVE EVERY LINE NUMBER: the refusal around crates/hylla-storage-libsql/src/vector.rs:825, the ordering around :808, the verification read around :892, the new tests around :4798 and :4849. Suite stands at 407 run / 406 pass / 1 fail, the failure being the EV-2 probe which is RED BY DESIGN and must STAY red.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX5",
+    "EV-1-FIX5-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE REFUSAL BOUNDARY. It fires when two node windows CONTAIN the same embedding start. Probe the edges: windows that TOUCH but do not overlap, windows that overlap at exactly one snapshot, three or more overlapping windows, and an overlap where one of the two windows is the working band or carries a negative end. Does the refusal fire when it should and stay silent when it should not?",
+    "ATTACK 2, CAN IT STILL BE MADE TO PICK? The proof lens argues no row is ever selected because the guarded branch returns Err and the embedding primary key forbids two open rows per identity and start. Attack BOTH halves - find any path where the classification loop processes two rows for one embedding, and any way two open embedding rows can share identity and start.",
+    "ATTACK 3, THE ORDERING IS LOad-BEARING AND UNTESTED AS SUCH. The refusal only works because ORDER BY makes duplicates ADJACENT so one comparison against the predecessor suffices. Break the ordering - remove it or reorder its keys - and determine whether a multiplied pair can slip past the adjacency check. If it can, the refusal depends on an ordering nothing asserts.",
+    "ATTACK 4, THE VERIFICATION READ. It is documented as sharing the overlap blind spot with the sweep, mitigated because the multiplied shape is refused upstream. Verify that mitigation is COMPLETE: is there any path reaching the verification read with a multiplied row still present?",
+    "ATTACK 5, THE REACHABILITY CLAIM. The droplet is labelled a GUARD because no production writer creates an overlap. The proof lens spot-checked eviction and reconcile and found the named non-pipeline caller has zero production callers, but labelled its sweep SUSPECTED rather than exhaustive. FIND A WRITER IT MISSED - any route that inserts or updates a nodes row without a forward guard against an existing closed window.",
+    "ATTACK 6, GRADE THE 6.4b RECORDS against ACTUAL control flow, and note this seam has produced THREE FALSE reachability records already. The EV-1-FIX5 falsifiers each name the arm they claim to reach; verify by running that they reach THAT arm and not an earlier error.",
+    "CONFIRM: 407/406/1 with the sole failure the EV-2 probe; all four multi-close tests, the live-generation skip, the working-band deferral, the negative refusal and the unbounded refusal still pass; both probe blobs at their anchored ids; exactly one production sweep definition."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "A FALSIFIER MUST MUTATE PRODUCTION SOURCE. NEVER loosen, edit or delete a test assertion to produce a red. Name the arm each mutation ACTUALLY reaches, verified by running it.",
+    "RESTORE EVERY MUTATION AND KEEP ALL SCRATCH OUTSIDE THE REPOSITORY - a rustfmt-dirty stray under a crate tests directory BLOCKS ALL COMMITS repo-wide, which happened on this cascade today.",
+    "DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. You do not record your own outcome and you do not set your own status.",
+    "Begin the final message with exactly VERDICT: REFUTED or VERDICT: SUPPORTED on its own first line, then BLOCKING, MAJOR and MINOR as SEPARATE LABELLED SECTIONS, NUMBERED, writing None. for an empty section."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
