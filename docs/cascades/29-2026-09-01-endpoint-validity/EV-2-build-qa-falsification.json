@@ -1,0 +1,55 @@
+{
+  "id": "EV-2-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-2 build-QA falsification: find the promote-leg form that still leaks",
+  "objective": "CAN EV-2 CLAIM BE FALSE? THIS INVARIANT HAS BEEN BROKEN TWICE ON THE OTHER ROUTE AND BOTH TIMES A PROOF LENS HAD ALREADY PASSED THE NODE. EV-1 was refuted on CALL-SITE coverage: apply_cas never called the sweep. EV-1-FIX was refuted on INPUT-FORM coverage: a batch mixing a committed node with a working sibling skipped the sweep because the gate keyed on the batch MAXIMUM version_start. The distilled lessons are that a route-agnostic helper called from one route is a helper and not an invariant, and that an aggregate over a heterogeneous batch cannot express a per-node property. YOU ARE GRADING THE THIRD ROUTE, promote_working, WITH THAT HISTORY AS YOUR BAR. RE-DERIVE EVERY LINE NUMBER cited by EV-2 - crates/hylla-storage-libsql/src/promote.rs at :300-315, :342-357, :363-371 and :482, and the helper beside crates/hylla-storage-libsql/src/vector.rs:623 - as hints only. Note there is a SECOND promote.rs in this workspace, crates/hylla-harness/src/promote.rs, which is NOT the target. THE TWO PROBE FILES ARE OFF LIMITS AND ARE THIS CASCADE ORACLE: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Confirm with git ls-files -s and REPORT BOTH IDS YOU OBSERVE; if either differs, STOP and say so first.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2",
+    "EV-2-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/promote.rs",
+    "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE PRE-SESSION CLOSE, AND START HERE BECAUSE IT IS STRUCTURALLY THE MOST LIKELY LEAK ON THIS ROUTE. promote_working RE-STAMPS closes that already existed BEFORE the session, moving them forward to the committed(N+1) snapshot. Those rows are closed by this transaction in one sense and were closed earlier in another. Determine EXACTLY which set the sweep ranges over. CONSTRUCT the case: a node whose window was ALREADY CLOSED before the GDD session, carrying a still-open embedding, present in a promotion that re-stamps it. If its embedding survives the promotion open, EV-2 leaks on the very shape its own re-stamp creates.",
+    "ATTACK 2, INPUT-FORM ENUMERATION, THE DIMENSION THAT BROKE THE LAST REPAIR - and no round has enumerated it on THIS route. Vary the working set systematically: several nodes closed in one promotion; a close mixed with an open and with an update; a node closed and re-added under the same identity in the same session; a promotion closing ZERO nodes; a promotion whose only closes are on the EDGE leg. Find one that closes a committed window and leaves an embedding open.",
+    "ATTACK 3, HUNT A SURVIVING AGGREGATE on this route specifically: any place a per-promotion summary - a maximum or minimum snapshot, a first or last element, a count, a single scope triple lifted from one row - stands in for a per-node property. That substitution is the exact mechanism of the second refutation.",
+    "ATTACK 4, OVER-SWEEP FROM THE OTHER SIDE. Construct a case where the promotion RETIRES an embedding whose node window is still OPEN - a node promoted forward rather than closed, or a live node in the same artifact and branch. That is a WORSE defect than the leak it fixes, and buying the oracle by sweeping unconditionally is the obvious wrong repair.",
+    "ATTACK 5, IS THE SCOPE FIXTURE ACTUALLY DISCRIMINATING? EV-2 own validation plan requires falsifier 2 to go RED TWICE ON DIFFERENT ASSERTIONS. Re-run both directions yourself: (a) a wrong artifact triple must fail the S1 half, (b) deleting the scope triple from the anti-join must fail the S2 half. IF (b) GOES GREEN THE FIXTURE IS BLIND AND THE DROPLET IS NOT SATISFIED - that blindness is precisely what refuted the previous cut, and it must be reported rather than adjusted away.",
+    "ATTACK 6, GRADE THE 6.4b REACHABILITY RECORDS. For every falsifier EV-2 declares, check the four parts against real control flow: the mutation, the state it leaves, WHICH assertion observes it and why it is REACHED, and which assertions stay GREEN and why. A PLAUSIBLE-SOUNDING REACHABILITY ARGUMENT THAT IS WRONG IS A BLOCKING FINDING. Two named ways it fails: a mutation absorbed by a COMPILE ERROR so the red never comes from behaviour, and a property UNFALSIFIABLE BY CONSTRUCTION. Falsifier 3 is the one to press - it demands an injected error between commit and sweep, and if that is not actually observable the clause is unfalsifiable.",
+    "ATTACK 7, THE SCOPE EV-2 DISCLAIMS. EV-2 explicitly does NOT claim a future writer must call the sweep, and assigns that to EV-2b as a named-recogniser GUARD. Confirm EV-2 does not smuggle the universal back in - and separately confirm the DECLARED scope is not WIDER than the actual recogniser, which is the mislabelling this methodology treats as the defect rather than the narrowness itself.",
+    "CONFIRM THE STANDING INVARIANTS: the whole -p hylla-storage-libsql suite runs, both tests in probe_deleted_node_vector_leak.rs are GREEN, probe_control_evict_retires_embedding passes, the crate contains ONE sweep implementation and not two, and both probe blobs match the anchored ids."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "A FALSIFIER MUST MUTATE PRODUCTION SOURCE. NEVER loosen, edit or delete a test assertion to produce a red - a red obtained that way proves nothing and destroys the oracle.",
+    "RESTORE EVERY MUTATION AND DELETE EVERY TEMPORARY FILE YOU CREATE. A stray file under tests/ is compiled and run by the merge gate, and a rustfmt-dirty stray BLOCKS ALL COMMITS repo-wide. Finish with read-only git status --porcelain and CONFIRM IN YOUR VERDICT that the tree is byte-clean.",
+    "DO NOT RUN ANY GIT COMMAND THAT WRITES, and DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/. Your verdict is returned as TEXT and landed by a separate deterministic step; a lens on this cascade wrote its own outcome record and froze the node in a state no sanctioned write can repair.",
+    "Always pass CARGO_TARGET_DIR=/private/tmp/hylla-gate; never create a new target directory - one run that did consumed 91 GB. If a result surprises you in EITHER direction, cargo clean -p hylla-storage-libsql and re-run before believing it.",
+    "Begin the final message with exactly VERDICT: REFUTED or VERDICT: SUPPORTED on its own first line, then BLOCKING, MAJOR and MINOR in SEPARATE LABELLED SECTIONS, NUMBERED within each, writing None. for an empty section. State CONFIRMED or REFUTED per attack with the EXECUTED output that decides it, cite file:line, and end with the byte-cleanliness statement and the two observed blob ids."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
