@@ -6,29 +6,52 @@
   "kind": "audit",
   "lens": null,
   "title": "The D25 overlap ledger, and the external gate blocked_by cannot express",
-  "objective": "Two cascades on one file is the defect this project keeps paying for, and blocked_by resolves only WITHIN a cascade dir - check_nodes.py validates one directory, so an RA node can carry no edge to a D25 node. The ordering therefore has to live somewhere a dispatcher will read. This node produces that record: a per-file and per-lane ledger derived from the real D25 records (jq over docs/cascades/18-2026-08-29-d25/*.json), naming every path any D25 node claims and every -p crate any D25 validation_plan names, set against RA's own claims. It also records the STATE of D25 as measured, not as reported: check_nodes.py on that dir returns RED with 17 problems, three of them D25-SEAL blocking on FAILED plan-QA records (D25-plan-qa-falsification-r6, D25-R-..., D25-S-...) which are terminal, so D25 cannot currently dispatch a single builder. RA's own droplets do not depend on D25 landing - they are chosen precisely so they do not - but the developer's end-to-end goal does, and that dependency has to be visible rather than inferred. Read-only: this node writes nothing outside its own record.",
+  "objective": "Two cascades writing one file is the defect this project keeps paying for, and blocked_by resolves only WITHIN a cascade directory - check_nodes.py validates one directory at a time, so an RA node can carry no ordering edge to a D25 node. The ordering therefore has to live somewhere a dispatcher will read. This node produces that record: a per-file, per-lane and per-DEPENDENCY ledger DERIVED AT LEDGER TIME from the real D25 records (jq over docs/cascades/18-2026-08-29-d25/*.json), naming every path any D25 node claims, every -p crate any D25 validation_plan names, and every crate in the transitive dependency closure of the RA lanes that D25 mutates, set against the RA claims. Nothing is quoted from a frozen list, and no figure in this record is an input to the ledger: an enumeration drifts the moment either cascade is re-planned, so every number the ledger prints is one it measured itself. It MEASURES the state of D25 rather than reporting a remembered one. It also records the UNOWNED GAP, and records it as measured rather than attributed: RA-D2 builds hylla_workflow::shipped::install and RA-D2 acceptance forbids it a production call site, while a grep of every D25 record for that installer, for packaging, and for workflow_upsert returns ZERO - so after RA and all of D25 complete, hylla workflow run still resolves by id through crates/hylla-cli/src/cmd/workflow.rs:76 and returns the typed miss at :79-84. The definitions-directory path authority is unowned too: the D25 path union carries no crates/hylla-config entry, and RA-D2 forbids a literal packaging path under crates/hylla-workflow/src. That gap is OUT OF SCOPE FOR RA and the ledger says so in those words, naming why: every candidate call site is a D25-claimed file, and crates/hylla-settings is IMPOSSIBLE as one because crates/hylla-workflow/Cargo.toml:21 makes hylla-settings a path dependency of hylla-workflow while crates/hylla-settings/Cargo.toml declares no dependency on hylla-workflow, so the reverse call is a Cargo dependency cycle that will not compile. The RA droplets do not depend on D25 landing - they are chosen precisely so they do not - but the developer end-to-end goal does, and so does that call site, and both have to be visible rather than inferred. Read-only: this node writes nothing outside its own record.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THE ORACLE: the ledger names, file by file, that the intersection of RA's paths[] with the union of every D25 node's paths[] is EMPTY, and that the intersection of RA's -p crates with D25's five named lanes (hylla-runtime, hylla-cli, hylla-settings, hylla-mcp, hylla-harness) is EMPTY - each side quoted from the real records, so a later RA node that drifts into a D25 file is caught by re-running the same derivation.",
-    "GUARD: the ledger states that D25 currently cannot dispatch, quoting the three FAILED plan-QA ids D25-SEAL blocks on, and does NOT propose a repair to any D25 record - RA has no authority over another cascade's nodes.",
-    "GUARD: the ledger states, as the external gate, that the developer-visible end-to-end outcome (a real hylla workflow run producing board rows) is NOT delivered by RA and requires D25-W2 plus D25-N2f; a ledger that implies RA alone closes the developer's goal is refuted by this clause."
+    "THE ORACLE - the ledger document. Every half is falsified by that ONE observable being absent, or by any figure in it having been quoted rather than derived; nothing here is asserted by the planner and nothing may be copied from this record into the ledger. (a) INTERSECTIONS. Over docs/cascades/18-2026-08-29-d25/*.json the ledger computes the union of every node paths entry and the union of every -p crate any validation_plan names, intersects BOTH against the RA paths and the RA -p lanes, and REPORTS each intersection file by file and lane by lane - reporting what it found, never asserting a predetermined answer. A NON-EMPTY intersection is a FAILED ledger and must be stated as a failure, not written around. Deriving rather than quoting is the point: an earlier enumeration named five D25 lanes where bytes carry six, and an enumerated constant reports GREEN on an RA node drifting into a lane nobody listed. (b) D25 DISPATCHABILITY, MEASURED. The ledger executes check_nodes.py on that directory and derives the seal blockers from D25-SEAL blocked_by, then states the measured RESULT, the problem count and each blocker id with its measured status, verbatim, whatever they are. It does not pre-commit to a verdict. (c) THE DEPENDENCY AXIS. The ledger also intersects the D25 path union against the TRANSITIVE dependency closure of every RA -p crate, not only against the RA paths, and NAMES every crate in that intersection as a dispatch-time serializer for the orchestrator. crates/hylla-workflow/Cargo.toml:21 declares a hylla-settings path dependency, so a paths-vs-paths ledger reports GREEN while the HYLLA.md section 5 named serializer - never co-schedule a builder MUTATING a crate with an agent RUNNING that crate suite - is being violated. (d) THE UNOWNED GAP, MEASURED AND NOT ATTRIBUTED. The ledger greps every D25 record for the RA-D2 installer symbol, for packaging, and for workflow_upsert, REPORTS the hit counts, and when they are zero states plainly that the production call site seeding the installer AND the definitions-directory path authority are owned by NEITHER cascade and are OUT OF SCOPE FOR RA - naming why: every candidate call site is a D25-claimed file, and crates/hylla-settings cannot be one at all because that call would be a Cargo dependency cycle against crates/hylla-workflow/Cargo.toml:21. It states the same about the developer-visible end-to-end outcome: a real hylla workflow run producing board rows is NOT delivered by RA and additionally needs D25-W2 and D25-N2f, whose own acceptance presupposes a DECLARED workflow rather than seeding one. THE LEDGER MUST NOT ATTRIBUTE THE CALL SITE OR THE PATH AUTHORITY TO ANY D25 NODE, and must not name crates/hylla-settings as a possible site.",
+    "GUARD: the ledger proposes no repair to any D25 record, and this node writes nothing outside its own record - RA has no authority over another cascade nodes. An RA-X that writes no ledger at all satisfies this clause, which is exactly what makes it a guard and not a second oracle."
   ],
   "context_blocks": [
     {
       "ref": "docs/cascades/18-2026-08-29-d25",
       "anchor_state": "existing",
       "kind": "cascade",
-      "label": "the live plan of record for run assembly - 100 nodes, seal RED"
+      "label": "the live plan of record for run assembly. Every count and every status here is telemetry and MUST be re-derived at ledger time"
+    },
+    {
+      "ref": "docs/cascades/18-2026-08-29-d25/D25-SEAL.json",
+      "anchor_state": "existing",
+      "kind": "node",
+      "label": "the seal whose blocked_by names the blockers. DERIVE that list and each blocker status at ledger time; never quote a stored copy of either"
+    },
+    {
+      "ref": "docs/cascades/18-2026-08-29-d25/D25-W2.json",
+      "anchor_state": "existing",
+      "kind": "node",
+      "label": "its oracle presupposes a DECLARED single-agent workflow rather than seeding one - which is why the installer call site is unowned"
+    },
+    {
+      "ref": "crates/hylla-workflow/Cargo.toml:21",
+      "anchor_state": "existing",
+      "kind": "manifest",
+      "label": "hylla-settings is a path dep of hylla-workflow - the axis a paths-vs-paths ledger is blind to and the reason hylla-settings cannot host the installer call site"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/workflow.rs:76",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "db.workflow_get - the ONE resolution surface; the typed miss at :79-84 is what still fires after RA and D25 both complete"
     },
     {
       "ref": ".claude/skills/cascade/check_nodes.py",
       "anchor_state": "existing",
       "kind": "tool",
-      "label": "validates ONE dir, which is why cross-cascade edges do not exist"
+      "label": "validates ONE dir - which is why cross-cascade edges do not exist"
     },
     {
       "ref": "docs/CASCADE_METHODOLOGY.md",
@@ -45,7 +68,12 @@
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/21-2026-08-31-run-assembly",
-    "jq -r '(.paths|tostring)' docs/cascades/18-2026-08-29-d25/*.json  # re-derive the D25 path union; read-only, no cargo"
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/18-2026-08-29-d25  # the D25 state, MEASURED at ledger time; read-only",
+    "jq -r '.paths[]?' docs/cascades/18-2026-08-29-d25/*.json | sort -u  # derive the D25 path union; read-only, no cargo",
+    "jq -r '.validation_plan[]?' docs/cascades/18-2026-08-29-d25/*.json | grep -o -- '-p hylla-[a-z-]*' | sort -u  # derive the D25 lane union rather than quoting one",
+    "jq -r '.blocked_by[]?' docs/cascades/18-2026-08-29-d25/D25-SEAL.json  # derive the seal blockers at ledger time, then read each one status",
+    "rg -n 'packaging|shipped|workflow_upsert|workflow_defs' docs/cascades/18-2026-08-29-d25/  # DERIVE the unowned-gap hit count; a ZERO here is what licenses the out-of-scope sentence, and a NON-ZERO changes it",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -p hylla-workflow --depth 1  # the dependency closure the paths-vs-paths ledger is blind to"
   ],
   "unknowns": [],
   "seams": [],

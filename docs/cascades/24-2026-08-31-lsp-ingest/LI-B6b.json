@@ -18,12 +18,27 @@
     "crates/hylla-mcp/src/tools/ingest.rs"
   ],
   "crates": [
-    "hylla-ingest"
+    "hylla-mcp"
   ],
   "acceptance": [
     "The MCP ingest tool result carries the per-language disposition, with an unregistered language named. One observable: the tool result value."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "the MCP assembly site - and at 703 it builds an EMPTY configuration cascade which is this leg own resolution hazard"
+    },
+    {
+      "ref": "crates/hylla-mcp/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "medium",
+      "label": "already carries both the ingest and settings dependencies"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,

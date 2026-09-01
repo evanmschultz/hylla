@@ -1,0 +1,72 @@
+{
+  "id": "LI-B6c",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the CLI ingest surface carries the do-not-ingest-untrusted-code warning",
+  "objective": "LOCK DL-250 OWED WARNING ON THE CLI SURFACE, AND CLOSE THE HALF THAT IS STILL GENUINELY OPEN. THE PREMISE THIS NODE WAS MINTED ON IS NOW FALSE ON BYTES AND SAYING SO IS THE POINT. RE-DERIVED: crates/hylla-cli/src/cmd/ingest.rs:57-59 ALREADY carries the warning on the IngestAction::Repo variant - WARNING: ingestion runs language servers, which EXECUTE code from the ingested source. Ingest only trusted code. It landed in commit b8fcfb8f, 2026-08-31. The earlier finding that the CLI half was ABSENT rested on a case-insensitive search for the word untrusted, which returns exactly one hit in this crate, crates/hylla-cli/src/cmd/common.rs:159, the trust popup. That count is CORRECT and the conclusion drawn from it was not: DL-250 requirement is semantic, and the shipped wording spells the hazard as trusted rather than untrusted. A lexical grep is the wrong oracle for a prose requirement. WHAT IS STILL OPEN, RE-DERIVED, AND IS WHAT THIS DROPLET NOW OWNS. FIRST, NOTHING LOCKS IT: no test in crates/hylla-cli asserts the warning renders, so the next doc-comment edit removes a DL-250 control silently. SECOND, IT DOES NOT REACH THE PARENT COMMAND: the about text clap renders for the ingest command itself is the doc comment on Commands::Ingest at crates/hylla-cli/src/cmd/mod.rs:63-64 - Ingests a repo/artifact into the graph, or reconciles retraction sources into paper veracity - and it carries no warning, so an operator reading hylla --help or the header of hylla ingest --help is not warned. The warning currently lives only on the repo variant. DL-250 at docs/MVP_DECISIONS_LOG.md:9041-9042 requires the hylla ingest CLI to carry it, and the command an operator names is hylla ingest. THIRD, THE CLAUSE ITSELF WAS AMBIGUOUS: the ingest subcommand names two different rendered surfaces, and both readings could pass, which is why the acceptance below names them explicitly. IT IS ITS OWN DROPLET rather than a clause on LI-B6a because its observable is rendered help text while LI-B6a observable is the parsed disposition block. It shares the CLI crate and therefore the CLI command, so it is ORDERED BEHIND LI-B6a and is not concurrent with it. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B6a"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "BOTH rendered help surfaces an operator can reach for ingest carry the do-not-ingest-untrusted-code warning: the help clap renders for the ingest command itself, whose about comes from Commands::Ingest at crates/hylla-cli/src/cmd/mod.rs:63-64 and carries no warning today, AND the help clap renders for its repo subcommand, whose text comes from IngestAction::Repo at crates/hylla-cli/src/cmd/ingest.rs:57-59 and carries it today but is locked by nothing. ONE OBSERVABLE: the two help strings rendered in-process from the clap Command, accept versus the control which is the ingest-command string as it renders now. An inert change leaves the ingest command help without the warning and fails; a change that only edits a doc comment clap does not render also fails, which is the failure mode this clause exists to catch."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-250 CONSEQUENCES OWED at 9037-9043 - the both-surfaces clause is 9041-9042"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "IngestAction::Repo at 56-60 already carries the warning at 57-59 from commit b8fcfb8f - present but locked by no test"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/mod.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "Commands::Ingest at 63-64 is the about clap renders for the ingest command itself and carries NO warning - the half still open"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "the MCP half carries it in the wire description at 596-598, with the why-comment at 591-593 - the model for wording"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli. Same crate and same command as LI-B6a, which is why blocked_by LI-B6a is set - a named serializer, not an accident.",
+    "ASSERT AGAINST THE RENDERED SURFACE, NOT THE SOURCE, AND RENDER BOTH. Build the clap Command in-process and read the help it renders for the ingest command and for its repo subcommand. A grep for the string in the source passes on a doc comment clap never renders, which is exactly the failure this clause exists to catch. Re-derive how clap derives about versus long_about from these doc comments rather than assuming it - the split depends on whether a blank doc line is present, and neither current doc comment has one.",
+    "RE-DERIVE THE PREMISE BEFORE EDITING. The repo-variant warning is already present at crates/hylla-cli/src/cmd/ingest.rs:57-59; do not add a second copy of it there. The open work is the parent command about at crates/hylla-cli/src/cmd/mod.rs:63-64 and the test that locks both.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: remove the warning from the rendered help while leaving it in a non-rendered comment and confirm the case REDS - run it once for each of the two surfaces, because a single assertion covering only the repo subcommand would stay green while the ingest command lost its warning."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

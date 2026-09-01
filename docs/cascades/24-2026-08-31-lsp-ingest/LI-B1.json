@@ -6,13 +6,14 @@
   "kind": "build",
   "lens": null,
   "title": "ingest owns its own LSP declaration type and refuses an incomplete one",
-  "objective": "GIVE INGEST AN LSP RUNTIME BUILT FROM CALLER-SUPPLIED DECLARATIONS, and refuse an incomplete declaration loudly. THE INGEST CRATE MUST NOT GAIN A SETTINGS DEPENDENCY. It has none today, and the precedent for injection is exact and already shipped in the same file: a with-runtime setter over a plain owned struct. Ingest declares its OWN declaration type; the ASSEMBLY SITES map the settings row into it, and both production assembly crates already carry both dependencies. THE ROOT-MARKER RULING IS THIS DROPLET'S OTHER HALF, and it is a conformance fix rather than a convenience. Absent root markers mean an INCOMPLETE DECLARATION: report and refuse that language. An explicitly EMPTY list means no markers and anchors at the ingest repo root, which is the operator's own argument. The registry type currently documents a null as licensing the consumer to pick its own default anchor - that is a compiled default reached by the back door, which the hardcodes-nothing rule forbids even when the value is the one we want. THE REFUSAL COSTS NO REAL USER ANYTHING: the CLI writer always supplies a list, so a null can only arrive from a raw insert. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "objective": "GIVE INGEST AN LSP RUNTIME BUILT FROM CALLER-SUPPLIED DECLARATIONS, and refuse an incomplete declaration loudly. THE INGEST CRATE MUST NOT GAIN A SETTINGS DEPENDENCY, and the earlier statement of that fact was FALSE ON BYTES. RE-DERIVED: crates/hylla-ingest/Cargo.toml carries hylla-model at :12, hylla-deps at :13, hylla-storage at :14, hylla-blob-fs at :15, hylla-doc at :16, hylla-config at :20, bage at :21 and hylla-llm at :38. It does NOT carry only hylla-model. The claim that survives, and the one this droplet locks, is the NARROW one: rg -n hylla-settings crates/hylla-ingest/Cargo.toml returns nothing and exits 1 - there is ZERO settings dependency and this droplet adds none. The precedent for injection is exact and already shipped in the same file: a with-runtime setter over a plain owned struct, with_content_embedding at crates/hylla-ingest/src/pipeline.rs:524. Ingest declares its OWN declaration type; the ASSEMBLY SITES map the settings row into it, and both production assembly crates already carry both dependencies. THE ROOT-MARKER RULING IS THIS DROPLET OTHER HALF, and it is a conformance fix rather than a convenience. Absent root markers mean an INCOMPLETE DECLARATION: report and refuse that language. An explicitly EMPTY list means no markers and anchors at the ingest repo root, which is the operator own argument. THE SETTINGS DOCSTRING CORRECTION IS NO LONGER A DUTY BURIED IN THIS DROPLET VALIDATION PLAN. It was a duty with no clause that could fail - a builder editing only hylla-ingest satisfied this acceptance IN FULL while shipping a docstring in another crate that asserts the opposite of the ruling. LI-B1b now OWNS crates/hylla-settings/src/lsp.rs and its three docstrings at :8-10, :40-44 and :68-69, with a byte observable of its own, and is ordered behind this droplet so the prose never leads the behaviour. This droplet declares hylla-ingest ONLY, and its narrowest command narrows with it. THE REFUSAL COSTS NO REAL USER ANYTHING: the CLI writer takes a non-Option Vec<String> at crates/hylla-cli/src/cmd/lsp.rs:55 and stores Some at :139, so a null can only arrive from a raw insert. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "LI-SEAL",
     "LI-F",
-    "LI-B0"
+    "LI-B0",
+    "LI-B0b"
   ],
   "paths": [
     "crates/hylla-ingest/src/lsp.rs",
@@ -25,7 +26,38 @@
   "acceptance": [
     "Resolving a declaration whose root markers are ABSENT returns a typed incomplete-declaration error NAMING that field, while one carrying an EXPLICITLY EMPTY list resolves and anchors at the supplied repo root. One observable: the returned value across the two declarations. An inert implementation, which silently picks an anchor and proceeds, fails."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/lsp.rs",
+      "anchor_state": "new",
+      "kind": "file",
+      "label": "the ingest-owned LSP declaration type and its resolve path"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "with_content_embedding at 524 is the with-runtime injection precedent in the same file"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/lib.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "module wiring for the new lsp module"
+    },
+    {
+      "ref": "crates/hylla-ingest/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "carries hylla-model 12 hylla-deps 13 hylla-storage 14 hylla-blob-fs 15 hylla-doc 16 hylla-config 20 bage 21 hylla-llm 38 and NO hylla-settings - the narrow claim this droplet locks"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/lsp.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "the CLI writer takes a non-Option Vec at 55 and stores Some at 139 - which is why the refusal costs no real user anything"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -33,8 +65,9 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. Re-derive the baseline first.",
-    "ASSERT THE DEPENDENCY IS NOT ADDED: hylla-ingest's manifest must still carry no hylla-settings entry. That is the structural half of the clause and a grep is the cheapest possible lock on it.",
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. Re-derive the baseline first. It shares the hylla-ingest lane and blocks on LI-B0b, which is the named serializer. The command no longer widens to hylla-settings because that crate and its file moved to LI-B1b.",
+    "ASSERT THE DEPENDENCY IS NOT ADDED, AND ASSERT THE CLAIM THAT IS ACTUALLY TRUE. The lock is that crates/hylla-ingest/Cargo.toml carries NO hylla-settings entry - rg -n hylla-settings over that manifest returns nothing and exits 1 today. Do NOT assert that the manifest carries only hylla-model: re-derived, it carries hylla-model:12, hylla-deps:13, hylla-storage:14, hylla-blob-fs:15, hylla-doc:16, hylla-config:20, bage:21 and hylla-llm:38, so that spelling of the lock goes RED on a clean tree.",
+    "THE DOCSTRING CORRECTION IS NOT THIS DROPLET WORK. LI-B1b owns crates/hylla-settings/src/lsp.rs and carries its own byte observable. Do not edit that file here; a cross-crate edit with no clause that can fail is the defect this split exists to remove.",
     "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: make an absent marker list fall back to a default anchor and confirm the refusal case REDS while the explicitly-empty case stays GREEN - that pairing is what shows the red is about the ABSENT case and not about refusing declarations generally."
   ],
   "unknowns": [],

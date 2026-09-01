@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "A default workflow DEFINITION ships on disk, and our own validator accepts it",
-  "objective": "packaging/ contains only lagom/ (enumerated: enrichment.toml, gdd-editor.toml, researcher.toml, README.md) - there is not one workflow definition asset anywhere in the tree, so even after D25 lands the developer has nothing to point hylla workflow run at, and HYLLA.md section 1's 'our own defaults ship as downloadable, user-editable DEFINITIONS' has no artifact behind it. This droplet ships ONE asset: a single-agent workflow definition as JSON under packaging/workflows/, plus the lock that our own type and our own validator accept it. It ships NO Rust production symbol and NO loader - a loader carrying a compiled packaging path would put a path constant outside hylla-config, and the loading surface is D25-N1's decode leg, not this cascade's. The asset is inert bytes until something reads it, which is exactly why it is safe to land while D25 is still red.",
+  "objective": "packaging/ contains only lagom/ (enumerated: README.md, enrichment.toml, gdd-editor.toml, researcher.toml) - there is not one workflow definition asset anywhere in the tree, so even after D25 lands the developer has nothing to point hylla workflow run at, and the HYLLA.md section 1 requirement that our own defaults ship as downloadable user-editable DEFINITIONS has no artifact behind it. This droplet ships ONE asset: a single-agent workflow definition as JSON under packaging/workflows/, plus the lock that our own type and our own production gates accept it. It ships NO Rust production symbol and NO loader - a loader carrying a compiled packaging path would put a path constant outside hylla-config, which is the sole path authority. The loader half R54 also authorized is RA-D2, which writes its own files and takes the definitions DIRECTORY as a parameter. The asset is inert bytes until RA-D2 reads it, which is exactly why it is safe to land while D25 is still red.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -20,17 +20,15 @@
     "hylla-workflow"
   ],
   "acceptance": [
-    "THE ORACLE: the shipped packaging/workflows asset deserializes into hylla_workflow::def::WorkflowDefinition through serde and then passes hylla_workflow::validate::validate with an EMPTY error vector, asserted against the real file bytes read from disk - and when validate returns errors the test prints the typed {code, path, message} records rather than a boolean, so a malformed default names its own fault.",
-    "GUARD: the test ENUMERATES packaging/workflows and fails when the enumeration is empty, naming the directory. A test that iterates an empty dir and reports green is the silent-skip class, and it would pass with the asset deleted.",
-    "GUARD: the shipped definition contains at least one def::Node::Agent. A default definition with no agent node can never spawn anything, so it would satisfy every other clause while being worthless as the thing the developer runs.",
-    "GUARD: no .rs file under crates/hylla-workflow/src is modified. The deliverable is a DECLARATION plus its lock; any production symbol added here is a compiled-in default, which HYLLA.md section 1 forbids outright."
+    "THE ORACLE - our own types and our own production gates accept the shipped asset, and there IS an asset to accept. ONE observable with four inseparable halves, each falsified by mutating the SAME artifact: (a) the test ENUMERATES packaging/workflows and FAILS naming the directory when the enumeration is empty, so a deleted asset goes RED rather than green-on-nothing; (b) every asset found deserializes from the real file bytes into hylla_workflow::def::WorkflowDefinition through serde and then returns Ok from hylla_workflow::validate::validate - whose real signature at crates/hylla-workflow/src/validate.rs:121 is validate(and WorkflowDefinition) -> Result<(), Vec<ValidationError>>, so success carries NO error vector, and a failure prints the typed {code, path, message} records rather than a boolean; (c) the asset schema_version equals the hylla_workflow::DEFINITION_SCHEMA_VERSION constant, never a literal - validate.rs never reads schema_version (its only occurrence there is a test fixture at :513) while BOTH production gates do, persist at crates/hylla-workflow/src/lib.rs:148-153 and load at :200-203 refusing with WorkflowPersistError::SchemaVersionMismatch, so a stale stamp would ship green here and be rejected by every real path; (d) the definition carries at least one def::Node::Agent, without which a default definition can never spawn anything and would satisfy every other half while being worthless as the thing the developer runs.",
+    "GUARD: no .rs file under crates/hylla-workflow/src is modified by THIS droplet. The deliverable is a DECLARATION plus its lock; a compiled-in default is what HYLLA.md section 1 forbids outright. The loader half R54 also authorized is RA-D2 and writes its own files."
   ],
   "context_blocks": [
     {
       "ref": "packaging/lagom",
       "anchor_state": "existing",
       "kind": "dir",
-      "label": "the ONLY packaging assets that exist today - lagom policies, no workflow definitions"
+      "label": "the ONLY packaging assets that exist today - lagom policies (README.md, enrichment.toml, gdd-editor.toml, researcher.toml), no workflow definitions"
     },
     {
       "ref": "crates/hylla-workflow/src/def.rs:42",
@@ -42,13 +40,25 @@
       "ref": "crates/hylla-workflow/src/def.rs:102",
       "anchor_state": "existing",
       "kind": "symbol",
-      "label": "pub enum Node - seven variants, Agent among them"
+      "label": "pub enum Node - seven variants; Agent at :104"
     },
     {
-      "ref": "crates/hylla-workflow/src/validate.rs:1-20",
+      "ref": "crates/hylla-workflow/src/def.rs:30",
       "anchor_state": "existing",
       "kind": "symbol",
-      "label": "validate() returns ALL violations as typed {code,path,message}, MAX_NESTING 3"
+      "label": "pub const DEFINITION_SCHEMA_VERSION: i64 = 2 - assert against THIS, never a literal"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/validate.rs:121",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "pub fn validate returns Result<(), Vec<ValidationError>> with typed {code, path, message}. It never reads schema_version; MAX_NESTING is the const at :20"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/lib.rs:148-153",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "persist schema gate - SchemaVersionMismatch; the same gate on load at :200-203. This is why validate alone is not the acceptance bar"
     },
     {
       "ref": "crates/hylla-workflow/tests/e2e_golden.rs:189",
@@ -66,7 +76,7 @@
       "ref": "crates/hylla-workflow/tests/shipped_definitions.rs",
       "anchor_state": "new",
       "kind": "test",
-      "label": "the enumerate-parse-validate lock"
+      "label": "the enumerate-parse-validate-schema lock"
     }
   ],
   "sizing": {
@@ -77,7 +87,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -E 'test(shipped_definition)'",
-    "FALSIFIER, RUN IT AND RECORD BOTH: delete packaging/workflows/single-agent.json, re-run the SAME command with assertions untouched, and it must go RED naming the empty enumeration; restore the file and it must go GREEN."
+    "FALSIFIER, RUN IT AND RECORD BOTH: delete packaging/workflows/single-agent.json, re-run the SAME command with assertions untouched, and it must go RED naming the empty enumeration; restore the file and it must go GREEN.",
+    "FALSIFIER 2, RUN IT AND RECORD BOTH: edit the shipped asset schema_version to 1, re-run with assertions untouched, and it must go RED naming the DEFINITION_SCHEMA_VERSION mismatch; restore and it must go GREEN. Without this the stale-stamp half is unproven, and validate alone would pass it."
   ],
   "unknowns": [],
   "seams": [],

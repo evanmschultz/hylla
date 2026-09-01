@@ -1,0 +1,68 @@
+{
+  "id": "LI-B0b",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a trait or interface method signature is its own decl span, so a use inside it binds to the method",
+  "objective": "WIDEN THE DECL-SPAN INDEX TO THE TRAIT AND INTERFACE METHOD SIGNATURE KINDS. WHICH AXIS THIS DROPLET MOVES, RE-DERIVED RATHER THAN INHERITED: decl_spans is the FROM index of the static references pass, not a target index. crates/hylla-ingest/src/pipeline.rs:1557-1562 says so in the code itself - the XH3 reference pass finds an occurrence ENCLOSING (FROM) decl there - and crates/hylla-ingest/src/builder/code.rs:2067-2068 takes the SOURCE from enclosing_decl over that list while :2053-2061 takes the TARGET from resolve_decl_target over decls and ambiguous_decls, both candidacy-keyed. So a span widening that leaves candidacy alone moves the FROM axis and CANNOT move the static-pass TARGET axis at all. That is why this droplet asserts on the FROM axis and LI-B4b, not this node, owns the calls-row target claim. THE CURRENT STATE, RE-DERIVED: crates/hylla-ingest/src/builder/code.rs:880-909 IMPORTABLE_DECL_KINDS is 24 entries carrying trait_item at :885 and interface_declaration at :899 and NONE of function_signature_item, method_signature, abstract_method_signature or method_definition; decl_index_role at :921-948 falls every unlisted kind to DeclIndexRole::SpanOnly at :947; crates/hylla-ingest/src/pipeline.rs:1590-1613 admits ONLY CandidateAndSpan into decl_spans. So a cross-file use inside a trait method signature attributes FROM the enclosing trait_item, and a use inside a TS interface method signature attributes FROM the interface_declaration. THE BAGE PREMISE IS RE-DERIVED AND THE EARLIER CITATION WAS WRONG - THESE PATHS ARE OUTSIDE THIS REPO, in the pinned cargo git checkout of bage v0.8.6 rev b49ce15, and every one of them must be re-derived there. In that checkout, src slash facts.rs line 1538 is is_definition_name, documented at lines 1522 to 1537, a SUPPRESSION predicate that DROPS a definition name from the occurrence stream; its arms at line 1551 and lines 1573 to 1575 EMIT NOTHING and must not be cited as the emitter. The correct emission chain is src slash inspect.rs outline at lines 126 to 133, into walk_decls at lines 141 to 154, into is_outline_kind at lines 256 to 263, into is_decl_kind at lines 180 to 188, which admits function_signature_item because it ends in underscore item at line 184 and admits method_signature, abstract_method_signature and method_definition through DECL_KIND_SUBSTRINGS at lines 159 to 172, which contains the substring method at line 164. So bage does emit an outline block for each of these kinds and hylla mints a node with a locator for it - the span this droplet indexes EXISTS. CANDIDACY STAYS DENY-BY-DEFAULT. A signature contributes a SPAN and MUST NOT become an import-origin candidate; making it one reopens the false-Extracted bind class the allowlist exists to prevent. Use the span-without-candidacy mechanism LI-B0 introduces for TypeScript method_definition. THE SAME FORWARD-ONLY CONSEQUENCE APPLIES AS IN LI-B0: widening the index changes the SOURCE endpoint of already-shipped reference edges inside trait default bodies and interface bodies, which closes the old window and opens a new one. That is correct and must be asserted, not discovered. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B0"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/code.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/tests/xfile_references.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A cross-file use inside a Rust trait method signature, or inside a TypeScript interface method signature, attributes its reference FROM to THAT signature declaration node rather than to the enclosing trait_item or interface_declaration. ONE OBSERVABLE: the from node id of the reference edge for that use, accept versus the pre-change control which names the trait or interface node. IT IS OBSERVABLE AT THIS DROPLET ORDINAL, through the already-shipped static references pass: crates/hylla-ingest/src/builder/code.rs:2067-2068 takes the FROM from enclosing_decl over decl_spans, and crates/hylla-ingest/src/pipeline.rs:1557-1562 documents decl_spans as exactly that FROM index. THE TARGET AXIS IS DELIBERATELY NOT ASSERTED HERE and asserting it would be an oracle that can never go green: crates/hylla-ingest/src/builder/code.rs:2053-2061 takes the static-pass TARGET from resolve_decl_target over decls and ambiguous_decls, which are candidacy-keyed, and this droplet does not widen candidacy. The widened index is the PREREQUISITE the LSP calls pass consumes as a target index, and that row-level claim is LI-B4b oracle. An inert change leaves the coarse FROM and fails."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/code.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "IMPORTABLE_DECL_KINDS 880-909 omits the signature kinds and decl_index_role 921-948 defaults them to SpanOnly at 947; enclosing_decl 1912-1929 is the FROM resolver and its only production call site is 2067-2068; the TARGET comes from resolve_decl_target at 2053-2061 and is candidacy-keyed"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "decl_spans is documented as the FROM index at 1557-1562 and admits only CandidateAndSpan at 1590-1613 - the single chokepoint this droplet widens"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/xfile_references.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "where the trait-method-signature FROM case and the candidacy guard land, beside ts_method_use_coarse_from_attributed_to_class at 816"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 130,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. Same lane and the same two production files as LI-B0 and LI-B1, so blocked_by LI-B0 is the named serializer and this is not concurrent work.",
+    "ASSERT CANDIDACY DID NOT WIDEN. A signature kind must NOT become an import-origin candidate. Assert the candidacy set directly - decl_index_role must still return SpanOnly-with-span rather than CandidateAndSpan for these kinds - because a span widening that silently grants candidacy is invisible in a green FROM test and reopens the false-Extracted bind class. GUARD, inert-satisfied, can only say NO.",
+    "ASSERT THE FORWARD-ONLY WINDOW CONSEQUENCE: a re-ingest of a fixture with a use inside a trait default body or an interface body closes the coarse edge and opens a fine one rather than mutating the shipped row.",
+    "DO NOT ASSERT ANY TARGET-SIDE OBSERVABLE HERE. resolve_decl_target at crates/hylla-ingest/src/builder/code.rs:2053-2061 keys on candidacy, so no target id can move at this ordinal; the LSP calls pass that reads decl_spans as a target index does not exist until LI-B3, and the calls-row claim belongs to LI-B4b. A target-side clause here is an oracle that cannot go green, which is what the round-2 falsification refuted.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: remove the signature kinds from the span contribution and confirm the trait-method-signature use collapses back to a FROM of the trait node and REDS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

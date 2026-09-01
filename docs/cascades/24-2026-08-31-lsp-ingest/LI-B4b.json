@@ -1,0 +1,66 @@
+{
+  "id": "LI-B4b",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "two methods of one trait produce two calls rows, read out of real libsql",
+  "objective": "OWN THE ROW-LEVEL OBSERVABLE LI-F ACCEPTANCE CLAUSE 6 STATES AND NO DROPLET CARRIED. Round 1 answered the dispatch collapse by minting LI-B0b; the row-level oracle that collapse actually needs was not minted with it, so every droplet could ship green with the collapse intact at the row level. RE-DERIVED, THAT GAP WAS REAL: LI-B0b asserts resolved node ids on the FROM axis and cannot assert calls ROWS, because crates/hylla-ingest/src/builder/calls.rs does not exist until LI-B3 - verified absent, the builder directory holds chunk.rs, code.rs, doc.rs, docload.rs, ids.rs, mod.rs and registry.rs and nothing else. LI-B3 asserts ONE resolution for ONE callee. LI-B4 asserts provenance separation, caller-side dedupe and the unregistered-zero-rows control, and its dedupe half is precisely the clause a collapse would silently satisfy. THIS NODE IS THAT MISSING ORACLE AND NOTHING ELSE. It composes the three upstream pieces and reads the rows: LI-B0b put the signature spans into decl_spans, LI-B3 resolves a callee Location through that index, LI-B4 mints one edge per resolution. If those three suffice, this droplet changes NO production bytes and is the lock; if they do not, the shortfall lands in crates/hylla-ingest/src/builder/calls.rs and this droplet repairs it there. Either outcome is a legitimate result and the builder reports which one it was. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B4"
+  ],
+  "paths": [
+    "crates/hylla-ingest/tests/lsp_calls.rs",
+    "crates/hylla-ingest/src/builder/calls.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A fixture in which TWO distinct methods of ONE trait are called through a dyn reference from ONE enclosing function, ingested through the production path with a real registered server, writes TWO calls rows whose target node ids are the two METHOD SIGNATURE declarations - never ONE row whose target is the trait node, and never two rows sharing one target id. ONE OBSERVABLE: the target node ids of the calls rows read out of real libsql. An inert change writes zero rows and fails the two-rows half; an un-widened span index or a target lookup that falls back to the enclosing trait writes one row, or two rows with one shared id, and fails the distinctness half."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/calls.rs",
+      "anchor_state": "new",
+      "kind": "file",
+      "label": "the calls pass LI-B3 creates and LI-B4 mints through - absent today, verified by listing crates/hylla-ingest/src/builder/"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "decl_spans at 1557-1562 and 1590-1613 - the index LI-B0b widens and this pass reads as a target index"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/lsp_calls.rs",
+      "anchor_state": "new",
+      "kind": "file",
+      "label": "the real-server fixture and the libsql row read - does not exist yet"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 150,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest, real-server tier, SKIP LOUDLY naming the absent server rather than a false PASS or a false FAIL. Same crate lane and the same calls.rs as LI-B3 and LI-B4, so blocked_by LI-B4 is the named serializer and this is not concurrent work.",
+    "READ THE ROWS, NEVER A SUCCESS REPORT, and read them through real embedded libsql on the production ingest path. A pass asserting the in-memory resolution set instead of the persisted rows re-creates exactly the gap this node exists to close - LI-B3 already owns the resolution-set observable.",
+    "REPORT WHETHER ANY PRODUCTION BYTE CHANGED. If LI-B0b, LI-B3 and LI-B4 already suffice, this droplet is a pure lock at zero prod LOC and says so; if the target lookup needs a fix, it lands in crates/hylla-ingest/src/builder/calls.rs and the sizing is re-derived by build-QA. Neither outcome is a defect; silently reporting the first while having done the second is.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: make the callee lookup fall back to the outermost enclosing decl span instead of the innermost, confirm the two rows collapse onto the trait node id and the case REDS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

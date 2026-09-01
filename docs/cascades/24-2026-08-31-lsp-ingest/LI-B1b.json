@@ -1,0 +1,58 @@
+{
+  "id": "LI-B1b",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the settings crate stops documenting the default anchor this cascade removes",
+  "objective": "MAKE THE SETTINGS DOCSTRING CORRECTION A NODE WITH ITS OWN OBSERVABLE, BECAUSE AS A CLAUSE INSIDE LI-B1 IT COULD NOT FAIL. LI-B1 acceptance is entirely about a resolve-time return value in hylla-ingest; the docstring correction sat only in its validation plan, so a builder editing only hylla-ingest satisfied LI-B1 IN FULL while shipping a docstring in another crate asserting the opposite of the ruling - a HYLLA.md section 8 MAJOR left in place. RE-DERIVED AGAINST REAL BYTES, ALL THREE ARE PRESENT AND ALL THREE CONTRADICT THE RULING: crates/hylla-settings/src/lsp.rs:8-10 says None equals the L2 gate falls back to its own anchor; :40-44 says None equals the L2 gate uses its own default anchor; :68-69 says the L2 gate reads NULL as use the default anchor, not no markers. That is a compiled default reached by the back door, which the hardcodes-nothing rule forbids even when the value is the one we want. WHAT MUST BE TRUE AFTER THIS DROPLET: absent root markers are an INCOMPLETE DECLARATION and are refused; an explicitly empty list means no markers and anchors at the ingest repo root. STATE WHAT IS TRUE NOW - no correction narrative, no was-X-now-Y, per HYLLA.md section 8. THIS DROPLET CHANGES NO BEHAVIOUR AND MUST NOT. The type already distinguishes three states - crates/hylla-settings/src/lsp.rs:44 root_markers is Option<Vec<String>> and :70-73 persists None as SQL NULL, distinct from an empty array - and only the MEANING assigned to one of them was wrong. It is ordered behind LI-B1 so the prose never leads the behaviour it describes. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B1"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/lsp.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "crates/hylla-settings/src/lsp.rs states the ruled semantics at all three sites and states the contradicting semantics at none: a case-insensitive search of that file for default anchor and for falls back returns ZERO hits, while each of the three sites - the module header, the root_markers field, and the lsp_set write path - says that an absent list is an incomplete declaration that is refused and that an explicitly empty list means no markers and anchors at the ingest repo root. ONE OBSERVABLE: the text of that one file, accept versus the current control which returns three hits. An inert change leaves the three hits and fails, and a change that deletes the prose without stating the ruled meaning fails the second half."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/lsp.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "the three docstrings at 8-10 and 40-44 and 68-69 asserting the fallback this cascade reverses; root_markers is Option<Vec<String>> at 44 and None persists as SQL NULL at 70-73"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/lsp.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "the CLI writer takes a non-Option Vec at 55 and stores Some at 139 - why a null can only arrive from a raw insert"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings, plus cargo doc -p hylla-settings --no-deps to prove the rustdoc still builds. NO sibling droplet in this cascade runs hylla-settings or declares this file, so the command is disjoint from every other lane - the blocked_by on LI-B1 is a SEMANTIC serializer (prose must not lead behaviour), not a command collision.",
+    "NO BEHAVIOUR CHANGES HERE AND NO SIGNATURE CHANGES HERE. Assert the existing hylla-settings suite is unchanged and still green: the three-state Option round-trip is already locked - an explicitly empty Vec round-trips as an empty Vec and None persists as SQL NULL - and this droplet must leave both untouched.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE FILE UNDER TEST AND NEVER THE ASSERTION: restore one of the three default-anchor sentences and confirm the case REDS - that pairing is what shows the assertion reads all three sites and not just the one that was easiest to find."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

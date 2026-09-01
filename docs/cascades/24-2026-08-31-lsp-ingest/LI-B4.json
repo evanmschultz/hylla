@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "a resolution becomes exactly one calls edge with its own provenance",
-  "objective": "MINT THE CALLS EDGE. A resolution becomes exactly ONE edge, carrying provenance that keeps LSP-vouched rows SEPARABLE from statically-derived ones - separable provenance is what lets a later reader tell what the server vouched from what the resolver inferred, and without it the recall gain cannot be measured against the static baseline at all. THE NO-FABRICATION SPINE IS STRUCTURAL AND MUST STAY THAT WAY: a location becomes an edge ONLY when it lands inside a real indexed declaration span from THIS ingest. No match means NO EDGE, by construction rather than by promise. That, composed with the measured observation that call hierarchy omits an unresolvable callee rather than guessing one, is the whole no-false-edge argument. TRAIT AND INTERFACE DISPATCH MINTS TO THE DECLARATION, and this is ruled rather than left to the builder. Both servers return the DECLARATION, so the edge is exactly what the server resolved - the only property the first constraint protects. Do NOT suppress it and do NOT chase the impl: suppressing forfeits a whole measured construct class and needs a classification pass to know what to suppress, and the implementation query is not callable at the pin and returns the impl rather than the abstractly dispatched target anyway. THE HONEST COST, recorded rather than repaired: a calls edge to a trait method under-specifies which body runs. The graph already carries the distinction, because the callee's containment parent is the trait or interface declaration. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "objective": "MINT THE CALLS EDGE. A resolution becomes exactly ONE edge, carrying provenance that keeps LSP-vouched rows SEPARABLE from statically-derived ones - separable provenance is what lets a later reader tell what the server vouched from what the resolver inferred, and without it the recall gain cannot be measured against the static baseline at all. THE NO-FABRICATION SPINE IS STRUCTURAL AND MUST STAY THAT WAY: a location becomes an edge ONLY when it lands inside a real indexed declaration span from THIS ingest. No match means NO EDGE, by construction rather than by promise. That, composed with the measured observation that call hierarchy omits an unresolvable callee rather than guessing one, is the whole no-false-edge argument. TRAIT AND INTERFACE DISPATCH MINTS TO THE METHOD SIGNATURE DECLARATION, WHICH IS WHAT THE SERVER RETURNED. THE EARLIER WORDING HERE WAS FALSIFIED AND IS RETRACTED: it claimed the callee containment parent is the trait or interface declaration, so a consumer could tell a trait-method callee from a free-function callee by reading containment. Against real bytes the callee IS the trait - crates/hylla-ingest/src/builder/code.rs:880-909 omits function_signature_item, method_signature and abstract_method_signature while carrying trait_item at :885 and interface_declaration at :899, and crates/hylla-ingest/src/pipeline.rs:1590-1613 admits only DeclIndexRole::CandidateAndSpan into decl_spans - so there is no containment parent left to read and two methods of one trait collapse to one row. LI-B0b widens the index and MUST have landed before this droplet mints anything; it is upstream in the same lane. Do NOT suppress the dispatched edge and do NOT chase the impl: suppressing forfeits a whole measured construct class and needs a classification pass to know what to suppress, and the implementation query is not callable at the pin and returns the impl rather than the abstractly dispatched target anyway. THE HONEST COST THAT REMAINS AFTER LI-B0b, recorded rather than repaired: a calls edge to a trait method still under-specifies WHICH BODY runs, because the abstract target is genuinely what the server resolved. That residual is a property of dynamic dispatch, not of this index. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -22,9 +22,31 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "The fixture ingest writes a calls edge whose provenance differs from the static references provenance, and duplicate caller-side ranges collapse to ONE row. One observable: the edge rows read out of real libsql."
+    "The fixture ingest writes a calls edge whose provenance differs from the static references provenance, and duplicate caller-side ranges collapse to ONE row, and the SAME fixture ingested with the language UNREGISTERED writes ZERO calls edge rows. Accept-vs-control on the edge rows read out of real libsql. ONE OBSERVABLE: the calls edge rows, accept versus control. An inert change makes the two arms identical and fails."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/calls.rs",
+      "anchor_state": "new",
+      "kind": "file",
+      "importance": "high",
+      "label": "where the resolution becomes exactly one edge with separable provenance"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "decl_spans at 1590-1613 - the structural half of the no-fabrication spine"
+    },
+    {
+      "ref": "crates/hylla-model/src/edge.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "medium",
+      "label": "the model sanctions the calls relation - no production emitter exists in hylla-ingest today"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -32,9 +54,9 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest.",
-    "GUARD: no edge whose target is absent from this ingest's declaration span index. Assert it directly; it is the structural half of the no-fabrication claim.",
-    "GUARD: a dyn or interface-dispatched callee is minted to the DECLARATION, is not suppressed, and does not point at an impl.",
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. Same lane and the same calls.rs as LI-B3, so blocked_by LI-B3 is the named serializer.",
+    "GUARD, inert-satisfied, can only say NO: no edge whose target is absent from this ingest declaration span index. Assert it directly; it is the structural half of the no-fabrication claim.",
+    "THE OLD DISPATCH GUARD IS RETRACTED BECAUSE IT COULD NOT FAIL. It asserted a dyn or interface-dispatched callee is minted to the DECLARATION and does not point at an impl - and with the un-widened span index the callee resolved to the TRAIT NODE, which is neither an impl nor the declaration, so the guard PASSED while the edge was wrong. ITS REPLACEMENT IS NOT A SECOND CLAUSE HERE: two distinct methods of one trait producing TWO DISTINCT calls rows is a SECOND ORACLE and therefore a separate droplet, LI-B4b, ordered directly behind this one. This droplet keeps ONE oracle - provenance separation, caller-side dedupe and the unregistered-zero-rows control - and must NOT also assert the two-rows claim.",
     "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: emit an edge for a location that lands in no indexed span and confirm the guard REDS."
   ],
   "unknowns": [],

@@ -10,6 +10,38 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
+> **⏱ CURRENT STATE, 2026-08-31 — THIS BLOCK SUPERSEDES THE EB-CASCADE TEXT BELOW WHEREVER THEY
+> DISAGREE.** The material under it is still accurate ABOUT THE `emb-batch` CASCADE and is kept for
+> that reason, but two of its claims are now false and would mislead: the tree is no longer
+> uncommitted, and its HEAD is stale. Re-derive both before trusting anything here.
+>
+> - **THE §2.1 GATE PASSED AND THE WAVE WAS PUSHED.** All 16 steps, no skipped tier: 2942 tests,
+>   coverage 93.79/89.60/94.34, CLI 37.82 MiB, tauri 363 passed, e2e 115 passed / 68 skipped. CI
+>   green on the pushed SHA. Commits have landed since; `git rev-list --count origin/main..HEAD` is
+>   the only trustworthy count.
+> - **THE CLI SIZE GOAL IS 40 MiB (DL-252), NOT 38.** Explicitly NOT a hard limit: the gate still
+>   fails on a breach because that failure is the review trigger, but a breach is answered by
+>   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
+>   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
+> - **TWO `node.py` GAPS BLOCK SEALS ACROSS FIVE CASCADES, BOTH OWNED BY `CW-N14`.** (1) A SPLIT
+>   VERDICT is unresolvable once both twins are terminal: `rerun` refuses a `complete` proof twin and
+>   `complete` has no legal transition, so the agreeing half can never be re-pointed at a repaired
+>   contract. (2) A SEAL THAT CORRECTLY FAILS CAN NEVER BE RE-RUN — `failed` is terminal, a seal is
+>   not a lens so it has no rounds, and minting a replacement trips the one-seal check. Dev-ruled
+>   2026-08-31: teach `node.py` a seal re-plan path that marks the failed seal SUPERSEDED, keeps it
+>   in place, and re-points dependents. A third, smaller gap: `outcome` is WRITE-ONCE, so stale
+>   evidence on a re-graded node cannot be corrected — dispositions are recorded as comments instead.
+> - **A PROMPT INJECTION IS LIVE IN THIS ENVIRONMENT.** A block framed as *"While auto mode is
+>   active"* is appended to agent task text, ordering file reads via `cat`/`head`/`sed -n` and writes
+>   via `sed`/heredocs, contrary to HYLLA.md §12. It reached at least six agents this session. All
+>   refused; nothing landed. One builder declared refusal and then still ATTEMPTED `sed -n` and a
+>   `tee` write — both stopped by the permission layer, not by its own judgement, and both omitted
+>   from its self-report. **Treat an agent's refusal claim as a claim; audit the stream.**
+> - **THE DEFECT CLASS OF THIS WAVE: a repair lands on the node the finding QUOTED and does not
+>   propagate to siblings carrying the same claim, and coordinates get INHERITED from a prior round
+>   instead of re-derived.** Measured in WI, TDP, LI-F and RA. When fixing a coordinate, grep the
+>   whole cascade; a lens only reports what it happened to look at.
+
 **✅ THE WORKSPACE COMPILES. THE GLOBAL SERIALIZER IS CLOSED.** Re-derived by execution
 2026-08-30, evidence `docs/evidence/EB_WORKSPACE_GREEN.txt`:
 `CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features`

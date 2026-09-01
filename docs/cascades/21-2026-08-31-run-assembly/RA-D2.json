@@ -1,0 +1,121 @@
+{
+  "id": "RA-D2",
+  "cascade": "RA",
+  "parent": "RA",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The code that LOADS the shipped definition: assets on disk reach settings.db workflow_defs",
+  "objective": "R54 authorized ONE shipped definition asset PLUS THE CODE THAT LOADS IT, and RA-D1 ships only the asset. Re-derived: hylla workflow run resolves BY ID out of settings.db and accepts no file path (crates/hylla-cli/src/cmd/workflow.rs:26-55 declares workflow_id, artifact_id, branch, snapshot and capability with NO path field; crates/hylla-cli/src/cmd/workflow.rs:76 db.workflow_get; crates/hylla-cli/src/cmd/workflow.rs:79-84 the typed miss). No production reader of packaging exists anywhere - rg over crates, app/src-tauri/src and xtask/src returns only lagom doc-comments. WorkflowDefinition::persist at crates/hylla-workflow/src/lib.rs:146 has ZERO production callers: the cfg(test) boundaries are crates/hylla-workflow/src/lib.rs:211 and crates/hylla-workflow/src/engine.rs:1377, and every call sits inside them - crates/hylla-workflow/src/lib.rs:235, :290, :311, :445, :450, :458 and crates/hylla-workflow/src/engine.rs:2128. SettingsDb::workflow_upsert (crates/hylla-settings/src/workflow.rs:50) is likewise unreached outside crates/hylla-workflow/src/lib.rs:155 inside persist itself. So without this droplet RA-D1 lands, all of D25 lands, and no workflow is declared under the shipped id in any settings.db. This droplet writes the installer and nothing else: a function taking the definitions DIRECTORY as a parameter, reading each asset, and persisting each one THROUGH WorkflowDefinition::persist - which runs validate at crates/hylla-workflow/src/lib.rs:147 and the schema-version gate at crates/hylla-workflow/src/lib.rs:148-153 BEFORE reaching workflow_upsert at crates/hylla-workflow/src/lib.rs:155. It MUST NOT call workflow_upsert directly: that surface writes the row with NO gate, and a gate-bypassing installer is the defect this droplet exists to avoid. It carries NO compiled packaging path - hylla-config is the sole path authority - and it wires NO production call site. THAT CALL SITE IS OWNED BY NEITHER CASCADE AND IS OUT OF SCOPE FOR RA: every candidate lands in a D25-claimed file, and crates/hylla-settings cannot host it at all, because crates/hylla-workflow/Cargo.toml:21 makes hylla-settings a path dependency of hylla-workflow while crates/hylla-settings/Cargo.toml declares no dependency on hylla-workflow, so the reverse call is a Cargo dependency cycle that will not compile. RA-X records that gap as MEASURED, never attributed to a D25 node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RA-D1"
+  ],
+  "paths": [
+    "crates/hylla-workflow/src/shipped.rs",
+    "crates/hylla-workflow/src/lib.rs",
+    "crates/hylla-workflow/tests/shipped_install.rs"
+  ],
+  "crates": [
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "THE ORACLE, ONE observable serving every half - the installer RESULT over a definitions directory holding the RA-D1 shipped asset PLUS one deliberately malformed asset, run against a REAL ON-DISK settings.db the test opens. (a) The reported INSTALLED set contains the shipped definition id; hylla_settings SettingsDb::workflow_get on that id returns Some; and hylla_workflow::WorkflowDefinition::load returns a WorkflowDefinition EQUAL, by the derived PartialEq at crates/hylla-workflow/src/def.rs:40, to the definition obtained by deserializing the asset file with serde_json - NEVER byte-equal to the file bytes. Byte equality is unsatisfiable by a CORRECT implementation and must not be asserted: crates/hylla-workflow/src/def.rs:62 gives Graph::edges a serde(default) and :110 gives Node::Agent::inputs a serde(default), neither with skip_serializing_if, so an asset omitting either re-serializes with an empty array and an empty object added, and JSON whitespace and key order differ besides. (b) The reported REJECTED set NAMES the malformed file and carries a TYPED error for it. An installer that continues past a bad file without reporting it therefore FAILS even while half (a) is green - the silent-skip class HYLLA.md section 1 forbids and the empty-directory falsifier cannot reach, whose counterexample is a directory holding the shipped asset plus one validate-rejecting file where the shipped id installs, everything looks green, and a declared workflow is silently absent. (c) workflow_get is exactly and only the resolution surface hylla workflow run uses (crates/hylla-cli/src/cmd/workflow.rs:76). An INERT change fails every half at once: with no installer there is no result to read and workflow_get returns None, so the test can never be green on nothing.",
+    "GUARD: the installer persists each asset THROUGH hylla_workflow::WorkflowDefinition::persist (crates/hylla-workflow/src/lib.rs:146), which runs validate at :147 and the schema-version gate at :148-153 before reaching SettingsDb::workflow_upsert at :155. It MUST NOT call SettingsDb::workflow_upsert (crates/hylla-settings/src/workflow.rs:50) directly - that surface writes the row with NO gate, so a direct call ships a gate-bypassing installer and FALSIFIER 2 below could never go red.",
+    "GUARD: the installer takes the definitions DIRECTORY as a parameter and no literal packaging path appears anywhere under crates/hylla-workflow/src. hylla-config is the sole env/config/path authority (HYLLA.md section 2), so a compiled packaging constant here is the violation, not the convenience.",
+    "GUARD: zero new dependencies. serde_json (crates/hylla-workflow/Cargo.toml:16), thiserror (:17) and hylla-settings (:21) are already declared; builders never add deps and surface any need to the orchestrator instead.",
+    "GUARD: this droplet writes no file appearing in the D25 path union, DERIVED at build time by jq over docs/cascades/18-2026-08-29-d25/*.json against this droplet own paths - never checked against a list quoted in this record, because a quoted snapshot reports GREEN on a real collision the moment either cascade is re-planned. It therefore ships the loader WITHOUT its production call site. That call site, and the definitions-directory path authority, are owned by NEITHER cascade and are OUT OF SCOPE FOR RA: every candidate call site lands in a D25-claimed file, and crates/hylla-settings cannot host one at all because crates/hylla-workflow/Cargo.toml:21 makes hylla-settings a path dependency of hylla-workflow while crates/hylla-settings/Cargo.toml declares none on hylla-workflow, so the reverse call is a Cargo dependency cycle that will not compile. RA-X records that gap as measured and MUST NOT attribute it to any D25 node."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-workflow/src/lib.rs:146",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "WorkflowDefinition::persist - the file-to-db surface with zero production callers"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/lib.rs:178",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "WorkflowDefinition::load - the read half; schema gate at :200-203"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/workflow.rs:76",
+      "anchor_state": "existing",
+      "kind": "symbol",
+      "label": "db.workflow_get - the ONLY resolution surface hylla workflow run has. READ-ONLY here; this file is D25-claimed"
+    },
+    {
+      "ref": "crates/hylla-workflow/Cargo.toml:21",
+      "anchor_state": "existing",
+      "kind": "manifest",
+      "label": "hylla-settings path dep already declared - no new dependency"
+    },
+    {
+      "ref": "packaging/workflows/single-agent.json",
+      "anchor_state": "new",
+      "kind": "asset",
+      "label": "the RA-D1 shipped asset - this installer input"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/shipped.rs",
+      "anchor_state": "new",
+      "kind": "symbol",
+      "label": "the installer"
+    },
+    {
+      "ref": "crates/hylla-workflow/tests/shipped_install.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "label": "the round-trip lock against a real on-disk settings.db"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 90,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -E 'test(shipped_install)'",
+    "FALSIFIER 1, RUN IT AND RECORD BOTH: point the installer at an EMPTY temp directory, assertions untouched, and workflow_get must return None while the reported installed count is zero and the empty directory is NAMED - a run that reports success over an empty directory is the silent-skip class. Then point it at the mixed fixture directory and it must go GREEN.",
+    "FALSIFIER 2, RUN IT AND RECORD BOTH: stamp the asset copy under test with schema_version 1; persist must refuse with WorkflowPersistError::SchemaVersionMismatch and write NO row, so workflow_get returns None for that id - locking that the installer does not bypass the production gate at crates/hylla-workflow/src/lib.rs:148-153.",
+    "FALSIFIER 3, RUN IT AND RECORD BOTH, and it is a PRODUCTION mutation not a fixture edit: change the INSTALLER so it skips an asset that fails to parse or validate WITHOUT recording it, assertions untouched, and the run must go RED on the rejected-set assertion; restore and it must go GREEN. A falsifier that loosens the test instead can never go red, so the reported-rejection half would be unproven.",
+    "jq -r '.paths[]?' docs/cascades/18-2026-08-29-d25/*.json | sort -u  # DERIVE the D25 path union at build time and confirm this droplet paths do not intersect it; read-only, no cargo"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T23:55:00Z",
+      "by": "orchestrator",
+      "basis": "Re-derived by the repairing planner and applied here because sizing is create-only. RA-D2 owns the workflow-definition install path, which is why it carries real production counts unlike the record-only nodes elsewhere in this cascade.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 85,
+        "test_loc": 120,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 60,
+          "measured": 85
+        },
+        "test_loc": {
+          "recorded": 90,
+          "measured": 120
+        }
+      }
+    }
+  ]
+}

@@ -12,7 +12,8 @@
   "blocked_by": [
     "LI-SEAL",
     "LI-F",
-    "LI-B4"
+    "LI-B4",
+    "LI-B4b"
   ],
   "paths": [
     "crates/hylla-ingest/src/report.rs",
@@ -22,9 +23,31 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "An ingest over a fixture with one language registered and one not yields EXACTLY one resolved entry and one not-registered entry NAMING the unregistered language. One observable: the deserialized report. An inert change yields a default report and fails."
+    "An ingest over a fixture with one language registered, one not registered, and one whose registration carries ABSENT root markers yields EXACTLY one resolved entry, one not-registered entry NAMING the unregistered language, and one incomplete-declaration entry NAMING the missing field. One observable: the deserialized report. An inert change yields a default report and fails."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/report.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "IngestReport carries skipped files ignored project configs lockfile outcomes and embeddings and NOTHING for a language server"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "where the per-language disposition is accumulated and handed to the report"
+    },
+    {
+      "ref": "crates/hylla-fe-api/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "medium",
+      "label": "the settings dependency is optional behind the devserver feature - which is why the FE ingest path reports every language not registered and that is correct and reported"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -33,7 +56,8 @@
   },
   "validation_plan": [
     "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest.",
-    "THE NEW FIELD MUST BE NON-BREAKING: every out-of-crate construction site is a TEST using struct-update syntax, so a defaulted field costs them nothing. VERIFY that rather than assuming it, and run a workspace check with all features - the devserver holds the only exhaustive match over some of these types and is invisible to a per-crate command.",
+    "THE VARIANT SET IS FIXED BY THE RULINGS UPSTREAM AND MUST BE COMPLETE, because a collapsed variant is how a silent downgrade happens: resolved; not registered; incomplete declaration naming its field; spawn failure; NOT READY within the deadline; server died; and NO PROBE POSITION - the last one is LI-B2 ruling that a language with no statically-bound cross-file occurrence issues no query at all, and it must be reportable or that path looks like a zero-edge success. Not-ready and died are distinct and were measured as such.",
+    "THE NEW FIELD MUST BE NON-BREAKING: every out-of-crate construction site is a TEST using struct-update syntax, so a defaulted field costs them nothing. VERIFY that rather than assuming it, and run cargo check --workspace --all-targets --all-features - the devserver holds the only exhaustive match over some of these types and is invisible to a per-crate command.",
     "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: report an unregistered language as resolved-with-zero-edges and confirm the case REDS."
   ],
   "unknowns": [],

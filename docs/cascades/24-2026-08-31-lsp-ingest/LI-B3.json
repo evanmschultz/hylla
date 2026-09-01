@@ -24,7 +24,26 @@
   "acceptance": [
     "On a fixture whose callee never arrived through a named import, the pass returns one resolution whose target is the callee declaration's node id; with no server registered it returns none. One observable: the resolution set, accept-vs-control."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/calls.rs",
+      "anchor_state": "new",
+      "kind": "file",
+      "label": "the resolution pass - prepare call hierarchy at the enclosing function name then outgoing calls"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "decl_spans is documented as the FROM index at 1557-1562 and admits only CandidateAndSpan at 1590-1613; this pass is the FIRST consumer to read it as a TARGET index"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/code.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "label": "enclosing_decl at 1912-1929 is the innermost-span lookup to model a server Location on, NOT innermost_enclosing_block at 956-979 which runs over parsed.blocks at its single call site 361 and never sees decl_spans"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,

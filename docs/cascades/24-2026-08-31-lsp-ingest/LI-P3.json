@@ -1,0 +1,73 @@
+{
+  "id": "LI-P3",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "measure whether a use in a decorated Python method body binds coarsely",
+  "objective": "MEASURE THE ONE HALF NOBODY EXECUTED. LI-B0 previously carried a DUTY to measure the Python case with no clause that could fail if the builder skipped it - a builder measuring nothing and reporting Python is fine satisfied that acceptance in full. The duty becomes a node here so the absence of the measurement is findable. WHAT IS ALREADY RECORDED, and it is NOT the case in question: crates/hylla-ingest/tests/fixtures/xfile/py/expected.json:132 records that a DECORATOR use sits inside the Transparent decorated_definition wrapper, whose span is omitted from decl_spans, so enclosing_decl finds the CLASS - and it names the real fix as adding the decorated-method span. crates/hylla-ingest/tests/xfile_references.rs:1080 locks that case by name, and its fixture method body is a bare return, so it contains no cross-file use at all. WHAT IS UNMEASURED: whether a cross-file use inside a DECORATED method BODY is also attributed to the class, which depends on whether the parser emits a separate function_definition block inside the wrapper. function_definition IS on the candidacy allowlist at crates/hylla-ingest/src/builder/code.rs:892, so the body case may already bind finely and need no change - or may not. EXECUTE IT AND RECORD THE ANSWER EITHER WAY. This probe MUTATES NO PRODUCTION CODE. It adds a fixture case and reads what the existing pipeline attributes, then records the result on this node. If the body case is coarse, a follow-on droplet is minted by LI-F and ordered into the ingest lane; if it is fine, the py golden known-gap entry is narrowed to the decorator case it actually covers. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-F",
+    "LI-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/tests/xfile_references.rs",
+    "crates/hylla-ingest/tests/fixtures/xfile/py/expected.json"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "The measurement is EXECUTED and its result recorded on this node: a cross-file use placed inside the BODY of a decorated Python method is attributed either to the method definition or to the enclosing class, stated as a node id comparison rather than a summary. ONE OBSERVABLE: the FROM node id of the reference edge for that use, read from the pipeline output. A probe that records no executed run fails, because the whole defect it exists to close is an unmeasured half reported as fine."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/tests/fixtures/xfile/py/expected.json",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "known_gaps entry at 132 covers the DECORATOR use and names the real fix"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/xfile_references.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "py_decorator_use_coarse_from_attributed_to_class at 1080 - its fixture body is a bare return so the body case is untested"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/code.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "function_definition is on the candidacy allowlist at 892 and decorated_definition is Transparent - which is why the body case may already be fine"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(xfile). Shares the hylla-ingest lane, so it is ORDERED FIRST and LI-B0 blocks on it - it measures the pre-mutation baseline and a widened span index would destroy the thing being measured.",
+    "NO PRODUCTION BYTES CHANGE. If the measurement needs a fixture file, it is a test fixture; a production edit here would make the baseline unmeasurable.",
+    "RECORD THE ANSWER ON THIS NODE THROUGH node.py outcome WITH THE EXECUTED COMMAND AND ITS OUTPUT, not in prose returned to the orchestrator. An unretained probe result is the exact gap this cascade already carries for LI-P1 and LI-P2 and must not be repeated."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT, for the orchestrator. This node paths list is INCOMPLETE and the omission is a WRITE-PATH LIMIT, not a scope decision. The probe adds a cross-file use inside the body of a decorated method, which lands in the existing Python fixture consumer module under crates/hylla-ingest/tests/fixtures/xfile/py/. That filename ends in the Python extension, and the planner and QA shell gate REFUSES any argv containing a path with that extension - the refusal is by extension, not by directory, so no spelling of it reaches node.py. Naming the directory instead was refused by check_nodes.py, correctly, because a directory scope makes every file beneath it invisible to the sibling-overlap check. EXACT REPLACEMENT: paths must be the three entries crates/hylla-ingest/tests/xfile_references.rs and crates/hylla-ingest/tests/fixtures/xfile/py/expected.json and crates/hylla-ingest/tests/fixtures/xfile/py/consumer.py. Until the third is added, the seal overlap check cannot see that this node writes that fixture file. No sibling currently declares it, so the omission hides no live collision - but LI-B0 and LI-B0b both edit the same fixture tree and a later planner must not read this list as complete."
+    }
+  ],
+  "outcome": null
+}
