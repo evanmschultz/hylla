@@ -1,0 +1,53 @@
+{
+  "id": "PT-S0-build-qa-proof",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PT-S0 build-QA proof: is the ProfileName identity claim supported by executed evidence",
+  "objective": "IS PT-S0 SUPPORTED? It ships crates/hylla-settings/src/profile_name.rs - a ProfileName newtype whose ONLY constructor NFC-normalises, refuses empty and whitespace-only names with a typed error, and compares EXACTLY with NO case folding per DL-266 - plus DEFAULT_PROFILE produced by that same constructor, exported from crates/hylla-settings/src/lib.rs:27 and :41. RE-DERIVE EVERY LINE NUMBER. Builder reports the -E test(profile_name) filter moving from 0 run / 123 skipped to 6 run / 6 passed / 123 skipped, clippy -D warnings clean. VERIFY THAT BASELINE MOVE YOURSELF - a filter that matched nothing before is exactly how a suite reports green while grading nothing. THIS DROPLET IS THE PROFILE-NAME IDENTITY SEAM FOR FIVE OTHER NODES (PT-S1, PT-S2, PT-S3, PT-P1, PT-P2), each of which cites the symbol and restates no literal, so a defect here is a defect in all of them. TWO THINGS THE BUILDER FLAGGED AND YOU MUST GRADE RATHER THAN ACCEPT: DEFAULT_PROFILE is a static LazyLock rather than a const, because the sole constructor is fallible - check it really does route through that constructor and that the literal is private; and the second case falsifier had to be applied at the identity relation rather than inside the constructor because focaccia 2.0.0 exposes NO string-folding producer, only comparators.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs",
+    "crates/hylla-settings/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "CLAUSE 1, NFC: two spellings differing only by NFC-vs-NFD composition construct to the SAME ProfileName, and two names differing in an actual letter stay DISTINCT. Both arms - a constructor that merely wraps the string fails the first, one that collapses everything into a single key fails the second.",
+    "CLAUSE 2, REFUSAL AND RESERVED NAME: empty and whitespace-only input is REFUSED with a typed error CARRYING THE OFFENDING INPUT, and DEFAULT_PROFILE is a value of that type produced by the SAME constructor. Verify the reserved literal is not restatable anywhere else - that is the divergent-literal failure this droplet exists to make impossible.",
+    "CLAUSE 3, CASE - EXACT AFTER NFC, NO FOLDING. Two NAMED constructions, BOTH required, and a generic case-variant pair does NOT discharge the second: an ASCII pair resolving to two distinct keys, and the German pair stra\u00dfe / strasse resolving to TWO DISTINCT keys. Confirm the stra\u00dfe case is a real test over real values and not an assertion that would pass vacuously.",
+    "CLAUSE 4, THE RECOGNISER, graded AS A GUARD: the construction path calls no case-folding routine - no CaseFold, to_lowercase, to_uppercase, eq_ignore_ascii_case, focaccia. Run it and report the count. State what the recogniser MISSES - it cannot see a fold reached through a helper it does not name - because a guard is inert-satisfied and can only say NO.",
+    "CLAUSE 5, IDENTITY IS REALLY BYTE-EXACT: confirm PartialEq/Eq/Hash/Ord on ProfileName are DERIVED over the normalised string rather than hand-written, since a hand-written comparator is where a fold could re-enter without tripping clause 4.",
+    "CLAUSE 6, SCOPE HELD: no fold-derived collision key, no bind-time collision refusal, crates/hylla-settings/src/profile_bind.rs untouched. That surface is PT-P3 territory and is NOT ruled; crediting PT-S0 with it would be a declared scope wider than the recogniser.",
+    "CLAUSE 7, NO REGRESSION AND THE DEVSERVER QUESTION: the full -p hylla-settings suite passes. The builder did NOT run cargo check --workspace --all-targets --all-features, arguing the new ProfileNameError is self-contained and was deliberately NOT folded into SettingsError, so the workspace-only exhaustive match at crates/hylla-fe-api/src/bin/devserver.rs:623 is untouched. VERIFY THAT ARGUMENT AGAINST BYTES - if any new variant reached an enum the devserver matches exhaustively, the check is owed and its absence is a defect.",
+    "CLAUSE 8: re-derive sizing through node.py sizing rather than in prose and report DRIFT."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E test(profile_name)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "READ-ONLY on git and on code. You verify; you do not repair. A failing clause is REFUTED with its executed output, never fixed.",
+    "DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/. Your verdict is TEXT and is landed by a separate deterministic step."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

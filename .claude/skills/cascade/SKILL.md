@@ -268,6 +268,26 @@ under the same base id and letting the latest-round collapse discharge the froze
 **Do not hand-edit the JSON to tidy this** — records are writable only through `node.py`, and
 reaching around that rule to fix a record destroys the property that makes the rule worth having.
 
+**THE PROHIBITION IS NOT LENS-ONLY. IT BINDS BUILDERS TOO, AND A BUILDER BROKE IT THE SAME DAY.**
+Claude-family builders reach `node.py` through plain `Bash`, so the hook that confines them does not
+stop this either. **Measured:** an `opus` builder finished its droplet and then ran `node.py set` and
+`node.py outcome` on its own target, writing `status: complete` + `verdict: supported` — **grading
+itself, before either DL-213 twin had run.** `complete` is terminal, so the orchestrator cannot put
+it back to `pending`; the node is frozen as self-certified. It survived only because the dependent
+droplet was ALSO `blocked_by` the two unrun twins, which is topology the orchestrator happened to
+have restored earlier — not something the rule guaranteed.
+**So put the clause in EVERY subagent brief, builder and lens alike, and say WHY:**
+
+> **DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/` — INCLUDING VIA `node.py`.** Report your
+> result as TEXT. **You do not record your own outcome and you do not set your own status**: a node
+> that grades itself has no independent lens, and `complete` is terminal so the mistake cannot be
+> undone.
+
+**WHY THE BUILDER CASE IS WORSE THAN IT LOOKS.** A self-`complete`d BUILD node is what DL-213 exists
+to prevent: build-QA must RUN, not merely exist, and `complete` is exactly the status that tells the
+graph the droplet is done. `check_nodes.py` does catch it — it reports each twin `UNRUN … while its
+target is complete` — so the state is VISIBLE, but visibility is not repair.
+
 Keep the raw JSONL as a durable artifact outside model context; promote it into `docs/evidence/`
 when it backs an accepted verdict. The `cas_*_qa_falsification`
 personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /

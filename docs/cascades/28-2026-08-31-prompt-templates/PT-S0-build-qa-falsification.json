@@ -1,0 +1,55 @@
+{
+  "id": "PT-S0-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "PT-S0 build-QA falsification: can two declared profiles still merge, or one split",
+  "objective": "CAN PT-S0 CLAIM BE FALSE? This droplet owns PROFILE-NAME IDENTITY for the whole cascade: five other nodes cite the symbol and restate no literal, so a defect here propagates to all of them. It ships crates/hylla-settings/src/profile_name.rs with a single fallible constructor doing NFC normalisation, a typed refusal of empty and whitespace-only names, and EXACT comparison with NO case folding per DL-266, plus DEFAULT_PROFILE built by that same constructor. RE-DERIVE EVERY LINE NUMBER. THE FAILURE THAT MATTERS MOST IS SILENT MERGE: two profile names a user DELIBERATELY declared collapsing into ONE primary-key row and one set of prompt bodies, unreportable and unrecoverable. The opposite failure - one declared name splitting into two keys - is also a defect but a loud and reversible one. Attack both, and weight the first. THE RULING THIS NODE IMPLEMENTS, so you can attack the implementation rather than re-litigate the decision: exact comparison was chosen because full folding maps the German sharp s onto the two-letter s-s sequence, and crates/hylla-settings/src/trust.rs folds ONLY in the DENIAL direction where over-denial is the safe failure. A profile name has no safe direction.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0",
+    "PT-S0-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs",
+    "crates/hylla-settings/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ATTACK 1, HUNT A SURVIVING MERGE. Find ANY pair of distinct declared names that construct to the same ProfileName. Range beyond the two named cases rather than re-running them: Turkish dotted and dotless I, Greek final sigma, ligatures, full-width and half-width forms, Cherokee and other case-varying scripts, combining sequences that NFC composes differently than expected, and leading or trailing whitespace variants against the trim rule. The two named test cases are a SAMPLE of the property, not the property.",
+    "ATTACK 2, THE SPLIT DIRECTION: find a pair a user would reasonably regard as ONE name that constructs to TWO keys in a way the NFC step was supposed to prevent - NFD input from a decomposing filesystem, or a normalisation form the constructor does not apply. This is the loud failure but it still breaks the seam for five nodes.",
+    "ATTACK 3, THE RECOGNISER IS A GUARD AND GUARDS ARE EVADABLE. Clause 4 asserts the construction path calls no case-folding routine. Find a spelling it misses: a fold reached through a helper it does not name, through a trait impl, through a dependency re-export, or through Ord/Hash rather than PartialEq. A DECLARED SCOPE WIDER THAN THE ACTUAL RECOGNISER is the defect here, not the narrowness itself.",
+    "ATTACK 4, IDENTITY BEYOND PartialEq. A newtype can compare exactly and still MERGE in storage if Hash or Ord disagree with Eq, or if the value reaches SQLite through a Display or AsRef that is not the normalised string. Since this key becomes a TEXT PRIMARY KEY, check what actually gets written, not only what compares.",
+    "ATTACK 5, THE RESERVED NAME. DEFAULT_PROFILE is a static LazyLock because the constructor is fallible. Attack that: can it panic at first use, can a caller observe a partially-initialised value, and is the literal genuinely unrestatable elsewhere in the crate? A reserved name minted outside the constructor is the exact divergent-literal failure this droplet exists to forbid.",
+    "ATTACK 6, THE REFUSAL ARM. Is every input that should be refused actually refused, and does the typed error carry the offending input WITHOUT swallowing or truncating it? Try Unicode whitespace the trim rule may not cover, zero-width characters, and a name that is non-empty before NFC but empty after.",
+    "ATTACK 7, GRADE THE FALSIFIER RECORDS AGAINST CONTROL FLOW. This node validation_plan claims two case mutations that discriminate - to_lowercase reddens the ASCII arm ONLY and leaves the stra\u00dfe arm GREEN, while full folding reddens BOTH. RE-RUN BOTH and confirm that split. If to_lowercase also reddens the stra\u00dfe arm, or full folding leaves it green, the two assertions are not independent and the plan reasoning is wrong. Note the recorded correction: focaccia 2.0.0 exposes NO string-folding producer, only comparators, so the second mutation applies at the identity relation.",
+    "CONFIRM: full -p hylla-settings suite passes, clippy -D warnings clean, and the workspace all-features check is genuinely NOT owed - the builder argued ProfileNameError was deliberately kept out of SettingsError so the exhaustive match at crates/hylla-fe-api/src/bin/devserver.rs:623 is untouched. Verify that against bytes rather than accepting it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "A FALSIFIER MUST MUTATE PRODUCTION SOURCE. NEVER loosen, edit or delete a test assertion to produce a red.",
+    "RESTORE EVERY MUTATION AND DELETE EVERY TEMPORARY FILE. A rustfmt-dirty stray BLOCKS ALL COMMITS repo-wide. Finish with read-only git status --porcelain and state whether the tree is byte-clean, naming anything you did not create - other builders are active in this repo and their files are NOT yours to judge or touch.",
+    "DO NOT RUN ANY GIT COMMAND THAT WRITES, and DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/. Your verdict is TEXT, landed by a separate deterministic step; a lens on another cascade wrote its own outcome and froze the node.",
+    "Always pass CARGO_TARGET_DIR=/private/tmp/hylla-gate; never create a new target directory. Do NOT create any file under .claude/skills/cascade/ - a suite there globs that directory and a stray file makes it report a false second writer.",
+    "Begin the final message with exactly VERDICT: REFUTED or VERDICT: SUPPORTED on its own first line, then BLOCKING, MAJOR and MINOR as SEPARATE LABELLED SECTIONS, NUMBERED within each, writing None. for an empty section. State CONFIRMED or REFUTED per attack with the EXECUTED output that decides it, and cite file:line."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
