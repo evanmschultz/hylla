@@ -22,7 +22,7 @@
 //! accuracy check ("out of scope for this generic port-level suite").
 //! Wiring embedding writes through `apply`/the LLM seam is later work.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
@@ -810,6 +810,12 @@ async fn open_embedding_windows_with_bounding_node(
         )
         .await?;
     let mut bounded: Vec<BoundedEmbeddingWindow> = Vec::new();
+    // Keyed on the embedding row's identity, NOT on adjacency: a comparison
+    // against the previous row only sees duplicates the row order happens to
+    // place together, so it would miss two multiplied embeddings whose matches
+    // interleave. Scoped to THIS embedding's start — an identity holding several
+    // windows is the ordinary multi-generation case and stays legal.
+    let mut seen: BTreeMap<(NodeId, i64), usize> = BTreeMap::new();
     while let Some(row) = rows.next().await? {
         let candidate = BoundedEmbeddingWindow {
             node_id: parse_node_id(&row.get::<String>(0)?)?,
@@ -818,14 +824,8 @@ async fn open_embedding_windows_with_bounding_node(
             node_open: row.get::<Option<i64>>(3)?,
             node_close: row.get::<Option<i64>>(4)?,
         };
-        // The ORDER BY puts an embedding's duplicate matches adjacent, so one
-        // comparison decides it and both conflicting windows are in hand to
-        // name. Scoped to THIS embedding's start: an identity holding several
-        // windows is the ordinary multi-generation case and stays legal.
-        if let Some(prior) = bounded.last()
-            && prior.node_id == candidate.node_id
-            && prior.version_start == candidate.version_start
-        {
+        let key = (candidate.node_id.clone(), candidate.version_start);
+        if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
             return Err(LibsqlError::CasDrift {
                 id: candidate.node_id.clone(),
                 detail: format!(
@@ -836,6 +836,7 @@ async fn open_embedding_windows_with_bounding_node(
                 ),
             });
         }
+        seen.insert(key, bounded.len());
         bounded.push(candidate);
     }
     Ok(bounded)
@@ -4836,6 +4837,69 @@ mod tests {
             windows,
             vec![(s3.value(), None)],
             "the refusal stamps no endpoint on a multiplied row"
+        );
+    }
+
+    /// TWO multiplied embeddings, whose duplicate matches INTERLEAVE under any
+    /// row order that does not group by identity first. The one-embedding case
+    /// above cannot see this: its two matches are the only rows, so they are
+    /// adjacent under every ordering. Detection must therefore key on the
+    /// embedding row's identity rather than on the previous row.
+    #[tokio::test]
+    async fn two_multiplied_embeddings_fail_loud_however_their_matches_are_ordered() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-overlap-interleaved", "main").unwrap();
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let (sk, aid, br) = scope_columns(&scope);
+        let s3 = Snapshot::committed(3).expect("committed(3)");
+        let s4 = Snapshot::committed(4).expect("committed(4)");
+
+        let alpha = located_eligible_node(&artifact, "alpha", s1(), "src/alpha.rs");
+        let beta = located_eligible_node(&artifact, "beta", s1(), "src/beta.rs");
+        apply_nodes(&storage, scope.clone(), vec![alpha.clone(), beta.clone()]).await;
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&alpha, 0), embedded_write(&beta, 1)],
+            )
+            .await
+            .expect("seed both embeddings");
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        // Both identities get CLOSED [s1,s4) plus OPEN [s3,HEAD) around an
+        // embedding at s3, so each is multiplied and the four candidate rows
+        // interleave whenever the ordering leads with a window key.
+        for id in [&alpha.core.id, &beta.core.id] {
+            close_node_raw(&tx, &scope, id, s4.value()).await;
+            insert_open_node_raw(&tx, &scope, id, s3.value()).await;
+            rewrite_open_embedding_start(&tx, &scope, id, s3.value()).await;
+        }
+        let outcome = sweep_orphan_embedding_windows(&tx, sk, aid, br).await;
+        // Read the swept state BEFORE unwrapping, so a detection that processes
+        // the multiplied rows as distinct is observed by the WINDOW assertion
+        // rather than only by an `expect_err` panic that never reaches it.
+        let alpha_windows = embedding_windows_in_tx(&tx, &scope, &alpha.core.id).await;
+        let beta_windows = embedding_windows_in_tx(&tx, &scope, &beta.core.id).await;
+        drop(tx);
+
+        assert_eq!(
+            (alpha_windows, beta_windows),
+            (vec![(s3.value(), None)], vec![(s3.value(), None)]),
+            "a multiplied row was stamped with an endpoint instead of refused"
+        );
+        let error = outcome.expect_err("two multiplied embeddings must fail loud, not be swept");
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if (*id == alpha.core.id || *id == beta.core.id)
+                    && detail.contains("more than one node window")
+                    && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
+                    && detail.contains(&format!("[{},HEAD)", s3.value()))),
+            "an interleaved multiplication is a typed CasDrift naming both windows: {error:?}"
         );
     }
 

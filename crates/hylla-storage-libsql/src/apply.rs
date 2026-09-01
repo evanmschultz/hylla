@@ -508,6 +508,7 @@ impl LibsqlStorage {
                 artifact_id,
                 branch,
                 batch_version,
+                true,
             )
             .await
             {
@@ -623,7 +624,16 @@ impl LibsqlStorage {
         if let Some(artifact) = artifact {
             reject_applied_checkpoint(&tx, artifact, "seed_raw").await?;
         }
-        let _ = write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await?;
+        let _ = write_batch(
+            &tx,
+            &cs,
+            scope_kind,
+            artifact_id,
+            branch,
+            batch_version,
+            false,
+        )
+        .await?;
         if let Some(artifact) = artifact {
             bump_mutation_epoch(&tx, artifact).await?;
         }
@@ -1495,7 +1505,7 @@ pub(crate) async fn write_prevalidated_batch(
     batch_version: Option<Snapshot>,
 ) -> Result<ApplyReport, LibsqlError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version).await?;
+    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true).await?;
     crate::vector::close_retired_embedding_windows(
         tx,
         scope_kind,
@@ -1524,8 +1534,13 @@ pub(crate) async fn write_prevalidated_batch(
 /// plan; the caller decides whether its committed/GDD authority may consume
 /// that plan.
 ///
+/// `enforce_non_overlap` is FALSE only for the test-only raw seed, whose whole
+/// purpose is constructing the corrupt histories production writers must be
+/// unable to create; every production route passes TRUE.
+///
 /// # Errors
-/// [`LibsqlError::Snapshot`] on a backward write, [`LibsqlError::Backend`]/
+/// [`LibsqlError::Snapshot`] on a backward write, [`LibsqlError::CasDrift`] on a
+/// window overlapping the identity's closed history, [`LibsqlError::Backend`]/
 /// [`LibsqlError::Json`] on a libsql or serialization failure.
 async fn write_batch(
     tx: &Transaction,
@@ -1534,6 +1549,7 @@ async fn write_batch(
     artifact_id: &str,
     branch: &str,
     batch_version: Option<Snapshot>,
+    enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, LibsqlError> {
     let mut outcome = BatchWriteOutcome::default();
 
@@ -1557,7 +1573,15 @@ async fn write_batch(
     }
 
     for node in &cs.nodes {
-        let closed = apply_node(tx, scope_kind, artifact_id, branch, node).await?;
+        let closed = apply_node(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            node,
+            enforce_non_overlap,
+        )
+        .await?;
         outcome.windows_closed += closed;
         // A close belongs to the NODE that caused it, never to the batch: the
         // endpoint is this row's own `version_end` when it states one, else the
@@ -3041,6 +3065,77 @@ async fn open_cas_row(
     Ok(out)
 }
 
+/// Half-open `[start,end)` rendering of a node window, `HEAD` for an open end.
+fn describe_window(start: i64, end: Option<i64>) -> String {
+    end.map_or_else(
+        || format!("[{start},HEAD)"),
+        |value| format!("[{start},{value})"),
+    )
+}
+
+/// Refuses an incoming node window that INTERSECTS an already-CLOSED window of
+/// the same identity.
+///
+/// [`close_open_node_window`] only sees rows with `version_end IS NULL`, so a
+/// write landing inside an identity's closed history is invisible to it: it
+/// reports nothing to close and the caller's unconditional insert then commits
+/// two windows covering the same snapshot. Non-overlap is what every temporal
+/// read resolves against, so the storage layer owes it rather than trusting
+/// callers to be forward-only.
+///
+/// TOUCHING IS NOT OVERLAPPING: half-open windows make a write at exactly a
+/// prior window's end the ordinary next generation, and a write strictly after
+/// one is an ordinary gap. Both stay legal. So does a SAME-`version_start`
+/// write, which the caller's `ON CONFLICT` upsert rewrites in place rather than
+/// multiplying.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] naming the identity and both windows.
+async fn reject_closed_window_overlap(
+    tx: &libsql::Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    node_id: &NodeId,
+    new_start: i64,
+    new_end: Option<i64>,
+) -> Result<(), LibsqlError> {
+    let mut rows = tx
+        .query(
+            "SELECT version_start, version_end FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+               AND version_end IS NOT NULL
+               AND version_start <> ?5
+               AND ?5 < version_end
+               AND (?6 IS NULL OR version_start < ?6)
+             ORDER BY version_start
+             LIMIT 1",
+            (
+                scope_kind,
+                artifact_id,
+                branch,
+                node_id.as_str(),
+                new_start,
+                new_end,
+            ),
+        )
+        .await?;
+
+    let Some(row) = rows.next().await? else {
+        return Ok(());
+    };
+    let prior_start: i64 = row.get(0)?;
+    let prior_end: Option<i64> = row.get(1)?;
+    Err(LibsqlError::CasDrift {
+        id: node_id.clone(),
+        detail: format!(
+            "incoming node window {} overlaps the closed window {}",
+            describe_window(new_start, new_end),
+            describe_window(prior_start, prior_end)
+        ),
+    })
+}
+
 /// Closes any open prior window for `node`'s identity, then upserts its row
 /// at its own `version_start`. Returns how many rows the close step
 /// affected (0 or 1 — an identity has at most one open row at a time).
@@ -3050,9 +3145,23 @@ async fn apply_node(
     artifact_id: &str,
     branch: &str,
     node: &Node,
+    enforce_non_overlap: bool,
 ) -> Result<u64, LibsqlError> {
     let node_id = node.core.id.as_str();
     let new_start = node.version.version_start.value();
+
+    if enforce_non_overlap {
+        reject_closed_window_overlap(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &node.core.id,
+            new_start,
+            node.version.version_end.map(Snapshot::value),
+        )
+        .await?;
+    }
 
     let closed = close_open_node_window(
         tx,
@@ -3673,6 +3782,119 @@ mod tests {
             rows.next().await.unwrap().is_none(),
             "still exactly one row"
         );
+    }
+
+    /// The single identity every window test in this block writes, closed at
+    /// `end` (`None` = HEAD).
+    fn node_window(version_start: i64, version_end: Option<i64>) -> Node {
+        let mut node = node_at(version_start);
+        if let Some(end) = version_end {
+            node.version = SnapshotWindow::open(Snapshot::new(version_start))
+                .close(Snapshot::new(end))
+                .expect("close forward");
+        }
+        node
+    }
+
+    /// Every stored `(version_start, version_end)` node window for the shared
+    /// test identity, in start order.
+    async fn node_windows(storage: &LibsqlStorage) -> Vec<(i64, Option<i64>)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM nodes
+                 WHERE node_id = ?1 ORDER BY version_start",
+                [NodeIdBuilder::new(&artifact())
+                    .segment("thing")
+                    .build()
+                    .as_str()],
+            )
+            .await
+            .expect("node window query");
+        let mut windows = Vec::new();
+        while let Some(row) = rows.next().await.expect("node window row") {
+            windows.push((
+                row.get(0).expect("version_start"),
+                row.get(1).expect("version_end"),
+            ));
+        }
+        windows
+    }
+
+    /// THE ORACLE: a committed apply landing INSIDE an identity's already-closed
+    /// window is refused. `close_open_node_window` reads only open rows, so the
+    /// closed `[1,5)` is invisible to it and the unconditional insert used to
+    /// commit `[(1,Some(5)), (3,None)]` — an overlap produced by production
+    /// through the public `apply` route, with no error.
+    #[tokio::test]
+    async fn apply_overlapping_a_closed_window_is_refused_and_commits_nothing() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![node_window(1, Some(5))]))
+            .await
+            .expect("seed the closed window [1,5)");
+
+        let outcome = storage.apply(changeset_with(vec![node_at(3)])).await;
+        // Read the committed state BEFORE unwrapping, so a route that accepts
+        // the overlap is observed by the WINDOW assertion rather than only by an
+        // `expect_err` panic that never reaches it.
+        let windows = node_windows(&storage).await;
+        assert_eq!(
+            windows,
+            vec![(1, Some(5))],
+            "the overlapping apply committed a second window"
+        );
+
+        let err = outcome.expect_err("an apply inside a closed window must be refused");
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id: got, detail }
+                if *got == id
+                    && detail.contains("[3,HEAD)")
+                    && detail.contains("[1,5)")),
+            "typed refusal naming the identity and BOTH windows, got {err:?}"
+        );
+    }
+
+    /// The over-refusal guard: an apply strictly AFTER a closed window, an apply
+    /// ABUTTING it at exactly its end (touching is not overlapping), and the
+    /// ordinary close-then-open re-stamp all still succeed. Without this the
+    /// overlap refusal above is satisfiable by a blanket refusal that breaks
+    /// ordinary ingest.
+    #[tokio::test]
+    async fn forward_applies_around_a_closed_window_still_succeed() {
+        let after = store().await;
+        after
+            .apply(changeset_with(vec![node_window(1, Some(5))]))
+            .await
+            .expect("seed [1,5)");
+        after
+            .apply(changeset_with(vec![node_at(7)]))
+            .await
+            .expect("an apply strictly after a closed window succeeds");
+        assert_eq!(node_windows(&after).await, vec![(1, Some(5)), (7, None)]);
+
+        let abutting = store().await;
+        abutting
+            .apply(changeset_with(vec![node_window(1, Some(5))]))
+            .await
+            .expect("seed [1,5)");
+        abutting
+            .apply(changeset_with(vec![node_at(5)]))
+            .await
+            .expect("an apply abutting a closed window's end succeeds");
+        assert_eq!(node_windows(&abutting).await, vec![(1, Some(5)), (5, None)]);
+
+        let restamp = store().await;
+        restamp
+            .apply(changeset_with(vec![node_at(1)]))
+            .await
+            .expect("open [1,HEAD)");
+        restamp
+            .apply(changeset_with(vec![node_at(3)]))
+            .await
+            .expect("the ordinary close-then-open re-stamp succeeds");
+        assert_eq!(node_windows(&restamp).await, vec![(1, Some(3)), (3, None)]);
     }
 
     /// Regression test for the adversarial-QA finding: applying a node at
