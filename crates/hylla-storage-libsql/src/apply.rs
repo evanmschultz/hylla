@@ -557,15 +557,15 @@ impl LibsqlStorage {
             // over what it was HANDED: a Structural batch may legitimately mix a
             // committed close with a working-band mint, and any aggregate over
             // the input ranks the working sibling highest, hiding the close.
-            // Sweeping at the LATEST such close keeps a legitimately later
-            // orphan out of the helper's drift arm.
-            if let Some(snapshot) = write_outcome.committed_node_closes.iter().copied().max() {
+            // Whether to sweep is all this decides — each orphan's ENDPOINT is
+            // its own node's close, read by the sweep itself, because one batch
+            // may close many identities at many snapshots.
+            if !write_outcome.committed_node_closes.is_empty() {
                 match crate::vector::sweep_orphan_embedding_windows(
                     &tx,
                     scope_kind,
                     artifact_id,
                     branch,
-                    snapshot,
                 )
                 .await
                 {
@@ -1506,16 +1506,11 @@ pub(crate) async fn write_prevalidated_batch(
     .await?;
     // Retirement is an invariant of this transaction, not of the eviction
     // route: any other way a node window closes here would otherwise leave the
-    // embedding row open, and `top_k` filters the EMBEDDING window.
-    if let Some(batch_version) = batch_version {
-        crate::vector::sweep_orphan_embedding_windows(
-            tx,
-            scope_kind,
-            artifact_id,
-            branch,
-            batch_version,
-        )
-        .await?;
+    // embedding row open, and `top_k` filters the EMBEDDING window. Gated on
+    // what this batch actually CLOSED; the endpoint is per node and belongs to
+    // the sweep, so the batch version stays out of the retirement decision.
+    if !outcome.committed_node_closes.is_empty() {
+        crate::vector::sweep_orphan_embedding_windows(tx, scope_kind, artifact_id, branch).await?;
     }
     let mut report = ApplyReport::for_changeset(cs);
     report.windows_closed = outcome.windows_closed;
