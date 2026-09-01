@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "the profile is chosen at ingest, on both ingest surfaces",
-  "objective": "DL-253 says a profile is a user-named set SELECTED AT INGEST. That is only implementable once PT-S3's binding table exists, and it must be reachable from BOTH ingest surfaces or one of them silently produces default-profile corpora. Two children, deliberately split by SURFACE rather than by file, because their narrowest commands are disjoint: the CLI child runs -p hylla-cli and the MCP child runs -p hylla-mcp, so they are genuinely concurrent once PT-S3 lands. NOT IN SCOPE HERE: reading the binding back at enrichment time - that is PT-C.",
+  "objective": "DL-253 says a profile is a user-named set SELECTED AT INGEST. That is only implementable once PT-S3 binding table exists, and it must be reachable from BOTH ingest surfaces or one of them silently produces default-profile corpora. THREE CHILDREN. PT-P1 (CLI, -p hylla-cli) and PT-P2 (MCP, -p hylla-mcp) are genuinely concurrent once PT-S3 lands - disjoint files, disjoint crates, disjoint commands. PT-P3 then PROVES they agree, because plan-QA found the two-surface claim unfalsifiable at every level of the tree and found the surfaces ALREADY divergent on three flags with no parity oracle in the repo; it runs -p hylla-cli and is therefore blocked_by PT-P1 as well as PT-P2. WHAT IS NOT RE-DECIDED HERE: the reserved default name and profile-name normalisation belong to PT-S0, and the omission, re-ingest and bind-ordering rules belong to PT-S3, so both surfaces inherit ONE rule each instead of choosing separately - that shared ownership is what closes the divergence plan-QA found. NOT IN SCOPE: reading the binding back at enrichment time, which is PT-C.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,7 +14,8 @@
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs",
-    "crates/hylla-mcp/src/tools/ingest.rs"
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-cli/tests/ingest_profile_parity.rs"
   ],
   "crates": [
     "hylla-cli",

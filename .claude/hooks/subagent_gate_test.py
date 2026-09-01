@@ -611,6 +611,53 @@ CASES = [
      "cd crates && tee /private/tmp/out.txt", BUILD, "ALLOW"),
     ("a cd with no write is not a write",
      "cd crates && cargo check -p hylla-model", BUILD, "ALLOW"),
+    # --- the PAREN is the one command-position opener `split_segments` cannot
+    # see: it cuts on `; | & && || newline` and nothing else, so a subshell, a
+    # case arm and a function suffix all survive into one segment. The git arm
+    # always re-split; the write arm could not, because shlex drops the quotes
+    # that tell `rg 'fn foo()'` from a real subshell. Asking the RAW segment
+    # separates them. Both starred forms measured ALLOWING against the real
+    # hook. RED-BEFORE / GREEN-AFTER.
+    ("write in a case arm — THE MEASURED BYPASS",
+     "case x in x) tee HYLLA.md;; esac", BUILD, "DENY-MECHANISM"),
+    ("subshell hiding a cd before a relative write — THE MEASURED BYPASS",
+     "(cd crates && tee ../HYLLA.md)", BUILD, "DENY-MECHANISM"),
+    ("a bare subshell write", "(tee HYLLA.md)", BUILD, "DENY-MECHANISM"),
+    ("a case arm opened with a paren too",
+     "case x in (x) tee HYLLA.md;; esac", BUILD, "DENY-MECHANISM"),
+    ("a write in the SECOND case arm",
+     "case x in a) : ;; b) tee HYLLA.md;; esac", BUILD, "DENY-MECHANISM"),
+    ("an alternation pattern is still a case arm",
+     "case x in a|x) tee HYLLA.md;; esac", BUILD, "DENY-MECHANISM"),
+    ("an in-place edit in a case arm",
+     "case x in x) sed -i s/a/b/ HYLLA.md;; esac", BUILD, "DENY-MECHANISM"),
+    ("a function body is reached through its paren suffix",
+     "f() { tee HYLLA.md; }", BUILD, "DENY-MECHANISM"),
+    ("a subshell nested in a loop body",
+     "for x in 1; do (cd crates && tee ../HYLLA.md); done",
+     BUILD, "DENY-MECHANISM"),
+    ("a doubled subshell nests no better",
+     "((cd crates && tee ../HYLLA.md))", BUILD, "DENY-MECHANISM"),
+    ("a cd inside a subshell binds the segments after it",
+     "(cd crates); tee HYLLA.md", BUILD, "DENY-MECHANISM"),
+    # The guards: re-splitting must not refuse the work builders exist to do,
+    # and a paren-bearing segment is ordinary in a build lane.
+    ("a subshell running cargo", "(cargo check -p hylla-model)", BUILD, "ALLOW"),
+    ("a subshell that cds and builds",
+     "(cd crates && cargo check -p hylla-model)", BUILD, "ALLOW"),
+    ("a case arm running cargo",
+     "case x in x) cargo check -p hylla-model;; esac", BUILD, "ALLOW"),
+    ("a subshell running rg", "(rg -n 'fn main' crates/)", BUILD, "ALLOW"),
+    # `)` ENDS the simple command, so it is not one of its arguments — offered
+    # as a write target it refused an out-of-repo write for a path that is not
+    # one.
+    ("an absolute target survives a subshell cd",
+     "(cd crates && tee /private/tmp/out.txt)", BUILD, "ALLOW"),
+    ("an arithmetic command is not a subshell write",
+     "(( i = 1 )); echo done", BUILD, "ALLOW"),
+    ("a loop body of subshells still builds",
+     "for p in a b; do (cargo check -p $p); done", BUILD, "ALLOW"),
+    ("a function defined to build", "f() { cargo check; }", BUILD, "ALLOW"),
     # Each non-builder unconfined persona is named LITERALLY: confining one by
     # omission disables the work it is assigned. cas_probe executes GF-P1.
     ("cas_probe runs python3", "python3 -B probe.py", "cas_probe", "ALLOW"),

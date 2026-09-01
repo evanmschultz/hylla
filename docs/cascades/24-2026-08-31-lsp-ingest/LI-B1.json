@@ -18,7 +18,8 @@
   "paths": [
     "crates/hylla-ingest/src/lsp.rs",
     "crates/hylla-ingest/src/lib.rs",
-    "crates/hylla-ingest/src/pipeline.rs"
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/tests/lsp_registry.rs"
   ],
   "crates": [
     "hylla-ingest"

@@ -16,7 +16,8 @@
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs",
-    "crates/hylla-cli/src/report.rs"
+    "crates/hylla-cli/src/report.rs",
+    "crates/hylla-cli/tests/lsp_disposition.rs"
   ],
   "crates": [
     "hylla-cli"

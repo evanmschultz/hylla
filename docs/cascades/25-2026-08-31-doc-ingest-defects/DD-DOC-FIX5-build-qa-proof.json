@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof (retrospective, DL-213 backfill): DD-DOC-FIX5",
   "objective": "IS THE BUILD'S CLAIM SUPPORTED? DL-213 requires a lens on EVERY droplet and this one never got it - the droplet was marked complete with no twin, which is the exact failure DL-213 exists to stop. You are grading it RETROSPECTIVELY, against HEAD, which is its own hazard: later droplets in this chain have since rewritten the same file, so a clause this droplet satisfied at its own commit may now be satisfied by someone else's code, or no longer satisfied at all. SAY WHICH. Read the droplet's acceptance, re-derive each clause against current bytes, and state plainly for each whether it holds NOW, whether this droplet is still what makes it hold, and whether that can be distinguished at all at this distance. An honest UNVERIFIABLE beats a retrofitted pass.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "DD-DOC-FIX5"
@@ -36,6 +36,26 @@
   "require_children_complete": false,
   "target_id": "DD-DOC-FIX5",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "qa-proof",
+      "body": "CLAUSE 1 PARTIAL SUPERSESSION, stated plainly rather than retrofitted. The sub-clause the three real files continue to PASS is NO LONGER this droplet's at the gate.rs site. At 13e63320 gate.rs opened with a line-form module doc; at HEAD it is block form, gate.rs:1, and the guarantee sentence lives ONLY at gate.rs:14 inside that block (gate.rs:651 is a code string literal, excluded from prose by design). FIX5's line-comment-only reader would RED on HEAD's gate.rs; that site passes today via comment_spans / comment_scan, gate.rs:720 and :730, from d872a6d0 and 59d73762. The other two sites, crates/hylla-doc/src/loader.rs:17 and crates/hylla-config/src/pdf_gate.rs:6, still carry the sentence in line form and remain within FIX5's own mechanism. VERDICT ON THIS SUB-CLAUSE: holds now, SUPERSEDED at one of three sites, distinguishable. Not a defect: the later droplet widened the reader, it did not weaken the claim."
+    },
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "qa-proof",
+      "body": "CLAUSE 2 HOLDS NOW, CONTRIBUTION SPLIT. withdrawn_negation_spellings_are_absent, gate.rs:1027, PASS over WITHDRAWN_MACHINERY at gate.rs:932-944, nine entries; blame gives 16 of those 24 lines to 13e63320, and the four-to-nine extension naming is_preamble_line, module_doc_run, module_doc_block, module_doc_paragraphs and affirmative_defect is DISTINGUISHABLY this droplet's. Grep confirms none of those five identifiers survives anywhere in gate.rs, so the guard is honest rather than vacuous. denial_half_reaches_an_ordinary_comment_inside_the_test_module, gate.rs:1040, PASS, but its BODY is no longer FIX5's: it now asserts through false_claim_present, gate.rs:810, the unified reader introduced by 59d73762. FIX5's all_comment_prose helper and its module_doc_block counter-assertion are both gone. The denial half is still wide and still reaches an ordinary comment inside the test module; the mechanism proving that at HEAD belongs to a later droplet. Retiring the affirmative half did not touch either half of clause 2 at the time, and nothing since has narrowed it."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUITE RE-RUN, mine: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc => Summary 0.041s, 35 tests run: 35 passed, 1 skipped. The skip is the declared pdfium-dylib ignore at crates/hylla-doc/src/loader.rs:291 (requires the native pdfium dynamic library on disk), not a silent pass.",
+      "DIFF READ FIRST-HAND: DD-DOC-FIX5 is commit 13e63320, test(doc) drop the positional doc-lock for a presence check that cannot lie. numstat for crates/hylla-doc/src/gate.rs = 129 insertions, 287 deletions, matching the builder claim of +129/-287. Every hunk begins at or after line 648, inside mod tests. ZERO production LOC touched.",
+      "CLAUSE 1 HOLDS NOW. Four shape tests green in the run above: a_crate_level_attribute_ahead_of_the_docs_passes gate.rs:947, a_block_comment_ahead_of_the_docs_passes :965, an_attribute_form_module_doc_passes :984, a_markdown_hard_line_break_inside_the_sentence_passes :1002. Each carries its own accept AND control assertion. Real-file lock gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee :847 over GATE_DOC_SITES :628-635 also PASS.",
+      "CLAUSE 1 ATTRIBUTION, STILL THIS DROPLET AND DISTINGUISHABLE: pickaxe log -S shows 13e63320 is the sole introducing commit for fn guarantee_absent, fn doc_attribute_text, fn stated_sentence, and the trailing Markdown hard-break backslash strip. All survive at HEAD: guarantee_absent gate.rs:820-828 and doc_attribute_text :771-778 blame to 13e63320 line for line; the backslash strip is live at :683. The four shape tests blame 41 distinctive lines to 13e63320; the remainder are shared boilerplate matched back to ancestors."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

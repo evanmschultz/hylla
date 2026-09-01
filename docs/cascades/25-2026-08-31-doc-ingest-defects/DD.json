@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T05:15:00Z",
+      "author": "orchestrator",
+      "body": "HOW TO READ THE REFUTED BUILD-QA PROOFS ON DD-DOC-FIX THROUGH DD-DOC-FIX5 \u2014 THEY ARE NOT SAYING THE DOC-LOCK IS BROKEN.\n\nWHY THEY EXIST AT ALL. Six droplets in this cascade were marked complete with NO build-QA twin, in violation of DL-213. That was found and corrected this session by minting the missing twins and grading the droplets RETROSPECTIVELY. So these lenses ran against a tree that had moved a long way past the work they were grading.\n\nWHAT THEY ACTUALLY FOUND, and the wording is deliberate and worth preserving. The verdicts came back as REFUTED-AT-HEAD, SUPPORTED-AT-ITS-COMMIT-PARTLY-SUPERSEDED-AT-HEAD, HOLDS-BUT-NOT-THIS-DROPLET, and NOT-AT-HEAD-DELIBERATELY-SUPERSEDED-NO-REPAIR-OWED. Every one of them says the same thing in a different register: the CODE IS FINE, and the droplet's individual contribution can no longer be attributed to it because later droplets rewrote the same lines. One clause was even graded HOLDS/never-this-droplet - true at HEAD, but it was never this droplet that made it true.\n\nTHE CODE STATE IS GOOD AND WAS RE-DERIVED BY EVERY ONE OF THESE LENSES INDEPENDENTLY: 35 tests pass in hylla-doc with one declared pdfium-dylib ignore, and 195 with hylla-config alongside. Not one of the five reported a BLOCKING code finding. Every one explicitly recorded NO REPAIR OWED.\n\nWHY I DID NOT LAUNDER THIS INTO A GREEN. It would have been easy to write these as supported, and it would have been false: a retrospective lens genuinely cannot attribute a superseded contribution, and saying otherwise would put a fabricated pass into the permanent record of a cascade whose whole subject is a lock against false claims. The refutations are the honest shape of grading work that has been overwritten nine times.\n\nTHE REAL LESSON IS DL-213 ITSELF, AND IT IS ABOUT COST. QA that runs at the time is cheap and decisive; the same QA run nine droplets later costs a full lens run per node and can only return an honest shrug. The droplets that DID get timely twins - FIX6 through FIX9 - carry real verdicts with real findings, and two of those findings were defects nothing else caught. Skipping the twin did not save the work; it destroyed the work's value and then charged for it again."
+    }
+  ],
   "outcome": null
 }

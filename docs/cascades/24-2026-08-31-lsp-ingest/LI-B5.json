@@ -18,13 +18,14 @@
   ],
   "paths": [
     "crates/hylla-ingest/src/report.rs",
-    "crates/hylla-ingest/src/pipeline.rs"
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/tests/lsp_report.rs"
   ],
   "crates": [
     "hylla-ingest"
   ],
   "acceptance": [
-    "An ingest over a fixture with one language registered, one not registered, and one whose registration carries ABSENT root markers yields EXACTLY one resolved entry, one not-registered entry NAMING the unregistered language, and one incomplete-declaration entry NAMING the missing field. One observable: the deserialized report. An inert change yields a default report and fails."
+    "An ingest over a fixture set that PROVOKES EACH declared outcome yields a report whose per-language LSP disposition carries exactly one entry per language and distinguishes ALL SEVEN: resolved; NOT REGISTERED naming the language; INCOMPLETE DECLARATION naming the missing field; SPAWN FAILURE naming the command that could not start; NOT READY within the deadline; SERVER DIED mid-ingest; and NO PROBE POSITION, for a language with no statically-bound cross-file occurrence. ONE OBSERVABLE: the deserialized report across that fixture set. An inert change yields a default report and fails. AN IMPLEMENTATION SHIPPING THREE VARIANTS AND COLLAPSING THE REST ALSO FAILS, and that is the point: the earlier spelling asserted three while the validation plan demanded seven, so a builder could collapse four of them and satisfy acceptance IN FULL - a collapsed variant is exactly how a silent downgrade reaches an operator as a zero-edge success."
   ],
   "context_blocks": [
     {
@@ -56,10 +57,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest.",
-    "THE VARIANT SET IS FIXED BY THE RULINGS UPSTREAM AND MUST BE COMPLETE, because a collapsed variant is how a silent downgrade happens: resolved; not registered; incomplete declaration naming its field; spawn failure; NOT READY within the deadline; server died; and NO PROBE POSITION - the last one is LI-B2 ruling that a language with no statically-bound cross-file occurrence issues no query at all, and it must be reportable or that path looks like a zero-edge success. Not-ready and died are distinct and were measured as such.",
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. The tier lives in crates/hylla-ingest/tests/lsp_report.rs, which this droplet alone declares. Same crate lane as every other ingest droplet, so blocked_by LI-B4c is the named serializer.",
+    "HOW EACH OF THE SEVEN IS PROVOKED, because a variant that cannot be provoked cannot be asserted and would silently become a duty with no oracle: resolved and not-registered come from the two-language fixture; incomplete-declaration from a registration with absent root markers; spawn-failure from a registration whose command does not exist on PATH; NOT READY from a readiness deadline set to zero; SERVER DIED from killing the server process mid-ingest; NO PROBE POSITION from a registered language whose fixture contains no statically-bound cross-file occurrence. If any shape cannot be provoked through the production path, report BLOCKED naming it rather than dropping the variant.",
+    "DO NOT ASSERT THAT NOT-READY AND DIED WERE MEASURED AS DISTINCT. LI-P2 measured the opposite for the pre-gate client and QueryDeadline never fired once; the distinction now rests on the bage await_ready gate and its typed ReadyDeadline, which nothing in this cascade has executed. This droplet is where it is first exercised.",
     "THE NEW FIELD MUST BE NON-BREAKING: every out-of-crate construction site is a TEST using struct-update syntax, so a defaulted field costs them nothing. VERIFY that rather than assuming it, and run cargo check --workspace --all-targets --all-features - the devserver holds the only exhaustive match over some of these types and is invisible to a per-crate command.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: report an unregistered language as resolved-with-zero-edges and confirm the case REDS."
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: collapse the not-ready variant into the not-registered variant and confirm the case REDS - a falsifier that merely reports an unregistered language as resolved-with-zero-edges only exercises the easiest of the seven."
   ],
   "unknowns": [],
   "seams": [],

@@ -19,7 +19,7 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "An ingest run naming a profile leaves that exact profile bound to the run's (artifact_id, branch) in a real on-disk settings.db, and an otherwise identical run with no flag leaves no binding for its own artifact - accept-versus-control against one database, so an inert flag that parses but records nothing fails."
+    "An ingest run naming a profile leaves that exact ProfileName bound to the run (artifact_id, branch) in a real on-disk settings.db, an otherwise identical run with no flag leaves no binding for its own artifact, and a run whose bind is refused leaves NO graph write for that artifact - accept-versus-control against one database, so an inert flag that parses but records nothing fails the first arm and a post-commit bind fails the third."
   ],
   "context_blocks": [
     {
@@ -27,14 +27,35 @@
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "IngestArgs and its existing declared flags"
+      "label": "IngestArgs and its existing declared flags, running to :187"
     },
     {
-      "ref": "crates/hylla-cli/src/cmd/ingest.rs:162",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:163",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "medium",
       "label": "release_version - the shape of an optional declared ingest flag"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:314",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the --doi POST-commit bind and its doi_bind_error report - the precedent this droplet deliberately does NOT follow, and why"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs:139",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "open_settings_db - how a CLI ingest run reaches a SettingsDb; it creates the file, so there is no no-settings arm here"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile_name.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-S0 ProfileName and DEFAULT_PROFILE - the one constructor both surfaces use"
     },
     {
       "ref": "docs/MVP_DECISIONS_LOG.md:9163",
@@ -51,8 +72,9 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-cli -E 'test(ingest)'",
-    "FALSIFIER, must be RUN and go RED: parse the flag but skip the bind call - the accept arm must go RED while the control arm stays green, which is exactly the inert-change case this droplet must not be able to satisfy; restore the call and show GREEN."
+    "cargo nextest run -p hylla-cli -E 'test(ingest_profile)'",
+    "Re-derive that filter baseline BEFORE editing and report both numbers.",
+    "FALSIFIER, must be RUN and go RED: parse the flag but skip the bind call - the accept arm must go RED while the control arm stays green, which is exactly the inert-change case this droplet must not be able to satisfy; separately move the bind to AFTER the graph commit - the no-graph-write-on-refusal arm must go RED. Restore both and show GREEN."
   ],
   "unknowns": [],
   "seams": [],

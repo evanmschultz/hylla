@@ -1272,7 +1272,16 @@ def _write_command_verdict(tokens, i: int, root: str, mechanism: bool,
                            dir_changed: bool) -> str | None:
     """Deny reason for the single command word at `i`, or None."""
     cmd = os.path.basename(tokens[i])
+    # A paren ENDS the simple command, so words past it are not this command's
+    # arguments — `(tee /tmp/x)` offered `)` as a second write target and
+    # refused an out-of-repo write for a path that is not one. Nothing hides
+    # behind the cut: the shell is at a command position after a paren, so
+    # `command_word_indices` yields whatever follows in its own right.
     args = tokens[i + 1:]
+    for k, t in enumerate(args):
+        if t in CMD_POS_PUNCT:
+            args = args[:k]
+            break
 
     if mechanism:
         in_place, edited = _inplace_scan(cmd, args)[:2]

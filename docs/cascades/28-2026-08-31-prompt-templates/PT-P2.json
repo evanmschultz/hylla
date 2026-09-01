@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the MCP ingest tool takes a profile and records the same binding",
-  "objective": "Give the MCP ingest tool the same profile declaration the CLI gets in PT-P1, recording through PT-S3's repo. The MCP server already holds an optional SettingsDb (crates/hylla-mcp/src/lib.rs:310, with the fail-loud accessor at :585), so the fetch path exists and must be USED rather than re-invented. A tool invocation naming a profile with no SettingsDb wired FAILS LOUD through that existing accessor - it never records nothing and reports success, because a declaration Hylla cannot enforce is a hard failure under HYLLA.md section 1. Omission still means the reserved default. The tool's generated documentation must show the parameter (SPEC GENERATED TOOL DOCS invariant), so a parameter added without reaching the generated docs is not done.",
+  "objective": "Give the MCP ingest tool the same profile declaration the CLI gets in PT-P1, on IngestParams (crates/hylla-mcp/src/tools/ingest.rs:305), recording through PT-S3 repo. The value is a PT-S0 ProfileName built through that one constructor, so the two surfaces cannot key two rows for one user-visible name. THE THREE SHARED RULES ARE INHERITED FROM PT-S3, NOT RE-DECIDED: omission with no existing binding records nothing and resolves to DEFAULT_PROFILE; omission against an already-bound artifact is the typed fail-loud refusal; and the bind runs BEFORE any graph write. THE REFUSAL TYPE IS A NEW VARIANT, NOT A BORROWED ONE. The server holds an optional SettingsDb at crates/hylla-mcp/src/lib.rs:310 with the accessor at :583, but that accessor returns tools::settings::SettingsModelToolError::SettingsNotConfigured - the model-tiering admin family, whose only production callers are tools/settings.rs. Reusing it verbatim would make hylla_ingest fail with a settings-model-tool error and define one concept twice, against HYLLA.md section 8 typed-variant rule. So the refusal surfaces as a NEW typed IngestToolError variant (the enum is at crates/hylla-mcp/src/tools/ingest.rs:56) wrapping the accessor error; never a re-used SettingsModelToolError on the ingest wire. THE NO-SETTINGS ARM IS A GUARD, LABELLED ONE PER DL-241, AND THE RECORD MUST SAY SO: crates/hylla-cli/src/cmd/serve.rs:181 wires with_settings unconditionally and crates/hylla-cli/src/cmd/common.rs:139 creates the file when absent, so the only production serve path can never present None. The arm guards a future wiring regression; it is not evidence that anything works. The tool generated documentation must show the parameter (SPEC GENERATED TOOL DOCS invariant), and unlike a CLI --help that IS observable - the generated registry doc is a produced artifact - so it carries its own acceptance clause.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -19,29 +19,52 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "An MCP ingest call naming a profile leaves that profile bound to its (artifact_id, branch) in a real settings.db, the same call with the parameter omitted leaves no binding, and the same call against a server with no SettingsDb wired returns the typed fail-loud refusal instead of recording nothing - one tool, three arms of one observable."
+    "An MCP ingest call naming a profile leaves that ProfileName bound to its (artifact_id, branch) in a real settings.db and the same call with the parameter omitted leaves no binding - accept-versus-control on one tool against one database, so a parameter that deserializes but records nothing fails.",
+    "The generated tool documentation for the ingest tool CONTAINS the new parameter - read out of the generated registry artifact, not out of the source declaration, because SPEC GENERATED TOOL DOCS is the invariant and a parameter that never reaches the generated docs is not done.",
+    "GUARD, LABELLED one per DL-241 and unreachable on the shipped serve path: the same call against a server built without with_settings returns the new typed IngestToolError variant rather than recording nothing and reporting success. It guards a wiring regression; crates/hylla-cli/src/cmd/serve.rs:181 makes it unreachable in production today."
   ],
   "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:305",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "IngestParams - the wire struct this parameter joins, running to :329"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:56",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "IngestToolError - the typed enum the new refusal variant joins"
+    },
     {
       "ref": "crates/hylla-mcp/src/lib.rs:310",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "the server's optional SettingsDb handle"
+      "label": "the server optional SettingsDb handle"
     },
     {
-      "ref": "crates/hylla-mcp/src/lib.rs:585",
+      "ref": "crates/hylla-mcp/src/lib.rs:583",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "the existing fail-loud require-settings accessor to reuse"
+      "label": "settings_db - the fail-loud accessor, returning a SettingsModelToolError that must be WRAPPED not re-used"
     },
     {
-      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "ref": "crates/hylla-cli/src/cmd/serve.rs:181",
       "anchor_state": "existing",
       "kind": "code",
+      "importance": "high",
+      "label": "with_settings wired unconditionally - the evidence the no-settings arm is a guard, not an oracle"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile_name.rs",
+      "anchor_state": "new",
+      "kind": "code",
       "importance": "critical",
-      "label": "the ingest tool this parameter joins"
+      "label": "PT-S0 ProfileName - the one constructor both ingest surfaces use"
     }
   ],
   "sizing": {
@@ -51,9 +74,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-mcp -E 'test(ingest)'",
-    "Re-derive that filter's baseline BEFORE editing - hylla-mcp is large and a whole-crate run here would collide with PT-C's children.",
-    "FALSIFIER, must be RUN and go RED: replace the fail-loud settings accessor with a silent no-op when no SettingsDb is wired - the no-SettingsDb arm must go RED by reporting success while recording nothing; restore the accessor and show GREEN."
+    "cargo nextest run -p hylla-mcp -E 'test(ingest_profile)'",
+    "Re-derive that filter baseline BEFORE editing - hylla-mcp is large and a whole-crate run here would collide with PT-C children. The filter is deliberately NOT test(ingest), which already matches unrelated pre-existing tests in this crate.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet adds a variant to IngestToolError.",
+    "FALSIFIER, must be RUN and go RED: parse the parameter but skip the bind call - the accept arm must go RED while the omit arm stays green; separately replace the fail-loud settings accessor with a silent no-op - the labelled guard arm must go RED by reporting success while recording nothing; separately drop the parameter from the generated-docs projection while leaving it on the struct - the generated-docs arm must go RED. Restore all three and show GREEN."
   ],
   "unknowns": [],
   "seams": [],

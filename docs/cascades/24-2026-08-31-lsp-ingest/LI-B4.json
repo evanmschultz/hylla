@@ -16,7 +16,8 @@
   ],
   "paths": [
     "crates/hylla-ingest/src/builder/calls.rs",
-    "crates/hylla-ingest/src/pipeline.rs"
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/tests/lsp_calls.rs"
   ],
   "crates": [
     "hylla-ingest"
