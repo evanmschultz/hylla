@@ -1,0 +1,50 @@
+{
+  "id": "EV-1-FIX-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-1-FIX build-QA falsification: can a committed route still leave an embedding open",
+  "objective": "CAN EV-1-FIX'S CLAIM BE FALSE? Attack it the way EV-1 was broken. EV-1-FIX repaired what a cross-family lens broke in EV-1 AFTER EV-1'S PROOF LENS HAD PASSED IT 7/7. The refuted claim: a committed non-evict Structural apply_cas closed a node and left its embedding OPEN, because apply_cas ran only the route-specific retirement list and never the set-wise sweep. The repair wires the EXISTING helper into apply_cas - the sweep itself was already route-agnostic and was NOT rewritten - and reorders the helper so snapshot validation happens BEFORE the empty-orphan-set early return, since the fail-loud arm was silently inert exactly when there was no work to do. Builder reports 393 run / 392 pass / 1 fail, the single failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k which is EV-2's scope and RED BY DESIGN. RE-DERIVE EVERY LINE NUMBER. THE PROBE FILES ARE OFF LIMITS AND ARE THE ORACLE FOR THIS CASCADE: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs must be BYTE-UNCHANGED. Their ids are anchored OUTSIDE this repository - f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Verify with git ls-files -s and REPORT WHAT YOU OBSERVE. If either differs, stop and report it as a security finding.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX",
+    "EV-1-FIX-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/tests/apply_cas_sweep.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "REPEAT THE ATTACK THAT WORKED, then go further. EV-1 fell to a committed non-evict route that never called the sweep. Enumerate EVERY committed write path in the crate yourself and construct one that closes a node window and leaves an embedding open. promote_working is EXEMPT - it is EV-2's scope and its probe is RED by design.",
+    "ATTACK THE FAIL-LOUD REORDERING: find a state in which an invalid close snapshot is still accepted. The original defect was an early return on an empty orphan set; check for any OTHER early return, guard or short-circuit that reaches commit without validating.",
+    "ATTACK THE ROUTE ENUMERATION AS A CLAIM: the coverage clause is a GUARD over routes that EXIST NOW and explicitly does NOT claim a future route cannot be added without the call - that ranging property belongs to EV-2b. Under 2.9b, a FUTURE route is NOT a refutation of this droplet. Judge whether the recorded scope says that honestly, and whether the enumeration is complete for today.",
+    "ATTACK FOR DUPLICATION: confirm the repair wired the EXISTING helper rather than introducing a second sweep or an apply_cas-specific retirement list. Two sweeps that can disagree is a worse defect than the one being fixed.",
+    "CONFIRM THE PROBES ARE UNTOUCHED and that EV-2's probe still FAILS."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "Every falsifier MUST MUTATE PRODUCTION, never loosen an assertion. RESTORE every mutation, DELETE every temporary file you create, and confirm with read-only git that the tree is byte-clean apart from what was already modified when you started.",
+    "Report CONFIRMED or REFUTED per clause with the executed output that decides it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

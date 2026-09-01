@@ -1,0 +1,51 @@
+{
+  "id": "EV-1-FIX-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-1-FIX build-QA proof: is committed-route call-site coverage supported by executed evidence",
+  "objective": "IS EV-1-FIX'S CLAIM SUPPORTED? Re-run the gates, read the diff, verify each clause against executed output rather than the builder's report. EV-1-FIX repaired what a cross-family lens broke in EV-1 AFTER EV-1'S PROOF LENS HAD PASSED IT 7/7. The refuted claim: a committed non-evict Structural apply_cas closed a node and left its embedding OPEN, because apply_cas ran only the route-specific retirement list and never the set-wise sweep. The repair wires the EXISTING helper into apply_cas - the sweep itself was already route-agnostic and was NOT rewritten - and reorders the helper so snapshot validation happens BEFORE the empty-orphan-set early return, since the fail-loud arm was silently inert exactly when there was no work to do. Builder reports 393 run / 392 pass / 1 fail, the single failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k which is EV-2's scope and RED BY DESIGN. RE-DERIVE EVERY LINE NUMBER. THE PROBE FILES ARE OFF LIMITS AND ARE THE ORACLE FOR THIS CASCADE: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs must be BYTE-UNCHANGED. Their ids are anchored OUTSIDE this repository - f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Verify with git ls-files -s and REPORT WHAT YOU OBSERVE. If either differs, stop and report it as a security finding.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/tests/apply_cas_sweep.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE APPLY_CAS ORACLE IS RE-EXECUTED: a committed non-evict Structural apply_cas that closes a node leaves ZERO open node_embeddings rows for that identity and top_k at HEAD does not return it. Confirm the test asserts the embedding window is CLOSED AT THE COMMITTING SNAPSHOT - the original failure was an open window carrying None where Some(<close snapshot>) was required, so an assertion that only checks 'not returned by top_k' would pass for a weaker reason.",
+    "THE ROUTE ENUMERATION IS REAL AND WAS DERIVED FROM THE CRATE: the builder was required to enumerate the committed write routes BY READING the crate and to record what it found. Check that enumeration against the bytes yourself. If a committed write route exists that neither calls the helper nor is EV-2's promote_working, that is a BLOCKING finding and it means the repair is still incomplete in the same way EV-1 was.",
+    "THE FAIL-LOUD ARM NO LONGER DEPENDS ON HAVING WORK TO DO: an invalid close snapshot - negative, or a GDD working-band value - returns a typed CasDrift and rolls back EVEN WHEN THE ORPHAN SET IS EMPTY. Verify snapshot validation precedes the empty-set early return in the source, and that a test covers the empty-orphan state SPECIFICALLY.",
+    "EV-2'S PROBE STILL FAILS: probe_gdd_commit_route_deleted_node_still_returned_by_top_k must STILL be RED. A run in which it passes means promote_working was wired, which is out of scope for this droplet and would be a scope violation, not a bonus.",
+    "NO REGRESSION AND NO DUPLICATION: probe_plain_apply_empty_evict_..., control_evict_route_retires_the_embedding_window and sweep_cardinality all still pass with the probe files byte-unchanged; and the crate still contains ONE sweep, not two (GUARD - inert-satisfied, it can only say NO).",
+    "COUNTS, clippy -p hylla-storage-libsql --all-targets --all-features -D warnings and fmt --check are GREEN when YOU run them. Report the numbers YOU observe; a disagreement with the builder's is the finding."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets --all-features -- -D warnings",
+    "git ls-files -s on both probe paths and git diff on the crate - READ-ONLY git.",
+    "DO NOT EDIT ANY FILE. If a check needs a mutation, restore immediately and say so."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

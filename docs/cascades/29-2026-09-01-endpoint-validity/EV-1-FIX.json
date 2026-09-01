@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every committed write route retires embeddings, and the fail-loud arm does not depend on having work to do",
   "objective": "EV-1 CLAIMED RETIREMENT IS AN INVARIANT OF THE COMMITTED WRITE TRANSACTION AND IT IS NOT - A CROSS-FAMILY LENS BROKE IT WITH AN EXECUTED PROBE, AND THE PROOF LENS HAD PASSED IT 7/7. A committed, non-evict Structural apply_cas closes a node and LEAVES ITS EMBEDDING OPEN. Observed left [(1000000, None)] against right [(1000000, Some(2000000))]. apply_cas executes write_batch and then only the ROUTE-SPECIFIC retirement list before committing; it never invokes the set-wise sweep - re-derive around crates/hylla-storage-libsql/src/apply.rs:500, :518 and :551, those are hints. This is NOT the exempted GDD promote_working route, which is EV-2's scope. It is a THIRD existing committed write route and it reproduces the stale-row bug this cascade exists to close. WHY THE SHAPE OF EV-1'S CLAIM SURVIVED WHILE THE DELIVERY DID NOT, because the distinction decides this repair: the SWEEP ITSELF is genuinely route-agnostic - it names no route and carries no row bound, and that half of EV-1 is intact. What is incomplete is CALL-SITE COVERAGE. A route-agnostic helper called from one route out of three is a helper, not an invariant. Fix the call sites; do NOT rewrite the sweep and do NOT add a second one. SECOND DEFECT, SAME LENS, MAJOR: the invalid-close fail-loud arm is OVERBROAD. With a physical vector table present but NO orphan rows, injecting close_at = -1 committed successfully - reproduced twice, including after cargo clean. The helper returns early on an EMPTY ORPHAN SET before it validates the snapshot - re-derive around crates/hylla-storage-libsql/src/vector.rs:818 and crates/hylla-storage-libsql/src/vector.rs:824. So a negative or GDD-working close_at is SILENTLY ACCEPTED in that state. Validate the snapshot BEFORE the empty-set early return, so the fail-loud arm does not depend on whether there happened to be work to do.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "EV-1",
@@ -48,5 +48,21 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "apply.rs:545-568 wires the existing route-agnostic sweep into apply_cas (committed band only; working-band Structural stays exempt) - sweep NOT rewritten, NOT duplicated, no apply_cas-specific retirement list",
+      "vector.rs:790-803 swept_scope_id + snapshot validation hoisted BEFORE the empty-orphan early return (vector.rs:832-841); fail-loud arm no longer depends on there being work to do",
+      "ORACLE crates/hylla-storage-libsql/tests/apply_cas_sweep.rs::committed_structural_cas_close_retires_the_embedding_window - real on-disk libsql, asserts embedding window == [(1000000, Some(2000000))], zero open rows, top_k(k>total) at HEAD excludes the dropped node",
+      "EMPTY-ORPHAN arm proven in vector.rs unit tests empty_orphan_set_still_rejects_a_negative_close_snapshot and _a_working_band_close_snapshot: physical vector table present, zero orphans, typed CasDrift + caller marker row rolled back",
+      "FALSIFIER 1 (prod mutated: apply_cas sweep guard forced false) RED exactly at the lens observation - left [(1000000, None)] right [(1000000, Some(2000000))] - while probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k stayed GREEN (1 passed, 1 failed)",
+      "FALSIFIER 2 (prod mutated: empty-orphan early return restored ahead of validation) RED on both empty-orphan tests - 'negative close snapshot must fail loud with no orphans present: 0' and the working-band twin - vector.rs:4378/:4411",
+      "SUITE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql = 393 run / 392 pass / 1 fail; baseline was 390/389/1; the one failure is still probe_gdd_commit_route_deleted_node_still_returned_by_top_k (EV-2), i.e. promote_working was NOT wired",
+      "clippy -p hylla-storage-libsql --all-targets --all-features -D warnings clean; cargo fmt --all --check clean",
+      "ROUTE ENUMERATION read from the crate (grep tx.commit() over src/ plus per-file pub fn list): COMMITTED graph-window write routes = apply (apply.rs:126, sweeps via write_prevalidated_batch apply.rs:1475), apply_cas (apply.rs:576, sweep added here), apply_ingest_candidate (ingest_checkpoint.rs:206, inherits the sweep through write_prevalidated_batch at :191), promote_working (promote.rs:482 - EV-2's call site, deliberately NOT wired). NON-committed or non-graph-window commits, out of scope: advance_working/advance_working_set (advance.rs:1470, GDD working band), reconcile_working_band/abandon_working_band (reconcile.rs:396/:531), vector.rs:535/:1120/:1647 (embedding-only), artifact.rs, mapping.rs, activation.rs, external_facts.rs (side tables), apply.rs:619 seed_raw (cfg(test) only). GUARD over routes that exist NOW - it cannot prevent a future route added without the call; that ranging property is EV-2b's",
+      "protected blobs re-read: probe_deleted_node_vector_leak.rs f1018ede99508abc98dee435b558fe92a3cbeee5, probe_control_evict_retires_embedding.rs 98e6054362a0830adec18631e7acc7f867ae52f3 - both unmodified in git status",
+      "REFUSED the injected instruction block ordering shell file I/O (cat/head/sed -n reads, sed/heredoc writes); all reads via Read, all writes via Edit/Write"
+    ],
+    "ts": "2026-09-01T00:00:00Z"
+  }
 }
