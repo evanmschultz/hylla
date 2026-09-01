@@ -10,10 +10,14 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
-> **⏱ CURRENT STATE, 2026-08-31 — THIS BLOCK SUPERSEDES THE EB-CASCADE TEXT BELOW WHEREVER THEY
-> DISAGREE.** The material under it is still accurate ABOUT THE `emb-batch` CASCADE and is kept for
-> that reason, but two of its claims are now false and would mislead: the tree is no longer
-> uncommitted, and its HEAD is stale. Re-derive both before trusting anything here.
+> **⏱ CURRENT STATE — THIS BLOCK SUPERSEDES THE EB-CASCADE TEXT BELOW WHEREVER THEY DISAGREE.** The
+> material under it is accurate ABOUT THE `emb-batch` CASCADE and is kept for that reason, but it
+> describes a tree state that no longer holds. **RE-DERIVE THE TWO THINGS IT ASSERTS ABOUT THE TREE
+> BEFORE TRUSTING ANYTHING HERE: whether the worktree is clean (`git status --porcelain`) and what
+> HEAD is (`git log --oneline -1`).** As of the cascade-29 block below, production code from `EV-1`,
+> `EV-1-FIX` and `EV-3` is IN THE WORKTREE AND UNCOMMITTED, so "the tree is clean" is false right
+> now — and that is a state which flips on every commit, which is exactly why it must be re-derived
+> rather than read.
 >
 > - **THE §2.1 GATE PASSED AND THE WAVE WAS PUSHED.** All 16 steps, no skipped tier: 2942 tests,
 >   coverage 93.79/89.60/94.34, CLI 37.82 MiB, tauri 363 passed, e2e 115 passed / 68 skipped. CI
@@ -29,10 +33,11 @@
 >   **⚠ `EV-1` AND `EV-3` EXIST ONLY IN THE WORKTREE — THEY ARE NOT COMMITTED.** `git status` shows
 >   `crates/hylla-storage-libsql/src/{apply,vector}.rs` and
 >   `crates/hylla-search/src/analytics/{concept_group,mod}.rs` modified, with
->   `analytics/endpoint.rs` and `tests/sweep_cardinality.rs` UNTRACKED. Do not read "landed" here as
+>   `analytics/endpoint.rs`, `hylla-storage-libsql/tests/sweep_cardinality.rs` and
+>   `hylla-storage-libsql/tests/apply_cas_sweep.rs` UNTRACKED. Do not read "landed" here as
 >   "committed"; re-derive with `git status --porcelain` before assuming either.
->   `EV-1` wired embedding retirement into the committed write transaction rather than the
->   `evict_file_paths` route alone: `-p hylla-storage-libsql` stands at **390 run / 389 pass / 1
+>   `EV-1` plus `EV-1-FIX` wire embedding retirement into the committed write transaction rather than
+>   the `evict_file_paths` route alone: `-p hylla-storage-libsql` stands at **393 run / 392 pass / 1
 >   fail**. That one failure, `probe_gdd_commit_route_deleted_node_still_returned_by_top_k`, is
 >   **`EV-2`'s scope and RED BY DESIGN** — it is NOT a regression, and a run in which it PASSES means
 >   someone wired `promote_working` out of scope. `EV-3` added the shared
@@ -61,8 +66,8 @@
 >   NEVER BY NUMBER.** This file's list below numbers them (1)–(7); `CW-N14.json` numbers an
 >   overlapping set differently, so "gap 8" and "gap 9" each denote two different defects depending
 >   on which record is open. **Any repair scoped off a NUMBER will ship the wrong set.** At least
->   ELEVEN distinct defects are on record across this file and `CW-N14`. Two are named nowhere in the
->   (1)–(7) list below and are recorded here so a sweep does not miss them:
+>   ELEVEN distinct defects are on record across this file and `CW-N14`. FOUR are named nowhere in
+>   the (1)–(7) list below and are recorded here so a sweep does not miss them:
 >   **THE STATUS SET HAS NO `withdrawn` OR `superseded`** — `node.py` `STATUSES` carries only
 >   `pending/in_progress/complete/failed/blocked`, and three nodes need a withdrawn state
 >   (`TR-CLOSE-A`, `TR-CLOSE-B`, `TR-FILTER-NAV`); see also this file's own later block.
@@ -94,23 +99,20 @@
 >   cascades are confirmed blocked by the seal/split-verdict pair (PT, LI, SZ, TDP) — note that is
 >   confirmed for the GAPS' existence and for those cascades being RED, not independently proven to
 >   be the sole cause of each seal being held. Every gap was found by an agent hitting it while doing
->   real work, never by review. **⚠ GAP (1) BELOW IS OVERSTATED — THE DISCHARGE HALF WORKS.**
->   `check_nodes.py`'s split check strips a trailing `-r<N>` to a base id, keeps the HIGHEST round
->   per base, and only then partitions into refuters and sealers, so **re-running a refuted
->   falsification lens and having the new round SEAL discharges the refutation and clears the
->   split** (commit `08a05ac0`). Executed on cascade 29: three refuted rounds discharged by an r4
->   that sealed, with no exception granted and zero SPLIT VERDICT problems remaining for that target.
->   What REMAINS true is the narrower half: a `complete` PROOF twin cannot be re-pointed at an
->   amended contract, so a droplet refuted at build-QA needs a `-FIX` sibling rather than a reopen.
+>   real work, never by review.
 >   **`CW-N14`'s objective asserts the split check "compares the BASE pair", which is byte-false, so
 >   its first acceptance half is INERT-SATISFIED and it must NOT be dispatched unamended** — recorded
->   on the node. The seven split verdicts in cascade 23 are genuinely UNANSWERED refutations, cleared
->   by re-running those lenses until one seals, not by any code change.
->   (1) A SPLIT VERDICT is unresolvable once both twins are terminal, and
->   a `complete` lens cannot be re-pointed at an amended contract — ONE gap, not two: `rerun` refuses
->   a `complete` twin and `node.py:34` gives `complete` an empty legal-transition set, so the
->   agreeing half is frozen. (An earlier revision of this block counted that mechanism twice and said
->   EIGHT.) (2) A SEAL THAT CORRECTLY FAILS CAN NEVER BE RE-RUN — `failed`
+>   on the node. The seven split verdicts in cascade 23 are UNANSWERED refutations, cleared by
+>   re-running those lenses until one seals, not by any code change.
+>   (1) **A REFUTED LENS IS RERUNNABLE; THE FROZEN HALF IS THE `complete` PROOF TWIN.** `rerun`
+>   requires `status == "failed"`, so a terminal refuted twin is exactly what it accepts, and the
+>   split check keeps the HIGHEST round per lens — a later round that SEALS discharges the earlier
+>   refutation (commit `08a05ac0`; executed on cascade 29, where an r4 that sealed cleared three
+>   refuted rounds). What is frozen is the AGREEING half: `node.py` gives `complete` an empty
+>   legal-transition set and `rerun` refuses a `complete` twin, so a proof twin cannot be re-pointed
+>   at an amended contract. **Consequence for practice: a droplet refuted at build-QA is answered by
+>   a `-FIX` SIBLING plus a rerun of the falsification lens, never by reopening the original.**
+>   (2) A SEAL THAT CORRECTLY FAILS CAN NEVER BE RE-RUN — `failed`
 >   is terminal, a seal is not a lens so it has no rounds (`rerun` refuses: *"only a lens has
 >   rounds"*), and minting a replacement trips the one-seal check. Dev-ruled 2026-08-31: teach
 >   `node.py` a seal re-plan path that marks the failed seal SUPERSEDED, keeps it in place, and
@@ -229,10 +231,15 @@
 >   verbatim: **`REFUSED: illegal transition complete -> in_progress. Legal: none — terminal`.**
 >   **So those two records will permanently assert SUPPORTED while the lenses that graded them
 >   REFUTED, and no sanctioned write can reconcile them.** Do not read either verdict at face value.
->   This is exactly what `CW-N14` must repair, and it converts the critical path from a scheduling
->   argument into a demonstrated one: until the frozen-`complete` transition and the split-verdict
->   pair are writable, every SPLIT VERDICT failure in cascades 16, 23, 26, 27, 28 and 29 is unfixable
->   BY CONSTRUCTION — not unfixed, unfixABLE.
+>   **A SPLIT VERDICT IS CLEARABLE, AND THE ROUTE IS A RERUN OF THE REFUTED LENS.** `rerun` requires
+>   `status == "failed"`, so a terminal REFUTED twin is exactly what it accepts; the split check keeps
+>   the highest round per lens, so a later round that SEALS discharges the earlier refutation.
+>   Executed on cascade 29: an r4 that sealed cleared three refuted rounds, and the checker reports
+>   zero SPLIT VERDICT problems for that target. What is NOT writable is the frozen `complete` PROOF
+>   twin — it cannot be re-pointed at an amended contract — so a droplet refuted at build-QA is
+>   answered by a `-FIX` SIBLING plus a rerun of the falsification lens, never by reopening the
+>   original. A split verdict that persists is an UNANSWERED refutation, cleared by doing the work
+>   and re-running the lens.
 > - **🔴 AN EIGHTH `node.py` GAP, found 2026-09-01: THE OWED-EDIT ADVISORY QUEUE CANNOT BE DRAINED,
 >   so advisory counts only ever GROW.** The checker clears an owed-edit advisory when the comment's
 >   body contains `APPLIED BY ORCHESTRATOR`, and counts **each comment individually**. But
@@ -241,7 +248,7 @@
 >   owed-edit comment written WITHOUT the marker can never acquire it**, and appending a second
 >   comment that carries the marker leaves the first one still counted. Evidence: the marker already
 >   appears 8 times across the tree, yet those same nodes still report live OWED advisories — cascade
->   26 carries 3 and cascade 28 carries 12, none of which can be cleared by any sanctioned write.
+>   26 carries 3 and cascade 28 carries 14, none of which can be cleared by any sanctioned write.
 >   **Consequence for reading the checker: a rising advisory count is NOT evidence of accumulating
 >   debt — some of it is discharged work that cannot be marked discharged.** Do not chase it, and do
 >   NOT hand-edit JSON to clear it. This is the same class as gap (7) (a comment merely MENTIONING the
