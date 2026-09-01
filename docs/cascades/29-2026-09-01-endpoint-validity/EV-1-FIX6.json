@@ -1,0 +1,53 @@
+{
+  "id": "EV-1-FIX6",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Reject an apply that overlaps a closed window, and stop the refusal depending on row order",
+  "objective": "THE SIXTH REFUTATION OVERTURNED A CLAIM BOTH THE BUILDER AND ITS PROOF LENS ASSERTED, AND IT PROMOTES A GUARD INTO A REAL BUG. EV-1-FIX5 shipped a fail-loud refusal for an embedding lying inside more than one node window, LABELLED A GUARD on the finding that NO PRODUCTION WRITER CREATES AN OVERLAP. That finding was reached by reading five writers and was independently spot-checked. IT IS FALSE. EXECUTED THROUGH THE PUBLIC APPLY ROUTE: seed a window [1,5), then apply [3,HEAD), and the committed state reads back [(1, Some(5)), (3, None)] - an OVERLAP, created by production, with no error. RE-DERIVED BY THE ORCHESTRATOR: crates/hylla-storage-libsql/src/apply.rs:3261-3263 selects only rows WHERE version_end IS NULL, and :3268-3271 returns Ok(0) with nothing to close when none is open. The prior window is CLOSED, so it is invisible to that query, and the caller then performs its unconditional insert. NO SWEEP RUNS EITHER, because no close was recorded. SO THE OVERLAP THAT EV-1-FIX5 REFUSES IS PRODUCTION-REACHABLE, and its refusal is not a guard against corruption arriving by some other route - it is the last line of defence against corruption THIS CRATE CREATES. That vindicates making the sweep fail loud rather than tie-break, and it means the write path now owes the real fix. THIS DROPLET IS ONE SEAM - THE NON-OVERLAP INVARIANT - EXPRESSED AT TWO LAYERS, and it is deliberately not split: the two files are different, so a split would only add a blocked_by chain and a second full QA round over one invariant, while leaving a window in which the write path is fixed and the ordering protection is not. FIRST, THE WRITE PATH. A committed apply that inserts a window for an identity must be REFUSED when it would overlap an EXISTING CLOSED window for that identity - not merely when an open row is present. The forward-only property is what the whole temporal model rests on, and today it is supplied by CALLERS while the storage layer enforces only the open-row case. SECOND, THE ORDERING. The sweep multiplication refusal compares each row against its IMMEDIATE PREDECESSOR, which is complete ONLY because ORDER BY makes duplicates adjacent. NOTHING ASSERTS THAT. The lens reordered the keys, the existing one-embedding overlap test STAYED GREEN, and a TWO-EMBEDDING TWO-WINDOW construction interleaved the multiplied pairs and returned Ok(2) instead of refusing. A permanent test must fail if the ordering stops grouping duplicates. THIRD, A FALSE RECORD ON THIS NODE PREDECESSOR, AND IT IS THE FOURTH OF ITS KIND ON THIS SEAM. EV-1-FIX5 formal falsifier-1 record says the transaction COMMITS and a committed-window assertion observes the wrong endpoint. Executed, the test panics at its expect_err and NEVER READS THE WINDOWS; the transaction is dropped uncommitted. A completion comment acknowledged this but THE VALIDATION FIELD ITSELF REMAINS FALSE, and the field is what a builder reads.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1-FIX5",
+    "EV-1-FIX5-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "A COMMITTED APPLY THAT WOULD OVERLAP AN EXISTING CLOSED WINDOW FOR THE SAME IDENTITY IS REFUSED WITH A TYPED ERROR NAMING THE IDENTITY AND BOTH WINDOWS, and nothing is committed. NAMED CONSTRUCTION, the one the lens executed through the public route: seed [1,5), then apply [3,HEAD). Today that commits [(1, Some(5)), (3, None)]; after this droplet it must refuse. This is an ORACLE - an inert change leaves the silent overlap in place.",
+    "THE LEGITIMATE FORWARD CASES ARE UNTOUCHED, and this arm is what stops the fix breaking ordinary ingest: an apply strictly AFTER an existing closed window still succeeds; an apply that ABUTS a closed window at exactly its end still succeeds, because touching is not overlapping; and the ordinary close-then-open re-stamp still succeeds. A builder who cannot satisfy both this and the clause above has written a blanket refusal and must report BLOCKED.",
+    "THE SWEEP REFUSAL NO LONGER DEPENDS ON AN UNASSERTED ROW ORDER. A permanent test covers a TWO-EMBEDDING TWO-WINDOW construction whose multiplied pairs INTERLEAVE under a wrong ordering, so it fails if the ordering stops grouping duplicates. The existing one-embedding test stayed GREEN under the reordering, which is exactly why it is not sufficient on its own.",
+    "THE ORDERING DEPENDENCE IS EITHER REMOVED OR MADE EXPLICIT. Prefer a detection that does not rely on adjacency at all; if adjacency is kept, the code must state that the ORDER BY is load-bearing and the new test must be the thing that protects it (GUARD)",
+    "THE FALSE FALSIFIER RECORD IS CORRECTED IN THE FIELD, not merely in a comment: EV-1-FIX5 falsifier one must name the arm the mutation ACTUALLY reaches - the expect_err on the sweep call, receiving Ok(1), with the transaction dropped uncommitted and the window assertion NEVER REACHED.",
+    "NO REGRESSION: full -p hylla-storage-libsql suite with the ONLY failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k, EV-2 scope and RED BY DESIGN. Both probe blobs at their anchored ids. All existing multi-close, live-generation, working-band, negative and unbounded arms still pass."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "FALSIFIER 1, the write-path arm, with its four-part 6.4b record. MUTATION: remove the closed-window overlap check from the committed apply path. STATE IT LEAVES: applying [3,HEAD) over an existing closed [1,5) commits an overlapping pair. OBSERVED BY: the overlap-refusal assertion, which goes RED by receiving Ok. NAME THE ARM THE MUTATION ACTUALLY REACHES, VERIFIED BY RUNNING IT - this seam has produced FOUR false reachability records and the last two were caught only because a lens executed them. STAYS GREEN: the strictly-after and abutting cases, because neither overlaps. COMPILE-ABSORPTION CHECK: state it explicitly.",
+    "FALSIFIER 2, the over-refusal guard. MUTATION: widen the refusal to reject any apply for an identity that has ANY closed window. STATE IT LEAVES: ordinary forward ingest fails. OBSERVED BY: the strictly-after and abutting acceptance assertions, going RED. IF THIS DOES NOT GO RED the fix is a blanket refusal and has broken normal ingest.",
+    "FALSIFIER 3, the ordering arm. MUTATION: reorder the sweep query keys so multiplied pairs interleave. STATE IT LEAVES: two multiplied embeddings are processed as if distinct. OBSERVED BY: the NEW two-embedding two-window test, which must go RED - the lens measured the existing one-embedding test staying GREEN under exactly this mutation, so a run where only the old test moves means the new one is not discriminating.",
+    "Every falsifier MUST MUTATE PRODUCTION SOURCE and NEVER loosen a test assertion. Restore everything, keep scratch OUTSIDE the repository, and report run/pass/fail before and after."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
