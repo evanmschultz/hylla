@@ -648,13 +648,17 @@ mod tests {
     /// the guarantee unwritten and a denial-only lock would still pass.
     const PARSER_GUARANTEE: &str = "rejected bytes are never parsed";
 
-    /// Comment lines as one whitespace-normalised run. Markers and line breaks
-    /// are dropped so that a phrase wrapped across two lines is still one
-    /// phrase.
+    /// Doc-bearing lines as one whitespace-normalised run. Markers and line
+    /// breaks are dropped so a phrase wrapped across two lines is still one
+    /// phrase, and a trailing Markdown hard-break backslash goes with them
+    /// because rustdoc renders it as a break rather than as a character of the
+    /// sentence.
     fn normalise<'a>(lines: impl Iterator<Item = &'a str>) -> String {
         lines
             .flat_map(|line| {
-                line.trim_start_matches('/')
+                line.trim_end()
+                    .trim_end_matches('\\')
+                    .trim_start_matches('/')
                     .trim_start_matches('!')
                     .split_whitespace()
             })
@@ -663,145 +667,71 @@ mod tests {
             .to_lowercase()
     }
 
-    /// Comment prose over the comment lines `keep` admits. The lock reads its
-    /// own file, so scanning whole sources would match the literals above and
+    /// Every comment, ordinary `//` included. Comment lines only: the lock
+    /// reads its own file, so admitting code would match the literals above and
     /// be unsatisfiable.
-    fn prose(source: &str, keep: impl Fn(&str) -> bool) -> String {
+    fn all_comment_prose(source: &str) -> String {
         normalise(
             source
                 .lines()
                 .map(str::trim_start)
-                .filter(|line| line.starts_with("//") && keep(line)),
+                .filter(|line| line.starts_with("//")),
         )
     }
 
-    /// Every comment, ordinary `//` included.
-    fn all_comment_prose(source: &str) -> String {
-        prose(source, |_| true)
+    /// The string body of a `doc` attribute line, else `None`.
+    ///
+    /// `#![doc = "…"]` IS module documentation to rustdoc, so a rule reading
+    /// only `//` markers would red on a file whose documentation is intact.
+    fn doc_attribute_text(line: &str) -> Option<&str> {
+        if !(line.starts_with("#[doc") || line.starts_with("#![doc")) {
+            return None;
+        }
+        let start = line.find('"')? + 1;
+        let end = line.rfind('"')?;
+        line.get(start..end)
     }
 
-    /// Lines a module doc may legally sit BEHIND: a shebang, an inner
-    /// attribute, an ordinary comment, a blank.
-    ///
-    /// None of these is an item, so none of them ends the run this lock reads.
-    /// Stopping at the first one would make an ordinary edit — adding a
-    /// crate-level `allow` — read as missing documentation on a file whose
-    /// documentation is intact and renders.
-    fn is_preamble_line(line: &str) -> bool {
-        line.is_empty()
-            || line.starts_with("#!")
-            || (line.starts_with("//") && !line.starts_with("//!"))
-    }
-
-    /// The file's LEADING MODULE-DOC RUN: the contiguous `//!` lines after any
-    /// preamble, still before the first item.
-    ///
-    /// ONE RUN, never a whole-file concatenation. Joining every comment in a
-    /// file lets a phrase be ASSEMBLED from fragments that are nowhere
-    /// adjacent, and lets it survive on a private helper after being deleted
-    /// from the documentation a reader meets — either way the lock stays green
-    /// through exactly the deletion it exists to catch. Reading one contiguous
-    /// run removes both: fragments in unrelated items are not in it, and a
-    /// module doc is not an item's doc.
-    ///
-    /// BLOCK-FORM MODULE DOCUMENTATION (`/*! … */`) IS REFUSED, deliberately.
-    /// It is legal Rust and this line-based predicate cannot see it, so a file
-    /// written that way yields an empty run and REDS here. That is the safe
-    /// direction and the reason the refusal is acceptable: the failure is loud
-    /// and fixed in one line, never a silent pass. Admitting it would need
-    /// comment-nesting parsing, which buys nothing while every site uses the
-    /// line form.
-    fn module_doc_run(source: &str) -> Vec<&str> {
-        source
-            .lines()
-            .map(str::trim_start)
-            .skip_while(|line| is_preamble_line(line))
-            .take_while(|line| line.starts_with("//!"))
-            .collect()
-    }
-
-    /// The leading module-doc run as one normalised string.
-    fn module_doc_block(source: &str) -> String {
-        normalise(module_doc_run(source).into_iter())
-    }
-
-    /// The leading module-doc run split into PARAGRAPHS, each normalised.
-    ///
-    /// A blank doc line ends a paragraph and a heading line is one of its own,
-    /// which is what a reader sees rendered. Flattening the whole run instead
-    /// lets the sentence be assembled across a boundary a reader never crosses
-    /// — a heading holding all but the last word, and an unrelated paragraph
-    /// holding that word, read as two separate statements and match as one.
-    ///
-    /// STILL A POSITION, not a judgement about prose, which is what makes it
-    /// decidable without resolving items. Whether a passage AFFIRMS something
-    /// is a natural-language question and no substring rule settles it: a
-    /// word-list form of this check both accepted a sentence that denied the
-    /// guarantee, because a comma emptied the clause it scanned, and refused a
-    /// sentence that stated it, because the sentence used a withdrawing word
-    /// innocently. Widening the vocabulary moves that hole rather than closing
-    /// it. Deletion is the failure that actually happens here: these are our
-    /// own docs in our own repo, so the hazard is a careless edit, not an
-    /// author sabotaging their own documentation.
-    fn module_doc_paragraphs(source: &str) -> Vec<String> {
-        let mut chunks: Vec<Vec<&str>> = Vec::new();
-        let mut current: Vec<&str> = Vec::new();
-        for line in module_doc_run(source) {
-            let body = line.trim_start_matches("//!").trim();
-            if !current.is_empty() && (body.is_empty() || body.starts_with('#')) {
-                chunks.push(std::mem::take(&mut current));
+    /// Every comment and every `doc` attribute body in the file, normalised.
+    /// Asserts NO position — see the lock's own statement of its bound.
+    fn documentation_prose(source: &str) -> String {
+        normalise(source.lines().map(str::trim_start).filter_map(|line| {
+            if line.starts_with("//") {
+                Some(line)
+            } else {
+                doc_attribute_text(line)
             }
-            if body.is_empty() {
-                continue;
-            }
-            current.push(line);
-            if body.starts_with('#') {
-                chunks.push(std::mem::take(&mut current));
-            }
-        }
-        if !current.is_empty() {
-            chunks.push(current);
-        }
-        chunks
-            .into_iter()
-            .map(|chunk| normalise(chunk.into_iter()))
-            .collect()
+        }))
     }
 
-    /// The affirmative half's verdict for one site: `None` when a paragraph of
-    /// the leading module doc carries the guarantee, else the message naming
-    /// WHICH cause was found.
-    ///
-    /// The two causes are reported apart because a red that names the wrong one
-    /// sends a reader to rewrite documentation that is already correct, and
-    /// costs more than no red at all.
-    fn affirmative_defect(path: &str, source: &str) -> Option<String> {
-        let paragraphs = module_doc_paragraphs(source);
-        if paragraphs.is_empty() {
-            return Some(format!(
-                "{path}: no module-doc run after the leading preamble — a file-level \
-                 guarantee belongs in file-level documentation, and block form \
-                 (`/*! */`) is not read"
-            ));
+    /// The affirmative half's verdict for one site: `None` when the guarantee
+    /// sentence appears somewhere in the file's comments or `doc` attributes,
+    /// else a message naming exactly what was sought and over what surface.
+    fn guarantee_absent(path: &str, source: &str) -> Option<String> {
+        if documentation_prose(source).contains(PARSER_GUARANTEE) {
+            return None;
         }
-        if !paragraphs
-            .iter()
-            .any(|para| para.contains(PARSER_GUARANTEE))
-        {
-            return Some(format!(
-                "{path}: the module doc is present, but no single paragraph of it \
-                 carries the guarantee: {PARSER_GUARANTEE:?}"
-            ));
-        }
-        None
+        Some(format!(
+            "{path}: no comment or doc attribute anywhere in the file carries the \
+             guarantee: {PARSER_GUARANTEE:?}"
+        ))
     }
 
     /// WHAT THIS LOCK DECIDES: no denied ordering phrase appears in any comment
-    /// in the three sites, and one paragraph of each site's LEADING MODULE-DOC
-    /// RUN still contains the guarantee sentence. WHAT IT DOES NOT DECIDE:
-    /// whether the prose is honest. A denial written beside the guarantee
-    /// passes both halves, so a green here is a deletion tripwire and not a
-    /// proof of meaning.
+    /// of the three sites, and the guarantee sentence appears SOMEWHERE in each
+    /// site's comments or `doc` attributes. It therefore detects the sentence
+    /// being deleted or reworded away wholesale, and nothing beyond that.
+    ///
+    /// WHAT IT DOES NOT DECIDE: that the sentence sits in reader-visible
+    /// documentation. No substring rule over source text can — rustdoc admits
+    /// `//!`, `/*! */`, `#![doc = "…"]` and `#![doc = include_str!(…)]`, then
+    /// applies Markdown, which may interpose formatting anywhere inside a
+    /// sentence. Rustdoc's own JSON output computes the rendered documentation
+    /// and would decide it, but is nightly-only while Hylla is stable, so the
+    /// deciding implementation is out of reach rather than merely unbuilt.
+    ///
+    /// Nor does it decide whether the prose is honest: a denial written beside
+    /// the guarantee passes both halves.
     #[test]
     fn gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee() {
         for (path, source) in GATE_DOC_SITES {
@@ -813,214 +743,130 @@ mod tests {
                      initialised at loader construction, before any PDF byte is read"
                 );
             }
-            if let Some(defect) = affirmative_defect(path, source) {
+            if let Some(defect) = guarantee_absent(path, source) {
                 panic!("{defect}");
             }
         }
     }
 
-    /// A synthetic file in the shape of the real sites, so accept and control
-    /// are decided in one run: a rule that bought the control case by refusing
-    /// everything would fail the accept case here. `items` sits between the
-    /// module doc and the test module, which is where a control puts prose the
-    /// rule must NOT read.
-    fn synthetic_site(module_doc: &str, items: &str, test_comment: &str) -> String {
+    /// A synthetic file in the shape of the real sites: `module_doc` verbatim,
+    /// then an item, then a test module. Accept and control are decided from
+    /// ONE shape, so a rule that bought a control case by refusing everything
+    /// fails the accept case beside it.
+    fn synthetic_site(module_doc: &str, test_comment: &str) -> String {
         format!(
-            "{module_doc}\n\n{items}pub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {test_comment}\n    fn h() {{}}\n}}\n"
+            "{module_doc}\n\npub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {test_comment}\n    fn h() {{}}\n}}\n"
         )
     }
 
-    /// Identifiers of the withdrawn negation machinery, spelled in halves so
-    /// this file can search itself for them without matching its own needle.
-    /// Dead machinery is worse than none: left in place it would tell the next
-    /// reader the lock still weighs meaning, which is the belief that let the
-    /// original false claim through review.
+    /// The guarantee written as a full doc sentence, for accept fixtures.
+    fn stated_sentence() -> String {
+        format!("The guarantee is that {PARSER_GUARANTEE}.")
+    }
+
+    /// Identifiers of withdrawn machinery, spelled in halves so this file can
+    /// search itself for them without matching its own needle. Dead machinery
+    /// is worse than none: left in place it would tell the next reader the lock
+    /// still weighs meaning or still decides POSITION, and either belief is the
+    /// one that lets a false claim through review.
     ///
-    /// A GUARD OVER FOUR EXACT SPELLINGS, NOT A PROOF THAT NO NEGATION
-    /// ANALYSIS REMAINS: the same machinery reintroduced under new names walks
-    /// straight past it. Detecting an arbitrary rename would mean deciding what
-    /// code MEANS, which is the undecidable trap this whole lock exists to stay
-    /// out of, so the narrow guard is kept and the claim is narrowed to match.
-    const WITHDRAWN_MACHINERY: [&str; 4] = [
+    /// A GUARD OVER NINE EXACT SPELLINGS, NOT A PROOF THAT NO SUCH ANALYSIS
+    /// REMAINS: the same machinery reintroduced under new names walks straight
+    /// past it. Detecting an arbitrary rename would mean deciding what code
+    /// MEANS, which is the undecidable trap this whole lock exists to stay out
+    /// of, so the narrow guard is kept and the claim is narrowed to match.
+    const WITHDRAWN_MACHINERY: [&str; 9] = [
         concat!("GUARANTEE_", "NEGATORS"),
         concat!("GUARANTEE_", "RETRACTORS"),
         concat!("states_", "guarantee"),
         // The clause-versus-sentence split had no name of its own; this is the
         // only call shape it was ever built from.
         concat!("split_", "once"),
+        concat!("is_preamble_", "line"),
+        concat!("module_doc_", "run"),
+        concat!("module_doc_", "block"),
+        concat!("module_doc_", "paragraphs"),
+        concat!("affirmative_", "defect"),
     ];
 
     #[test]
-    fn affirmative_half_requires_the_guarantee_inside_the_leading_module_doc_block() {
-        let stated = format!("//! The guarantee is that {PARSER_GUARANTEE}.");
+    fn a_crate_level_attribute_ahead_of_the_docs_passes() {
+        let carries = format!("#![allow(dead_code)]\n//! {}", stated_sentence());
         assert_eq!(
-            affirmative_defect("synthetic", &synthetic_site(&stated, "", "// note")),
+            guarantee_absent("synthetic", &synthetic_site(&carries, "// note")),
             None,
-            "the sentence in the leading module-doc run must pass"
+            "a crate-level allow is an ordinary edit and must not read as missing docs"
         );
         assert!(
-            affirmative_defect(
+            guarantee_absent(
                 "synthetic",
-                &synthetic_site("//! Caps only.", "", "// note")
+                &synthetic_site("#![allow(dead_code)]\n//! Caps only.", "// note")
             )
             .is_some(),
             "the same source with the sentence removed must fail"
         );
+    }
 
-        // Survival on a later item is the silent pass being closed: the reader
-        // meeting the file's documentation no longer finds the guarantee.
-        let on_a_later_item =
-            format!("/// The guarantee is that {PARSER_GUARANTEE}.\nfn helper() {{}}\n\n");
-        assert!(
-            affirmative_defect(
-                "synthetic",
-                &synthetic_site("//! Caps only.", &on_a_later_item, "// note")
-            )
-            .is_some(),
-            "the sentence on a later item must not satisfy a module-doc rule"
+    #[test]
+    fn a_block_comment_ahead_of_the_docs_passes() {
+        let header = "/* Copyright the Hylla authors. */";
+        let carries = format!("{header}\n//! {}", stated_sentence());
+        assert_eq!(
+            guarantee_absent("synthetic", &synthetic_site(&carries, "// note")),
+            None,
+            "a licence header is legal Rust and must not read as missing docs"
         );
-
-        // Cross-item assembly: neither fragment is the sentence and they are
-        // nowhere adjacent, so any rule that joins the file into one string
-        // passes this and is wrong.
-        let (head, tail) = PARSER_GUARANTEE.split_at(PARSER_GUARANTEE.len() / 2);
-        let halves = format!("/// {head}\nfn a() {{}}\n\n/// {tail}\nfn b() {{}}\n\n");
         assert!(
-            affirmative_defect(
+            guarantee_absent(
                 "synthetic",
-                &synthetic_site("//! Caps only.", &halves, "// note")
+                &synthetic_site(&format!("{header}\n//! Caps only."), "// note")
             )
             .is_some(),
-            "halves in two non-adjacent doc comments must not assemble into a pass"
+            "the same source with the sentence removed must fail"
         );
     }
 
-    /// A site whose module doc sits behind `preamble`, carrying the guarantee
-    /// or not — accept and control from one shape, so a rule that bought the
-    /// control by refusing everything cannot pass.
-    fn site_behind(preamble: &str, carries: bool) -> String {
-        let doc = if carries {
-            format!("//! The guarantee is that {PARSER_GUARANTEE}.")
-        } else {
-            "//! Caps only.".to_string()
-        };
-        synthetic_site(&format!("{preamble}\n{doc}"), "", "// note")
+    #[test]
+    fn an_attribute_form_module_doc_passes() {
+        let carries = format!("#![doc = \"{}\"]", stated_sentence());
+        assert_eq!(
+            guarantee_absent("synthetic", &synthetic_site(&carries, "// note")),
+            None,
+            "`#![doc = \"…\"]` IS module documentation to rustdoc"
+        );
+        assert!(
+            guarantee_absent(
+                "synthetic",
+                &synthetic_site("#![doc = \"Caps only.\"]", "// note")
+            )
+            .is_some(),
+            "the same source with the sentence removed must fail"
+        );
     }
 
-    /// The guarantee sentence with its LAST WORD detached — the split a heading
-    /// or a paragraph break can hide.
-    fn guarantee_halves() -> (&'static str, &'static str) {
+    #[test]
+    fn a_markdown_hard_line_break_inside_the_sentence_passes() {
+        // A trailing backslash is a hard break: rustdoc renders the two lines
+        // as one sentence, so a rule that kept the backslash would red on prose
+        // a reader sees intact.
         let last = PARSER_GUARANTEE
             .rfind(' ')
             .expect("guarantee is several words");
-        PARSER_GUARANTEE.split_at(last)
-    }
-
-    #[test]
-    fn an_inner_attribute_before_the_module_doc_does_not_hide_it() {
-        let preamble = "#![allow(dead_code)]";
+        let (head, tail) = PARSER_GUARANTEE.split_at(last);
+        let carries = format!("//! The guarantee is that {head}\\\n//!{tail}.");
         assert_eq!(
-            affirmative_defect("synthetic", &site_behind(preamble, true)),
+            guarantee_absent("synthetic", &synthetic_site(&carries, "// note")),
             None,
-            "a crate-level allow is an ordinary edit and must not read as missing docs"
+            "a hard break inside the sentence must not read as missing docs"
         );
-        let control = affirmative_defect("synthetic", &site_behind(preamble, false))
-            .expect("guarantee removed must fail");
         assert!(
-            control.contains("no single paragraph"),
-            "the doc run was found, so the red must name the sentence: {control}"
-        );
-    }
-
-    #[test]
-    fn a_shebang_before_the_module_doc_does_not_hide_it() {
-        let preamble = "#!/usr/bin/env cargo";
-        assert_eq!(
-            affirmative_defect("synthetic", &site_behind(preamble, true)),
-            None,
-            "a shebang is not an item and must not end the scan"
-        );
-        let control = affirmative_defect("synthetic", &site_behind(preamble, false))
-            .expect("guarantee removed must fail");
-        assert!(
-            control.contains("no single paragraph"),
-            "the doc run was found, so the red must name the sentence: {control}"
-        );
-    }
-
-    #[test]
-    fn an_ordinary_comment_before_the_module_doc_does_not_hide_it() {
-        let preamble = "// Copyright the Hylla authors.";
-        assert_eq!(
-            affirmative_defect("synthetic", &site_behind(preamble, true)),
-            None,
-            "a licence header is not an item and must not end the scan"
-        );
-        let control = affirmative_defect("synthetic", &site_behind(preamble, false))
-            .expect("guarantee removed must fail");
-        assert!(
-            control.contains("no single paragraph"),
-            "the doc run was found, so the red must name the sentence: {control}"
-        );
-    }
-
-    #[test]
-    fn the_guarantee_must_sit_in_one_paragraph() {
-        let (head, tail) = guarantee_halves();
-
-        // What the reader meets is a heading and an unrelated line; only a
-        // flattened run sees one sentence.
-        let under_a_heading = format!("//! # {head}\n//!{tail} here.");
-        assert!(
-            affirmative_defect(
+            guarantee_absent(
                 "synthetic",
-                &synthetic_site(&under_a_heading, "", "// note")
+                &synthetic_site("//! Caps\\\n//! only.", "// note")
             )
             .is_some(),
-            "a heading carrying all but the last word must not assemble a pass"
+            "the same shape with the sentence removed must fail"
         );
-
-        let across_a_break = format!("//! {head}\n//!\n//!{tail}.");
-        assert!(
-            affirmative_defect("synthetic", &synthetic_site(&across_a_break, "", "// note"))
-                .is_some(),
-            "two paragraphs split by a blank doc line must not assemble a pass"
-        );
-
-        // The real sites state it in running prose, so the narrowing must not
-        // cost them.
-        for (path, source) in GATE_DOC_SITES {
-            assert_eq!(
-                affirmative_defect(path, source),
-                None,
-                "{path} states the guarantee in running prose"
-            );
-        }
-    }
-
-    #[test]
-    fn the_two_affirmative_failure_causes_are_named_apart() {
-        let no_run = affirmative_defect(
-            "synthetic",
-            &synthetic_site("// only an ordinary comment", "", "// note"),
-        )
-        .expect("a file with no module doc must fail");
-        assert!(
-            no_run.contains("no module-doc run after the leading preamble"),
-            "missing documentation must be named as such: {no_run}"
-        );
-
-        let no_sentence = affirmative_defect(
-            "synthetic",
-            &synthetic_site("//! Caps only.", "", "// note"),
-        )
-        .expect("a module doc without the sentence must fail");
-        assert!(
-            no_sentence.contains("no single paragraph"),
-            "documentation that exists but omits the sentence is a different \
-             cause and must read as one: {no_sentence}"
-        );
-        assert_ne!(no_run, no_sentence);
     }
 
     #[test]
@@ -1030,7 +876,8 @@ mod tests {
             assert!(
                 !source.contains(name),
                 "{path} still carries {name:?}; this lock reports PRESENCE of the \
-                 guarantee and must not appear to judge whether prose affirms it"
+                 guarantee and must not appear to judge whether prose affirms it, \
+                 nor where in the file it sits"
             );
         }
     }
@@ -1039,17 +886,12 @@ mod tests {
     fn denial_half_reaches_an_ordinary_comment_inside_the_test_module() {
         let claim = FALSE_ORDERING_CLAIMS[0];
         let source = synthetic_site(
-            &format!("//! The guarantee is that {PARSER_GUARANTEE}."),
-            "",
+            &format!("//! {}", stated_sentence()),
             &format!("// {claim}"),
         );
         assert!(
             all_comment_prose(&source).contains(claim),
             "a false claim is wrong wherever it sits, so the denial half stays wide"
-        );
-        assert!(
-            !module_doc_block(&source).contains(claim),
-            "the narrow scope the affirmative half needs must not narrow the denial"
         );
     }
 }
