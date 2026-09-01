@@ -1,0 +1,47 @@
+{
+  "id": "CW-N3-build-qa-falsification-r4",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of CW-N3",
+  "objective": "Grade CW-N3, which made context_blocks replaceable whole through node.py. THE POINT OF THE DROPLET is that cmd_anchor replaces by REF EQUALITY and can never DROP a block, so a lens that refutes a whole context set had no way to retract it, and every anchored record rots the moment a line is inserted above it in node.py. THE REPRESENTATION WAS DECIDED AND IS NOT REOPENABLE: an element is one --value carrying the same key=value spec string --context-block already takes, parsed by _parse_blocks, so the parser stays the single place a block's shape is defined and anchor_state is preserved BY CONSTRUCTION. A JSON-blob-per-value form was considered and rejected. RE-DERIVE EVERY PATH, SYMBOL AND LINE; the builder itself reported that its own edit shifted every node.py line at or below the insertion point, so any number you were given is a hint. EXECUTE, do not derive: python3 -B .claude/skills/cascade/node_test.py, expecting 67/67, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Report both verbatim. Counts are telemetry, never grounds to fail. YOUR LENS IS FALSIFICATION: can it be FALSE? Highest yield, ranked: a path through the new branch that stores something _parse_blocks never saw; an element accepted with no anchor_state or with one outside existing|new; a rewrite that silently drops a block rather than refusing; the emptying refusal reachable around; a new case that passes against the UNMUTATED code and so proves nothing. VERIFY THAT PROPERTIES STILL HOLD rather than enumerating attacks on our own tooling - this is internal build-process tooling, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N3",
+    "CW-N3-build-qa-proof",
+    "CW-N2-build-qa-falsification-r4",
+    "CW-N1",
+    "CW-N12",
+    "CW-N2-build-qa-proof",
+    "CW-N11",
+    "CW-N2",
+    "CW-N1-build-qa-proof",
+    "CW-N10",
+    "CW-N11-build-qa-proof",
+    "CW-N10-build-qa-proof"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

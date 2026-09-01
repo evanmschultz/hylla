@@ -51,6 +51,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "orchestrator",
+      "body": "AN ADDITIONAL FALSE CLAIM IN THIS DROPLET'S OWN FILE, found by the cross-family lens on a sibling and RE-DERIVED by the orchestrator: the checker's explanatory comment states that paths, crates, blocked_by, seams and unknowns have NO writer and must therefore be recorded as owed edits for the orchestrator to apply by hand. THAT IS FALSE FOR TWO OF THEM. paths and crates are PATH_SHAPED and AMENDABLE, and replace writes them; blocked_by has block and unblock. The comment drives the OWED-EDIT ADVISORY, so a planner reading it files an owed edit for a field it could have written itself - which is how a queue nobody had to drain filled up in the first place. Correct it in this droplet: you are already in this file, and leaving a false writer contract beside a fix for a reporting defect would be shipping a new instance of the class being repaired. This does NOT change the single oracle - it is a doc correction in scope, not a second seam."
+    }
+  ],
   "outcome": null
 }
