@@ -1,0 +1,47 @@
+{
+  "id": "DD-DOC-FIX6",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the lock reads block comments, so the denial half is finally as wide as claimed",
+  "objective": "BLOCK COMMENTS ARE INVISIBLE TO BOTH HALVES OF THE LOCK, and one lexical change closes both defects. Every extractor here filters on a line beginning with two slashes, so a block comment is not read at all. THE DENIAL HALF IS THE MORE SERIOUS OF THE TWO, and it is the half that guards the defect that actually shipped. It has been described - repeatedly, including by the orchestrator - as WIDE over every comment. THAT CLAIM IS FALSE and has been false in every round: a false bind-ordering claim written in a block comment has always been invisible to it. Its LOGIC was never refuted; its SCOPE was never what the records said. Fixing the scope is the point of this droplet, and correcting the claim is part of the deliverable. THE AFFIRMATIVE HALF FALSE-REDS ON BLOCK-FORM DOCUMENTATION. Its own stated bound names the block form as legitimate rustdoc, and its acceptance says no legal documentation form false-reds - so the previous round's ruling, that a weaker check should never lie, is violated by its own implementation. WHY THIS ROUND IS DIFFERENT IN KIND AND IS NOT AN EIGHTH ITERATION OF THE SAME MISTAKE. Rounds one to four asked what prose MEANS. Rounds five to seven asked which doc form rustdoc RENDERS. Both are open-ended and both were correctly abandoned. COMMENT SYNTAX IS NEITHER: it is a closed, finite lexing problem with a written grammar. Rust block comments NEST, so the scan needs a depth counter rather than a first-terminator search - that is the whole of the difficulty, and it is bounded. DO NOT REINTRODUCE ANY POSITIONAL OR SEMANTIC JUDGEMENT. The affirmative half stays a whole-file PRESENCE check and the withdrawn-spellings guard stays; this droplet widens WHAT COUNTS AS A COMMENT and nothing else. STRINGS ARE THE TRAP TO DESIGN AGAINST: a two-slash or slash-star sequence inside a string literal is NOT a comment. Decide deliberately whether to handle that or to accept it as a bound, and write the reasoning - accepting it is defensible for a test reading our own three files, but it must be a decision rather than an oversight. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX5",
+    "DD-DOC-FIX5-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A FALSE ORDERING CLAIM INSIDE A BLOCK COMMENT REDS, including a NESTED one. This is the denial half's real scope gap and it is the clause that matters most: the guarded defect is a false claim, and until now it could be written in a form the guard never read. The existing line-comment case, including inside the test module, keeps passing unchanged.",
+    "BLOCK-FORM DOCUMENTATION CARRYING THE GUARANTEE PASSES, and the same source without it REDS. Accept-vs-control. This closes the last false-red: the affirmative half's own stated bound already calls the block form legitimate documentation, so rejecting it contradicted the acceptance it was built to satisfy."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config. Re-derive the baseline BEFORE any edit - 186 passed, 1 skipped at HEAD.",
+    "NESTING IS A SEPARATE ASSERTION FROM THE FLAT CASE. A first-terminator scan passes the flat case and fails the nested one, so testing only the flat case cannot tell a correct implementation from the naive one.",
+    "THE THREE REAL FILES MUST BE UNAFFECTED: they use line comments throughout, so widening the extractor must not change their result. Assert they still pass, and confirm no production prose changed.",
+    "FALSIFIER, MUST BE RUN AND GO RED TWICE, MUTATING THE SOURCE UNDER TEST AND NEVER AN ASSERTION: put a false ordering claim in a NESTED block comment and confirm the denial half REDS; then remove the guarantee from a block-form documentation fixture and confirm the affirmative half REDS. RETAIN THE VERBATIM OUTPUT AND THE MUTATION DIFFS - that is now the standard here and the last artifact met it.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
