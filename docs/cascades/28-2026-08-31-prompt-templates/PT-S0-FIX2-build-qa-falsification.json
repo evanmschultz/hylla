@@ -1,0 +1,51 @@
+{
+  "id": "PT-S0-FIX2-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "PT-S0-FIX2 build-QA falsification: can an invisible key still be minted, or a real name refused",
+  "objective": "CAN THE PROFILE-NAME IDENTITY CLAIM STILL BE FALSE? THIS LENS GRADES THE COMBINED ProfileName SURFACE - PT-S0, PT-S0-FIX and PT-S0-FIX2 together - because they are successive repairs of ONE constructor and grading them separately would let a defect hide in the seam between rounds. THE HISTORY, BECAUSE IT SETS THE BAR: PT-S0 shipped NFC plus exact comparison plus an empty-name refusal and a proof lens passed it 6/6; a cross-family lens then REFUTED it because str::trim keys on White_Space, so zero-width FORMAT characters survived and bound an INVISIBLE KEY. PT-S0-FIX widened the refusal to a visible-content rule and a proof lens passed it; that lens ALSO found the predicate still admitted C0 and C1 CONTROL characters, because the transcribed default-ignorable table carries no Cc range. PT-S0-FIX2 added the control arm and a Unicode-version pin. TWICE NOW THE PREDICATE HAS BEEN TOO NARROW AND BOTH TIMES A LENS FOUND IT AFTER A PROOF LENS PASSED. FIND THE THIRD CLASS. RE-DERIVE EVERY LINE NUMBER - the predicate around crates/hylla-settings/src/profile_name.rs:102, the table around :59, the pin around :280. THE FAILURE THAT MATTERS MOST IS AN INVISIBLE OR MERGED KEY, because a profile name becomes a TEXT PRIMARY KEY and both failures are silent and unrecoverable; the opposite failure, refusing a name a user legitimately declared, is loud and reversible but still breaks a declaration Hylla is supposed to enforce.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX2"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ATTACK 1, FIND A THIRD INVISIBLE CLASS. The predicate now excludes White_Space, the transcribed default-ignorable ranges, and Cc controls. What renders as nothing but falls outside all three? Consider unassigned and private-use code points, non-characters, lone surrogates if reachable, variation selectors already in the table versus those not, tag characters, and a name of only combining marks with no base character - the last is named in the record as uncovered and should be CONSTRUCTED rather than assumed.",
+    "ATTACK 2, THE OPPOSITE DIRECTION - IS A LEGITIMATE NAME NOW REFUSED? The control arm is the newest and broadest cut. U+0009 tab, U+000A newline and U+000D are BOTH White_Space AND Cc. Confirm no name a user could reasonably declare is now rejected, and that the accept-side cases still round-trip BYTE-IDENTICALLY rather than being silently stripped.",
+    "ATTACK 3, HUNT A MERGE, which is the worst outcome. Any two distinct declared names constructing to ONE key. Range over the accepted domain rather than re-running the suite two cases: mixed scripts, combining sequences NFC composes unexpectedly, and names differing only in characters the predicate treats as invisible.",
+    "ATTACK 4, THE TABLE ITSELF. It is a hand transcription claiming to be the COMPLETE default-ignorable property, verified against a UCD 16.0 source. Check it against an independent source of your own choosing and report ANY range that differs, is missing, or is wrongly bounded. An off-by-one at a range edge is exactly the defect a byte-for-byte eyeball check misses.",
+    "ATTACK 5, THE PIN IS A GUARD - ATTACK IT AS ONE. It asserts the normalisation dependency Unicode version equals a pinned constant. Does it actually read the dependency constant rather than itself? Does its failure message state the owed work? And say what it CANNOT detect - it is inert with respect to a UCD release not yet pulled, and it says nothing about whether the transcription was correct in the first place.",
+    "ATTACK 6, IDENTITY BEYOND PartialEq. The key becomes a TEXT PRIMARY KEY. Confirm Hash, Ord and the stored and displayed strings all agree with Eq, and that nothing reaches storage through a representation other than the normalised string.",
+    "CONFIRM DL-266 IS NOT REOPENED: the ASCII case pair and the stra\u00dfe/strasse pair still resolve to DISTINCT keys and the construction path calls NO case-folding routine. Confirm the full -p hylla-settings suite passes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "A FALSIFIER MUST MUTATE PRODUCTION SOURCE. NEVER loosen, edit or delete a test assertion to produce a red.",
+    "RESTORE EVERY MUTATION AND DELETE EVERY TEMPORARY FILE. Finish with read-only git status --porcelain and state whether YOUR OWN scope is byte-clean, naming anything you did not create - another agent is active in crates/hylla-storage-libsql and its changes are NOT yours to judge.",
+    "DO NOT RUN ANY GIT COMMAND THAT WRITES, and DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. Do not create any file under .claude/skills/cascade/.",
+    "Begin the final message with exactly VERDICT: REFUTED or VERDICT: SUPPORTED on its own first line, then BLOCKING, MAJOR and MINOR as SEPARATE LABELLED SECTIONS, NUMBERED, writing None. for an empty section. State CONFIRMED or REFUTED per attack with the EXECUTED output that decides it, and cite file:line."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
