@@ -1,0 +1,48 @@
+{
+  "id": "EV-1-FIX5-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-1-FIX5 build-QA proof: is the overlap refusal a refusal and not a pick",
+  "objective": "IS EV-1-FIX5 SUPPORTED? It is the FIFTH repair of one invariant and every previous repair was passed by a proof lens then refuted by the falsification twin. It adds a fail-loud refusal when an open embedding lies inside MORE THAN ONE node window - the shape that previously produced a SILENT WRONG COMMIT, with one embedding reaching both the live-generation skip and the retirement update. RE-DERIVE EVERY LINE NUMBER: the refusal around crates/hylla-storage-libsql/src/vector.rs:825, the ordering around :808, the corrected verification docstring around :855-874, the new tests around :4795 and :4843. THE CENTRAL QUESTION IS WHETHER THIS IS A REFUSAL OR A DISGUISED PICK. Selecting among multiplied rows is how the aggregate re-entered FOUR TIMES on this seam, so grade the comparison carefully: it must never yield a chosen row.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX5"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "CLAUSE 1: an embedding inside two node windows raises the typed error naming the identity AND BOTH CONFLICTING WINDOWS, and the transaction does not commit - the embedding window is left untouched. Confirm the refusal returns BEFORE the classification loop so no UPDATE can run.",
+    "CLAUSE 2, NOT A TIE-BREAK, GRADED AS THE CENTRAL RISK: no first, last, min, max or ORDER-BY-LIMIT selects among candidates. The comparison against the preceding row must be DETECTION whose branch returns Err, never a selection. Confirm the ORDER BY exists only to make duplicates adjacent, and that the classification loop still iterates a list that is one-to-one by construction.",
+    "CLAUSE 3, THE REACHABILITY DETERMINATION IS SOUND. The builder read five writers to the nodes table and concluded NO production path creates an overlap, making this a GUARD. SPOT-CHECK THAT INDEPENDENTLY - at least the eviction path and the reconcile reopen - and grade whether the stated residual is accurate: that Storage::apply carries no scope-level forward guard, the forward property comes from callers, and non-pipeline callers pass an unchecked snapshot. If you find a production caller that CAN supply a backward snapshot for an identity holding a closed window extending past it, that is a separate and more serious write-path defect and you must report it.",
+    "CLAUSE 4: the false docstring guarantee is gone and its replacement is TRUE - a different shape, a deliberate reuse of the version_start comparison with the reason stated, and the overlap blind spot NAMED together with why it no longer matters. Verify the replacement against the bytes rather than accepting it; two docstrings this session stated guarantees their code contradicted.",
+    "CLAUSE 5: the reopened-identity recall assertion exists and asserts all three facts - identity live at HEAD, zero open embedding rows, absent from top_k. It passed on first run, which is CORRECT for a guard locking an existing consequence; confirm it is a guard and not a mislabelled oracle.",
+    "CLAUSE 6, NO REGRESSION: 407 run / 406 pass / 1 fail with the sole failure the EV-2 probe, which must FAIL. All four multi-close tests, the live-generation skip, the working-band deferral, the negative refusal and the unbounded refusal still pass. Both probe blobs at their anchored ids. Re-derive sizing and report drift in TEXT only."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "READ-ONLY on git and code. DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. You do not record your own outcome and you do not set your own status. Keep any scratch OUTSIDE the repository."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
