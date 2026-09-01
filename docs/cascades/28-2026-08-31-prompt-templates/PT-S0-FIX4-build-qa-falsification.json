@@ -1,0 +1,56 @@
+{
+  "id": "PT-S0-FIX4-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Combined ProfileName falsification over PT-S0-FIX3 and PT-S0-FIX4",
+  "objective": "CROSS-FAMILY Sol lens grading the COMBINED ProfileName surface after four successive repairs of one constructor, rather than PT-S0-FIX4 alone, because they are consecutive edits to one predicate and its prose and a defect would otherwise hide in the seam between rounds. THE BAR: a lens had already refuted this predicate THREE TIMES, each after a proof lens passed it - zero-width FORMAT characters, then C0 and C1 CONTROLS, then base-less COMBINING MARKS - and each time the predicate was narrower than its docstring admitted. The previous round also ran an EXHAUSTIVE single-scalar sweep, so this round was directed at the MULTI-SCALAR space and at the newest arm. Verdict text landed verbatim by sol_record.py; evidence at docs/evidence/PTS0FIX4_BQA_SOL_FALSIFICATION.txt.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX4"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "Find a fifth invisible class outside the four the predicate consults.",
+    "Determine whether the newest and broadest arm - the mark arm - over-refuses a name a user could legitimately declare.",
+    "Hunt a MULTI-SCALAR merge, the space the previous exhaustive single-scalar sweep did not cover.",
+    "Verify the docstring and the UCD provenance label now tell the truth, both having been checkably false in earlier rounds.",
+    "Attack the version pin as the GUARD it is, and name what it cannot detect.",
+    "Confirm identity holds beyond PartialEq - Hash, Ord, stored and displayed bytes - since the value becomes a TEXT PRIMARY KEY.",
+    "Confirm DL-266 is not reopened and the full crate suite passes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "Falsifiers mutate PRODUCTION source only; restore everything and keep scratch outside the repository."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/PTS0FIX4_BQA_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/PT-S0-FIX4-build-qa-falsification.jsonl",
+      "VERDICT: REFUTED\n\nBLOCKING\n\n1. A fifth zero-width class remains accepted. `is_visible` excludes four classes but accepts non-default-ignorable `Cf` scalars at [profile_name.rs:124](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:124). Executed results:\n\n   - U+0600, U+FFF9\u2013U+FFFB, and U+13430/U+1343F: `ProfileName::parse` returned `ACCEPT`.\n   - Platform `libc::wcwidth` returned `0` for every one.\n   - Temporarily adding only `c != '\\u{600}'` changed U+0600 to `Err(Blank { input: \"\\u{600}\" })`; production was then restored.\n\n   Thus a one-scalar, zero-column profile key remains constructible. Unicode explicitly recognizes `Cf` characters outside `Default_Ignorable_Code_Point`; the current four-class model does not cover them. [Unicode 17, Chapter 5](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-5/)\n\nMAJOR\n\nNone.\n\nMINOR\n\nNone.\n\nAttack results\n\n1. REFUTED \u2014 fifth invisible class. Private-use U+E000 had width 1; unassigned U+0378 and noncharacter U+FDD0 returned width -1; tag U+E0001 was correctly rejected. But multiple non-default-ignorable `Cf` values were accepted with platform width 0, as described above. The bounded-recognizer caveat at [profile_name.rs:113](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:113) honestly admits this limitation, but the constructor still permits the unusable key.\n\n2. CONFIRMED \u2014 newest mark arm does not over-refuse beyond its expressly accepted breadth. Executed:\n\n   - Mark-only U+093E rejected, as documented.\n   - Leading mark plus later base, Hangul jamo, ZWJ emoji, emoji variation-selector sequences, skin-tone sequences, and a skin-tone modifier alone all accepted.\n   - Mutation to reject any name containing a mark produced `10 passed / 2 failed`; both base-plus-mark and Indic ZWNJ tests went red.\n   - Removing the mark arm produced `11 passed / 1 failed`, with U+0301 incorrectly accepted.\n\n   The operative logic is [profile_name.rs:124](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:124), with acceptance guards at [profile_name.rs:301](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:301).\n\n3. CONFIRMED \u2014 no unexplained multi-scalar merge. The length-1\u20133 sweep over a 21-scalar alphabet produced:\n\n   `accepted=8904 rejected=819 collision_keys=1454 unexplained=0`\n\n   NFC Latin, Hangul, and differing-CCC reorderings merged as specified. Equal-CCC orderings, retained ZWJ/control suffixes, mixed-script confusables, ASCII case, and `stra\u00dfe`/`strasse` remained distinct. Constructor path: [profile_name.rs:146](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:146).\n\n4. CONFIRMED \u2014 the current docstring tells the truth. The ccc probe returned:\n\n   `U+093E=0, U+20DD=0, U+FE00=0, U+0301=230, U+0323=220`\n\n   This matches [profile_name.rs:103](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:103). Independent expansion of the official UCD files returned, for both 16.0 and 17.0:\n\n   `manual=4174 actual=4174 records=27 missing=0 extra=0 equal=True`\n\n   The provenance claim at [profile_name.rs:60](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:60) is therefore exact and appropriately bounded.\n\n5. CONFIRMED \u2014 version pin is wired to the dependency. [profile_name.rs:345](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:345) compares `unicode_normalization::UNICODE_VERSION`, which executed as `(17, 0, 0)`, against the local pin. Its failure text states the owed retranscription, independent verification, pin update, and provenance update. It cannot detect:\n\n   - A Unicode release not yet carried by the dependency.\n   - Table corruption while the dependency version remains pinned.\n   - Drift in Rust standard-library `White_Space`/`Cc` tables.\n\n6. CONFIRMED \u2014 identity beyond `PartialEq`. [profile_name.rs:57](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:57) derives `Eq`, `Hash`, and `Ord` over the sole private normalized `String`. Canonical variants agreed across equality, ordering, and hashing; `HashSet`, `BTreeSet`, and `HashMap` each retained two entries for two identities. `as_str` and `Display` returned the same NFC bytes at [profile_name.rs:157](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:157). A public bypass attempt failed with E0423: \u201ccannot initialize a tuple struct which contains private fields.\u201d\n\n7. CONFIRMED \u2014 case identity remains exact. Executed pairs reported `eq=false`, `ord_eq=false`, and `hash_eq=false` for both ASCII case variants and `stra\u00dfe`/`strasse`. Search of the construction path found only `raw.nfc()` at [profile_name.rs:147](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:147), with no folding, lowercase, uppercase, NFKC, or NFKD routine.\n\nFinal restored gates:\n\n- Focused: `12 passed, 123 skipped`\n- Full package: `135 passed, 0 skipped`\n- Clippy: clean with `-D warnings`\n\nByte cleanliness: all mutations were restored, every temporary source/binary was deleted, `git diff -- crates/hylla-settings/src/profile_name.rs` was empty, and final read-only `git status --porcelain` emitted no entries. My scope is byte-clean."
+    ],
+    "ts": "2026-09-01T22:43:04Z"
+  }
+}
