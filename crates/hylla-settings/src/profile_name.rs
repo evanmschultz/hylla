@@ -36,7 +36,8 @@ const DEFAULT_PROFILE_LITERAL: &str = "default";
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum ProfileNameError {
     /// The name carried no visible character — empty, whitespace, zero-width
-    /// formatting, control characters, base-less combining marks, or any mix of
+    /// formatting, other format controls, control characters, base-less
+    /// combining marks, or any mix of
     /// those. Both CLI and SQLite accept such a string today, and it would bind
     /// an invisible profile that fail-louds at every enrichment — a declaration
     /// Hylla cannot enforce. Carries the offending input so the caller can echo
@@ -96,9 +97,49 @@ const DEFAULT_IGNORABLE: &[(char, char)] = &[
     ('\u{e0000}', '\u{e0fff}'),
 ];
 
-/// Whether `c` is outside all four invisibility classes this recogniser knows:
-/// `White_Space`, the transcribed [`DEFAULT_IGNORABLE`] property, the `Cc`
-/// control category, and `General_Category=Mark`.
+/// `General_Category=Cf` MINUS `Default_Ignorable_Code_Point`, transcribed in
+/// full — the format characters [`DEFAULT_IGNORABLE`] does NOT reach.
+///
+/// Derived by expanding `Cf` from `UnicodeData.txt` and subtracting
+/// `Default_Ignorable_Code_Point` from `DerivedCoreProperties.txt`, at UCD 16.0
+/// AND 17.0: the same 32 code points at both, coalescing here into 9 ranges. The
+/// difference was cross-checked against `regex-syntax` 0.8.11's independently
+/// generated `FORMAT` and `DEFAULT_IGNORABLE_CODE_POINT` tables (Unicode 16.0.0),
+/// which agree scalar-for-scalar.
+///
+/// That is a transcription check against those two revisions and NOTHING more;
+/// the pin in `transcribed_tables_are_pinned_to_the_reviewed_unicode_version` is
+/// the only thing that detects a later revision adding members.
+///
+/// A NAMED class boundary rather than the code points that motivated the rule,
+/// for the reason [`DEFAULT_IGNORABLE`] is transcribed whole: a subset is a
+/// sample, and an untranscribed member mints exactly the blank-looking key the
+/// refusal exists to stop.
+///
+/// Unicode recommends a VISIBLE FALLBACK GLYPH for some of these — the
+/// interlinear annotation controls, the Egyptian hieroglyph format controls. That
+/// recommendation is about RENDERING, so it varies by renderer and cannot be
+/// relied on for a value that becomes a text primary key, where the question is
+/// whether a user can see, reproduce and recognise the name they declared.
+/// U+0600 shows the structural case: a prepended concatenation mark combines with
+/// FOLLOWING digits, so alone it has nothing to combine with — the argument that
+/// already refuses a base-less combining mark.
+const NON_IGNORABLE_FORMAT: &[(char, char)] = &[
+    ('\u{600}', '\u{605}'),
+    ('\u{6dd}', '\u{6dd}'),
+    ('\u{70f}', '\u{70f}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8e2}', '\u{8e2}'),
+    ('\u{fff9}', '\u{fffb}'),
+    ('\u{110bd}', '\u{110bd}'),
+    ('\u{110cd}', '\u{110cd}'),
+    ('\u{13430}', '\u{1343f}'),
+];
+
+/// Whether `c` is outside all five invisibility classes this recogniser knows:
+/// `White_Space`, the transcribed [`DEFAULT_IGNORABLE`] property, the transcribed
+/// [`NON_IGNORABLE_FORMAT`] remainder of `General_Category=Cf`, the `Cc` control
+/// category, and `General_Category=Mark`.
 ///
 /// The mark class is exactly what `unicode_normalization::char::is_combining_mark`
 /// answers, so it is `Mn` ∪ `Mc` ∪ `Me` and this recogniser DOES NOT separate
@@ -110,10 +151,12 @@ const DEFAULT_IGNORABLE: &[(char, char)] = &[
 /// being 220 — so a zero class excludes no category and a nonzero one selects no
 /// category, and it cannot stand in for the category test.
 ///
-/// A BOUNDED recogniser, not a judgement about rendering. Anything invisible in
-/// a given font, or invisible under a Unicode revision newer than the table,
-/// reads as visible here. It also says nothing about clusters: a mark's WIDTH
-/// depends on the base it attaches to, and this looks at one scalar at a time.
+/// A BOUNDED recogniser, not a judgement about rendering, and those five classes
+/// are ALL it covers. Still reading as visible: unassigned and private-use
+/// scalars, which no font draws; anything invisible only in the font at hand; and
+/// any class a Unicode revision newer than the tables introduces. It also says
+/// nothing about clusters: a mark's WIDTH depends on the base it attaches to, and
+/// this looks at one scalar at a time.
 ///
 /// The rule is about visible CONTENT, never about forbidden characters: ZWNJ
 /// and ZWJ carry meaning inside Indic words and compose emoji sequences, a
@@ -128,6 +171,9 @@ fn is_visible(c: char) -> bool {
         && !DEFAULT_IGNORABLE
             .iter()
             .any(|&(low, high)| c >= low && c <= high)
+        && !NON_IGNORABLE_FORMAT
+            .iter()
+            .any(|&(low, high)| c >= low && c <= high)
 }
 
 impl ProfileName {
@@ -140,9 +186,9 @@ impl ProfileName {
     ///
     /// # Errors
     /// [`ProfileNameError::Blank`] when no character is visible. `trim` alone
-    /// cannot decide this: it keys on `White_Space`, which the zero-width
-    /// format characters, the control characters and the combining marks are
-    /// not, so they survive it and would key a profile nothing renders.
+    /// cannot decide this: it keys on `White_Space`, which the format
+    /// characters, the control characters and the combining marks are not, so
+    /// they survive it and would key a profile nothing renders.
     pub fn parse(raw: &str) -> Result<Self, ProfileNameError> {
         let normalized: String = raw.nfc().collect();
         let trimmed = normalized.trim();
@@ -298,6 +344,46 @@ mod tests {
         }
     }
 
+    /// Format characters OUTSIDE `Default_Ignorable_Code_Point` render nothing
+    /// on their own and are pasteable, so a name made only of them binds the
+    /// same invisible key an all-zero-width name would. None of the other four
+    /// classes reaches them: they are not `White_Space`, not `Cc`, not marks,
+    /// and by construction not default-ignorable. Unicode recommends a fallback
+    /// glyph for some — that is a rendering recommendation a renderer may
+    /// decline, not a property of the character, and a text primary key cannot
+    /// rest on it.
+    #[test]
+    fn names_of_only_non_ignorable_format_characters_are_refused() {
+        for raw in ["\u{600}", "\u{fff9}", "\u{13430}", "\u{600} "] {
+            let err = ProfileName::parse(raw).expect_err("format-only must be refused");
+            assert_eq!(
+                err,
+                ProfileNameError::Blank {
+                    input: raw.to_owned()
+                }
+            );
+        }
+    }
+
+    /// The refusal is about a name with no visible content, never about format
+    /// characters themselves. U+0600 is a PREPENDED CONCATENATION MARK whose
+    /// documented use is to combine with the digits that FOLLOW it, and an
+    /// interlinear annotation carries real text between its controls — both are
+    /// declarations Hylla enforces rather than vetoes, and each stores
+    /// byte-identical to what was typed. A fix that refused any name CONTAINING
+    /// a format character would refuse both.
+    #[test]
+    fn a_visible_character_keeps_interior_format_characters_valid() {
+        for raw in [
+            "\u{600}123",
+            "\u{600}\u{661}\u{662}",
+            "\u{fff9}kanji\u{fffa}yomi\u{fffb}",
+        ] {
+            let name = ProfileName::parse(raw).expect("visible content is accepted");
+            assert_eq!(name.as_str(), raw);
+        }
+    }
+
     /// The refusal is about a name with NO base, never about marks themselves —
     /// most of the world's scripts spell with them. A Latin base carrying a
     /// combining acute that NFC has no precomposed form for, and a Devanagari
@@ -330,26 +416,30 @@ mod tests {
         }
     }
 
-    /// The normalisation dependency's UCD as of the last review of
-    /// [`super::DEFAULT_IGNORABLE`], whose docstring records the scalar-set
-    /// check the table passed at this revision.
+    /// The normalisation dependency's UCD as of the last review of BOTH
+    /// transcribed tables — [`super::DEFAULT_IGNORABLE`] and
+    /// [`super::NON_IGNORABLE_FORMAT`] — whose docstrings each record the
+    /// scalar-set check they passed at this revision.
     const PINNED_UCD: (u8, u8, u8) = (17, 0, 0);
 
-    /// [`super::DEFAULT_IGNORABLE`] is a snapshot, and a UCD revision that ADDS a
-    /// range leaves it silently permissive — minting the blank-looking key the
-    /// refusal exists to stop. Pinning the normalisation dependency's own UCD
-    /// turns that into a build failure at the one event that can invalidate the
-    /// table. It does NOT detect a UCD release Hylla has not yet pulled: nothing
-    /// in the build can see a Unicode version no dependency carries.
+    /// Both transcribed tables are snapshots, and a UCD revision that ADDS a
+    /// member to EITHER leaves it silently permissive — minting the
+    /// blank-looking key the refusal exists to stop. Pinning the normalisation
+    /// dependency's own UCD turns that into a build failure at the one event
+    /// that can invalidate them. It does NOT detect a UCD release Hylla has not
+    /// yet pulled: nothing in the build can see a Unicode version no dependency
+    /// carries.
     #[test]
-    fn ignorable_table_is_pinned_to_the_reviewed_unicode_version() {
+    fn transcribed_tables_are_pinned_to_the_reviewed_unicode_version() {
         assert_eq!(
             unicode_normalization::UNICODE_VERSION,
             PINNED_UCD,
-            "normalisation dependency moved to a new UCD: re-transcribe the \
-             Default_Ignorable_Code_Point ranges in DEFAULT_IGNORABLE against \
-             that UCD, re-verify them against an independent source, then update \
-             PINNED_UCD and the table's provenance docstring"
+            "normalisation dependency moved to a new UCD: re-transcribe BOTH \
+             tables against it — the Default_Ignorable_Code_Point ranges in \
+             DEFAULT_IGNORABLE and the General_Category=Cf minus \
+             Default_Ignorable_Code_Point ranges in NON_IGNORABLE_FORMAT — \
+             re-verify each against an independent source, then update \
+             PINNED_UCD and both provenance docstrings"
         );
     }
 
