@@ -37,10 +37,10 @@ const DEFAULT_PROFILE_LITERAL: &str = "default";
 pub enum ProfileNameError {
     /// The name carried no visible character — empty, whitespace, zero-width
     /// formatting, control characters, base-less combining marks, or any mix of
-    /// those. Both CLI and SQLite
-    /// accept such a string today, and it would bind an invisible profile that
-    /// fail-louds at every enrichment — a declaration Hylla cannot enforce. Carries the offending
-    /// input so the caller can echo what was typed.
+    /// those. Both CLI and SQLite accept such a string today, and it would bind
+    /// an invisible profile that fail-louds at every enrichment — a declaration
+    /// Hylla cannot enforce. Carries the offending input so the caller can echo
+    /// what was typed.
     #[error("profile name {input:?} carries no visible character")]
     Blank {
         /// The rejected input, exactly as supplied.
@@ -105,8 +105,10 @@ const DEFAULT_IGNORABLE: &[(char, char)] = &[
 /// them. A spacing `Mc` mark — a Devanagari matra — does occupy width, so
 /// calling it non-visible is deliberately over-broad, and its one consequence is
 /// that a name of NOTHING BUT matras is refused. Nothing available here can draw
-/// the finer line: `canonical_combining_class` is 0 for `Mc`, for `Me` U+20DD and
-/// for `Mn` marks alike, so it cannot stand in for the category.
+/// the finer line: `canonical_combining_class` is 0 for `Mc`, 0 for `Me` U+20DD,
+/// and 0 for many `Mn` too — nonzero for only SOME, U+0301 being 230 and U+0323
+/// being 220 — so a zero class excludes no category and a nonzero one selects no
+/// category, and it cannot stand in for the category test.
 ///
 /// A BOUNDED recogniser, not a judgement about rendering. Anything invisible in
 /// a given font, or invisible under a Unicode revision newer than the table,
