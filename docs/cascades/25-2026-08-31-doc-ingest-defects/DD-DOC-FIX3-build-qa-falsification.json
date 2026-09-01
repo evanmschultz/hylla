@@ -1,0 +1,36 @@
+{
+  "id": "DD-DOC-FIX3-build-qa-falsification",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of DD-DOC-FIX3",
+  "objective": "Grade DD-DOC-FIX3, which anchored the doc-lock's affirmative half POSITIONALLY: the canonical guarantee must appear in each file's LEADING MODULE-DOC BLOCK, matched within that block ALONE. THIS IS ROUND SIX AND THE PRIOR FIVE EACH DIED THE SAME WAY - a rule that looked sound and had a hole the round had not anticipated. Round five's hole is the one this closes: the extractor joined EVERY admitted rustdoc line in the file into ONE string and searched it once, so the phrase could be assembled across unrelated items, or survive on a private helper after being deleted from the documentation a reader meets. THE QUESTION FOR YOU IS WHETHER THE POSITIONAL RULE IS ACTUALLY DIFFERENT IN KIND OR ONLY IN SPELLING. It claims to be decidable without resolving items, because it reads a POSITION rather than judging prose. Attack that: find a source where the leading module-doc block is not what a reader would call the module documentation, or where the block boundary is ambiguous, or where the phrase can still be assembled from fragments within one block that a reader would never read as one statement. THE PROSE MOVED THIS ROUND and that is authorised - the loader gained the sentence in its module doc while its item-level statement stayed. Verify the other two files' prose is untouched, and that the addition is a genuine statement rather than one shaped to satisfy the matcher. THE BLOCK-FORM REFUSAL IS A DELIBERATE DECISION with its reasoning written in the code: a block-form module doc yields an EMPTY block and trips a non-empty assertion, so it fails LOUDLY rather than silently. Judge whether that is true and whether the loud failure really is loud - a red naming the file is fine, a confusing red is not. THE SELF-SCAN OVERCLAIM WAS NARROWED rather than chased, and it is now its own guard test. Confirm the narrowed claim matches what the code does. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Say UNVERIFIED where you cannot settle something. THE MUTATION REDS ARE RETAINED THIS TIME at docs/evidence/DD_DOC_FIX3_FALSIFIER.txt - read it and say whether it evidences what it claims, since two prior rounds were marked UNVERIFIED for want of exactly this. EXECUTE, do not derive: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects. Report both verbatim; the checker is RED for cascade-structural reasons predating this droplet, so say what is attributable to THIS change. YOUR LENS IS FALSIFICATION: can it be FALSE? Consider, none pre-confirmed: a deletion the module-doc rule still misses; a legitimate documentation layout it false-reds; a denial-half regression carried in with the deletion of the old extractor; an added sentence that satisfies the matcher without informing a reader. VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks - this is a local-first developer tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX3"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-doc/src/loader.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
