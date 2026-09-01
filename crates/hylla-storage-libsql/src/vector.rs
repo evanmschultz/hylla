@@ -628,17 +628,9 @@ pub(crate) async fn close_retired_embedding_windows(
         return Ok(());
     }
 
-    let mut table_rows = tx
-        .query(
-            "SELECT 1 FROM sqlite_master
-             WHERE type = 'table' AND name = 'node_embeddings'",
-            (),
-        )
-        .await?;
-    if table_rows.next().await?.is_none() {
+    if !node_embeddings_table_present(tx).await? {
         return Ok(());
     }
-    drop(table_rows);
 
     for retirement in retired {
         if !is_embedding_committed_snapshot(retirement.close_at) {
@@ -722,93 +714,143 @@ pub(crate) async fn close_retired_embedding_windows(
     Ok(())
 }
 
-/// One open `node_embeddings` row whose identity is absent at HEAD, carrying
-/// the endpoint THAT identity's own node history closed at.
-///
-/// The endpoint travels with the row because it is a per-node fact: any value
-/// summarising the batch is wrong for every node that closed elsewhere.
-struct OrphanEmbeddingWindow {
-    node_id: NodeId,
-    version_start: i64,
-    node_close: i64,
-}
-
-/// THE orphan query, in one place: every open `node_embeddings` row in the
-/// scope triple whose node identity has no open `nodes` row but does have a
-/// committed close, paired with that identity's LATEST committed close — the
-/// snapshot at which the identity finally left HEAD.
-///
-/// Stated over the TABLE, never over a caller-supplied identity list, so a
-/// write route nobody has written yet is covered without editing this query.
-/// Carries no row bound: a bounded read would make the sweep and its
-/// verification agree on a lie above the bound.
-///
-/// Uncommitted endpoints are excluded HERE rather than rejected later: a
-/// negative `version_end` is corruption and a GDD working-band close belongs to
-/// an overlay whose promote/reconcile lifecycle owns its durable vector state,
-/// so neither may become a durable `version_end`. Excluding them in the same
-/// query the verification read uses keeps the sweep and its own audit agreeing.
-///
-/// An absent `node_embeddings` table is a valid vector-less store, reported as
-/// an empty set rather than a backend error, so an unconfigured handle applies.
-///
-/// # Errors
-/// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
-/// if a stored `node_id` is unparseable.
-async fn open_embedding_windows_without_open_node(
-    tx: &Transaction,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
-) -> Result<Vec<OrphanEmbeddingWindow>, LibsqlError> {
-    let mut table_rows = tx
+/// Whether the physical vector table exists, probed through `tx` rather than
+/// through a handle's configured capability: an unconfigured handle must still
+/// maintain history another configured handle created, and an absent table is a
+/// valid vector-less store rather than a backend error.
+async fn node_embeddings_table_present(tx: &Transaction) -> Result<bool, LibsqlError> {
+    let mut rows = tx
         .query(
             "SELECT 1 FROM sqlite_master
              WHERE type = 'table' AND name = 'node_embeddings'",
             (),
         )
         .await?;
-    let present = table_rows.next().await?.is_some();
-    drop(table_rows);
-    if !present {
+    let present = rows.next().await?.is_some();
+    Ok(present)
+}
+
+/// One open `node_embeddings` row paired with the node window that BOUNDS it —
+/// the generation the embedding belongs to.
+///
+/// Node windows for one identity are non-overlapping and forward-only, so the
+/// window containing an embedding's start snapshot is UNIQUE and travels with
+/// the row. Any value reduced over the identity's whole history is wrong for
+/// every generation but the last, which is how a stale embedding stays valid
+/// across a reopened identity.
+struct BoundedEmbeddingWindow {
+    node_id: NodeId,
+    version_start: i64,
+    /// `false` when NO node window contains this row's start snapshot. The
+    /// vector schema carries no foreign key, so an unparented row is reachable
+    /// — and dropping it silently leaves it open at HEAD forever.
+    bounded: bool,
+    /// The bounding window's endpoint, `None` while that window is still open:
+    /// then this embedding IS the live generation and is not an orphan.
+    node_close: Option<i64>,
+}
+
+/// THE orphan query, in one place: every open `node_embeddings` row in the
+/// scope triple, correlated to the single node window containing its start.
+///
+/// Stated over the TABLE, never over a caller-supplied identity list, so a
+/// write route nobody has written yet is covered without editing this query.
+/// Carries no row bound: a bounded read would make the sweep and its
+/// verification agree on a lie above the bound. Carries no aggregate either:
+/// the correlation is one-to-one, so there is no set for a wrong element to be
+/// picked from.
+///
+/// A NEGATIVE `version_end` does not terminate a window, because it is not a
+/// valid endpoint; it is corruption, surfaced to the caller instead of making
+/// the embedding look unparented.
+///
+/// # Errors
+/// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
+/// if a stored `node_id` is unparseable.
+async fn open_embedding_windows_with_bounding_node(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Vec<BoundedEmbeddingWindow>, LibsqlError> {
+    if !node_embeddings_table_present(tx).await? {
         return Ok(Vec::new());
     }
 
     let mut rows = tx
         .query(
-            "SELECT e.node_id, e.version_start, max(n.version_end)
+            "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL, n.version_end
              FROM node_embeddings AS e
-             JOIN nodes AS n
+             LEFT JOIN nodes AS n
                ON n.scope_kind = e.scope_kind
               AND n.artifact_id = e.artifact_id
               AND n.branch = e.branch
               AND n.node_id = e.node_id
+              AND n.version_start <= e.version_start
+              AND (n.version_end IS NULL
+                   OR n.version_end < 0
+                   OR e.version_start < n.version_end)
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
-               AND e.version_end IS NULL
-               AND n.version_end IS NOT NULL
-               AND n.version_end >= 0
-               AND (n.version_end < ?4 OR n.version_end % ?4 = 0)
-               AND NOT EXISTS (
-                 SELECT 1 FROM nodes AS n2
-                 WHERE n2.scope_kind = e.scope_kind
-                   AND n2.artifact_id = e.artifact_id
-                   AND n2.branch = e.branch
-                   AND n2.node_id = e.node_id
-                   AND n2.version_end IS NULL
-               )
-             GROUP BY e.node_id, e.version_start",
-            (scope_kind, artifact_id, branch, Snapshot::SCALE),
+               AND e.version_end IS NULL",
+            (scope_kind, artifact_id, branch),
         )
         .await?;
-    let mut orphans = Vec::new();
+    let mut bounded = Vec::new();
     while let Some(row) = rows.next().await? {
-        orphans.push(OrphanEmbeddingWindow {
+        bounded.push(BoundedEmbeddingWindow {
             node_id: parse_node_id(&row.get::<String>(0)?)?,
             version_start: row.get::<i64>(1)?,
-            node_close: row.get::<i64>(2)?,
+            bounded: row.get::<i64>(2)? != 0,
+            node_close: row.get::<Option<i64>>(3)?,
         });
     }
-    Ok(orphans)
+    Ok(bounded)
+}
+
+/// Every open embedding row in the scope triple that NO open node window
+/// covers — the verification read, deliberately a different shape from the
+/// sweep's own query.
+///
+/// It shares no correlation predicate with the sweep, so it can observe a row
+/// the sweep query never returned; reusing that query would make a green
+/// verification evidence only of the query's own blind spots.
+///
+/// What it still cannot see: rows outside this scope triple, and the difference
+/// between an embedding covered by its OWN generation and one covered by a
+/// later window that happens to start at or before it.
+///
+/// # Errors
+/// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
+/// if a stored `node_id` is unparseable.
+async fn open_embeddings_without_live_node(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Vec<(NodeId, i64)>, LibsqlError> {
+    let mut rows = tx
+        .query(
+            "SELECT e.node_id, e.version_start
+             FROM node_embeddings AS e
+             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
+               AND e.version_end IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM nodes AS n
+                 WHERE n.scope_kind = e.scope_kind
+                   AND n.artifact_id = e.artifact_id
+                   AND n.branch = e.branch
+                   AND n.node_id = e.node_id
+                   AND n.version_end IS NULL
+                   AND n.version_start <= e.version_start
+               )",
+            (scope_kind, artifact_id, branch),
+        )
+        .await?;
+    let mut uncovered = Vec::new();
+    while let Some(row) = rows.next().await? {
+        uncovered.push((parse_node_id(&row.get::<String>(0)?)?, row.get::<i64>(1)?));
+    }
+    Ok(uncovered)
 }
 
 /// Retires every embedding window left open behind a node absent at HEAD,
@@ -820,20 +862,21 @@ async fn open_embedding_windows_without_open_node(
 /// HEAD. Runs AFTER the per-identity eviction close, which it therefore finds
 /// nothing to do on that route.
 ///
-/// Takes NO endpoint: each orphan retires at ITS OWN node's close, read in the
-/// same query that identifies it. A retirement endpoint is a per-node fact, and
-/// one batch may close many identities at many snapshots, so any scalar a
-/// caller could supply is wrong for every node that closed elsewhere.
+/// Takes NO endpoint: each orphan retires at the close of the node window that
+/// BOUNDS it, read in the same query that identifies it. A retirement endpoint
+/// is a per-GENERATION fact, so neither a scalar a caller could supply nor a
+/// value reduced over the identity's history can express it.
 ///
-/// Ends with a VERIFICATION READ — a second call to
-/// [`open_embedding_windows_without_open_node`] on the same bindings — so any
-/// bound a future edit puts on the sweep becomes a loud rollback at every row
-/// count instead of a silent leak above the bound.
+/// Ends with a VERIFICATION READ of a DIFFERENT shape
+/// ([`open_embeddings_without_live_node`]), so a row this sweep's own query
+/// never returned still becomes a loud rollback. Rows deliberately deferred to
+/// a GDD overlay's lifecycle are the one exemption, and they are named rather
+/// than re-derived.
 ///
 /// # Errors
 /// [`LibsqlError::CasDrift`], rolling the caller's whole transaction back, on an
-/// orphan open at a snapshot AFTER its own node's close, a row that changed
-/// underfoot, or any orphan surviving the sweep.
+/// embedding no node window bounds, a corrupt negative bounding close, a row
+/// that changed underfoot, or any uncovered row surviving the sweep.
 /// [`LibsqlError::Backend`] on a libsql failure.
 pub(crate) async fn sweep_orphan_embedding_windows(
     tx: &Transaction,
@@ -841,41 +884,45 @@ pub(crate) async fn sweep_orphan_embedding_windows(
     artifact_id: &str,
     branch: &str,
 ) -> Result<usize, LibsqlError> {
-    let orphans =
-        open_embedding_windows_without_open_node(tx, scope_kind, artifact_id, branch).await?;
-    if orphans.is_empty() {
+    let candidates =
+        open_embedding_windows_with_bounding_node(tx, scope_kind, artifact_id, branch).await?;
+    if candidates.is_empty() {
         return Ok(0);
     }
 
-    for orphan in &orphans {
-        let close_value = orphan.node_close;
-        if orphan.version_start > close_value {
+    let mut retired = 0usize;
+    let mut deferred: Vec<(NodeId, i64)> = Vec::new();
+    for candidate in &candidates {
+        if !candidate.bounded {
             return Err(LibsqlError::CasDrift {
-                id: orphan.node_id.clone(),
+                id: candidate.node_id.clone(),
                 detail: format!(
-                    "orphan open embedding row at {}, after its node close snapshot {close_value}",
-                    orphan.version_start
+                    "open embedding row at {}, with no node window containing that snapshot",
+                    candidate.version_start
                 ),
             });
         }
+        // An open bounding window makes this the LIVE generation: retiring it
+        // would be a worse defect than the leak the sweep exists to close.
+        let Some(close_value) = candidate.node_close else {
+            continue;
+        };
+        if close_value < 0 {
+            return Err(LibsqlError::CasDrift {
+                id: candidate.node_id.clone(),
+                detail: format!("bounding node window carries the corrupt close {close_value}"),
+            });
+        }
+        // Separate from the refusal above: a GDD overlay's promote/reconcile
+        // lifecycle owns its durable vector state, so its close is legitimate
+        // and simply not this sweep's to stamp.
+        if crate::apply::is_gdd_working_band(Snapshot::new(close_value)) {
+            deferred.push((candidate.node_id.clone(), candidate.version_start));
+            continue;
+        }
 
-        // A same-start close would mint a zero-width window, so the row goes.
-        let changed = if orphan.version_start == close_value {
-            tx.execute(
-                "DELETE FROM node_embeddings
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
-                (
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    orphan.node_id.as_str(),
-                    orphan.version_start,
-                ),
-            )
-            .await?
-        } else {
-            tx.execute(
+        let changed = tx
+            .execute(
                 "UPDATE node_embeddings SET version_end = ?6
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
@@ -883,33 +930,32 @@ pub(crate) async fn sweep_orphan_embedding_windows(
                     scope_kind,
                     artifact_id,
                     branch,
-                    orphan.node_id.as_str(),
-                    orphan.version_start,
+                    candidate.node_id.as_str(),
+                    candidate.version_start,
                     close_value,
                 ),
             )
-            .await?
-        };
+            .await?;
         if changed != 1 {
             return Err(LibsqlError::CasDrift {
-                id: orphan.node_id.clone(),
+                id: candidate.node_id.clone(),
                 detail: "orphan embedding row changed during sweep".to_string(),
             });
         }
+        retired += 1;
     }
 
-    let survivors =
-        open_embedding_windows_without_open_node(tx, scope_kind, artifact_id, branch).await?;
-    if let Some(survivor) = survivors.first() {
+    let survivors = open_embeddings_without_live_node(tx, scope_kind, artifact_id, branch).await?;
+    if let Some(survivor) = survivors.iter().find(|row| !deferred.contains(row)) {
         return Err(LibsqlError::CasDrift {
-            id: survivor.node_id.clone(),
+            id: survivor.0.clone(),
             detail: format!(
-                "{} open embedding rows still lack an open node after the sweep",
+                "{} open embedding rows still lack a live node after the sweep",
                 survivors.len()
             ),
         });
     }
-    Ok(orphans.len())
+    Ok(retired)
 }
 
 #[async_trait]
@@ -4407,11 +4453,146 @@ mod tests {
         assert_eq!(changed, 1, "exactly one open node row closed");
     }
 
-    /// A durable embedding window is never retired at a NEGATIVE endpoint: the
-    /// value is corruption, so the identity is not an orphan this sweep owns
-    /// and its row is left for a loud caller to find rather than stamped.
+    /// Deletes every `nodes` row for `id` DIRECTLY in `tx`. The vector schema
+    /// carries no foreign key, so an embedding whose identity has no history at
+    /// all is a real reachable state rather than a hypothetical.
+    async fn delete_node_rows_raw(tx: &Transaction, scope: &Scope, id: &NodeId) {
+        let (sk, aid, br) = scope_columns(scope);
+        tx.execute(
+            "DELETE FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
+            (sk, aid, br, id.as_str()),
+        )
+        .await
+        .expect("raw node delete");
+    }
+
+    /// Moves the sole open embedding row for `id` to `start`, so a fixture can
+    /// place an embedding in a generation later than the one it was minted in.
+    async fn rewrite_open_embedding_start(
+        tx: &Transaction,
+        scope: &Scope,
+        id: &NodeId,
+        start: i64,
+    ) {
+        let (sk, aid, br) = scope_columns(scope);
+        let changed = tx
+            .execute(
+                "UPDATE node_embeddings SET version_start = ?5
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_end IS NULL",
+                (sk, aid, br, id.as_str(), start),
+            )
+            .await
+            .expect("raw embedding start rewrite");
+        assert_eq!(changed, 1, "exactly one open embedding row moved");
+    }
+
+    /// THE GENERATION ORACLE: an identity CLOSED, REOPENED and CLOSED AGAIN
+    /// retires a first-generation embedding at ITS OWN bounding close, not at
+    /// the identity's latest one. An endpoint reduced over the identity's whole
+    /// history leaves the stale vector valid across the reopened generation.
     #[tokio::test]
-    async fn a_negative_node_close_endpoint_never_becomes_a_version_end() {
+    async fn a_first_generation_embedding_retires_at_its_own_bounding_close() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/sweep-generation", "main").unwrap();
+        let storage = store_with_no_orphan_embeddings(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
+        let (sk, aid, br) = scope_columns(&scope);
+        let s2 = Snapshot::committed(2).expect("committed(2)");
+        let s3 = Snapshot::committed(3).expect("committed(3)");
+        let s4 = Snapshot::committed(4).expect("committed(4)");
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        close_node_raw(&tx, &scope, &sound, s2.value()).await;
+        insert_open_node_raw(&tx, &scope, &sound, s3.value()).await;
+        close_node_raw(&tx, &scope, &sound, s4.value()).await;
+        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
+            .await
+            .expect("a bounded first-generation embedding is this sweep's work");
+        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
+        drop(tx);
+
+        assert_eq!(swept, 1, "the stale generation-1 embedding is retired");
+        assert_eq!(
+            windows,
+            vec![(s1().value(), Some(s2.value()))],
+            "the endpoint is the embedding's OWN bounding close, never the identity's latest"
+        );
+    }
+
+    /// The live generation is protected at GENERATION level: an embedding whose
+    /// bounding window is still OPEN is not an orphan, so it survives even
+    /// though its identity's history also holds a closed window.
+    #[tokio::test]
+    async fn a_live_generation_embedding_survives_the_sweep() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/sweep-live-gen", "main").unwrap();
+        let storage = store_with_no_orphan_embeddings(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
+        let (sk, aid, br) = scope_columns(&scope);
+        let s2 = Snapshot::committed(2).expect("committed(2)");
+        let s3 = Snapshot::committed(3).expect("committed(3)");
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        close_node_raw(&tx, &scope, &sound, s2.value()).await;
+        insert_open_node_raw(&tx, &scope, &sound, s3.value()).await;
+        rewrite_open_embedding_start(&tx, &scope, &sound, s3.value()).await;
+        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
+            .await
+            .expect("a live generation is not an orphan");
+        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
+        drop(tx);
+
+        assert_eq!(swept, 0, "no row retired behind a live generation");
+        assert_eq!(
+            windows,
+            vec![(s3.value(), None)],
+            "OVER-SWEEP: the live generation's embedding window was retired"
+        );
+    }
+
+    /// An open embedding row no node window bounds fails LOUD. An inner join
+    /// drops it instead, the sweep reports success, and the row stays visible at
+    /// HEAD forever — silently, which is the worse of the two failures.
+    #[tokio::test]
+    async fn an_embedding_with_no_bounding_node_window_fails_loud() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/sweep-unparented", "main").unwrap();
+        let storage = store_with_no_orphan_embeddings(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
+        let (sk, aid, br) = scope_columns(&scope);
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        delete_node_rows_raw(&tx, &scope, &sound).await;
+        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br)
+            .await
+            .expect_err("an unparented embedding row must fail loud");
+        drop(tx);
+
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if *id == sound && detail.contains("no node window containing")),
+            "an unparented row is a typed per-node CasDrift: {error:?}"
+        );
+    }
+
+    /// A NEGATIVE bounding close is corruption this crate refuses to propagate:
+    /// it fails loud instead of becoming a durable `version_end`.
+    #[tokio::test]
+    async fn a_negative_bounding_close_fails_loud_rather_than_becoming_a_version_end() {
         let artifact =
             ArtifactRef::new("github.com/hylla-io/sweep-empty-negative", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
@@ -4425,13 +4606,17 @@ mod tests {
             .await
             .expect("tx");
         close_node_raw(&tx, &scope, &sound, -1).await;
-        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
+        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br)
             .await
-            .expect("a corrupt endpoint is not this sweep's work");
+            .expect_err("a corrupt endpoint must fail loud");
         let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
         drop(tx);
 
-        assert_eq!(swept, 0, "no row retired at a negative endpoint");
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if *id == sound && detail.contains("corrupt")),
+            "a negative bounding close is a typed per-node CasDrift: {error:?}"
+        );
         assert_eq!(
             windows,
             vec![(s1().value(), None)],
@@ -4471,13 +4656,13 @@ mod tests {
         );
     }
 
-    /// THE OVER-SWEEP GUARD, at the shape that needs it: an identity CLOSED and
-    /// then REOPENED is live at HEAD, and its still-open embedding row must
-    /// survive. The identity's own history supplies a close endpoint, so only
-    /// the open-node predicate keeps a live vector out of the sweep — retiring
-    /// it would be a worse defect than the leak the sweep exists to close.
+    /// An identity CLOSED and then REOPENED is live at HEAD, but its
+    /// PRIOR-generation embedding is not: `top_k` filters the EMBEDDING window,
+    /// so leaving that row open serves generation-1 content for a node whose
+    /// current generation is later. Liveness is a property of the generation the
+    /// embedding belongs to, never of the identity as a whole.
     #[tokio::test]
-    async fn a_reopened_identity_keeps_its_open_embedding_window() {
+    async fn a_reopened_identity_retires_its_stale_prior_generation_embedding() {
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-reopened", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -4494,20 +4679,65 @@ mod tests {
         insert_open_node_raw(&tx, &scope, &sound, reopen.value()).await;
         let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
             .await
-            .expect("a live identity is not an orphan");
+            .expect("a bounded prior generation is this sweep's work");
         let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
         drop(tx);
 
-        assert_eq!(swept, 0, "no row retired behind a live identity");
+        assert_eq!(swept, 1, "the stale prior-generation embedding is retired");
         assert_eq!(
             windows,
-            vec![(s1().value(), None)],
-            "OVER-SWEEP: a live identity's embedding window was retired"
+            vec![(s1().value(), Some(reopen.value()))],
+            "the stale generation retires at the close that ended it"
         );
     }
 
-    /// An orphan whose embedding opened AFTER its own node's close is a
-    /// backwards window, refused loud per node rather than written.
+    /// ROUTE-LEVEL over-sweep observer, through the public plain `apply` path:
+    /// a batch closing one identity must leave an unrelated LIVE identity's
+    /// embedding open and still recallable at HEAD. Separate from the in-module
+    /// sweep tests so the property does not rest on a single assertion.
+    #[tokio::test]
+    async fn plain_apply_close_leaves_a_live_identity_embedding_open() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/sweep-route-oversweep", "main")
+            .expect("artifact");
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let live = located_eligible_node(&artifact, "live", s1(), "src/live.rs");
+        let doomed = located_eligible_node(&artifact, "doomed", s1(), "src/doomed.rs");
+        apply_nodes(&storage, scope.clone(), vec![live.clone(), doomed.clone()]).await;
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&live, 0), embedded_write(&doomed, 1)],
+            )
+            .await
+            .expect("seed both embeddings");
+
+        let c2 = Snapshot::committed(2).expect("c2");
+        storage
+            .apply(eviction_changeset(&artifact, "src/doomed.rs", c2))
+            .await
+            .expect("plain apply closes the doomed identity");
+
+        assert_eq!(
+            embedding_windows(&storage, &scope, &live.core.id).await,
+            vec![(s1().value(), None)],
+            "OVER-SWEEP: a live identity's embedding was retired by an unrelated close"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &doomed.core.id).await,
+            vec![(s1().value(), Some(c2.value()))],
+            "the closed identity's embedding retires at its own close"
+        );
+        let hits = scoped_hits(&storage, &scope).await;
+        assert!(
+            hits.iter().any(|hit| hit.id == live.core.id),
+            "OVER-SWEEP: the live identity left HEAD recall: {hits:?}"
+        );
+    }
+
+    /// An embedding opened AFTER its own node's close sits in no node window at
+    /// all, so it is refused loud per node rather than stamped with an endpoint
+    /// that precedes its own start.
     #[tokio::test]
     async fn an_orphan_opening_after_its_own_node_close_is_typed_drift() {
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-drift", "main").unwrap();
@@ -4531,7 +4761,7 @@ mod tests {
 
         assert!(
             matches!(&error, LibsqlError::CasDrift { id, detail }
-                if *id == sound && detail.contains("after its node close snapshot")),
+                if *id == sound && detail.contains("no node window containing")),
             "backwards window is a typed per-node CasDrift: {error:?}"
         );
         assert!(
