@@ -180,14 +180,25 @@ writing any brief that mentions trust.**
   `.claude/skills/cascade/SKILL.md` now requires a brief to give the RULE and the BYTES, never the
   conclusion, and never a pre-assigned severity.
 
-**`bage` IS PINNED AT `v0.8.5` (`Cargo.toml:44`), tagged at `3afa93e` on `main`.** It adds the
+**`bage` IS PINNED AT `v0.8.6` (`Cargo.toml:44`), tagged at `b49ce15` on `main`.** It carries the
 PUBLIC TYPED LSP QUERY SURFACE — `definition`, `type_definition`, `prepare_call_hierarchy`,
-`outgoing_calls`, `position_at` — plus the persistent `LspPool` from PR #39, squash-merged. **The raw
-`call`/`notify` transport stays PRIVATE by design**: exporting it would let every caller invent its
-own request shapes. Verified end to end before the bump: bage 332/332 with fmt+clippy clean, CI
-watched to completion, then hylla `cargo check --workspace --all-targets --all-features` clean and
-889/889 across `hylla-ingest`/`hylla-gdd`/`hylla-mcp`. **`bage`'s own manifest still says `0.7.0` at
-this tag — resolve by TAG, never by its self-reported version.**
+`outgoing_calls`, `position_at` — plus the persistent `LspPool`, and now `await_ready` with a typed
+`LspError::ReadyDeadline`. **The raw `call`/`notify` transport stays PRIVATE by design**: exporting it
+would let every caller invent its own request shapes. Verified end to end before the bump: bage
+359/359 with fmt+clippy clean, CI (check + analyze + CodeQL) watched to completion, then hylla
+`cargo check --workspace --all-targets --all-features` clean and 889/889 across
+`hylla-ingest`/`hylla-gdd`/`hylla-mcp`. **`bage`'s own manifest still says `0.7.0` at this tag —
+resolve by TAG, never by its self-reported version.**
+
+**WHY `await_ready` EXISTS, because a consumer that does not know this will ship a silent downgrade.**
+An executed probe drove real rust-analyzer and typescript-language-server through ~25 sessions and
+found that a server STILL INDEXING and a server that RESOLVED NOTHING are indistinguishable on the
+wire — both are a successful response carrying an empty result, and `null` versus `[]` does not
+separate them either. `QueryDeadline` never fired once, because the retry loop retries only on `Err`.
+The docstrings claiming an empty result distinguished those cases were FALSE and were corrected in all
+four query methods and in the error variant's own docs. **No `$/progress` token is a valid readiness
+gate** — `rustAnalyzer/cachePriming` is neither necessary nor sufficient, and there is no `Indexing`
+token at all. Probe-until-answered is the only mechanism that worked.
 
 **THE TOTAL IS DOMINATED BY ONE RULE THAT DOES NOT MODEL COMPLETION, so read it as telemetry and
 never as a defect inventory.** The shared-file collision rule emits 2857 of those problems, and 749
