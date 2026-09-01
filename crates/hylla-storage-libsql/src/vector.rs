@@ -27,14 +27,13 @@ use std::num::NonZeroU32;
 
 use async_trait::async_trait;
 use hylla_model::node::EmbeddingEligibility;
-use hylla_model::{Locator, NodeCore, Scope, SearchHit, Snapshot};
+use hylla_model::{
+    ArtifactRef, Locator, NodeCore, NodeId, NodeIdBuilder, Scope, SearchHit, Snapshot,
+};
 use hylla_storage::{
     EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
 };
 use libsql::{Row, Transaction, TransactionBehavior, Value};
-
-#[cfg(test)]
-use hylla_model::NodeId;
 
 use crate::search::parse_node_id;
 use crate::{
@@ -723,6 +722,199 @@ pub(crate) async fn close_retired_embedding_windows(
         }
     }
     Ok(())
+}
+
+/// One open `node_embeddings` row whose identity is absent at HEAD.
+struct OrphanEmbeddingWindow {
+    node_id: NodeId,
+    version_start: i64,
+}
+
+/// THE orphan query, in one place: every open `node_embeddings` row in the
+/// scope triple whose node identity has no open `nodes` row.
+///
+/// Stated over the TABLE, never over a caller-supplied identity list, so a
+/// write route nobody has written yet is covered without editing this query.
+/// Carries no row bound: a bounded read would make the sweep and its
+/// verification agree on a lie above the bound.
+///
+/// An absent `node_embeddings` table is a valid vector-less store, reported as
+/// an empty set rather than a backend error, so an unconfigured handle applies.
+///
+/// # Errors
+/// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
+/// if a stored `node_id` is unparseable.
+async fn open_embedding_windows_without_open_node(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Vec<OrphanEmbeddingWindow>, LibsqlError> {
+    let mut table_rows = tx
+        .query(
+            "SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'node_embeddings'",
+            (),
+        )
+        .await?;
+    let present = table_rows.next().await?.is_some();
+    drop(table_rows);
+    if !present {
+        return Ok(Vec::new());
+    }
+
+    let mut rows = tx
+        .query(
+            "SELECT e.node_id, e.version_start FROM node_embeddings AS e
+             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
+               AND e.version_end IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM nodes AS n
+                 WHERE n.scope_kind = e.scope_kind
+                   AND n.artifact_id = e.artifact_id
+                   AND n.branch = e.branch
+                   AND n.node_id = e.node_id
+                   AND n.version_end IS NULL
+               )",
+            (scope_kind, artifact_id, branch),
+        )
+        .await?;
+    let mut orphans = Vec::new();
+    while let Some(row) = rows.next().await? {
+        orphans.push(OrphanEmbeddingWindow {
+            node_id: parse_node_id(&row.get::<String>(0)?)?,
+            version_start: row.get::<i64>(1)?,
+        });
+    }
+    Ok(orphans)
+}
+
+/// Names the SWEPT SCOPE for a drift that belongs to no single row.
+///
+/// An invalid close snapshot is the caller's fault, detectable before any
+/// orphan is read, so [`LibsqlError::CasDrift`]'s node slot carries the scope
+/// root rather than a row that may not exist. Renders the corpus scope's empty
+/// columns verbatim; the detail string carries the meaning.
+fn swept_scope_id(artifact_id: &str, branch: &str) -> NodeId {
+    NodeIdBuilder::new(&ArtifactRef {
+        artifact_id: artifact_id.into(),
+        branch: branch.into(),
+    })
+    .build()
+}
+
+/// Retires every embedding window left open behind a node absent at HEAD,
+/// inside the caller's committed write transaction.
+///
+/// Retirement is an invariant of the transaction, not a property of the
+/// eviction route: `top_k` filters the EMBEDDING window, so any route that
+/// closes a node window without retiring its embedding resurfaces the vector at
+/// HEAD. Runs AFTER the per-identity eviction close, which it therefore finds
+/// nothing to do on that route.
+///
+/// Ends with a VERIFICATION READ — a second call to
+/// [`open_embedding_windows_without_open_node`] on the same bindings — so any
+/// bound a future edit puts on the sweep becomes a loud rollback at every row
+/// count instead of a silent leak above the bound.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`], rolling the caller's whole transaction back, on a
+/// negative or GDD-working `close_at` — checked BEFORE the orphan read, so an
+/// empty orphan set never excuses an invalid snapshot — an orphan open at a snapshot AFTER
+/// `close_at`, a row that changed underfoot, or any orphan surviving the sweep.
+/// [`LibsqlError::Backend`] on a libsql failure.
+pub(crate) async fn sweep_orphan_embedding_windows(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    close_at: Snapshot,
+) -> Result<usize, LibsqlError> {
+    // The close snapshot belongs to the CALLER's transaction, so its validity
+    // cannot depend on whether this scope happened to hold work: a route
+    // handing the sweep a negative or GDD-working snapshot is broken whether or
+    // not an orphan is there to reveal it.
+    // The close snapshot belongs to the CALLER's transaction, so its validity
+    // cannot depend on whether this scope happened to hold work: a route
+    // handing the sweep a negative or GDD-working snapshot is broken whether or
+    // not an orphan is there to reveal it.
+    if !is_embedding_committed_snapshot(close_at) {
+        return Err(LibsqlError::CasDrift {
+            id: swept_scope_id(artifact_id, branch),
+            detail: "embedding sweep carries a negative or GDD working-band close snapshot"
+                .to_string(),
+        });
+    }
+
+    let orphans =
+        open_embedding_windows_without_open_node(tx, scope_kind, artifact_id, branch).await?;
+    if orphans.is_empty() {
+        return Ok(0);
+    }
+
+    let close_value = close_at.value();
+    for orphan in &orphans {
+        if orphan.version_start > close_value {
+            return Err(LibsqlError::CasDrift {
+                id: orphan.node_id.clone(),
+                detail: format!(
+                    "orphan open embedding row at {}, after close snapshot {close_value}",
+                    orphan.version_start
+                ),
+            });
+        }
+
+        // A same-start close would mint a zero-width window, so the row goes.
+        let changed = if orphan.version_start == close_value {
+            tx.execute(
+                "DELETE FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
+                (
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    orphan.node_id.as_str(),
+                    orphan.version_start,
+                ),
+            )
+            .await?
+        } else {
+            tx.execute(
+                "UPDATE node_embeddings SET version_end = ?6
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
+                (
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    orphan.node_id.as_str(),
+                    orphan.version_start,
+                    close_value,
+                ),
+            )
+            .await?
+        };
+        if changed != 1 {
+            return Err(LibsqlError::CasDrift {
+                id: orphan.node_id.clone(),
+                detail: "orphan embedding row changed during sweep".to_string(),
+            });
+        }
+    }
+
+    let survivors =
+        open_embedding_windows_without_open_node(tx, scope_kind, artifact_id, branch).await?;
+    if let Some(survivor) = survivors.first() {
+        return Err(LibsqlError::CasDrift {
+            id: survivor.node_id.clone(),
+            detail: format!(
+                "{} open embedding rows still lack an open node after the sweep",
+                survivors.len()
+            ),
+        });
+    }
+    Ok(orphans.len())
 }
 
 #[async_trait]
@@ -4137,5 +4329,104 @@ mod tests {
             vec![(c1.value(), Some(c2.value()))]
         );
         assert!(scoped_hits(&configured, &scope).await.is_empty());
+    }
+
+    /// A physical vector table holding ONLY sound rows: every embedding sits
+    /// under a node open at HEAD, so the sweep's orphan set is empty.
+    async fn store_with_no_orphan_embeddings(artifact: &ArtifactRef) -> LibsqlStorage {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let sound = located_eligible_node(artifact, "sound", s1(), "src/sound.rs");
+        apply_nodes(&storage, scope.clone(), vec![sound.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&sound, 0)])
+            .await
+            .expect("seed sound embedding");
+        storage
+    }
+
+    /// Inserts an open marker node DIRECTLY in `tx`, so a rolled-back
+    /// transaction is provable by the marker's absence afterwards.
+    async fn insert_marker(tx: &Transaction, scope: &Scope, id: &NodeId) {
+        let (sk, aid, br) = scope_columns(scope);
+        tx.execute(
+            "INSERT INTO nodes
+                (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+             VALUES (?1, ?2, ?3, ?4, 'fn', 'marker', ?5, NULL)",
+            (sk, aid, br, id.as_str(), s1().value()),
+        )
+        .await
+        .expect("marker insert");
+    }
+
+    async fn open_marker_exists(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> bool {
+        !open_node_starts(storage, scope, id).await.is_empty()
+    }
+
+    /// The fail-loud arm may not depend on there being work to do: with the
+    /// vector table present and ZERO orphans, a negative close snapshot is
+    /// still a loud drift that takes the caller's transaction down with it.
+    #[tokio::test]
+    async fn empty_orphan_set_still_rejects_a_negative_close_snapshot() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-empty-negative", "main").unwrap();
+        let storage = store_with_no_orphan_embeddings(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let marker = NodeIdBuilder::new(&artifact).segment("marker").build();
+        let (sk, aid, br) = scope_columns(&scope);
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        insert_marker(&tx, &scope, &marker).await;
+        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br, Snapshot::new(-1))
+            .await
+            .expect_err("negative close snapshot must fail loud with no orphans present");
+        drop(tx);
+
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { detail, .. }
+                if detail.contains("negative or GDD working-band close snapshot")),
+            "empty-orphan invalid close is a typed CasDrift: {error:?}"
+        );
+        assert!(
+            !open_marker_exists(&storage, &scope, &marker).await,
+            "the caller's transaction rolled back"
+        );
+    }
+
+    /// Same arm, GDD working-band close snapshot: durable embedding history is
+    /// never retired at an overlay snapshot, empty orphan set or not.
+    #[tokio::test]
+    async fn empty_orphan_set_still_rejects_a_working_band_close_snapshot() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/sweep-empty-working", "main").unwrap();
+        let storage = store_with_no_orphan_embeddings(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let marker = NodeIdBuilder::new(&artifact).segment("marker").build();
+        let (sk, aid, br) = scope_columns(&scope);
+
+        let tx = storage
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        insert_marker(&tx, &scope, &marker).await;
+        let working = Snapshot::working(1, 1).expect("working band");
+        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br, working)
+            .await
+            .expect_err("working-band close snapshot must fail loud with no orphans present");
+        drop(tx);
+
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { detail, .. }
+                if detail.contains("negative or GDD working-band close snapshot")),
+            "empty-orphan working-band close is a typed CasDrift: {error:?}"
+        );
+        assert!(
+            !open_marker_exists(&storage, &scope, &marker).await,
+            "the caller's transaction rolled back"
+        );
     }
 }

@@ -56,6 +56,10 @@ pub(crate) struct RetiredNodeEmbeddingWindow {
 struct BatchWriteOutcome {
     windows_closed: u64,
     retired_embedding_windows: Vec<RetiredNodeEmbeddingWindow>,
+    /// The committed-band snapshot of every node window this batch ACTUALLY
+    /// closed — the per-node fact a summary over the batch's inputs cannot
+    /// express, since a working-band sibling out-ranks a committed close.
+    committed_node_closes: Vec<Snapshot>,
 }
 
 /// `true` for a libsql error that a fresh-transaction retry can plausibly
@@ -534,6 +538,38 @@ impl LibsqlStorage {
                 .await
                 {
                     Ok(()) => {}
+                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
+                        drop(tx);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+
+            // Retirement is an invariant of the committed transaction, not of
+            // one route or one intent: any node window this batch closes
+            // outside the eviction plan would otherwise leave its embedding row
+            // open, and `top_k` filters the EMBEDDING window. The working band
+            // is exempt for the same reason as the close above — a GDD overlay's
+            // promote/reconcile lifecycle owns durable vector state.
+            //
+            // The decision reads what this transaction CLOSED, never a summary
+            // over what it was HANDED: a Structural batch may legitimately mix a
+            // committed close with a working-band mint, and any aggregate over
+            // the input ranks the working sibling highest, hiding the close.
+            // Sweeping at the LATEST such close keeps a legitimately later
+            // orphan out of the helper's drift arm.
+            if let Some(snapshot) = write_outcome.committed_node_closes.iter().copied().max() {
+                match crate::vector::sweep_orphan_embedding_windows(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    snapshot,
+                )
+                .await
+                {
+                    Ok(_) => {}
                     Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
                         drop(tx);
                         continue;
@@ -1468,6 +1504,19 @@ pub(crate) async fn write_prevalidated_batch(
         &outcome.retired_embedding_windows,
     )
     .await?;
+    // Retirement is an invariant of this transaction, not of the eviction
+    // route: any other way a node window closes here would otherwise leave the
+    // embedding row open, and `top_k` filters the EMBEDDING window.
+    if let Some(batch_version) = batch_version {
+        crate::vector::sweep_orphan_embedding_windows(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            batch_version,
+        )
+        .await?;
+    }
     let mut report = ApplyReport::for_changeset(cs);
     report.windows_closed = outcome.windows_closed;
     Ok(report)
@@ -1500,13 +1549,33 @@ async fn write_batch(
     if let Some(version) = batch_version {
         let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version).await?;
         outcome.windows_closed += eviction.windows_closed;
+        outcome.committed_node_closes.extend(
+            eviction
+                .retired_embedding_windows
+                .iter()
+                .map(|retired| retired.close_at)
+                .filter(|close_at| !is_gdd_working_band(*close_at)),
+        );
         outcome
             .retired_embedding_windows
             .extend(eviction.retired_embedding_windows);
     }
 
     for node in &cs.nodes {
-        outcome.windows_closed += apply_node(tx, scope_kind, artifact_id, branch, node).await?;
+        let closed = apply_node(tx, scope_kind, artifact_id, branch, node).await?;
+        outcome.windows_closed += closed;
+        // A close belongs to the NODE that caused it, never to the batch: the
+        // endpoint is this row's own `version_end` when it states one, else the
+        // `version_start` that closed the prior window.
+        if closed > 0 {
+            let close_at = node
+                .version
+                .version_end
+                .unwrap_or(node.version.version_start);
+            if !is_gdd_working_band(close_at) {
+                outcome.committed_node_closes.push(close_at);
+            }
+        }
     }
     for edge in &cs.edges {
         outcome.windows_closed += apply_edge(tx, scope_kind, artifact_id, branch, edge).await?;
@@ -1737,6 +1806,9 @@ async fn evict_paths(
             .into_iter()
             .map(|(node_id, close_at)| RetiredNodeEmbeddingWindow { node_id, close_at })
             .collect(),
+        // The eviction's own closes reach the caller through
+        // `retired_embedding_windows`; `write_batch` folds them in.
+        committed_node_closes: Vec::new(),
     })
 }
 
