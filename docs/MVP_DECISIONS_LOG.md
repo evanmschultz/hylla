@@ -9086,3 +9086,47 @@ fetch of an executable and this ruling forbids it.
 *Falsifiable: a browser, browser engine, or driver binary bundled, vendored, or downloaded by Hylla
 at any time; a dependency enabling `chromiumoxide/fetcher` or `thirtyfour/manager`; a web ingest
 that returns an empty extraction as success; a GPL-licensed converter on the shipped path.*
+
+## DL-252 · The full-CLI measured size goal is 40 MiB, and it is EXPLICITLY NOT A HARD LIMIT (dev-ruled 2026-08-31)
+
+**THE RULING, in the developer's words: "Bump it to 40 as the goal. But NOT a hard limit."** The
+full-CLI measured size goal moves to **40 MiB**. The slim-sidecar goal is untouched at 22 MiB and
+still reports as a named SKIP pending its feature matrix.
+
+**WHY NOW: THE OLD GOAL HAD STOPPED BEING A TRIPWIRE AND STARTED BEING A VETO.** The 2026-08-31
+§2.1 gate measured the CLI at **37.82 MiB against a 38 MiB goal — 0.18 MiB of headroom**, which is
+inside the noise of a single dependency bump. A threshold that tight does not detect bloat; it
+blocks the next spec'd capability and calls the block a measurement. DL-110/DL-111 already forbid a
+numeric target from acting that way, so the number had drifted out of compliance with its own rule
+by standing still while the binary grew.
+
+**WHAT "NOT A HARD LIMIT" MEANS OPERATIONALLY, because the phrase has to cash out in behaviour
+rather than sentiment.** Under DL-111 a measurement tripwire MAY hold a checkpoint red until the
+miss is reviewed and either corrected or explicitly rebaselined; it does NOT make the number
+permanent, and it is NOT a merge veto or a capability veto. **So `cargo xtask size` KEEPS FAILING on
+a breach.** That failure is the review trigger, and it is the only thing that makes the number
+telemetry rather than decoration — a goal nothing reacts to is not a goal. What the ruling forbids
+is the response of last resort: a breach is answered by CORRECTING THE BLOAT, or by an HONEST
+MEASURED REBASELINE, and never by deleting or deferring a spec'd capability to fit the number.
+
+**THIS RULING DELIBERATELY DOES NOT MAKE 40 AN IMMUTABLE BLOCKER.** DL-111 holds that only a NEW,
+specific developer ruling may make a numeric threshold immutable, and that such a ruling MUST name
+the correctness, safety, or reliability reason. This one names no such reason, because there is
+none: binary size is a hygiene signal, not a safety property. 40 is therefore rebaselineable on the
+same terms 38 was.
+
+**THE HONEST FLOOR IS UNCHANGED at ~20 MiB** — libsql-ffi, rustls, the tree-sitter grammars and
+pdfium are statically linked by design. The 40 MiB goal is headroom for planned work (E4/E6–E8/Em2-b
+and the LSP-assisted ingest path of DL-250), not licence for bloat. No vanity chasing in either
+direction.
+
+**THE CONSTANT'S DOCSTRING WAS ALSO A §8 VIOLATION and is corrected alongside.** It had accreted
+into a changelog — which ruling raised it from what, on what date, and what it was before that —
+which §8 bans in every comment, and bans for a reason that bites hardest here: **Hylla ingests this
+repo**, so a changelog comment teaches the graph our history instead of our system. Provenance lives
+in this log. The comment states what is true now and why the number exists.
+
+*Falsifiable: a size breach answered by cutting a spec'd capability rather than by correcting bloat
+or rebaselining; the size step being softened to a warning so a breach passes unreviewed; any claim
+that 40 MiB is an immutable blocker or a merge veto; a comment in `xtask/src/size.rs` narrating
+which ruling set which value when.*

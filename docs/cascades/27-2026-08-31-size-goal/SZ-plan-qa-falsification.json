@@ -1,0 +1,55 @@
+{
+  "id": "SZ-plan-qa-falsification",
+  "cascade": "size-goal",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: the 40 MiB goal and whether its tripwire survives",
+  "objective": "CAN THE PLAN'S CLAIM BE FALSE? Attack it. Shapes worth hunting: a test or fixture restating 38 as a literal somewhere the symbolic derivation does not cover, so the bump lands half-applied and still green; a docstring rewrite that removes the section 8 violation while also removing the REASON the number exists, leaving a bare magic constant the next reader treats as arbitrary; an acceptance clause satisfied by changing nothing; and the slim-sidecar goal's named SKIP disturbed as collateral. Also ask what the ruling invites: does anything in the tree or the gate treat this number as a CAPABILITY VETO rather than a review trigger? RECORD YOUR OWN OUTCOME.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - the constant's single definition, the tests' derivation of it, and the over-budget behaviour - not what the brief asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read xtask/src/size.rs in full. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask for the baseline."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MAJOR/INERT-ACCEPTANCE: SZ-BUMP acceptance[0] cannot go red under the named narrowest command. xtask/src/size.rs:168 const BUDGET = MAX_CLI_MIB * MIB and all five size tests (:171-207) use BUDGET for BOTH operands, so every test passes for ANY MAX_CLI_MIB greater than 0. Measured baseline CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask = 35/35 passed, exit 0, BEFORE any edit. Counterexample: builder rewrites the docstring and leaves size.rs:35 const MAX_CLI_MIB: u64 = 38 -- nextest stays 35/35 green AND cargo xtask size still prints PASS, since 37.82 is under 38, so both stated halves read satisfied while the goal never moved. The only falsifying observable is the un-asserted literal inside the stdout strings at size.rs:138 and :147. Fix: assert the budget equals 40 * MIB, or state acceptance as the verbatim stdout token: current goal 40 MiB.",
+      "MAJOR/UNDER-CORRECTION, GUARD CANNOT CATCH IT: SZ-BUMP acceptance[1] is scoped to no comment or docstring THIS DROPLET TOUCHES. Four further HYLLA.md section-8 violations in the same file sit outside that scope and survive: size.rs:1 DL-111; size.rs:37 slim-sidecar DL-55; size.rs:114-116 the DL-55 budget, baseline 33.1 MiB -- a superseded ruling AND a prior value; size.rs:153-154 the bail message text DL-90/DL-111, which is a STRING literal and not a comment, so the guard structurally cannot reach it. Concrete failure: post-bump the CLI grows to 41 MiB, the tripwire prints over the current 40 MiB measured goal DL-90/DL-111, the reviewer opens DL-90 at MVP_DECISIONS_LOG.md:2018 and reads 38. DL-252 at :9123-9127 asserts the section-8 violation is corrected alongside; as scoped, it is not.",
+      "MAJOR/HALF-APPLIED BUMP OUTSIDE paths: docs/HANDOFF.md:428 reads -- The CLI goal is MAX_CLI_MIB = 38 (xtask/src/size.rs:35). HANDOFF is the DL-203 single source of CURRENT STATE; no node in cascade 27 owns it and SZ-BUMP paths is only xtask/src/size.rs. After the bump that sentence is false while citing the exact line that now reads 40, and no test goes red. Owed replacement text for HANDOFF.md:428: The CLI goal is MAX_CLI_MIB = 40 (xtask/src/size.rs:35). Second site, same class: docs/DEPENDENCIES.md:164 -- measure at integration against the current 38MiB regression goal -- must read 40MiB.",
+      "MINOR: docs/consolidation/R7_DECISIONS_LOG.md:123 still marks DL-90 (36 to 38) LIVE, and :79 marks DL-55 (30 to 36) LIVE, although that table does carry SUPERSEDED markers elsewhere (40 occurrences). DL-55 is pre-existing; DL-252 makes the DL-90 row newly wrong. Unowned by this cascade.",
+      "MINOR: SZ.json:9 dates the ruling DEV-RULED 2026-09-01. The ratified record at MVP_DECISIONS_LOG.md:9090 (DL-252) and HYLLA.md:489-490 both date it 2026-08-31, and today is 2026-08-31. The cascade root misdates its own authority one day into the future.",
+      "MINOR: SZ-BUMP acceptance[0] says Both halves in one run. Unachievable as written: the PASS half needs cargo xtask size (release build at size.rs:118) and the FAIL half needs either cargo nextest run -p xtask or the validation_plan falsifier's SECOND xtask size run. Two commands minimum.",
+      "MINOR: SZ.json:32 require_children_complete false with exactly one build child, so the root may close while SZ-BUMP is open and its accept-vs-control acceptance composes from nothing. Sibling practice is mixed -- WI/RA/CW true, TR/LI/DD/TDP false -- so advisory, not blocking. check_nodes.py on this dir: nodes=5 qa_nodes=2 problems=0 advisories=0 GREEN.",
+      "SURVIVES, hunt 5 the interpretation: the plan's reading is faithful to the record. DL-252 at MVP_DECISIONS_LOG.md:9106-9110 states cargo xtask size KEEPS FAILING on a breach and that the failure is the review trigger; :9112-9116 explicitly declines immutability under DL-111 (:2538-2555), naming no correctness/safety reason; :9093-9094 leaves the slim sidecar at 22. HYLLA.md:489-490 already reads full CLI 40 MiB, dev-ruled 2026-08-31, DL-252. The plan has NOT quietly turned a not-a-hard-limit ruling back into one.",
+      "SURVIVES, hunt 4 collateral: the slim SKIP prints unconditionally at size.rs:131-133 from SLIM_SIDECAR_MIB (:40) BEFORE check_budget runs, on a path the droplet does not touch. A MAX_CLI_MIB change cannot convert it into a silent skip.",
+      "SURVIVES, hunt 2 over-correction: the ordered replacement does thread HYLLA.md section 8 -- it mandates why the number exists (bloat tripwire, breach response, ~20 MiB static-link floor), so a bare magic constant is not invited. Residual risk is verbosity: the ordered text paraphrases DL-252:9103-9121 and section 8 demands telegraphic.",
+      "SYMBOLIC-DERIVATION CLAIM VERIFIED: workspace rg for the goal literal 38 finds it in exactly four non-history places -- xtask/src/size.rs:30 and :35, docs/HANDOFF.md:428, docs/DEPENDENCIES.md:164. Zero test, fixture, snapshot or CI literal; .github/workflows runs no size step. MVP_EXECUTION_PLAN.md:31,:36,:66,:72,:82 carrying 36.xx/38 MiB are landed-wave measurement records, not current-goal claims, so not findings."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
+}

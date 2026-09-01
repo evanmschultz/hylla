@@ -120,7 +120,7 @@ and reading each hit's own DL. `line` = the `## DL-` heading line in the current
 | DL-87 | 1960 | WF-2 sol convergence record + closure (orch, 2026-07-21) | LIVE | — | — |
 | DL-88 | 1974 | WF-3 rulings + sol record — GDD concurrency chain closed (orch, 2026-07-21b) | LIVE | — | — |
 | DL-89 | 1994 | WF-6c/WF-7 deck ratifications + conflict schedule (orch, 2026-07-21c session 2) | LIVE | — | — |
-| DL-90 | 2018 | Size budget raised 36→38 MiB + FE render-scaling unit added (DEV-RULED, 2026-07-22) | LIVE | — | — |
+| DL-90 | 2018 | Size budget raised 36→38 MiB + FE render-scaling unit added (DEV-RULED, 2026-07-22) | SUPERSEDED | DL-252 | Goal is now 40 MiB and explicitly not a hard limit; the FE render-scaling clause is unaffected |
 | DL-91 | 2032 | Wave-2 landed: E4A/Em4b/Em4c + FE2 fork A ratified + sol record (orch, 2026-07-22) | LIVE | — | — |
 | DL-92 | 2058 | Wave-3 landed: E4B/E6/Em4d/FE2c + authority class hardening (orch, 2026-07-22) | LIVE | — | — |
 | DL-93 | 2086 | Wave-4 re-split (orch planning correction, 2026-07-22) | LIVE | — | — |

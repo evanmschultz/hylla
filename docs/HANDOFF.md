@@ -425,7 +425,9 @@ green spec, because the spec already passes at two viewports without measuring a
 28.8-29.5s, failures at exactly 30.0/30.1s. Owned by `MD-42`.
 The §2.1 gate is what gates a push; the slim-sidecar tier reports **SKIP**, never a pass —
 `xtask/src/size.rs:132` prints it as SKIPPED pending the Q4 feature matrix, so no slim measurement
-exists to have passed. The CLI goal is `MAX_CLI_MIB = 38` (`xtask/src/size.rs:35`).
+exists to have passed. The CLI goal is `MAX_CLI_MIB = 40` (`xtask/src/size.rs`), dev-ruled under
+DL-252 and explicitly NOT a hard limit: a breach holds the checkpoint red pending review and is
+answered by correcting bloat or by an honest measured rebaseline, never by cutting capability.
 
 **REPLACE A WHOLE FIELD; NEVER FILTER IT AND NEVER ANNOTATE BESIDE IT.** The dominant defect class in
 these cascades is a correction landing next to the text it contradicts — an objective still

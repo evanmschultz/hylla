@@ -161,7 +161,7 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **License:** MIT · **MSRV 1.85 / edition 2024** · deps: anyhow/base64/bstr/fancy-regex/lazy_static/regex/rustc-hash (optional async-openai + dhat stay OFF)
 - **Advisory status (verified 2026-07-21):** ZERO — rustsec.org/packages/tiktoken-rs.html 404, OSV crates.io query empty.
 - **Correctness:** vendored upstream tiktoken vocab assets in-crate (`assets/*.tiktoken`) — fully offline at build AND runtime; `cl100k_base` (text-embedding-3-*, the Em1 encoding) + `o200k_base` (GPT-5/o-series, future) singletons.
-- **Size (goal §3):** no per-encoding features, but unreferenced encodings are linker-stripped. Reference ONLY `cl100k_base` in Em1 ≈ +1.7MiB (cl100k_base.tiktoken 1,681,126 B); adding o200k ≈ +3.6MiB more — DEFER until a consumer exists; measure at integration against the current 38MiB regression goal and review/rebaseline under DL-111.
+- **Size (goal §3):** no per-encoding features, but unreferenced encodings are linker-stripped. Reference ONLY `cl100k_base` in Em1 ≈ +1.7MiB (cl100k_base.tiktoken 1,681,126 B); adding o200k ≈ +3.6MiB more — DEFER until a consumer exists; measure at integration against the current 40MiB regression goal and review/rebaseline under DL-111.
 - **Runner-up:** `bpe-openai 0.3.0` (github/rust-gems, MIT, ~4x faster, tiktoken-exact, limit-aware counting) — rejected as primary: crate release 2025-05-07 (14 mo stale), 34.8k downloads, no features to drop bundled voyage3 dict, embedded-size delta unmeasured. Revisit if fancy-regex or vocab size bites.
 - **Rejected:** HF `tokenizers` — no vendored OpenAI vocabs (external model files) → fails offline/no-network build requirement.
 

@@ -1,0 +1,34 @@
+{
+  "id": "SZ-SEAL2",
+  "cascade": "size-goal",
+  "parent": null,
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "whole-tree seal, replacing the terminal-failed first seal",
+  "objective": "REPLACEMENT SEAL. The first seal ran correctly, found a real unabsorbed carrier of the old size goal in MVP_EXECUTION_PLAN.md that three lenses had missed, and FAILED - exactly what a seal is for. The carrier is now fixed. But `failed` is TERMINAL with no legal transition and a seal is not a lens, so it cannot be rerun or reopened: node.py's own guidance is that a failed droplet is RE-PLANNED rather than re-suffixed, which is what this node is. THE GAP IS WORTH NAMING because it is the same class as the split-verdict deadlock CW-N14 owns: a correct refusal that nothing in the tooling can act on. A seal exists to be re-run after the defect it found is repaired; making failure terminal means a seal that does its job kills its own cascade unless a human mints a new node. RE-RUN THE FULL DL-212/DL-236 SWEEP, not just the one finding: acyclic blockers, no unordered same-file siblings, leaf acceptance composing into the cascade outcome, no orphans, every blocked_by resolving, no duplicate id, and the seam-deferral hunt. The previous seal's four other findings are in SZ-SEAL.json - treat them as leads to re-derive, not as settled.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-plan-qa-proof",
+    "SZ-plan-qa-falsification-r3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

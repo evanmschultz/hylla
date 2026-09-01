@@ -1,0 +1,37 @@
+{
+  "id": "SZ",
+  "cascade": "size-goal",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "the full-CLI size goal is 40 MiB and remains a tripwire, not a veto",
+  "objective": "DEV-RULED 2026-08-31: the full-CLI measured size goal moves from 38 to 40 MiB, and it is EXPLICITLY NOT A HARD LIMIT. WHY NOW: the gate measured 37.82 MiB against the 38 goal - 0.18 MiB of headroom, which is inside the noise of a single dependency bump. A goal that tight stops functioning as a bloat tripwire and starts functioning as a veto on the next feature, which is exactly what DL-111 forbids a numeric target from becoming. WHAT NOT-A-HARD-LIMIT MEANS OPERATIONALLY, because the phrase has to cash out in behaviour rather than sentiment. Under DL-111 a tripwire MAY hold a checkpoint red until the miss is reviewed and either corrected or explicitly rebaselined; it does NOT make the number permanent and it is NOT a merge or capability veto. The gate therefore KEEPS failing on a breach - that is the review trigger and it is what makes the number telemetry rather than decoration - but a breach is answered by correcting the bloat OR by an honest measured rebaseline, never by deleting a capability to fit. THE HONEST FLOOR IS UNCHANGED at roughly 20 MiB: libsql-ffi, rustls, the tree-sitter grammars and pdfium are statically linked and deliberate. This is headroom for spec'd work, not licence for bloat.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "The gate measures the full CLI against a 40 MiB goal and reports PASS with the real headroom. Accept-vs-control: the current binary passes, and a budget the binary genuinely exceeds still FAILS - the tripwire must keep biting, or the bump has removed the signal instead of moving it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask, then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size for the real measurement."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
