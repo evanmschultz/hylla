@@ -35,9 +35,9 @@ const DEFAULT_PROFILE_LITERAL: &str = "default";
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum ProfileNameError {
     /// The name carried no visible character — empty, whitespace, zero-width
-    /// formatting, or any mix of those. Both CLI and SQLite accept such a string
-    /// today, and it would bind an invisible profile that fail-louds at every
-    /// enrichment — a declaration Hylla cannot enforce. Carries the offending
+    /// formatting, control characters, or any mix of those. Both CLI and SQLite
+    /// accept such a string today, and it would bind an invisible profile that
+    /// fail-louds at every enrichment — a declaration Hylla cannot enforce. Carries the offending
     /// input so the caller can echo what was typed.
     #[error("profile name {input:?} carries no visible character")]
     Blank {
@@ -56,7 +56,10 @@ pub enum ProfileNameError {
 pub struct ProfileName(String);
 
 /// Unicode's `Default_Ignorable_Code_Point` derived property, transcribed in
-/// full at UCD 17.0.
+/// full and verified COMPLETE against an independent UCD 16.0 range list. No
+/// 17.0 list was reachable, so equality with 17.0 is unverified; the version the
+/// table is pinned to, and what a bump obliges, live in
+/// `ignorable_table_is_pinned_to_the_reviewed_unicode_version`.
 ///
 /// Hand-written because no crate this one already depends on exposes the
 /// property, and the whole range set is transcribed rather than the code points
@@ -83,14 +86,21 @@ const DEFAULT_IGNORABLE: &[(char, char)] = &[
     ('\u{e0000}', '\u{e0fff}'),
 ];
 
-/// Whether `c` renders anything a reader can see.
+/// Whether `c` is outside all three invisibility classes this recogniser knows:
+/// `White_Space`, the transcribed [`DEFAULT_IGNORABLE`] property, and the `Cc`
+/// control category.
+///
+/// A BOUNDED recogniser, not a judgement about rendering. Anything invisible in
+/// a given font, or invisible under a Unicode revision newer than the table,
+/// reads as visible here.
 ///
 /// The rule is about visible CONTENT, never about forbidden characters: ZWNJ
-/// and ZWJ carry meaning inside Indic words and compose emoji sequences, so a
-/// name containing them is a real declaration and only a name made ENTIRELY of
-/// such characters is unenforceable.
+/// and ZWJ carry meaning inside Indic words and compose emoji sequences, and a
+/// control character can sit inside an otherwise-visible name, so only a name
+/// made ENTIRELY of such characters is unenforceable.
 fn is_visible(c: char) -> bool {
     !c.is_whitespace()
+        && !c.is_control()
         && !DEFAULT_IGNORABLE
             .iter()
             .any(|&(low, high)| c >= low && c <= high)
@@ -107,8 +117,8 @@ impl ProfileName {
     /// # Errors
     /// [`ProfileNameError::Blank`] when no character is visible. `trim` alone
     /// cannot decide this: it keys on `White_Space`, which the zero-width
-    /// format characters are not, so they survive it and would key a profile
-    /// nothing renders.
+    /// format characters and the control characters are not, so they survive it
+    /// and would key a profile nothing renders.
     pub fn parse(raw: &str) -> Result<Self, ProfileNameError> {
         let normalized: String = raw.nfc().collect();
         let trimmed = normalized.trim();
@@ -228,19 +238,63 @@ mod tests {
         }
     }
 
+    /// Control characters render nothing and are pasteable, so a name made only
+    /// of them binds the same invisible key an all-zero-width name would. Neither
+    /// `White_Space` nor `Default_Ignorable_Code_Point` covers the Cc category,
+    /// so this arm is the only thing refusing them.
+    #[test]
+    fn names_of_only_control_characters_are_refused() {
+        for raw in ["\u{1}", "\u{7f}", "\u{85}", "\u{2} "] {
+            let err = ProfileName::parse(raw).expect_err("control-only must be refused");
+            assert_eq!(
+                err,
+                ProfileNameError::Blank {
+                    input: raw.to_owned()
+                }
+            );
+        }
+    }
+
     /// Zero-width characters are not forbidden, only insufficient. A Devanagari
-    /// name whose ZWNJ blocks a ligature, and a ZWJ-composed emoji, are real
-    /// declarations Hylla enforces rather than vetoes — both construct and reach
-    /// storage byte-identical to what was typed.
+    /// name whose ZWNJ blocks a ligature, a ZWJ-composed emoji, and a name
+    /// carrying an interior control character are real declarations Hylla
+    /// enforces rather than vetoes — each constructs and reaches storage
+    /// byte-identical to what was typed. Refusing any of them would make this a
+    /// forbidden-character list instead of a visible-content rule.
     #[test]
     fn a_visible_character_keeps_interior_zero_width_names_valid() {
         for raw in [
             "\u{915}\u{94d}\u{200c}\u{937}",
             "\u{1f469}\u{200d}\u{1f4bb}",
+            "papers\u{1}notes",
         ] {
             let name = ProfileName::parse(raw).expect("visible content is accepted");
             assert_eq!(name.as_str(), raw);
         }
+    }
+
+    /// The normalisation dependency's UCD as of the last review of
+    /// [`super::DEFAULT_IGNORABLE`]. Not a claim that the table was checked
+    /// against a 17.0 range list — that list was unreachable, and the table's
+    /// docstring records what WAS verified.
+    const PINNED_UCD: (u8, u8, u8) = (17, 0, 0);
+
+    /// [`super::DEFAULT_IGNORABLE`] is a snapshot, and a UCD revision that ADDS a
+    /// range leaves it silently permissive — minting the blank-looking key the
+    /// refusal exists to stop. Pinning the normalisation dependency's own UCD
+    /// turns that into a build failure at the one event that can invalidate the
+    /// table. It does NOT detect a UCD release Hylla has not yet pulled: nothing
+    /// in the build can see a Unicode version no dependency carries.
+    #[test]
+    fn ignorable_table_is_pinned_to_the_reviewed_unicode_version() {
+        assert_eq!(
+            unicode_normalization::UNICODE_VERSION,
+            PINNED_UCD,
+            "normalisation dependency moved to a new UCD: re-transcribe the \
+             Default_Ignorable_Code_Point ranges in DEFAULT_IGNORABLE against \
+             that UCD, re-verify them against an independent source, then update \
+             PINNED_UCD and the table's provenance docstring"
+        );
     }
 
     /// Surrounding whitespace is not a second profile.
