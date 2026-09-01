@@ -259,11 +259,11 @@ def metachar_prose_survives_amendment() -> bool:
 
 
 def create_and_replace_agree_on_paths() -> bool:
-    """THE ORACLE: one element list, two write verbs, one array.
+    """Two spellings of one scope blind the concurrent-write rule on the field being repaired.
 
-    A scope repaired by `replace` is graded by the concurrent-write rule, which compares
-    path elements for EQUALITY. Two spellings of one array mean the repaired half never
-    equals the created half and the rule goes blind on exactly the field being repaired.
+    That rule compares path elements for EQUALITY, so a `replace` half that does not equal
+    the `create` half stops detecting the collision it exists to catch — and it stops on the
+    one field a refuted lens just touched.
     """
     label = "create and replace spell the SAME paths array from the same elements"
     elements = ["--value", "a/x.rs,a/y.rs", "--value", "b/z.rs"]
@@ -291,13 +291,51 @@ def create_and_replace_agree_on_paths() -> bool:
         return ok
 
 
-def value_file_flattens_into_a_path_shaped_field() -> bool:
-    """THE ORACLE: a scope supplied by file reaches the array spelled as `create` spells it.
+PACKED = ["a/x.rs,a/y.rs,b/z.rs"]
+REPEATED = ["a/x.rs", "a/y.rs", "b/z.rs"]
 
-    A refuted scope is repaired from a file precisely when a shell must not touch it, so
-    the file route has to land the SAME elements the inline route lands — one per path,
-    the separator gone. A file that arrived whole would store a packed element the
-    concurrent-write rule can never match.
+
+def paths_agree_across_shapes(label, create_shape, replace_shape) -> bool:
+    """Pins the whole shape matrix so a LATER divergence between the two writers cannot land
+    unnoticed.
+
+    GUARD, never an oracle: one splitter serves both writers, so no combination here can
+    fail on current bytes, and the crossed pairs are redundant with the same-shape ones.
+    A tripwire on a future split, not evidence of a present defect.
+    """
+    want = ["a/x.rs", "a/y.rs", "b/z.rs"]
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        build_fixture(dst)
+        create = ["create", "--id", "PC-D1", "--cascade", "fx", "--structural-type",
+                  "droplet", "--kind", "build", "--title", "t", "--objective", "o"]
+        for element in create_shape:
+            create += ["--paths", element]
+        stale = ["create", "--id", "PC-D2", "--cascade", "fx", "--structural-type",
+                 "droplet", "--kind", "build", "--title", "t", "--objective", "o",
+                 "--paths", "stale/superseded.rs"]
+        repair = ["replace", "--id", "PC-D2", "--field", "paths"]
+        for element in replace_shape:
+            repair += ["--value", element]
+        for step in (create, stale, repair):
+            rc, out = run(dst, *step)
+            if rc:
+                print(f"FAIL  [OK    ] {label} — {' '.join(step[:4])}: {out.strip()[:200]}")
+                return False
+        created, replaced = node(dst, "PC-D1")["paths"], node(dst, "PC-D2")["paths"]
+        ok = created == want and replaced == want
+        print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+        if not ok:
+            print(f"        create={created!r}\n        replace={replaced!r}")
+        return ok
+
+
+def value_file_flattens_into_a_path_shaped_field() -> bool:
+    """The file route is taken precisely when a shell must not touch the scope, so it may
+    not be the one route that lands a shape no other route lands.
+
+    A whole-line element stores a packed path the concurrent-write rule can never match,
+    and the caller who reached for a file did so to make the write SAFER.
     """
     label = "a --value-file line reaches paths as one element per path"
     want = ["crates/hylla-mcp/src/tools/gdd.rs", "crates/hylla-gdd/src/lib.rs"]
@@ -855,6 +893,14 @@ R = [
 
     metachar_prose_survives_amendment(),
     create_and_replace_agree_on_paths(),
+    paths_agree_across_shapes(
+        "packed create, packed replace spell ONE array", PACKED, PACKED),
+    paths_agree_across_shapes(
+        "packed create, repeated replace spell ONE array", PACKED, REPEATED),
+    paths_agree_across_shapes(
+        "repeated create, packed replace spell ONE array", REPEATED, PACKED),
+    paths_agree_across_shapes(
+        "repeated create, repeated replace spell ONE array", REPEATED, REPEATED),
     value_file_flattens_into_a_path_shaped_field(),
 ]
 

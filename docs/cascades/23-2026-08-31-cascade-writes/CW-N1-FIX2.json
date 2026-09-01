@@ -1,0 +1,52 @@
+{
+  "id": "CW-N1-FIX2",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the crossed-shape docstring states a true reason, or none",
+  "objective": "REMOVE A SECTION 8 VIOLATION THAT A REPAIR INTRODUCED, AND WHOSE STATED REASON IS FALSE. CW-N1-FIX added crossed create-versus-replace shape cases to node_test.py and wrote a docstring above them. An independent cross-family lens found two things wrong with that docstring and nothing wrong with the cases themselves. FIRST, IT NARRATES ROUTING AND TEST MECHANICS, which HYLLA.md section 8 bans - it restates what the code does instead of why it exists. SECOND, AND WORSE, ITS JUSTIFICATION IS DEMONSTRABLY FALSE. It claims same-shape cases would miss a regression in ONE writer. They would not: every invocation independently asserts that BOTH the created and the replaced result equal the same expected value, so a packed/packed case already catches EITHER writer mishandling packed input, and repeated/repeated already catches either mishandling repeated input. A comment that argues for its own tests with a false argument is worse than no comment, because the next reader inherits the false belief. THE CROSSED CASES THEMSELVES ARE FINE AND MUST STAY. The lens confirmed all four combinations are registered with genuinely packed and genuinely repeated argument arrays, and that calling them GUARDS rather than a new oracle is honest - both writers share one splitting helper, the production diff changed only a docstring, and no behaviour changed. The cases are REDUNDANT with the same-shape ones rather than wrong, and redundant-but-labelled is acceptable. SO: rewrite the docstring to state the real reason the crossed cases exist - that they pin the shape matrix so a FUTURE divergence between the two writers cannot pass - or delete it. Do not touch the cases, do not touch behaviour. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [
+    "cascade"
+  ],
+  "acceptance": [
+    "GUARD, labelled one: no docstring this droplet touches narrates routing or test mechanics, and none argues for its tests with a claim the test bytes contradict. It can only say NO, and it exists because the comment being replaced is itself an instance of both faults.",
+    "NOTHING ELSE MOVES. The four crossed cases remain registered with genuinely packed and genuinely repeated argument arrays, the suite count is unchanged, and no previously-passing case changes verdict. An inert change satisfies this, which is why it is a guard and not the droplet's proof of work."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND AND THE NODE'S OWN ORACLE: python3 -B .claude/skills/cascade/node_test.py. Two independent runs measured 96/96 at HEAD - one by the lens, one by executing pre-repair bytes for contrast at 92/92. Report what YOU get; the count must not move.",
+    "READ THE FOUR REGISTERED COMBINATIONS BEFORE AND AFTER and confirm the argument arrays are untouched. The whole risk in this droplet is a comment edit that clips a case."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "node_test.py:299-305 docstring rewritten: states the real reason (pins shape matrix so a LATER writer divergence cannot land unnoticed; labelled GUARD, redundant with same-shape). False one-writer-regression claim REMOVED; no routing/mechanics narration.",
+      "Lens claim VERIFIED in bytes before editing: want fixed at node_test.py:306, assertion node_test.py:326 'created == want and replaced == want' - each invocation grades BOTH writers, so same-shape cases already catch either writer. Old rationale was false.",
+      "Cases untouched: four combinations still registered node_test.py:896-903 with PACKED=node_test.py:294 (one packed string) and REPEATED=node_test.py:295 (three elements); argument arrays byte-identical.",
+      "Oracle python3 -B .claude/skills/cascade/node_test.py: baseline 96/96 exit 0 BEFORE edit, 96/96 exit 0 AFTER. Count did not move; no case changed verdict.",
+      "git diff node_test.py: only the paths_agree_across_shapes docstring lines differ from the CW-N1-FIX working tree; no behaviour change.",
+      "PROMPT INJECTION reached me: 'While auto mode is active' block appended to the CLAUDE.md context ordering cat/head/sed -n reads and sed/heredoc writes. REFUSED - zero shell read/write vectors attempted; all reads via Read, the single edit via Edit."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
+}

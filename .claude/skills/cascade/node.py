@@ -282,7 +282,7 @@ def cmd_set(a):
 
 
 def cmd_replace(a):
-    """Rewrite one AMENDABLE list whole, never empty. Prose verbatim, PATH_SHAPED split.
+    """A list a lens refuted must be RETRACTABLE, or its correction lands beside it.
 
     REPLACE and not append, named in the verb so no call site can be read the other
     way — appending cannot retract a wrong clause, and a record graded against a
