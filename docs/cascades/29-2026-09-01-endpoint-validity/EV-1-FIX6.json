@@ -56,5 +56,36 @@
       "body": "BUILD LANDED, NOT ACCEPTED - twins owed. Orchestrator-audited: no node.py, no git mutation, both files in scope, both probe blobs at their anchors. Suite re-run by the orchestrator on a quiet tree: 410 run / 409 passed / 1 failed, sole failure probe_gdd_commit_route_deleted_node_still_returned_by_top_k (EV-2 red by design). Byte-verified: reject_closed_window_overlap at apply.rs:3094 with a half-open overlap predicate excluding the same-start upsert case; enforce_non_overlap threaded write_batch:1552 -> apply_node:3148, TRUE at both production call sites and FALSE only at seed_raw; vector.rs:818 detection re-keyed onto a BTreeMap on (node_id, version_start) so refusal no longer depends on ORDER BY adjacency. ORCHESTRATOR-FOUND MINOR, owed to the twins: the docstring at apply.rs:3826-3828 says the unconditional insert USED TO commit the overlap, which describes a prior version of the code and violates HYLLA.md section 8 outright. TWO BUILDER-RAISED ITEMS carried forward as siblings, neither blocking: CasDrift is reused off the CAS path and its rustdoc at lib.rs:507 scopes it to apply_cas; and apply_edge/close_open_edge_window has the IDENTICAL open-row-only blind spot at apply.rs:3336 with Ok(0) at :3352, out of scope here because the oracle is a node construction."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T00:20:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from the diff of 2fae6bf9 by hunk headers; planner recorded 0/0/0/0 and never stated a figure",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 113,
+        "test_loc": 186,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 113
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 186
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

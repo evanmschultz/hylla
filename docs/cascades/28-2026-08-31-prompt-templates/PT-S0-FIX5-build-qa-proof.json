@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PT-S0-FIX5 build-QA proof: is the format-character refusal the CLASS and not a sample",
   "objective": "IS PT-S0-FIX5 SUPPORTED? This is the FIFTH invisible-character class excluded from ProfileName, and each of the four before it was found by a lens AFTER a proof lens had passed. The lens that prompted this repair named FIVE code points; the builder derived THIRTY-TWO across nine ranges from the UCD. The dominant defect in this project is a check claiming a universal property while sampling it - so the question is NOT whether the five reported points are refused, it is whether the TABLE EQUALS Cf minus Default_Ignorable at the pinned UCD revision.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "PT-S0-FIX5"
@@ -45,5 +45,9 @@
   "target_id": "PT-S0-FIX5",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T00:20:00Z"
+  }
 }

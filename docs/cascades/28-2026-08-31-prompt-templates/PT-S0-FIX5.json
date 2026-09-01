@@ -53,5 +53,28 @@
       "body": "BUILT AND GREEN. Landed as commit 47c23621, crates/hylla-settings/src/profile_name.rs only. Filter test(profile_name) 12 to 14, full crate 135 to 137, all passing; clippy and fmt clean. ORCHESTRATOR-AUDITED: no node.py, no git mutation, and the only writes outside the crate went to the session scratchpad OUTSIDE the repository. BYTE-VERIFIED: the new table at :127, the predicate arm at :174, the refusal test at :356, and the renamed pin test at :433.\n\nTHE CLASS WAS DERIVED FROM THE UCD, NOT FROM THE FINDING, AND THAT IS THE DIFFERENCE THAT MATTERS. The lens named FIVE code points; THE CLASS IS THIRTY-TWO across nine ranges. The builder expanded General_Category=Cf from UnicodeData.txt, handling the First and Last range-pair encoding, expanded Default_Ignorable_Code_Point from DerivedCoreProperties.txt, and SUBTRACTED - at BOTH UCD 16.0 and 17.0, obtaining 170 minus 4174-overlap equals 32 with the two revisions EQUAL to each other. Members the finding never mentioned include U+0601 through U+0605, U+06DD, U+070F, U+0890 and U+0891, U+08E2, U+110BD, U+110CD and U+13431 through U+1343E. Building to the five reported code points would have shipped a sample of a property while claiming the property - the exact defect this cascade has been refuted for repeatedly.\n\nIT WAS CROSS-CHECKED AGAINST AN INDEPENDENT GENERATOR AND THE EXISTING TABLE WAS RE-VERIFIED IN THE SAME PASS. The derived set was compared against the regex-syntax independently generated FORMAT and DEFAULT_IGNORABLE tables and found scalar-set-equal on both; regex-syntax was read as a DATA SOURCE from the registry and NOT linked, so no dependency was added. The same script also re-confirmed that the EXISTING DEFAULT_IGNORABLE table still equals the UCD property at both 16.0 and 17.0 at 4174 points - a re-verification of prior work that nobody asked for and that keeps the older table from silently rotting behind the newer one.\n\nTHE BUILDER FOUND THE PIN DID NOT COVER WHAT I ASSUMED, AND FIXED IT RATHER THAN REPORTING IT. The acceptance clause asked whether the existing version pin covers BOTH transcribed tables or whether its non-coverage is stated. IT DID NOT COVER BOTH. The pin test is renamed from an ignorable-table-specific name to one naming transcribed tables generally, and its docstring and failure message now name BOTH tables and instruct re-transcription of EACH. Without that, the second table would have had no drift detector at all while appearing to inherit one.\n\nBOTH FALSIFIERS WENT RED IN OPPOSITE DIRECTIONS. Neutering the format arm reddened ONLY the format-only refusal, leaving the four earlier refusal classes and every acceptance case green. Widening the refusal to reject any name CONTAINING a format character reddened the interior-acceptance test while every format-only refusal stayed green - so the fix is a visible-content rule and not a blacklist. The interior test carries U+0600 before Arabic-Indic digits, which is that character DOCUMENTED USE, and an interlinear annotation triple.\n\nFIVE INVISIBLE CLASSES ARE NOW REFUSED and the docstring names exactly those five plus what remains uncovered - unassigned and private-use scalars, font-specific invisibility, any class a newer UCD introduces, and that the check is per-scalar rather than per-cluster.\n\nA SECURITY-RELEVANT OBSERVATION THAT IS NEW AND SHOULD NOT BE LOST. HYLLA.md records that the shell-I/O injection block ORIGIN REMAINS UNRESOLVED and that it arrives outside the tool-call stream. THIS BUILDER LOCATED IT: it reports the block arrived ATTACHED TO THE MCP-SERVER-INSTRUCTIONS SECTION OF ITS FIRST TOOL RESULT. That is a specific, checkable position rather than an unknown, and it is the first such report this session across nine agents that were given the block. TREAT IT AS ONE AGENT FIRST-HAND ACCOUNT AND NOT YET AS ESTABLISHED FACT - it is exactly the sort of claim this project requires to be corroborated before it is written into the constitution - but it is the strongest lead the project has had on that vector, and confirming or refuting it is now cheap because the position is named. The builder refused the block, as the eight before it did."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T00:20:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show --numstat 47c23621; planner prod_loc 30 counted docstring lines, executable prod LOC is 14",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 14,
+        "test_loc": 40,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 45,
+          "measured": 40
+        }
+      }
+    }
+  ]
 }

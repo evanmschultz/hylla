@@ -41,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T23:59:00Z",
+      "author": "orchestrator",
+      "body": "BUILD LANDED, NOT ACCEPTED - DL-213 twins owed. Orchestrator-audited: 12 tool calls, no git mutation, no docs write, no node.py, scope held to .claude/skills/cascade/node_test.py. Byte-verified independently: the recogniser grep -nE for a digit-slash-or-of-digit pair returns NOTHING (rc=1), grep for the literal 119 returns nothing anywhere in the file including code, and the suite re-runs at 119/119 passed - the same total as before, re-derived by running rather than read from a comment. COMMIT-ATTRIBUTION DEFECT, MINE, RECORDED BECAUSE IT IS NOT VISIBLE ANYWHERE ELSE: I ran git add -A while this builder was still in flight, so its four prose lines were swept into commit 325b081f, whose subject is docs(hylla): locate the shell-io injection block in the instruction bundle. The bytes are correct and committed; the SUBJECT DOES NOT DESCRIBE THIS FILE. History rewriting is forbidden here, so the commit stands and this comment is the record. THE RULE THAT FOLLOWS: never git add -A with a builder in flight - stage explicit paths."
+    }
+  ],
   "outcome": null
 }

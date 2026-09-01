@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EV-1-FIX6 build-QA proof: is the write-path refusal real and is the sweep now order-independent",
   "objective": "IS EV-1-FIX6 SUPPORTED? It is the SIXTH repair of one invariant. Every previous repair was passed by a proof lens and then refuted by its falsification twin, and the SIXTH refutation overturned a reachability conclusion that both a builder and a proof lens had independently asserted - that no production writer creates an overlapping node window. Public apply DID create one. Do not repeat that error: verify by CONSTRUCTION AND EXECUTION, never by reading writers and reasoning about them.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "EV-1-FIX6"
@@ -46,5 +46,9 @@
   "target_id": "EV-1-FIX6",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T00:20:00Z"
+  }
 }
