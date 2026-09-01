@@ -72,27 +72,40 @@ AMENDABLE = {"acceptance", "validation_plan", "context_blocks"} | PATH_SHAPED
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
-def _split(vals) -> list:
-    """Flatten repeated and comma-separated PATH-shaped args into one element per item.
+def _split(vals) -> tuple:
+    """(<elements to store>, <every piece as typed>) — ONE split, so no count can disagree.
 
     Comma splitting is safe only because these elements are paths and crate names, which
     the concurrent-write detector compares for EQUALITY — a packed "a.rs,b.rs" never equals
     a sibling's "b.rs" and the detector goes blind. Prose fields must never be split: a
     separator with no escape rewrites the author's text.
+
+    The survivors are a FILTER OF THE PIECES RETURNED BESIDE THEM, never a second
+    traversal of the input: a piece the survivors drop is still standing in the list the
+    caller counts against, so "eaten" is a difference inside one list rather than a
+    disagreement between two computations that a predicate could be taught to hide.
     """
-    out = []
-    for v in vals or []:
-        out.extend(p.strip() for p in v.split(",") if p.strip())
-    return out
+    pieces = [p.strip() for v in vals or [] for p in v.split(",")]
+    return [p for p in pieces if p], pieces
 
 
-def _pieces(vals) -> int:
-    """Comma pieces AS TYPED, blanks counted — the number `_split` must return.
+def _eaten(what: str, kept: list, pieces: list) -> None:
+    """Refuse when a comma piece did not survive the split — EVERY verb, one wording.
 
-    The count `_split` cannot report: it drops blank pieces to build the list, so only a
-    caller holding both numbers can tell a flattened list from a shortened one.
+    A blank piece is a value a shell ate between two separators, and the element holding
+    it is non-blank, so element granularity cannot see it. Shared because a verb that
+    accepts a scope the repair verb refuses is the same defect wearing another name: the
+    concurrent-write rule compares these elements, and one verb dropping a piece writes a
+    narrower scope than was typed while reporting OK.
+
+    Both arguments come out of ONE `_split` call. Handing this the raw values instead
+    would put a second split here, and the two could then be filtered apart.
     """
-    return sum(len(v.split(",")) for v in vals)
+    if len(kept) != len(pieces):
+        die(f"`{what}` was handed {len(pieces)} comma piece(s), {len(kept)} usable — the rest "
+            "are blank. A blank piece is a value a shell ate between two separators. "
+            "Storing the survivors would write a narrower scope than was typed; nothing "
+            "was written. Re-issue the whole list with no empty piece")
 
 
 def die(msg: str) -> NoReturn:
@@ -106,8 +119,9 @@ def die(msg: str) -> NoReturn:
 # a whole segment shipped citing two compiled fallbacks as if they were production hosts.
 # FORMAT.md's whole context_block field set, and CLOSED at exactly these: an open set turns a
 # typo into a field the checker never reads. `anchor_text` is the only anchor compared against
-# real bytes, so a writer that cannot express it forces every anchored record to be hand-written
-# and lets a whole-list rewrite drop the claim silently. node.py STORES; check_nodes.py JUDGES —
+# real bytes, and a narrower set REFUSES it by name — so the block the checker can actually
+# verify is the one block the sanctioned writer cannot write, and a whole-list rewrite carrying
+# it is unperformable rather than lossy. node.py STORES; check_nodes.py JUDGES —
 # whole-file refs and `new` carrying anchor_text are contradictions the checker owns, not this.
 CB_KEYS = {"ref", "anchor_state", "kind", "label", "importance", "anchor_text"}
 
@@ -185,12 +199,16 @@ def cmd_create(a):
         die("a QA node needs --target-id")
     if a.kind.startswith("qa") and a.qa_phase not in ("plan", "build"):
         die("a QA node needs --qa-phase plan|build")
+    paths, path_pieces = _split(a.paths)
+    crates, crate_pieces = _split(a.crates)
+    _eaten("create --paths", paths, path_pieces)
+    _eaten("create --crates", crates, crate_pieces)
     n = {
         "id": a.id, "cascade": a.cascade, "parent": a.parent,
         "structural_type": a.structural_type, "kind": a.kind, "lens": a.lens,
         "title": a.title, "objective": a.objective, "status": "pending",
         "risky": a.risky, "blocked_by": a.blocked_by or [],
-        "paths": _split(a.paths), "crates": _split(a.crates),
+        "paths": paths, "crates": crates,
         # ONE `--acceptance` FLAG PER CLAUSE, and no separator character at all. A separator with
         # no escape SHREDS any clause that legitimately contains it: an `rg` alternation and a
         # markdown table row each exploded into bare fragments that read as acceptance clauses and
@@ -224,17 +242,16 @@ def cmd_anchor(a):
 def _check_parent(d: pathlib.Path, nid: str, new: str) -> None:
     """Refuse a re-parent that leaves a tree no reader can walk.
 
-    An unresolvable parent points the record at nothing: the walk from the root never
-    reaches it and it is silently absent from the very structure it claims a place in.
+    An unresolvable parent points the record at nothing: silently absent from the very
+    structure it claims a place in.
 
-    A node made its OWN parent is the degenerate cycle, named separately because the
-    message a caller sees should be the mistake they made.
+    Self-parenting is named apart from the cycle it is a case of, so the message a
+    caller sees is the mistake they made.
 
-    A CYCLE AT ANY DEPTH is the guard that carries the weight. A self-check is
-    completely inert against a two-node cycle: every node on one names a parent that
-    exists and is not itself, so each record passes inspection alone while the
-    component they form hangs off no root at all. The ancestry is therefore walked to
-    its end, on the PROSPECTIVE tree this call would write.
+    DEPTH is why an ancestry walk is needed at all: in a two-node cycle every record
+    names a parent that exists and is not itself, so each passes inspection alone while
+    the pair hangs off no root. The tree judged is the PROSPECTIVE one — the on-disk
+    parent of the node being repaired is the value this call replaces.
     """
     recs = _records(d)
     if new == nid:
@@ -316,9 +333,9 @@ def cmd_replace(a):
     author typed while reporting OK. The counts are named so the caller can see
     which element went missing.
 
-    A blank comma PIECE inside a PATH_SHAPED element refuses on the same ground,
-    counted after the split so a separator-only element — non-blank as a string,
-    contributing nothing as a scope — cannot pass as one.
+    A blank comma PIECE inside a PATH_SHAPED element refuses on the same ground.
+    A separator-only element is non-blank as a string and nothing as a scope, so
+    only a count taken AS TYPED, before the split drops it, can see it go missing.
     """
     if a.field not in AMENDABLE:
         die(f"field {a.field!r} is not replaceable here (replaceable: {sorted(AMENDABLE)}). "
@@ -338,14 +355,11 @@ def cmd_replace(a):
         die(f"`replace --field {a.field}` was handed {len(supplied)} element(s), "
             f"{len(vals)} usable — the rest are blank. Storing the usable ones would write "
             "a narrower scope than was typed; nothing was written. Re-issue the whole list")
+    pieces = []
     if a.field in PATH_SHAPED:
-        pieces = _pieces(vals)
-        vals = _split(vals)
+        vals, pieces = _split(vals)
     elif a.field == "context_blocks":
         vals = _parse_blocks(vals)
-        pieces = len(vals)
-    else:
-        pieces = len(vals)
     if not vals:
         die(f"`replace --field {a.field}` needs at least one non-empty value — "
             "an empty list is the state this verb repairs, never one it may write")
@@ -357,11 +371,8 @@ def cmd_replace(a):
     # costs one re-issue; accepting it costs a scope narrower than the author typed, reported
     # OK. Only PATH_SHAPED counts pieces: a comma in a clause or a validation step is PROSE
     # and stays one element, so counting there would shred the sentence it was measuring.
-    if len(vals) != pieces:
-        die(f"`replace --field {a.field}` was handed {pieces} comma piece(s), "
-            f"{len(vals)} usable — the rest are blank. A blank piece is a value a shell ate "
-            "between two separators. Storing the survivors would write a narrower scope than "
-            "was typed; nothing was written. Re-issue the whole list with no empty piece")
+    if a.field in PATH_SHAPED:
+        _eaten(f"replace --field {a.field}", vals, pieces)
     f, n = load(pathlib.Path(a.dir), a.id)
     n[a.field] = vals
     save(f, n)

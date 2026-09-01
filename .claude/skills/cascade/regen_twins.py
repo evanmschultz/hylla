@@ -4,10 +4,22 @@ A twin authored at mint time and never refreshed grades the plan as it was, not 
 measured this: after two rounds of correction, four twins still graded a compile-red plan that
 QA had already rejected. The twin is the instrument; an instrument frozen against a superseded
 contract reports on nothing.
+
+A refresh is a field repair like any other, so it goes through node.py. Writing the record here
+would put a bulk rewrite past the settable set, the write-once outcome, the transition table and
+the backtick guard — every refusal that writer exists to make — while still reporting success.
+
+Acceptance clauses ride --value-file: a clause quoting code trips node.py's backtick refusal on
+an inline value, and that refusal is aimed at a shell layer nothing here traverses.
 """
 import json
 import pathlib
+import subprocess
 import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+NODE = HERE / "node.py"
 
 D = pathlib.Path(sys.argv[1] if len(sys.argv) > 1
                  else "docs/cascades/14-2026-08-28-temporal-proof")
@@ -25,6 +37,20 @@ FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuou
         "acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; "
         "a crate whose acceptance names an unreachable surface. Re-derive the measured counts and "
         "REPORT them, but never refute on a count alone.")
+
+
+def write(nid: str, verb: str, *rest: str) -> None:
+    """One node.py call, argv list, no shell. A refusal ABORTS rather than skipping a twin.
+
+    Continuing past one would leave the corpus half-refreshed with an OK line printed over it,
+    and a partially regraded twin set is indistinguishable from a fully regraded one.
+    """
+    r = subprocess.run([sys.executable, "-B", str(NODE), verb, str(D), "--id", nid, *rest],
+                       capture_output=True, text=True)
+    if r.returncode:
+        print(f"  REFUSED {nid} ({verb}): {(r.stdout + r.stderr).strip()}")
+        raise SystemExit(r.returncode)
+
 
 recs = {json.loads(p.read_text())["id"]: p for p in D.glob("*.json")}
 refreshed = stale = 0
@@ -47,9 +73,14 @@ for nid, path in sorted(recs.items()):
         stale += 1
         print(f"  STALE-BUT-RUN (needs a rerun twin, not a rewrite): {nid}")
         continue
-    r["acceptance"] = want_acc
-    r["objective"] = want_obj
-    path.write_text(json.dumps(r, indent=2) + "\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        args = ["--field", "acceptance"]
+        for i, clause in enumerate(want_acc):
+            f = pathlib.Path(tmp) / f"{i}.txt"
+            f.write_text(clause, encoding="utf-8")
+            args += ["--value-file", str(f)]
+        write(nid, "replace", *args)
+    write(nid, "set", "--field", "objective", "--value", want_obj)
     refreshed += 1
 
 print(f"refreshed {refreshed} unrun twins; {stale} already-run twins left untouched")

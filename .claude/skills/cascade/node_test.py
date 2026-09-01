@@ -10,7 +10,8 @@ tempdir, so nothing under docs/cascades/ is read and nothing survives the run.
 
     python3 -B .claude/skills/cascade/node_test.py
 """
-import importlib.util, json, pathlib, shlex, subprocess, sys, tempfile
+import ast, contextlib, hashlib, importlib.util, io, itertools, json, pathlib, shlex
+import subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -85,10 +86,24 @@ def run(dst, *argv):
     return r.returncode, (r.stdout + r.stderr)
 
 
-def case(label, expect, *argv, after=None, pre=None, out_has=None, out_lacks=None):
+def digest(dst) -> dict:
+    """Per-record content hash, so a drifted byte names the file it drifted in."""
+    return {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in dst.glob("*.json")}
+
+
+def case(label, expect, *argv, after=None, pre=None, out_has=None, out_lacks=None,
+         mint=(), unchanged=False):
+    """<mint> extends the record set the case needs; <unchanged> grades bytes, not fields.
+
+    A refusal that edits a record on its way out answers correctly and is still wrong, and
+    the fields a case names cannot see the ones it does not.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
         build_fixture(dst)
+        for nid in mint:
+            (dst / f"{nid}.json").write_text(
+                json.dumps(_rec(id=nid, title="minted for this case"), indent=2) + "\n")
         # One step or several. A nested sequence is the only way to reach a state that
         # takes more than one verb to build, and a rerun chain is exactly that.
         steps = pre if pre and isinstance(pre[0], (list, tuple)) else ([pre] if pre else [])
@@ -97,14 +112,24 @@ def case(label, expect, *argv, after=None, pre=None, out_has=None, out_lacks=Non
             if prc:
                 print(f"FAIL  [setup ] {label} — pre-step refused: {pout.strip()[:160]}")
                 return False
+        # Snapshotted after setup: the state under test is the one the graded call meets.
+        was = digest(dst) if unchanged else None
         rc, out = run(dst, *argv)
         got = "REFUSE" if rc else "OK"
         ok = (got == expect and (out_has is None or out_has in out)
               and (out_lacks is None or out_lacks not in out))
+        drift = []
+        if ok and unchanged:
+            now = digest(dst)
+            drift = sorted(set(was) ^ set(now)) + sorted(
+                k for k in set(was) & set(now) if was[k] != now[k])
+            ok = not drift
         if ok and after:
             ok = after(dst)
         print(f"{'ok  ' if ok else 'FAIL'}  [{expect:6}] {label}")
         if not ok:
+            if drift:
+                print(f"        WROTE THROUGH A REFUSAL: {', '.join(drift)}")
             print("        " + out.strip().replace("\n", "\n        ")[:300])
         return ok
 
@@ -118,6 +143,627 @@ def block(dst, nid, ref):
         if b.get("ref") == ref:
             return b
     return {}
+
+
+def under_test():
+    """The writer's own module, so a SET-valued contract is read rather than copied.
+
+    A copy of the set here would agree with the writer while covering only the members
+    someone remembered to list.
+    """
+    spec = importlib.util.spec_from_file_location("node_under_test", NODE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def eaten_piece_cases(field) -> list:
+    """Every eaten-piece shape for ONE path-shaped field, each paired with its control.
+
+    The pairing is the point: a guard refusing every comma would satisfy the refusals
+    alone, so the control that stores all three pieces is what distinguishes a working
+    guard from a broken splitter.
+    """
+    one, two, three = f"{field}-one", f"{field}-two", f"{field}-three"
+    pristine = lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")
+    return [
+        case(f"replace --field {field} refuses an eaten MIDDLE piece, naming the piece "
+             "counts, and the record is byte-identical", "REFUSE",
+             "replace", "--id", "PC-B1", "--field", field, "--value", f"{one},,{two}",
+             out_has="3 comma piece(s), 2 usable", after=pristine),
+        case(f"replace --field {field} refuses an eaten TRAILING piece, record "
+             "byte-identical", "REFUSE",
+             "replace", "--id", "PC-B1", "--field", field, "--value", f"{one},",
+             out_has="2 comma piece(s), 1 usable", after=pristine),
+        case(f"replace --field {field} refuses an eaten LEADING piece, record "
+             "byte-identical", "REFUSE",
+             "replace", "--id", "PC-B1", "--field", field, "--value", f",{one}",
+             out_has="2 comma piece(s), 1 usable", after=pristine),
+        case(f"replace --field {field} refuses a separator-only element BESIDE a real "
+             "value — non-blank as a string, nothing as a scope — and the prior scope "
+             "SURVIVES", "REFUSE",
+             "replace", "--id", "PC-B1", "--field", field, "--value", three, "--value", ",",
+             pre=("replace", "--id", "PC-B1", "--field", field, "--value", f"{one},{two}"),
+             out_has="3 comma piece(s), 1 usable",
+             after=lambda d: node(d, "PC-B1")[field] == [one, two]),
+        case(f"replace --field {field} stores every piece when none was eaten", "OK",
+             "replace", "--id", "PC-B1", "--field", field,
+             "--value", f"{one},{two}", "--value", three,
+             after=lambda d: node(d, "PC-B1")[field] == [one, two, three]),
+    ]
+
+
+def path_shaped_piece_cases() -> list:
+    """The eaten-piece guard, proven over EVERY member of PATH_SHAPED.
+
+    An enumeration cannot cover the member nobody has added yet, and a set whose
+    members are unequally guarded reads as covered while one half is unoracled. An
+    empty set is a FAIL rather than zero silent cases, or deleting the set would
+    turn the coverage green.
+    """
+    fields = sorted(under_test().PATH_SHAPED)
+    if not fields:
+        print(f"FAIL  [{'OK':6}] PATH_SHAPED is empty — these cases would prove nothing")
+        return [False]
+    return [c for f in fields for c in eaten_piece_cases(f)]
+
+
+# THE PIECE GRAMMAR, over ARBITRARY STRINGS rather than a character alphabet. Production's
+# predicate is `strip` on a WHOLE PIECE, so the eaten set is every string of whitespace and
+# that set is infinite: an alphabet of single characters grades ONE spelling class and reads
+# as the universe, which is how "space TAB" survived a range that had already closed the
+# one-character case. TOTAL here: every code point `strip` removes, over the whole of Unicode
+# rather than chr(1)..chr(127), and every eaten/real POSITION pattern up to PIECE_DEPTH.
+# SAMPLED, and named rather than implied: run LENGTH — 1, 2 and 3 carry every code point in
+# every position, 4 through 16 carry one run each, 29 carries them all, and a run of any
+# other length is UNGRADED. Tried: a writer eating whitespace-only pieces of length 18 stays
+# green at 119/119, so the boundary is measured, not a cautious guess. Surviving
+# pieces are sampled too — a survivor is any string at all — so they are drawn from a pool
+# carrying inner and outer whitespace, non-ASCII and punctuation instead of one stem.
+# SAMPLED SECOND: how many OCCURRENCES of the carrier flag deliver the value. The range
+# below spells every piece into ONE occurrence; `eaten_piece_cases` spells two. THREE OR
+# MORE IS UNGRADED, and that is measured rather than cautious — a writer eating blank
+# pieces only when `len(vals) >= 3` stays green at 119/119, while the same writer at
+# `>= 2` is red.
+WHITESPACE = tuple(c for c in map(chr, range(sys.maxunicode + 1)) if c and not c.strip())
+PIECE_DEPTH = 4
+
+
+def _runs(n) -> tuple:
+    """<n>-character whitespace runs putting EVERY code point in EVERY position."""
+    return tuple("".join(WHITESPACE[(k + j) % len(WHITESPACE)] for j in range(n))
+                 for k in range(len(WHITESPACE)))
+
+
+# "" is the piece a shell ate outright; every other member is a string `strip` empties.
+# Lengths 1-3 carry every code point in every position; 4-16 carry one run each; then a run
+# of every whitespace code point there is. A run of a length absent from this list is the
+# spelling that survives, which is why the docstring below states the lengths rather than
+# saying "multi-character".
+PIECE_EATEN = (("",) + WHITESPACE + _runs(2) + _runs(3)
+               + tuple(_runs(n)[0] for n in range(4, 17)) + ("".join(WHITESPACE),))
+# A stored element is whatever `strip` LEAVES, so these carry the shapes that distinguish a
+# survivor from its stored form. None may start with "-": argparse would read it as an option.
+PIECE_REAL = ("{f}{i}", "a b", "  {f}{i}  ", "ä{i}.rs", "路径/{i}.rs",
+              "crates/x-y_{i}/src/lib.rs", "a b{i}", "{f}.{i}", "x" * 40 + "{i}",
+              "…{i}")
+# Fillers for a generically constructed invocation. A required argument absent from here
+# makes its verb UNCONSTRUCTIBLE, which is a FAIL and never a skip: a verb the range cannot
+# invoke is a verb the range does not cover, and a silent skip reports that as green.
+VERB_FILL = {"cascade": "fx", "structural_type": "droplet", "kind": "build", "title": "t",
+             "objective": "o", "ts": "2026-09-01", "verdict": "supported",
+             "status": "failed", "author": "orchestrator", "by": "build-qa",
+             "on": "PC-B2", "why": "re-derived from the diff",
+             "prod_symbols": "1", "prod_loc": "1", "test_loc": "1", "prod_files": "1",
+             "context_block": "ref=x.rs:1,anchor_state=new"}
+
+
+_SPELLINGS = {}
+
+
+def piece_spellings(field) -> list:
+    """(<value as typed>, <elements it must store>, ...) for every spelling of the grammar.
+
+    `None` for the elements means the write must be REFUSED. The expectation is DERIVED
+    from the grammar here rather than read back from the writer, so the case and the
+    writer cannot agree by construction — which is the whole failure mode of asking a
+    splitter to confirm its own split. It is `strip`ped here too: an element stored with
+    the whitespace still on it is a different string from the one the author typed.
+
+    Which position is eaten is enumerated as a BITMASK, so every arrangement of eaten and
+    surviving pieces up to PIECE_DEPTH is minted; the spellings filling those positions
+    rotate, so each arrangement is graded against many strings rather than one.
+    """
+    if field not in _SPELLINGS:
+        out = []
+        for depth in range(1, PIECE_DEPTH + 1):
+            for mask in range(2 ** depth):
+                for k in range(len(PIECE_EATEN)):
+                    pieces = [
+                        PIECE_EATEN[(k + pos) % len(PIECE_EATEN)] if mask >> pos & 1
+                        else PIECE_REAL[(k + pos) % len(PIECE_REAL)].format(f=field, i=pos)
+                        for pos in range(depth)]
+                    kept = [p.strip() for p in pieces if p.strip()]
+                    out.append((",".join(pieces), kept if len(kept) == depth else None))
+        _SPELLINGS[field] = out
+    return _SPELLINGS[field]
+
+
+def _inproc(mod, dst, *argv):
+    """(<exit code>, <output>) from the PRODUCTION parser and command function, in-process.
+
+    The parser and the command body are the real ones, so a mutation to either is visible;
+    only the process boundary is dropped. It is dropped because the ranges below mint
+    hundreds of calls, and paying a fork for each is exactly the pressure that turns a
+    range back into the four-spelling sample it replaced.
+    """
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            args = mod.p.parse_args([argv[0], str(dst), *argv[1:]])
+            args.fn(args)
+    except SystemExit as e:
+        return int(e.code or 0), buf.getvalue()
+    return 0, buf.getvalue()
+
+
+def _verb_argv(parser, verb, field, value, nid, carrier):
+    """A complete invocation of <verb> delivering <value> through <carrier>, or why none.
+
+    Built from the verb's OWN parser: its required arguments are read off the actions
+    rather than listed here, so a verb added tomorrow is invoked by the same code that
+    invokes the ones present today. The carrier is a CHOICE the caller makes, so an option
+    named for neither the field nor `value` is still reachable.
+    """
+    argv = [verb, "--id", nid]
+    for a in parser._actions:
+        if not a.option_strings or a is carrier or not a.required or a.dest == "id":
+            continue
+        if a.dest == "field":
+            argv += [a.option_strings[0], field]
+        elif a.dest in VERB_FILL:
+            argv += [a.option_strings[0], VERB_FILL[a.dest]]
+        else:
+            return None, f"required --{a.dest} has no filler in VERB_FILL"
+    return argv + [carrier.option_strings[0], value], None
+
+
+CONTROL_PIECES = ["ctl0", "ctl1"]
+
+
+def _carriers(parser) -> list:
+    """Every option of <verb>'s own parser that can take a value.
+
+    A candidate SET rather than a name match: `--scope` writing paths is the same writer as
+    `--paths` writing paths, and a discovery keyed on the field's name reports the first as
+    a non-writer while it writes.
+    """
+    return [a for a in parser._actions
+            if a.option_strings and a.dest != "id" and a.nargs != 0]
+
+
+def _writing_verbs(mod, field) -> tuple:
+    """(<verb -> (parser, id, carrier)>, <verb -> why it was excluded>) for one field.
+
+    A verb WRITES the field when a valid multi-piece value actually lands in it — asked by
+    RUNNING each of the verb's own options as the carrier, never by naming the verbs or the
+    option spellings we know about. `set` excludes itself because it refuses the field
+    outright; a verb that starts writing paths tomorrow through ANY of its own options
+    qualifies the day it does, with no list to update.
+
+    RANGED over: every option of the verb's parser that takes a value, against both a new
+    and an existing record id. NOT ranged over, so an exclusion note is a bound and not an
+    absence: a value the verb reads from a POSITIONAL argument, from `dir`, from the
+    environment, or from a file rather than from one of its own options.
+    """
+    writers, excluded = {}, {}
+    for verb, parser in sorted(mod.sub.choices.items()):
+        ran, unfillable = None, None
+        for carrier in _carriers(parser):
+            for nid in ("PC-NEWV", "PC-B1"):
+                argv, reason = _verb_argv(parser, verb, field, ",".join(CONTROL_PIECES),
+                                          nid, carrier)
+                if argv is None:
+                    unfillable = reason
+                    break
+                with tempfile.TemporaryDirectory() as tmp:
+                    dst = pathlib.Path(tmp) / "c"
+                    build_fixture(dst)
+                    # Probing every option means handing values to arguments that never
+                    # meant to receive one — `--body-file` gets a path that is not a file.
+                    # A raise is not a write, so it excludes the carrier and is reported as
+                    # the reason; a raise while GRADING is still a failure, and this
+                    # tolerance does not reach there.
+                    try:
+                        rc, out = _inproc(under_test(), dst, *argv)
+                    except Exception as e:
+                        rc, out = 1, f"{type(e).__name__}: {e}"
+                    rec = dst / f"{nid}.json"
+                    if rc == 0 and rec.exists() \
+                            and node(dst, nid).get(field) == CONTROL_PIECES:
+                        writers[verb] = (parser, nid, carrier)
+                        break
+                    ran = (f"control through {carrier.option_strings[0]} refused or stored "
+                           f"nothing: {out.strip()[:90]}")
+            if verb in writers:
+                break
+        # A missing filler is UNCONSTRUCTIBLE only when no carrier could build a call at
+        # all; where one ran, the honest reason is what running it produced.
+        if verb not in writers:
+            excluded[verb] = ran or unfillable or "the parser takes no value-carrying option"
+    return writers, excluded
+
+
+def piece_grammar_cases() -> list:
+    """The eaten-piece contract over FOUR ranged axes: field, verb, carrier and spelling.
+
+    Fields come from production's PATH_SHAPED, verbs from production's own subparsers,
+    carriers from each verb's own value-taking options, spellings from the grammar. A field
+    added tomorrow, a verb added tomorrow, an option named for something other than the
+    field it writes, and a spelling nobody has thought of are each graded the day they
+    exist — the enumerated list of four spellings against one verb could cover none of them.
+
+    A verb that cannot be CONSTRUCTED is a FAIL, not a skip. A verb whose control does not
+    write the field is excluded and its reason PRINTED, so an exclusion is visible rather
+    than absorbed into a green line.
+    """
+    mod, out = under_test(), []
+    for field in sorted(mod.PATH_SHAPED):
+        writers, excluded = _writing_verbs(mod, field)
+        for verb, reason in sorted(excluded.items()):
+            if "no filler in VERB_FILL" in (reason or ""):
+                print(f"FAIL  [{'OK':6}] verb {verb!r} is UNCONSTRUCTIBLE for {field}: "
+                      f"{reason} — an uninvokable verb is an unchecked one")
+                out.append(False)
+            else:
+                print(f"note  [{'-':6}] {verb!r} does not write {field}: {reason}")
+        if not writers:
+            print(f"FAIL  [{'OK':6}] no verb writes {field} — the grammar would prove nothing")
+            out.append(False)
+        for verb, (parser, nid, carrier) in sorted(writers.items()):
+            out.append(_grade_spellings(mod, field, verb, parser, nid, carrier))
+    return out
+
+
+def _grade_spellings(mod, field, verb, parser, nid, carrier) -> bool:
+    """Every spelling of the grammar through ONE verb: refused-and-untouched, or stored whole."""
+    label = (f"{verb} {carrier.option_strings[0]} -> {field}: every eaten piece in the "
+             "grammar REFUSES with the record untouched, every intact one stores whole "
+             f"({len(piece_spellings(field))} spellings)")
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        build_fixture(dst)
+        rec = dst / f"{nid}.json"
+        for value, want in piece_spellings(field):
+            # Reset rather than re-mint: the fixture is rebuilt thousands of times here, and
+            # a graded call is only ever judged against the state it met.
+            if nid in FIXTURE:
+                rec.write_text(pristine_text(nid))
+            elif rec.exists():
+                rec.unlink()
+            was = digest(dst)
+            argv, _ = _verb_argv(parser, verb, field, value, nid, carrier)
+            rc, out = _inproc(mod, dst, *argv)
+            if want is None:
+                if rc == 0 or digest(dst) != was:
+                    bad.append(f"{value!r} ACCEPTED (rc={rc}) — {out.strip()[:80]}")
+            elif rc != 0 or node(dst, nid).get(field) != want:
+                bad.append(f"{value!r} did not store {want} (rc={rc}) — {out.strip()[:80]}")
+    print(f"{'ok  ' if not bad else 'FAIL'}  [{'REFUSE':6}] {label}")
+    for b in bad[:8]:
+        print(f"        {b}")
+    return not bad
+
+
+# A cycle of depth N needs N records, so a fixed fixture bounds the deepest case expressible
+# and a hop cap set just past that bound stays green. The depth is the parameter, so the chain
+# is minted to fit it and the range runs past the fixture's own size.
+CYCLE_MAX_DEPTH = 12
+
+
+def cycle_cases() -> list:
+    """Parent-cycle refusal, ranged over depth with the chain minted at the depth graded.
+
+    A hop cap ANYWHERE in the range leaves the cases above it red, which is what makes the
+    range a property rather than a sample — and it reaches past the fixture, so a cap sized
+    to the fixture has nowhere to hide.
+
+    Minted members carry no parent, so the only edge closing the cycle is the graded one.
+
+    Graded on BYTES: a walk that edits a record and then refuses is a wrong answer that a
+    check on the tail's parent alone calls right.
+    """
+    if CYCLE_MAX_DEPTH <= len(FIXTURE):
+        print(f"FAIL  [{'OK':6}] cycle depths stop at the fixture size — a cap one hop "
+              "past it would stay green")
+        return [False]
+    out = []
+    for depth in range(2, CYCLE_MAX_DEPTH + 1):
+        chain = [f"PC-CY{i}" for i in range(depth)]
+        pre = [("set", "--id", chain[i], "--field", "parent", "--value", chain[i + 1])
+               for i in range(depth - 1)]
+        out.append(case(
+            f"a {depth}-NODE cycle is REFUSED, the walk is reported whole, and the tree is "
+            "byte-identical", "REFUSE",
+            "set", "--id", chain[-1], "--field", "parent", "--value", chain[0],
+            mint=chain, pre=pre, unchanged=True,
+            out_has="closes a cycle " + " -> ".join([chain[-1]] + chain),
+            after=lambda d, tail=chain[-1]: node(d, tail)["parent"] is None))
+    return out
+
+
+# Depth far past anything a fixture can express, so a cap sized to any plausible test
+# corpus has nowhere left to hide. It is still a number, which is why the SOURCE scan below
+# carries the universal and this one only makes the sample expensive to defeat.
+DEEP = 5000
+WALK = "_check_parent"
+# The shapes a hop cap takes. A counted loop, a `break`, and a comparison against a constant
+# — spelled inline or parked in a module-level name — are the ways a walk stops early.
+BOUNDING_CALLS = {"range", "islice", "zip", "enumerate"}
+
+
+# Arithmetic a compile-time cap hides behind. `PARENT_HOPS = 5000 + 1` bounds a walk exactly
+# as `5001` does, and a helper reading only `ast.Constant` called the first one not-a-number.
+FOLD_OPS = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+            ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b,
+            ast.FloorDiv: lambda a, b: a // b, ast.Mod: lambda a, b: a % b,
+            ast.Pow: lambda a, b: a ** b, ast.LShift: lambda a, b: a << b,
+            ast.RShift: lambda a, b: a >> b}
+
+
+def _fold(node, env):
+    """The number <node> evaluates to before the walk runs, or None when it is not one."""
+    if isinstance(node, ast.Constant):
+        ok = isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+        return node.value if ok else None
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        v = _fold(node.operand, env)
+        return None if v is None else (-v if isinstance(node.op, ast.USub) else v)
+    if isinstance(node, ast.BinOp):
+        op, lhs, rhs = FOLD_OPS.get(type(node.op)), _fold(node.left, env), _fold(node.right, env)
+        if op is None or lhs is None or rhs is None:
+            return None
+        try:
+            v = op(lhs, rhs)
+        except (ArithmeticError, ValueError, TypeError):
+            return None
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return None
+
+
+def _bindings(target, value) -> list:
+    """(<name>, <value node>) pairs one assignment creates, destructuring included.
+
+    `HOPS, STEP = 5001, 1` binds a cap under a name that never stands beside a literal.
+    """
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) \
+            and len(target.elts) == len(value.elts):
+        return [p for t, v in zip(target.elts, value.elts) for p in _bindings(t, v)]
+    return [(k.id, value) for k in ast.walk(target) if isinstance(k, ast.Name)]
+
+
+def _module_numbers(tree) -> set:
+    """Names a TOP-LEVEL `Assign` or `AnnAssign` binds to a NUMBER — a cap moved out of
+    the function it caps.
+
+    Those two statement forms at `tree.body` are the whole admitted set, and the docstring
+    of the scan that consumes this says so: a binding reached any other way — a walrus, a
+    loop target, a statement nested inside `if` — is not a form this reads.
+
+    Folded to a fixed point, so a name built from earlier names is reached whatever order
+    the file happens to define them in. The first binding of a name wins: a name rebound to
+    a second number is still a number, and reading later ones would never settle.
+    """
+    env, changed = {}, True
+    while changed:
+        changed = False
+        for n in tree.body:
+            if isinstance(n, ast.Assign):
+                pairs = [p for t in n.targets for p in _bindings(t, n.value)]
+            elif isinstance(n, ast.AnnAssign) and n.value is not None:
+                pairs = _bindings(n.target, n.value)
+            else:
+                continue
+            for name, value in pairs:
+                v = _fold(value, env)
+                if v is not None and name not in env:
+                    env[name], changed = v, True
+    return set(env)
+
+
+def _call_spellings(tree) -> dict:
+    """Local word -> the name it ultimately calls, for imports and module-level aliases.
+
+    `from itertools import islice as sl`, `itertools.islice(...)` and `take = itertools.islice`
+    each put a counted walk behind a word BOUNDING_CALLS does not contain.
+    """
+    out = {}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                out[(a.asname or a.name).split(".")[0]] = a.name.split(".")[-1]
+    for n in tree.body:
+        b = _binds(n)
+        if not b:
+            continue
+        targets, value = b
+        called = value.attr if isinstance(value, ast.Attribute) else getattr(value, "id", None)
+        if called is None:
+            continue
+        for t in targets:
+            for k in ast.walk(t):
+                if isinstance(k, ast.Name):
+                    out.setdefault(k.id, out.get(called, called))
+    return out
+
+
+def ancestry_walk_carries_no_bound() -> bool:
+    """THE UNIVERSAL: the ancestry walk carries NO hop cap, so no depth can be the deepest.
+
+    Ranged cases mint chains, and a chain is finite: a cap one hop past the deepest one
+    minted stays green forever, which is how a 13-hop bound survived a range that stopped
+    at 12. Depth cannot be settled by ANY number of fixtures, so it is settled by reading
+    the production walk and refusing the shapes a cap can take.
+
+    ORACLE for the FORMS NAMED HERE, which is what the scan admits rather than the
+    category they belong to. "A module-level name holding a number" is a category and is
+    false the moment the cap is spelled another way; these are the recognised forms:
+      · a `break`;
+      · a numeric constant;
+      · a name bound by a TOP-LEVEL `ast.Assign` or `ast.AnnAssign` whose value folds to
+        a number under FOLD_OPS — over literals, over other names bound the same way, and
+        through tuple/list destructuring of equal arity;
+      · a call to range/islice/zip/enumerate spelled bare, dotted (`itertools.islice`),
+        imported under another name, or aliased by a top-level binding.
+
+    NOT COVERED. The first is TRIED — `(_PARENT_HOPS := 5001)` bound at module level and
+    read as the walk's bound leaves this scan green at 119/119 while the walk accepts a
+    5,002-record cycle, and the same cap rewritten `_PARENT_HOPS = 5001` turns it red, so
+    the boundary is measured rather than assumed:
+      · a name bound by anything that is not a top-level `Assign`/`AnnAssign` — a walrus
+        in an expression statement, a `for` or `with ... as` target, or an assignment
+        nested inside `if`/`try`, none of which appears in `tree.body` as an admitted form;
+      · a cap inside a HELPER the walk calls — only the walk's own body is read;
+      · a number reached through an attribute (`limits.HOPS`), which is another module's
+        namespace and unreadable from this file's AST;
+      · a cap computed at runtime, from a record count, an env var or a config file.
+    GUARD, and not more, for that general claim.
+
+    A missing function is a FAIL, never a skip — a renamed walk is unscanned.
+    """
+    label = f"the {WALK} ancestry walk carries no hop cap production could hide a depth behind"
+    tree = ast.parse(NODE.read_text(), filename=str(NODE))
+    fns = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == WALK]
+    numbers, spellings = _module_numbers(tree), _call_spellings(tree)
+    bad = []
+    if len(fns) != 1:
+        bad.append(f"{WALK} is not uniquely present in node.py: {len(fns)} definitions")
+    # A subscript index is a POSITION in a tuple, not a hop count, and unpacking a record
+    # pair is the walk's ordinary business.
+    positions = {id(n.slice) for n in (ast.walk(fns[0]) if len(fns) == 1 else [])
+                 if isinstance(n, ast.Subscript)}
+    for n in (ast.walk(fns[0]) if len(fns) == 1 else []):
+        if id(n) in positions:
+            continue
+        if isinstance(n, ast.Break):
+            bad.append(f"line {n.lineno}: `break` — the walk can stop before the chain does")
+        elif isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) \
+                and not isinstance(n.value, bool):
+            bad.append(f"line {n.lineno}: numeric constant {n.value!r} inside the walk")
+        elif isinstance(n, ast.Name) and n.id in numbers:
+            bad.append(f"line {n.lineno}: module-level number {n.id!r} reaches the walk")
+        elif isinstance(n, ast.Call):
+            word = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+            if spellings.get(word, word) in BOUNDING_CALLS:
+                bad.append(f"line {n.lineno}: {word}(...) — a counted walk has a last hop")
+    print(f"{'ok  ' if not bad else 'FAIL'}  [{'REFUSE':6}] {label}")
+    for b in bad:
+        print(f"        BOUNDED WALK: {b}")
+    return not bad
+
+
+def deep_cycle_is_refused_and_a_deep_chain_is_not() -> bool:
+    """A cycle DEEP past any fixture refuses, and an equally deep ACYCLIC chain is accepted.
+
+    In-process against a synthesized ancestry, because minting 5000 records through the
+    writer is what made the file-backed cases stop at 12. The control is what stops "refuse
+    anything deep" from passing: depth is not the offence, the return to the start is.
+    """
+    label = f"a {DEEP}-hop cycle is REFUSED and a {DEEP}-hop acyclic chain is ACCEPTED"
+    mod = under_test()
+    chain = [f"N{i}" for i in range(DEEP)]
+    recs = {c: (None, {"parent": chain[i + 1] if i + 1 < DEEP else None})
+            for i, c in enumerate(chain)}
+    recs["NX"] = (None, {"parent": None})
+    mod._records = lambda d: recs
+    d, buf = pathlib.Path("."), io.StringIO()
+    cycled = accepted = None
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        try:
+            mod._check_parent(d, chain[-1], chain[0])
+            cycled = "ACCEPTED a cycle"
+        except SystemExit:
+            cycled = None
+        try:
+            mod._check_parent(d, "NX", chain[0])
+            accepted = None
+        except SystemExit:
+            accepted = "REFUSED an acyclic chain"
+    named = "closes a cycle" in buf.getvalue()
+    ok = cycled is None and accepted is None and named
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    if not ok:
+        print(f"        {cycled or ''} {accepted or ''} walk_reported={named}")
+    return ok
+
+
+# THE CONTRACT AS IT WAS NARROWED. A second copy of the writer's own sets, deliberately:
+# a check derived from SETTABLE alone goes GREEN the moment SETTABLE grows, because the
+# field it would have graded has moved to the settable side — the mutation is the check's
+# own input. Opening create-only `kind` is what wedged four cascades, so growth is a
+# decision taken HERE, on a line that reddens until someone takes it.
+SETTABLE_PIN = {"status", "title", "objective", "risky", "require_children_complete",
+                "parent"}
+NULLABLE_PIN = {"parent"}
+# One accepted value per settable field, so "refuse everything" cannot satisfy the range
+# below. A settable field absent from here FAILS: an ungraded settable field is the half of
+# the contract that lets a repair through.
+SETTABLE_VALUE = {"status": "in_progress", "title": "t2", "objective": "o2",
+                  "risky": "true", "require_children_complete": "true", "parent": "PC"}
+NARROW = "PC-NARROW"
+
+
+def the_contract_was_narrowed_not_opened() -> bool:
+    """`set` reaches EXACTLY the pinned fields, and every OTHER key a record carries refuses.
+
+    The refusal half ranges over the keys of a record the PRODUCTION writer minted, not over
+    three names someone listed, so a field added to the record tomorrow is graded the day it
+    exists. The acceptance half ranges over SETTABLE itself, because a guard that refused
+    every field would satisfy the refusals alone.
+    """
+    label = "set reaches exactly the pinned fields; every other record key REFUSES"
+    mod, bad = under_test(), []
+    for name, pin in (("SETTABLE", SETTABLE_PIN), ("NULLABLE", NULLABLE_PIN)):
+        live = getattr(mod, name)
+        if live != pin:
+            bad.append(f"{name} moved: opened {sorted(live - pin)}, "
+                       f"closed {sorted(pin - live)} — the contract narrows, never opens")
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        build_fixture(dst)
+        rc, out = run(dst, "create", "--id", NARROW, "--cascade", "fx",
+                      "--structural-type", "droplet", "--kind", "build",
+                      "--title", "t", "--objective", "o", "--parent", "PC")
+        if rc:
+            print(f"FAIL  [setup ] {label} — {out.strip()[:160]}")
+            return False
+        rec = dst / f"{NARROW}.json"
+        for key in sorted(node(dst, NARROW)):
+            if key in mod.SETTABLE:
+                continue
+            was = rec.read_text()
+            rc, out = run(dst, "set", "--id", NARROW, "--field", key, "--value", "x")
+            if rc == 0:
+                bad.append(f"`set --field {key}` was ACCEPTED — {out.strip()[:70]}")
+            elif rec.read_text() != was:
+                bad.append(f"`set --field {key}` refused and still WROTE the record")
+        for key in sorted(mod.SETTABLE):
+            if key not in SETTABLE_VALUE:
+                bad.append(f"settable {key!r} has no control value — an ungraded settable "
+                           "field lets a repair through unmeasured")
+                continue
+            rc, out = run(dst, "set", "--id", NARROW, "--field", key,
+                          "--value", SETTABLE_VALUE[key])
+            if rc:
+                bad.append(f"`set --field {key}` refused a legitimate repair: "
+                           f"{out.strip()[:70]}")
+    print(f"{'ok  ' if not bad else 'FAIL'}  [{'REFUSE':6}] {label}")
+    for b in bad:
+        print(f"        CONTRACT: {b}")
+    return not bad
 
 
 def accusations(dst) -> set:
@@ -359,21 +1005,21 @@ def value_file_flattens_into_a_path_shaped_field() -> bool:
 # mid-token at any terminal width.
 EXPECT_CB_HELP = ("ref=<path-or-symbol>,anchor_state=existing|new"
                   "[,anchor_text=][,importance=][,kind=][,label=];repeatable")
+# Absent from CB_KEYS, so only help COMPUTED from the spliced set can carry it.
+CB_PROBE_KEY = "cascadeprobekey"
 
 
 def help_advertises_every_accepted_context_block_key() -> bool:
-    """Both sanctioned --context-block flags advertise every key the parser accepts.
+    """Both --context-block help strings are PRODUCED BY the accepted key set.
 
     A key the help omits is a key no reader can discover, and the writer REQUIRES two of
-    these. The accepted set is read out of the module rather than restated, because a third
-    copy of the list is the defect. The literal pins the current contract: help derived from
-    CB_KEYS reddens this the moment a key joins the set, with no hand edit to any help string
-    — the only thing that separates a derivation from a correct hand-written list.
+    these. EXPECT_CB_HELP IS a second copy of the list, deliberately: it reddens when the
+    key set moves and the help does not follow. A literal cannot tell a derivation from a
+    correct hand-written list — both match — so the splice settles it. A copy of node.py
+    with one extra key added to CB_KEYS must advertise that key; hand-written help cannot.
     """
     label = "both --context-block help strings advertise every accepted key"
-    spec = importlib.util.spec_from_file_location("node_under_test", NODE)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = under_test()
     ok, detail = True, []
     for verb in ("create", "anchor"):
         r = subprocess.run([sys.executable, "-B", str(NODE), verb, "--help"],
@@ -384,6 +1030,23 @@ def help_advertises_every_accepted_context_block_key() -> bool:
         if missing or not pinned:
             ok = False
             detail.append(f"{verb}: unadvertised={missing} contract_intact={pinned}")
+    lines = NODE.read_text().splitlines(keepends=True)
+    at = [i for i, ln in enumerate(lines) if ln.startswith("CB_KEYS")]
+    if len(at) != 1:
+        ok = False
+        detail.append(f"CB_KEYS assignment not uniquely locatable: {len(at)} candidates")
+    else:
+        lines.insert(at[0] + 1, f"CB_KEYS = CB_KEYS | {{{CB_PROBE_KEY!r}}}\n")
+        with tempfile.TemporaryDirectory() as td:
+            probe = pathlib.Path(td) / "node.py"
+            probe.write_text("".join(lines))
+            for verb in ("create", "anchor"):
+                r = subprocess.run([sys.executable, "-B", str(probe), verb, "--help"],
+                                   capture_output=True, text=True)
+                got = "".join((r.stdout + r.stderr).split())
+                if f"{CB_PROBE_KEY}=" not in got:
+                    ok = False
+                    detail.append(f"{verb}: help not derived — spliced key unadvertised")
     print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
     if not ok:
         print("        " + "\n        ".join(detail))
@@ -455,6 +1118,407 @@ def rerun_refusal_leaves_the_tree_byte_identical() -> bool:
                 print("        " + out.strip()[:200])
                 ok = False
     print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    return ok
+
+
+# Listing the cascade directory is how a record is REACHED, so a path that came out of one
+# is the handle a second writer needs. Enumeration is the seed; everything derived from it
+# carries the taint, because a record path survives being re-bound, unpacked or joined onto.
+DIR_ENUM = {"glob", "rglob", "iterdir", "scandir", "listdir"}
+# A directory the module minted itself holds nothing a caller can name, so a path enumerated
+# out of one addresses no record however record-shaped its filename is.
+SCRATCH_MINTS = {"TemporaryDirectory", "NamedTemporaryFile", "TemporaryFile", "mkdtemp",
+                 "mkstemp", "gettempdir"}
+# The finite side of the contract. Reads can be NAMED; writes cannot, so every verb absent
+# from this set counts as a write and a spelling nobody anticipated is REPORTED rather than
+# waved past. A false positive here is one line of repair; a false negative is a bypass.
+RECORD_READS = {"read_text", "read_bytes", "exists", "is_file", "is_dir", "stat", "resolve",
+                "absolute", "with_suffix", "with_name", "joinpath", "relative_to", "as_posix",
+                "get", "items", "keys", "values", "index", "count", "copy",
+                "split", "rsplit", "join", "strip", "lstrip", "rstrip", "startswith",
+                "endswith", "lower", "upper", "format", "encode", "decode", "find",
+                "removeprefix", "removesuffix",
+                # Container mutation. `pathlib` spells a delete `unlink` and a write
+                # `write_text`, so none of these can reach a file.
+                "add", "append", "extend", "insert", "update", "discard", "remove",
+                "pop", "clear", "sort", "setdefault"} | DIR_ENUM
+# Destination-by-argument: the receiver is a module rather than the path, so the taint has to
+# be read off the argument that says WHERE the bytes land.
+DEST_ARG = {"dump": 1, "copy": 1, "copy2": 1, "copyfile": 1, "copytree": 1, "move": 1,
+            "replace": 1, "rename": 1}
+# A path's non-callable PROPERTIES. Everything else reached off a record path without being
+# called there is a HANDLE to a verb — the write, deferred: `emit = path.write_text` moves
+# the verb into a plain name, and the call site then carries no record path for a
+# receiver-shaped rule to see. Naming the properties rather than the verbs is what keeps
+# this ranging: a verb nobody has heard of is a handle by default.
+PATH_PROPS = {"parent", "parents", "anchor"}
+
+
+def _binds(n):
+    """The binding forms unified — they differ in syntax only, and taint follows the value."""
+    if isinstance(n, ast.Assign):
+        return n.targets, n.value
+    if isinstance(n, (ast.AnnAssign, ast.NamedExpr)):
+        return [n.target], n.value
+    if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return [n.target], n.iter
+    if isinstance(n, ast.withitem):
+        return ([n.optional_vars] if n.optional_vars else []), n.context_expr
+    return None
+
+
+# A path survives being sorted, keyed, joined and re-wrapped, and NOTHING else: the moment a
+# call returns something other than a path, taint must stop, or it follows the bytes into every
+# field the module reads and a `.startswith` on a title reports as a second writer.
+PATH_PRESERVING = {"Path", "sorted", "list", "tuple", "set", "dict", "reversed", "iter", "next",
+                   "items", "values", "get", "copy", "resolve", "absolute", "with_suffix",
+                   "with_name", "joinpath", "relative_to", "glob", "rglob", "iterdir"}
+
+
+# A path's STRING parts are strings: an id sliced out of a filename addresses no file, and
+# following it taints every container of ids in the module.
+STRING_PARTS = {"stem", "name", "suffix", "suffixes", "parts", "drive", "root"}
+
+
+def _opaque(n) -> bool:
+    """A node whose value cannot still be a record's path."""
+    if isinstance(n, ast.Attribute) and n.attr in STRING_PARTS:
+        return True
+    if not isinstance(n, ast.Call):
+        return False
+    f = n.func
+    name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+    return name not in PATH_PRESERVING
+
+
+def _mentions(expr, names) -> bool:
+    """Does <expr> carry one of <names> as a PATH — non-path subtrees pruned."""
+    stack = [] if _opaque(expr) else [expr]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, ast.Name) and n.id in names:
+            return True
+        stack += [k for k in ast.iter_child_nodes(n) if not _opaque(k)]
+    return False
+
+
+def _scopes(tree) -> dict:
+    """Every node mapped to its enclosing function, None for module level.
+
+    Names are scoped and the analysis must be too: a `q` holding a resolved path in one
+    helper is a different variable from a module-level `q` holding ids, and merging the
+    two reports a write that no reachable path can reach.
+    """
+    owner = {}
+
+    def walk(n, sc):
+        owner[n] = sc
+        inner = n if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) else sc
+        for k in ast.iter_child_nodes(n):
+            walk(k, inner)
+
+    walk(tree, None)
+    return owner
+
+
+def _shadowed(scope) -> set:
+    """Names <scope> binds itself, and so does NOT read from module level.
+
+    A parameter named for a tempdir shadows a module-level name spelled the same; without
+    this the global's origin is read onto the local and a scratch path reports as a record.
+    """
+    if scope is None:
+        return set()
+    out = {p.arg for p in scope.args.args + scope.args.kwonlyargs}
+    for n in ast.walk(scope):
+        b = _binds(n)
+        for t in (b[0] if b else []):
+            out |= {k.id for k in ast.walk(t) if isinstance(k, ast.Name)}
+    return out
+
+
+def _visible(store, scope, shadow) -> set:
+    """Names <scope> can actually read — a shadowed global is unreachable from inside it."""
+    return store.get(scope, set()) | (
+        store.get(None, set()) - shadow.setdefault(scope, _shadowed(scope)))
+
+
+def _mints(value) -> bool:
+    """Does <value> create a directory this module owns?"""
+    return any(isinstance(k, ast.Call)
+               and (k.func.attr if isinstance(k.func, ast.Attribute)
+                    else getattr(k.func, "id", "")) in SCRATCH_MINTS
+               for k in ast.walk(value))
+
+
+def _enumerates(value, live, cold, modlevel) -> bool:
+    """Does <value> list a directory whose origin is a cascade the CALLER named?
+
+    The receiver decides. A directory arriving as a parameter has the caller's origin, not
+    one this pass can read, so it seeds nothing here — the argument is carried across at
+    the call site instead, where the origin is visible.
+    """
+    if any(isinstance(k, ast.Attribute) and k.attr == "argv" for k in ast.walk(value)):
+        return True
+    for k in ast.walk(value):
+        if not (isinstance(k, ast.Call) and isinstance(k.func, ast.Attribute)
+                and k.func.attr in DIR_ENUM):
+            continue
+        recv = k.func.value
+        if _mentions(recv, cold):
+            continue
+        if _mentions(recv, live) or (isinstance(recv, ast.Name) and recv.id in modlevel):
+            return True
+    return False
+
+
+def _returns_path(expr, rets) -> bool:
+    """Is <expr> the value of a helper that hands a record's path back?
+
+    Only the outermost spelling counts: past that the value belongs to whichever call
+    consumed it, and following it further taints every container in the module.
+    """
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+        if expr.func.id in rets:
+            return True
+        if expr.func.id in PATH_PRESERVING:
+            return any(_returns_path(a, rets) for a in expr.args)
+    if isinstance(expr, (ast.Tuple, ast.List)):
+        return any(_returns_path(e, rets) for e in expr.elts)
+    if isinstance(expr, ast.Subscript):
+        return _returns_path(expr.value, rets)
+    return False
+
+
+def _flow(tree, owner, seed, block=None) -> tuple:
+    """(<scope -> names>, <helpers returning one>) reachable from <seed>, stopped at <block>.
+
+    Arguments cross into a function's parameters, and return values cross back out, or
+    hiding the write one call deep would defeat the whole analysis — the parameter's origin
+    is the CALL SITE, and every call site IN THIS FILE is scanned by the same pass. Two
+    joins and exactly two: POSITIONAL arguments to POSITIONAL parameters BY POSITION, and
+    KEYWORD arguments to positional-or-keyword-only parameters BY NAME. A `*args`/`**kwargs`
+    parameter takes neither join, and an argument unpacked from `*seq` or `**mapping` names
+    no position and no keyword, so neither crosses.
+
+    Nothing crosses a file: each module is parsed alone, so a helper imported from a
+    sibling has no call site here to take an origin from.
+
+    A CALLBACK is delivered by the runtime rather than at a call site, so its first
+    parameter is marked wherever the callback is handed to a call that also receives a
+    tainted value — `map(lambda p: ..., d.glob(...))` reaches a record with no call site
+    naming it.
+    """
+    funcs = {f.name: f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)}
+    for n in ast.walk(tree):
+        b = _binds(n)
+        if b and isinstance(b[1], ast.Lambda):
+            funcs.update({k.id: b[1] for t in b[0] for k in ast.walk(t)
+                          if isinstance(k, ast.Name)})
+    got, rets, changed, shadow = {}, set(), True, {}
+    while changed:
+        changed = False
+
+        def mark(scope, names):
+            nonlocal changed
+            for name in names:
+                if name not in got.setdefault(scope, set()):
+                    got[scope].add(name)
+                    changed = True
+
+        for name, fd in funcs.items():
+            if name in rets:
+                continue
+            live = _visible(got, fd, shadow)
+            cold = _visible(block, fd, shadow) if block else set()
+            # A lambda's body IS its return, and a lambda handing a record path back is the
+            # same evasion as a function doing it.
+            values = ([fd.body] if isinstance(fd, ast.Lambda)
+                      else [r.value for r in ast.walk(fd) if isinstance(r, ast.Return)
+                            and r.value and owner.get(r) is fd])
+            for v in values:
+                if _mentions(v, cold):
+                    continue
+                if _mentions(v, live) or _returns_path(v, rets):
+                    rets.add(name)
+                    changed = True
+                    break
+
+        for n in ast.walk(tree):
+            sc = owner.get(n)
+            live = _visible(got, sc, shadow)
+            cold = _visible(block, sc, shadow) if block else set()
+            b = _binds(n)
+            if b:
+                targets, value = b
+                if not _mentions(value, cold) and (_mentions(value, live)
+                                                   or _returns_path(value, rets)
+                                                   or seed(value, live, cold)):
+                    mark(sc, [k.id for t in targets for k in ast.walk(t)
+                              if isinstance(k, ast.Name)])
+            if isinstance(n, ast.Call):
+                def carried(arg) -> bool:
+                    return (not _mentions(arg, cold)
+                            and (_mentions(arg, live) or _returns_path(arg, rets)
+                                 or seed(arg, live, cold)))
+
+                if isinstance(n.func, ast.Name) and n.func.id in funcs:
+                    fd = funcs[n.func.id]
+                    params = [p.arg for p in fd.args.args]
+                    mark(fd, [params[i] for i, arg in enumerate(n.args)
+                              if i < len(params) and carried(arg)])
+                    # Two joins, because a parameter has two ways of being reached and
+                    # following only the positional one lets `emit(record_path=p)` past.
+                    named = {p.arg for p in fd.args.args + fd.args.kwonlyargs}
+                    mark(fd, [k.arg for k in n.keywords
+                              if k.arg in named and carried(k.value)])
+                if any(carried(a) for a in n.args):
+                    for a in n.args + [k.value for k in n.keywords]:
+                        cb = funcs.get(a.id) if isinstance(a, ast.Name) else a
+                        if isinstance(cb, ast.Lambda) or isinstance(cb, ast.FunctionDef):
+                            mark(cb, [p.arg for p in cb.args.args[:1]])
+    return got, rets
+
+
+def _record_paths(tree):
+    """(<node -> scope>, <scope -> names holding a record's path>, <helpers returning one>).
+
+    A directory the module MINTED is subtracted first: a suite enumerates its own tempdir
+    exactly as the writer enumerates a cascade, and only the destination's origin tells the
+    two apart. That subtraction is what lets the suites be scanned like everything else,
+    instead of exempted by filename — a naming convention is not a capability, and a writer
+    would be free to adopt it.
+    """
+    owner = _scopes(tree)
+    modlevel = {k.id for n in ast.walk(tree) if owner.get(n) is None and _binds(n)
+                for t in _binds(n)[0] for k in ast.walk(t) if isinstance(k, ast.Name)}
+    scratch, _ = _flow(tree, owner, lambda v, live, cold: _mints(v))
+    flow, rets = _flow(tree, owner,
+                       lambda v, live, cold: _enumerates(v, live, cold, modlevel),
+                       block=scratch)
+    return owner, flow, rets
+
+
+def _read_mode(call, at) -> bool:
+    """Can this `open` call only read?
+
+    Direction here is decided by the MODE argument, not by the verb, so a name-based
+    read set answers the wrong question and accuses a legitimate reader. Python's
+    absent mode is `r`; anything the caller computed is unreadable and counts as a write.
+    """
+    mode = call.args[at] if len(call.args) > at else None
+    for kw in call.keywords:
+        if kw.arg == "mode":
+            mode = kw.value
+    if mode is None:
+        return True
+    return isinstance(mode, ast.Constant) and set(str(mode.value)) <= set("rbt")
+
+
+def _record_writes(src: pathlib.Path) -> list:
+    """Every site in <src> whose bytes can land on a cascade record.
+
+    THE DESTINATION, NEVER THE PAYLOAD. How the bytes were built is a free choice, so a
+    pattern expecting the serialiser inside the write call is walked straight past by a
+    local holding the text. Where the bytes land cannot be disguised that cheaply.
+
+    A verb taken off a record path WITHOUT being called there is the same evasion one level
+    up: the handle carries the destination and the call site carries nothing. It is graded
+    where the handle is TAKEN, so passing it on, storing it in a list, or calling it from
+    another scope all land on the same line, and a handle taken and never used costs one
+    line of repair rather than a bypass.
+    """
+    tree = ast.parse(src.read_text(), filename=str(src))
+    owner, scoped, rets = _record_paths(tree)
+    found, shadow = [], {}
+    # A call's result is a destination without ever being a name, so the two ways a record
+    # path can be spelled at a write site are asked together.
+    def carries(expr, sc) -> bool:
+        return _mentions(expr, _visible(scoped, sc, shadow)) or _returns_path(expr, rets)
+
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        sc, f = owner.get(n), n.func
+        if isinstance(f, ast.Attribute) and carries(f.value, sc):
+            if f.attr == "open":
+                if not _read_mode(n, 0):
+                    found.append((n.lineno, "open(<record path>, write mode)"))
+            elif f.attr not in RECORD_READS:
+                found.append((n.lineno, f".{f.attr}(...) on a record path"))
+        elif isinstance(f, ast.Name) and f.id == "open" and n.args and carries(n.args[0], sc):
+            if not _read_mode(n, 1):
+                found.append((n.lineno, "open(<record path>, write mode)"))
+        elif isinstance(f, ast.Attribute) and f.attr in DEST_ARG:
+            i = DEST_ARG[f.attr]
+            if len(n.args) > i and carries(n.args[i], sc):
+                found.append((n.lineno, f"{f.attr}(..., <record path>)"))
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Attribute) and id(n) not in called
+                and n.attr not in RECORD_READS and n.attr not in PATH_PROPS
+                and n.attr not in STRING_PARTS and carries(n.value, owner.get(n))):
+            found.append((n.lineno, f".{n.attr} taken as a HANDLE off a record path"))
+    return found
+
+
+def only_node_py_writes_a_record() -> bool:
+    """A GUARD: no module beside node.py reaches a record by a spelling this pass follows.
+
+    A second writer is not a second style — it is a record mutated past the settable
+    set, past write-once outcomes, past the transition table, past the backtick and
+    cycle refusals, with the writer reporting success. An unenforced authority rule
+    reads exactly like an enforced one until someone runs the bypass, so the rule is
+    asserted here rather than only stated in HYLLA.md.
+
+    GUARD, NOT AN ORACLE, and the distinction is the honest part: a tree holding no second
+    writer at all satisfies this line, so green reports only that nothing was found. Static
+    taint over Python has no total form — the next spelling is always reachable — so what is
+    claimed is the bound below, never absence.
+
+    SCOPE: every `*.py` beside node.py in this directory, suites included — a filename is a
+    convention, not a capability. They pass on their own terms, because a fixture minted in
+    a tempdir carries no enumerated cascade path.
+
+    FOLLOWED, WITHIN ONE FILE — every module is parsed on its own and nothing crosses
+    between them: a directory named on `sys.argv` or enumerated from a module-level name,
+    through local names, into the parameters of functions and lambdas DEFINED IN THAT SAME
+    FILE from call sites in that same file — POSITIONAL arguments to POSITIONAL parameters
+    by position, KEYWORD arguments to positional-or-keyword-only parameters by name —
+    returned values, a lambda's body as its return, the
+    first parameter of a lambda or named function handed to a call that also receives a
+    tainted value, and path-preserving wrappers, to any verb outside RECORD_READS, an
+    `open` whose mode can write, a copy/move destination argument, or a verb TAKEN OFF the
+    path as a handle without being called there — the alias spelling, which carries the
+    destination away from the call site.
+
+    NOT FOLLOWED, so a green line is not read as more than it is. The first two were TRIED
+    and each stayed green, so they are measured holes rather than cautious ones:
+      · a path handed to a helper IMPORTED from another module — the caller's taint and the
+        callee's parameter are in different parses, and joining them needs import resolution
+        this pass does not do;
+      · an argument delivered by UNPACKING — `emit(*pair)` or `emit(**{"record_path": p})`,
+        and any `*args`/`**kwargs` parameter that would receive one: the two joins above
+        need a position or a literal keyword, and an unpacking supplies neither;
+      · a callback delivered other than as a lambda or a bare function name: a
+        `functools.partial`, a bound method, an entry pulled out of a list or dict;
+      · a path parked on an object or class attribute — names are tracked, attributes are not;
+      · a path rebuilt from its own string parts, which is where taint stops by design;
+      · a verb chosen at runtime: getattr, eval, exec, importlib, a dispatch table;
+      · a cascade directory reaching a function from a config file, an env var, or another
+        module, rather than from argv, an enumeration, or a call site scanned here;
+      · bytes written by a subprocess or a shell redirect, which
+        `.claude/hooks/subagent_gate.py` stops instead;
+      · any writer outside this directory.
+    """
+    label = "no module beside node.py reaches a record by a spelling this pass follows"
+    offenders = [f"{src.name}:{line} {how}"
+                 for src in sorted(HERE.glob("*.py")) if src.name != NODE.name
+                 for line, how in _record_writes(src)]
+    ok = not offenders
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    for o in offenders:
+        print(f"        SECOND WRITER: {o}")
     return ok
 
 
@@ -636,40 +1700,17 @@ R = [
          "replace", "--id", "PC-B1", "--field", "paths", "--value", "  ",
          after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
 
-    # --- A blank comma PIECE is the same eaten value one level down: the element it sits
-    # in is non-blank, so the element count cannot see it, and the split drops it. Every
-    # shape refuses, the trailing one included — an unset LAST variable is the commonest
-    # spelling of the accident, so exempting it would exempt the case worth guarding. Each
-    # refusal is paired with a control that stores every piece, or a guard refusing all
-    # commas would satisfy the refusals alone. A separator-only element ALONE flattens to
-    # nothing and is refused by the emptying guard above; PAIRED with a real path it does
-    # not, which is the shape that escaped. ---
-    case("replace --field paths refuses an eaten MIDDLE piece, naming the piece counts, "
-         "and the record is byte-identical", "REFUSE",
-         "replace", "--id", "PC-B1", "--field", "paths", "--value", "a/x.rs,,b/y.rs",
-         out_has="3 comma piece(s), 2 usable",
-         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
-    case("replace --field paths refuses an eaten TRAILING piece, record byte-identical",
-         "REFUSE",
-         "replace", "--id", "PC-B1", "--field", "paths", "--value", "a/x.rs,",
-         out_has="2 comma piece(s), 1 usable",
-         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
-    case("replace --field paths refuses an eaten LEADING piece, record byte-identical",
-         "REFUSE",
-         "replace", "--id", "PC-B1", "--field", "paths", "--value", ",a/x.rs",
-         out_has="2 comma piece(s), 1 usable",
-         after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
-    case("replace --field paths refuses a separator-only element BESIDE a real path — "
-         "non-blank as a string, nothing as a scope — and the prior scope SURVIVES",
-         "REFUSE",
-         "replace", "--id", "PC-B1", "--field", "paths", "--value", "a/z.rs", "--value", ",",
-         pre=("replace", "--id", "PC-B1", "--field", "paths", "--value", "a/x.rs,a/y.rs"),
-         out_has="3 comma piece(s), 1 usable",
-         after=lambda d: node(d, "PC-B1")["paths"] == ["a/x.rs", "a/y.rs"]),
-    case("replace --field paths stores every piece when none was eaten", "OK",
-         "replace", "--id", "PC-B1", "--field", "paths",
-         "--value", "a/x.rs,b/y.rs", "--value", "c/z.rs",
-         after=lambda d: node(d, "PC-B1")["paths"] == ["a/x.rs", "b/y.rs", "c/z.rs"]),
+    # --- A blank comma PIECE is an eaten value one level down, invisible at element
+    # granularity because the element it sits in is non-blank. Every shape refuses, the
+    # trailing one included — an unset LAST variable is the commonest
+    # spelling of the accident, so exempting it would exempt the case worth guarding.
+    # The cases RANGE over PATH_SHAPED because the acceptance names a set: a member left
+    # unoracled takes the whole set's coverage on trust. ---
+    *path_shaped_piece_cases(),
+    # The four spellings above are a SAMPLE. These range over the grammar itself, and over
+    # every verb production lets write the field, so the fifth spelling and the second verb
+    # are covered before either is written.
+    *piece_grammar_cases(),
     # The property a piece-counting fix applied to every field would destroy: a doubled
     # comma in PROSE is punctuation, not an eaten value, and the clause stays one element.
     case("a DOUBLED comma in an acceptance clause is punctuation and the clause stays "
@@ -797,10 +1838,11 @@ R = [
          "--objective", "o", "--blocked-by", "PC-B1",
          after=lambda d: unaccused(d, "PC-B9")),
 
-    # --- the context_block key set is FORMAT.md's, not a subset of it. A field the only
-    # sanctioned writer cannot express is a field every record carrying it was hand-written to
-    # get, and a whole-list rewrite through such a parser drops it silently. anchor_text is the
-    # strongest anchor a block has — it is the only one compared against real bytes. ---
+    # --- the context_block key set is FORMAT.md's, not a subset of it. A narrower set REFUSES
+    # anchor_text by name and leaves the record untouched, so nothing is lost quietly — what is
+    # lost is the write path: a record needing anchor_text had to be hand-written outside it, and
+    # a rewrite of a set containing one is unperformable. anchor_text is the strongest anchor a
+    # block has, the only one compared against real bytes. ---
     case("anchor stores anchor_text and importance verbatim", "OK",
          "anchor", "--id", "PC-B1", "--context-block",
          f"ref={ANCHOR_REF},anchor_state=existing,anchor_text={ANCHOR_TEXT},"
@@ -868,7 +1910,7 @@ R = [
     # needs: a bad value here corrupts the SHAPE of the tree rather than the contents of one
     # node. The motivating shape is a QA twin parented at its TARGET instead of at the
     # TARGET'S parent — a twin is its target's SIBLING — which the validator REDs and which
-    # was otherwise repairable only by destroying the record. ---
+    # no other verb can reach. ---
     case("a twin parented at its target is re-parented onto the target's parent", "OK",
          "set", "--id", "PC-B1-build-qa-proof", "--field", "parent", "--value", "PC",
          pre=("create", "--id", "PC-B1-build-qa-proof", "--cascade", "fx",
@@ -876,8 +1918,9 @@ R = [
               "--objective", "o", "--target-id", "PC-B1", "--qa-phase", "build",
               "--parent", "PC-B1"),
          after=lambda d: node(d, "PC-B1-build-qa-proof")["parent"] == "PC"),
-    # NULL IS THE CASE THE RULING EXISTS FOR: a twin whose target is the cascade root has no
-    # parent at all, so a repair path that cannot express absence cannot fix it.
+    # ABSENCE MUST BE EXPRESSIBLE: a cascade root, and a twin whose target IS the root, both
+    # legitimately carry no parent, so a repair path that cannot write none cannot reach them.
+    # Any node exercises the spelling; this one is an ordinary build fixture.
     case("a node can be set to NO parent, spelled --null", "OK",
          "set", "--id", "PC-B1", "--field", "parent", "--null",
          after=lambda d: node(d, "PC-B1")["parent"] is None),
@@ -897,19 +1940,14 @@ R = [
          "set", "--id", "PC-B1", "--field", "parent", "--value", "PC-B1",
          out_has="cannot be its own parent",
          after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
-    # THE CASE A SELF-CHECK CANNOT SEE. Both records name a parent that exists and is not
-    # themselves, so each passes inspection alone while the pair hangs off no root.
-    case("a TWO-NODE cycle is REFUSED and the record is byte-identical", "REFUSE",
-         "set", "--id", "PC-B2", "--field", "parent", "--value", "PC-B1",
-         pre=("set", "--id", "PC-B1", "--field", "parent", "--value", "PC-B2"),
-         out_has="closes a cycle",
-         after=lambda d: (d / "PC-B2.json").read_text() == pristine_text("PC-B2")),
-    case("a THREE-NODE cycle is REFUSED and the record is byte-identical", "REFUSE",
-         "set", "--id", "PC-P0", "--field", "parent", "--value", "PC-B1",
-         pre=[("set", "--id", "PC-B1", "--field", "parent", "--value", "PC-B2"),
-              ("set", "--id", "PC-B2", "--field", "parent", "--value", "PC-P0")],
-         out_has="closes a cycle",
-         after=lambda d: (d / "PC-P0.json").read_text() == pristine_text("PC-P0")),
+    # THE CASE A SELF-CHECK CANNOT SEE. Every record names a parent that exists and is not
+    # itself, so each passes inspection alone while the ring hangs off no root. The claim is
+    # ANY depth, so the depths are ranged over rather than picked.
+    *cycle_cases(),
+    # The minted chains above are a SAMPLE, and every sample has a deepest member. The
+    # universal is read off production instead, with one very deep executed pair beside it.
+    ancestry_walk_carries_no_bound(),
+    deep_cycle_is_refused_and_a_deep_chain_is_not(),
     # A guard refusing every re-parent would satisfy all five refusals above, so the
     # ordinary move up the tree is asserted beside them.
     case("re-parenting onto a real sibling is accepted", "OK",
@@ -926,6 +1964,10 @@ R = [
     case("sizing is still not settable — it has an append-beside verb", "REFUSE",
          "set", "--id", "PC-B1", "--field", "sizing", "--value", "{}",
          after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
+    # Those three are a SAMPLE of the closed side. The set itself is pinned and the closed
+    # side is derived from a real record's keys, so a fourth create-only field, and the
+    # opening of an existing one, are both graded without being listed.
+    the_contract_was_narrowed_not_opened(),
 
     metachar_prose_survives_amendment(),
     create_and_replace_agree_on_paths(),
@@ -939,6 +1981,7 @@ R = [
         "repeated create, repeated replace spell ONE array", REPEATED, REPEATED),
     value_file_flattens_into_a_path_shaped_field(),
     help_advertises_every_accepted_context_block_key(),
+    only_node_py_writes_a_record(),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")
