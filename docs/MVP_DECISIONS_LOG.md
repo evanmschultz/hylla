@@ -10021,3 +10021,42 @@ precisely that they are NOT, and moves their verification to build where the cod
 *Falsifiable: a plan-QA round dispatched on cascade 28 after this ruling; a refuted twin edited,
 deleted or relabelled to make the seal pass; a seal whose record does not name the refutations it
 passed over; a branch root lacking its round-9 repair inventory.*
+
+## DL-266 · A PROFILE NAME COMPARES EXACTLY after NFC — NEVER case-folded (orchestrator ruling 2026-09-01, under the standing delegation — resolves the `PT-S0` fork)
+
+**THE FORK.** `PT-S0` deliberately held both arms open: does `ProfileName` compare case-SENSITIVELY,
+or case-FOLDED? NFC normalisation was decided independently and is not in question.
+
+**RULED: EXACT comparison after NFC. No case folding.**
+
+**WHY — the two failures are not symmetric, and that asymmetry decides it.**
+Case folding MUTATES LETTERS, and the mutation is not one-to-one. German `ß` folds to `ss`, so
+**`straße` and `strasse` become the same profile.** Those are two distinct strings a user can type
+deliberately. Folding MERGES two profiles the user kept apart — silently, unrecoverably, and with no
+surface that could explain it afterwards, because by the time anything is observable the two names
+have already become one key. Turkish dotted/dotless `I` is the same class, and folding is
+locale-dependent, so the merge can differ by machine.
+Exact comparison fails the other way: a user who types `Math-Books` for `math-books` gets a NEW
+profile rather than the existing one. That is **immediately visible** (the templates they expect are
+absent) and **cheap to fix** (type the name again).
+**One failure is silent, permanent and data-merging; the other is loud, local and reversible.**
+Prefer the loud one.
+
+**WHY THIS IS NOT A HARDCODES-NOTHING VIOLATION (HYLLA.md §1).** Users declare the profile NAME
+SPACE — there is no fixed vocabulary (DL-253). This ruling fixes only the IDENTITY RELATION on that
+space: when are two typed names the same key. That is not policy Hylla is imposing on the user's
+taxonomy; it is what makes a declared key resolvable at all. A rule that sometimes merges two
+declared names would make the user's own declaration unpredictable.
+
+**RELATIONSHIP TO DL-14.** `trust.rs` case-folds trusted PATHS via `focaccia`, and that stays. A
+filesystem path is compared against something the OS also compares case-insensitively, so folding
+matches the surrounding reality. A profile name is a user-chosen LABEL with no such external
+authority. **Same repo, different question — do not propagate either rule to the other.**
+
+**⚠ FLAGGED FOR DEVELOPER REVIEW** like DL-263: this was ruled under the standing delegation while
+the developer's own answer on the fork was never recorded, and it is a one-line reversal
+(`ProfileName` comparison plus its `PT-S0` arms) if the developer prefers folding.
+
+*Falsifiable: two profile names differing only by case resolving to one binding; a `ProfileName`
+comparison calling any case-folding routine; `straße` and `strasse` resolving to the same key; this
+rule propagated to `trust.rs` path comparison, or DL-14's folding propagated to profile names.*
