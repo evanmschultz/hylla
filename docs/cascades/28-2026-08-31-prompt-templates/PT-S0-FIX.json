@@ -1,0 +1,49 @@
+{
+  "id": "PT-S0-FIX",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Refuse a profile name that has no visible content, not merely an empty one",
+  "objective": "THE INVISIBLE-PROFILE REFUSAL HAS A HOLE AND A CROSS-FAMILY LENS FOUND IT. PT-S0 acceptance refuses an empty or whitespace-only name because such a name would BIND AN INVISIBLE PROFILE that fail-louds at every enrichment - a declaration Hylla cannot enforce. The implementation refuses only what str::trim removes. RE-DERIVED FROM REAL BYTES: crates/hylla-settings/src/profile_name.rs:69 computes normalized.trim() and :70 tests is_empty(). str::trim keys on the Unicode White_Space property, and U+200B ZERO WIDTH SPACE, U+200C ZWNJ, U+200D ZWJ, U+2060 WORD JOINER and U+FEFF are category Cf FORMAT characters, NOT White_Space. THEY SURVIVE THE TRIM. A name composed only of them is non-empty after trimming, is accepted, and becomes an INVISIBLE KEY - exactly the outcome the clause exists to prevent, reached through a different character class. Executed by the lens: those inputs returned Ok unchanged. THE NAIVE FIX IS WRONG AND MUST NOT BE BUILT: refusing any name that CONTAINS a zero-width character would break legitimate names. ZWNJ and ZWJ are MEANINGFUL INTERIOR CHARACTERS in Indic scripts, where they control ligature formation and distinguish real words, and ZWJ composes multi-person and profession emoji sequences. A user declaring such a name is declaring something real and Hylla must enforce the declaration, not veto it. THE RULE IS ABOUT VISIBLE CONTENT, NOT ABOUT FORBIDDEN CHARACTERS: refuse a name in which NO character is visible - that is, every character is White_Space or default-ignorable - and accept any name carrying at least one visible character regardless of what else it contains. Prefer the Unicode DEFAULT-IGNORABLE property over a hand-rolled code point list, because a list is a sample of a property and this cascade has been refuted twice for exactly that substitution; if the dependency set cannot express default-ignorable, say so and state precisely which code points the implementation covers and which it does not rather than implying the general property. THIS DROPLET DOES NOT REOPEN THE CASE RULE. DL-266 stands: exact comparison after NFC, no folding. Only the refusal predicate widens.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A name whose characters are ALL invisible is REFUSED with the same typed error the empty case raises, carrying the offending input. NAMED CASES, each required because each is a distinct code point class the trim misses: U+200B alone, U+FEFF alone, U+2060 alone, and a mixed run of U+200B with an ordinary space. An inert change leaves every one of these constructing successfully, so this is an ORACLE.",
+    "A NAME CARRYING AT LEAST ONE VISIBLE CHARACTER IS STILL ACCEPTED EVEN WHEN IT CONTAINS ZERO-WIDTH CHARACTERS, and this arm is NOT optional - it is what keeps the fix from becoming a worse defect than the hole. NAMED CASES: a Devanagari or other Indic name containing an interior ZWNJ or ZWJ, and a ZWJ-composed emoji sequence. Both construct successfully and round-trip byte-identically. A builder who cannot satisfy BOTH this clause and the clause above has written a forbidden-character list rather than a visible-content rule and must report BLOCKED.",
+    "THE PREDICATE RANGES OVER A PROPERTY RATHER THAN ENUMERATING A SAMPLE, or says honestly that it does not. State in the node which mechanism was used. If a hand-rolled code point set was unavoidable, the record must name exactly which code points are covered and must NOT describe the check as refusing all invisible names - a declared scope wider than the actual recogniser is the defect this cascade has already been refuted for twice (GUARD)",
+    "THE EXISTING ARMS ARE UNTOUCHED: NFC identity still holds, the empty and whitespace-only refusal still holds, DEFAULT_PROFILE still mints through the same constructor, the ASCII case pair and the stra\u00dfe/strasse pair still resolve to DISTINCT keys, and the construction path still calls NO case-folding routine."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E test(profile_name)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "FALSIFIER 1, with its four-part 6.4b record. MUTATION: revert the refusal to the plain trim-then-is_empty form at crates/hylla-settings/src/profile_name.rs. STATE IT LEAVES: an all-zero-width name constructs successfully and becomes an invisible key. OBSERVED BY: the U+200B-alone assertion, which goes RED by receiving Ok instead of the typed error. REACHED because the test calls the sole constructor directly with that input, with no branch in between. STAYS GREEN: the empty and whitespace-only cases, because trim still removes ordinary whitespace; the NFC and case arms, because none of them carries a zero-width character. COMPILE-ABSORPTION CHECK: the mutation swaps one boolean predicate for another of the same type, so it cannot be absorbed by a compile error.",
+    "FALSIFIER 2, AND THIS ONE GUARDS AGAINST THE OVER-REACHING FIX RATHER THAN THE HOLE. MUTATION: widen the refusal to reject any name CONTAINING a zero-width character. STATE IT LEAVES: a legitimate Indic name with an interior ZWNJ, and a ZWJ emoji sequence, are refused. OBSERVED BY: the interior-ZWNJ acceptance assertion, which goes RED by receiving the typed error instead of Ok. REACHED for the same reason. STAYS GREEN: every all-invisible refusal case, because those are still refused. IF THIS FALSIFIER DOES NOT GO RED THE FIX IS A FORBIDDEN-CHARACTER LIST AND THE DROPLET IS NOT SATISFIED - report it rather than adjusting the assertion.",
+    "Every falsifier MUST MUTATE PRODUCTION SOURCE and NEVER loosen a test assertion. Restore and show GREEN, reporting the filter count before and after."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
