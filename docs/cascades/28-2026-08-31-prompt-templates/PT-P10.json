@@ -1,0 +1,99 @@
+{
+  "id": "PT-P10",
+  "cascade": "prompt-templates",
+  "parent": "PT-P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no caller can ask which profile without supplying the head, so a stale binding is unconstructible",
+  "objective": "THIS DROPLET CLOSES THE FINALIZE-THEN-DIE WINDOW, WHICH IS AN OPEN DEFECT AGAIN AFTER THE ORCHESTRATOR WITHDREW ITS OWN ACCEPTANCE OF IT (PT-P6 comment 2026-09-01T08:00Z). RM33 is re-scoped to the startup-reconcile TIMING and is NOT authority to defer this.\\n\\nTHE FAILURE, IN THE DIRECTION THE WITHDRAWN RULING DID NOT ANALYSE. Corpus finalization publishes the new head ATOMICALLY (crates/hylla-storage-libsql/src/ingest_checkpoint.rs - re-derive the finalize span). A process that dies AFTER finalization and BEFORE PT-P6 promotion leaves the row with a COMMITTED half naming the OLD profile at an OLD snapshot and a PENDING half naming the NEW profile at the candidate the corpus HAS NOW REACHED. PT-S3 committed read then returns the OLD profile for the NEW head, and every later enrichment reads a profile that was NEVER BOUND to the corpus it is enriching. That is ADDRESSABLE INCONSISTENT STATE, not an invisible pending row, and SPEC INV-078 (SPEC.md:218) covers it UNNARROWED. The earlier argument that the pending half is unaddressable by construction is TRUE AND BESIDE THE POINT: the stale answer comes out of the COMMITTED half.\\n\\nWHY A TIMING FIX IS THE WRONG SHAPE AND COMPENSATION IS THE RIGHT ONE. A reconcile at process startup, or one bolted onto the read path as a WRITE, narrows the window without closing it - between startup and the crash the answer is still stale, the reconcile needs a corpus head read at a settings-only seam, and a writing reader races PT-P6. THE FIX IS TO MAKE THE STALE ANSWER UNOBTAINABLE INSTEAD OF UNLIKELY (CASCADE_METHODOLOGY section 2.9 tier 3): the ONLY crate-public answer to which profile an artifact is bound to becomes resolve_bound_profile, which REQUIRES the artifact committed head as a plain i64 and an optional active-checkpoint candidate, and derives the answer from BOTH halves by the SAME three-way rule PT-P6 writes - WITHOUT WRITING ANYTHING. A caller cannot obtain an answer without supplying the fact that disambiguates, so there is no expressible call that returns the stale profile. hylla-settings still gains no corpus dependency: the facts arrive as values, exactly as they do for PT-P6.\\n\\nTHE SEAL THAT MAKES IT A FIX RATHER THAN A SECOND OPTION, AND IT IS THE OTHER HALF OF THIS DROPLET: the PT-S3 repo is crate-private, so the raw committed column has NO out-of-crate route and the head-taking function is the only public answer. Without that, a consumer could keep calling the raw read and the stale answer would remain expressible - which is precisely why the property is stated as REACHABILITY and proved by a compile_fail doctest rather than asserted about one function.\\n\\nWHAT THIS DOES NOT DO, NAMED RATHER THAN CLAIMED AWAY: it does not RECLAIM the row. The pending half survives until the next ingest of that key runs PT-P6 reconcile, and that reclamation timing is what RM33 legitimately covers. INV-078 is about a partially published ingest never being ADDRESSABLE, and after this droplet the only address that exists returns the earned profile. An unreclaimed row with no reachable stale reader is space, not state.\\n\\nCONSUMER CONSEQUENCE, REPORTED TO ORCH AS AN OWED CROSS-BRANCH EDIT RATHER THAN TAKEN SILENTLY: the enrichment-time binding read in the PT-C branch must call resolve_bound_profile with the corpus head it already holds, not a raw committed read. A concurrent agent owns those nodes.\\n\\nSERIALISATION, NAMED: it extends crates/hylla-settings/src/profile_bind.rs and exports from lib.rs, and runs -p hylla-settings - shared with PT-S0, PT-S1, PT-S1B, PT-S2, PT-S3, PT-T2, PT-P3, PT-P6 and PT-P9. It is blocked_by PT-P9 and may never be co-scheduled with any of them.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-P9"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_bind.rs",
+    "crates/hylla-settings/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ONE FUNCTION, ONE REAL ON-DISK settings.db HOLDING EXACTLY THE FINALIZE-THEN-DIE STATE, AND THE ANSWER TURNS ONLY ON THE SUPPLIED CORPUS FACTS. Seed ONE key whose COMMITTED half names OLD at bound snapshot M and whose PENDING half names NEW at candidate N with N greater than M - the state a process leaves when the corpus apply finalizes and it dies before promotion. Call resolve_bound_profile FOUR times against that ONE unchanged row, differing ONLY in the supplied facts. (a) head M, no active checkpoint: OLD, because the corpus never reached the declaration. (b) head N or greater, no active checkpoint: NEW - the corpus published under the declared profile, so the answer must be the declared one, and returning OLD here IS the defect DL-262 forbids and the one the withdrawn ruling accepted. (c) head M with an ACTIVE checkpoint whose candidate is N: OLD, because the declaring run has not published and is still expected to finish. (d) the same key with the pending half absent: the committed profile under every head, and DEFAULT_PROFILE when the committed half is absent too. AND IT WRITES NOTHING: the whole artifact_profiles table is read into a collection before and after all four calls and the two collections are EQUAL, so this is compensation on the read path and not a second recovery writer racing PT-P6. An implementation that returns the committed column alone fails (b); one that returns the pending column whenever present fails (a) and (c); one that ignores the active checkpoint fails (c) alone; and one that reconciles by writing fails the table-equality assertion. ONE FALSIFIER FAMILY COVERS EVERY ARM because every arm is the same observable - the ProfileName returned by one call over one unchanged row.",
+    "GUARD, and it can only say NO - NO EXTERNAL CALLER CAN OBTAIN A BINDING ANSWER WITHOUT SUPPLYING THE HEAD, AND THE PROPERTY IS REACHABILITY RATHER THAN A DECLARATION. A compile_fail doctest, which compiles as an EXTERNAL crate and therefore never runs under nextest, shows that the PT-S3 profile repo and SettingsDb::conn are both crate-private and that resolve_bound_profile is the only public route to a binding, so a head-less answer is not expressible from outside crates/hylla-settings. This ranges over every out-of-crate consumer present or future because the seal is privacy, not a list of callers. STATED BOUNDARY per CASCADE_METHODOLOGY section 2.9: it proves no PUBLIC head-less route exists. It says NOTHING about a crate-internal caller reading the committed column directly - the PT-S3 in-crate source scan covers only the literal pending column names and explicitly excludes the repo module itself - and it is not evidence that any consumer actually passes a truthful head, which no node in this cascade owns."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/profile_bind.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the file PT-P3 creates and PT-P6 and PT-P9 extend; this droplet adds the head-taking public resolution read"
+    },
+    {
+      "ref": "crates/hylla-settings/src/lib.rs:123",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "SettingsDb::conn is pub(crate) - re-derive; half of why no out-of-crate caller can reach the raw column"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-S3 repo - crate-private, so its committed read has no out-of-crate route and this function is the only public answer"
+    },
+    {
+      "ref": "SPEC.md:218",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-078 verbatim - a partially published ingest is never left ADDRESSABLE; this droplet removes the address rather than narrowing the invariant"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9768",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 - the repair must extend recovery or ADD COMPENSATION and an invariant is never narrowed in node prose; this droplet is the compensation half"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "finalization publishes the new head ATOMICALLY - the fact that makes the finalize-then-die window real; re-derive the finalize span"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:781",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the committed artifact head read - the durable fact a caller supplies to this function"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 120,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings -E test(binding_resolution)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers, and re-derive that the substring matches nothing pre-existing. Deliberately disjoint from PT-P3 test(profile_bind_decision), PT-P6 test(binding_recovery) and PT-P9 test(binding_run_identity) in this same file. The CRATE is the real serialiser and no two of the nine hylla-settings droplets may ever be concurrent.",
+    "cargo test --doc -p hylla-settings - MANDATORY: nextest DOES NOT RUN DOCTESTS (HYLLA.md section 2.1), so the compile_fail seal that is acceptance clause 2 never executes under any nextest command.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating THIS node production file: make resolve_bound_profile return the committed column and ignore its head argument entirely - the reader is then exactly as stale as it was before this droplet. Arm (b) must go RED by returning OLD over a corpus that reached N, while arms (a), (c) and (d) stay GREEN. DIRECTION MATTERS, so run the OPPOSITE mutation too - prefer the pending half whenever it is present - and show arms (a) and (c) redden while (b) does not. Restore and show GREEN.",
+    "FALSIFIER TWO, for the active-checkpoint arm: drop the checkpoint input from the derivation so the function sees only the head. Arms (a), (b) and (d) stay GREEN and arm (c) goes RED by answering NEW for a run the corpus journal still holds Applied. Restore and show GREEN.",
+    "FALSIFIER THREE, for the no-write assertion: have the function reconcile the row as PT-P6 would while answering. Every profile arm stays GREEN and the before-versus-after table equality goes RED - which is the mutation that shows this is compensation and not a rival writer. Restore and show GREEN.",
+    "FALSIFIER FOUR, under cargo test --doc and not nextest: make the PT-S3 profile repo public and re-export it from lib.rs. The compile_fail doctest must go RED by COMPILING, because a head-less committed read is then externally reachable. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

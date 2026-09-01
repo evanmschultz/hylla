@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "PT-T",
-    "PT-T3"
+    "PT-T3",
+    "PT-G1",
+    "PT-R3"
   ],
   "paths": [
     "crates/hylla-config/src/register_lint.rs",
@@ -21,7 +23,7 @@
     "hylla-config"
   ],
   "acceptance": [
-    "ORACLE, ON THE LAYER. A banned form declared ONLY in the shipped defaults resolves into the inventory with Provenance Default, and the SAME dotted key redeclared in a TOML layer resolves to the TOML forms with Provenance File - accept-versus-control on one resolve function with the layer read OFF the Resolved rather than inferred, so a resolver that always returns the shipped defaults fails the second arm. THIS IS AN OPERATOR-LEVEL DECLARATION AND NOT THE PROMPT-BODY CASCADE: the DL-262 correction at docs/MVP_DECISIONS_LOG.md:9793 voids a prompt-body config arm because hylla-config has ZERO prompt surface, and this key space is real because this droplet mints both sides of it in crates/hylla-config/src/register_lint.rs.",
+    "ORACLE, ON THE LAYER. A banned form declared ONLY in the shipped defaults resolves into the inventory with Provenance Default, and the SAME dotted key redeclared in a TOML layer resolves to the TOML forms with Provenance File - accept-versus-control on one resolve function with the layer read OFF the Resolved rather than inferred, so a resolver that always returns the shipped defaults fails the second arm. THIS IS AN OPERATOR-LEVEL DECLARATION AND NOT THE PROMPT-BODY CASCADE: the DL-262 correction block at docs/MVP_DECISIONS_LOG.md:9804, whose MVP order sentence is at :9812, voids a prompt-body config arm because hylla-config has ZERO prompt surface, and this key space is real because this droplet mints both sides of it in crates/hylla-config/src/register_lint.rs.",
     "ORACLE, ON WHAT THE SHIPPED DECLARATION MUST ACTUALLY CONTAIN - the clause that makes one arbitrary banned form insufficient. Every form in the declaration carries a declared CATEGORY tag, and the resolved DEFAULT inventory covers each of the register violations HYLLA.md section 8 names: a filler opener, a hedging opener, a date used as narrative, a round or version number used as narrative, a DL number used as narrative, and a description of a prior version of the thing. The gate ranges over the CATEGORY SET read off the resolved value - never a list written in the test - and goes RED naming any category with no form behind it, so a category added to the declaration tomorrow is graded with no test edit.",
     "GUARD, labelled and inert-satisfied, and deliberately SPLIT OUT of the clause above because a cardinality pin described under an ORACLE label is the mislabelling this cascade has been refuted for: the category set is asserted non-empty and its cardinality pinned. It can only say NO to a category silently dropped from the shipped declaration; it proves no coverage of its own, which is clause two ranging read. WHAT NEITHER COVERS, NAMED: a narrative category nobody has declared is invisible here, and the six categories are exactly those HYLLA.md section 8 already writes down - this declaration makes an existing written rule machine-readable and claims nothing wider.",
     "ORACLE, ON FAIL-LOUD AND ON THE BOUNDS. An explicitly empty inventory returns EmptyInventory and an absent key returns MissingKey, both naming the exact dotted key; and BOTH sentence bounds - the template-instruction bound and the stored-summary bound - come back as DECLARED values, are distinct keys, and their shipped defaults are pinned literals read off the resolved value. An empty inventory that silently matches nothing is a lint that can only ever say YES, a compiled bound is a policy no user can unpick, and one bound serving both shapes is a compiled compromise."
@@ -46,7 +48,7 @@
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "INV-100 gate line, re-derived - the statement is at :344 and the F and G line at :345, one BELOW what PT-G and PT-G3 currently cite"
+      "label": "INV-100 gate line, re-derived at HEAD - the statement is at :344 and the F and G line at :345. PT-G and PT-G3 already cite these two coordinates correctly; the earlier label here claiming they cite the line above INV-100 was FALSE and is struck."
     },
     {
       "ref": "HYLLA.md",
@@ -63,11 +65,11 @@
       "label": "the new declaration module"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9793",
+      "ref": "docs/MVP_DECISIONS_LOG.md:9804",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-262 correction - the voided config arm is the PROMPT-BODY one; this operator-level declaration is real because this droplet mints both sides of it"
+      "label": "DL-262 CORRECTION BLOCK - hylla-config has ZERO prompt surface and NO node may be graded on a config arm; the MVP order sentence settings then builtin is at :9812 and the taxonomy-is-not-a-layer correction at :9821. The voided config arm is the PROMPT-BODY one; this operator-level register declaration is real because this droplet mints both sides of it."
     }
   ],
   "sizing": {
@@ -79,7 +81,7 @@
   "validation_plan": [
     "cargo nextest run -p hylla-config -E 'test(register_lint)'",
     "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is disjoint from PT-M test(layered) and PT-T test(prompts), and this droplet is blocked_by PT-T so no two hylla-config droplets hold the crate at once.",
-    "IT IS ALSO blocked_by PT-T3, AND THAT EDGE IS A COMPILE COLLISION RATHER THAN A SHARED FILE. PT-T3 adds hylla-config as a NORMAL dependency of hylla-llm and then runs the -p hylla-llm suite, which compiles hylla-config from source; this droplet EDITS crates/hylla-config/src/lib.rs and adds a module to it. A file-overlap check sees nothing here, which is exactly why the edge is written down: PT-T3 must be complete before this droplet holds the crate. PT-G5 and PT-G3 later hold crates/hylla-config/src/register_lint.rs for their falsifiers and are both ordered strictly after this droplet.",
+    "IT IS ALSO blocked_by PT-T3 AND PT-G1, AND BOTH EDGES ARE COMPILE COLLISIONS RATHER THAN SHARED FILES - a file-overlap check sees nothing here, which is exactly why they are written down. PT-T3 adds hylla-config as a NORMAL dependency of hylla-llm, so from that point on EVERY -p hylla-llm run compiles hylla-config from source while this droplet EDITS crates/hylla-config/src/lib.rs and adds a module to it. PT-T3 alone was NOT enough and the round-5 lens was right: PT-R5 also waited only on PT-T3 and could still run -p hylla-llm concurrently with this edit. The PT-G1 edge closes the whole class rather than that one pair, because PT-G1 is downstream of PT-R2, PT-R5, PT-R3, PT-R6 and PT-G7 on the single -p hylla-llm chain and every later holder of that chain - PT-G5, PT-G3, PT-G2, PT-R4, PT-C7 - is already ordered after this droplet. PT-G5 and PT-G3 later hold crates/hylla-config/src/register_lint.rs for their falsifiers and are both strictly after it.",
     "FALSIFIER ONE, must be RUN and go RED, mutating THIS nodes production file: make resolve ignore the TOML layer and always return the shipped defaults - the Provenance File arm must go RED on BOTH the layer and the returned forms. Restore and show GREEN.",
     "FALSIFIER TWO, THE CATEGORY-COVERAGE ONE, must be RUN and go RED: delete every form carrying ONE category tag from the shipped defaults TOML - the category arm of clause two must go RED NAMING that empty category, which is what proves the clause is not satisfied by one arbitrary form; separately drop the category tag field entirely - that arm must go RED rather than degrade to counting forms; separately delete an entire category from the declaration - the clause-three cardinality GUARD must go RED, which is the only thing that guard can detect and is why it is labelled one. Restore all three and show GREEN.",
     "FALSIFIER THREE, must be RUN and go RED: delete the empty-inventory check - the EmptyInventory arm must go RED; separately hardcode one sentence bound instead of reading it from the declaration - the declared-bound arm must go RED; separately make both bounds read the SAME key - the distinct-keys arm must go RED. Restore all three and show GREEN."

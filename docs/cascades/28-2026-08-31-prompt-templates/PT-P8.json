@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "PT-P5",
-    "PT-P6"
+    "PT-P6",
+    "PT-P10"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"
@@ -20,7 +21,8 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "ONE ARTIFACT, TWO CALLS, ONE END STATE ON ONE PAIR OF REAL ON-DISK DATABASES. Start from an artifact with COMMITTED corpus nodes and a COMMITTED binding to an OLD profile. Make an MCP ingest call supplying a DIFFERENT profile whose graph write then FAILS DETERMINISTICALLY on a fault this surface can actually produce in one ordinary call - the dirty git work tree default-reject, IngestError::DirtyTree, raised inside the pipeline before any walk, build or apply and therefore after the handler has written its pending declaration. Re-derive that refusal; the coordinates crates/hylla-ingest/src/pipeline.rs:333 and :757 are HINTS. THE FAULT MUST NOT BE THE NON-FORWARD REFUSAL, and that is the round-4 repair: crates/hylla-mcp/src/tools/ingest.rs:673-678 derives the candidate as head plus one exactly as the CLI does, so an ordinary MCP call CANNOT reach the non-forward arm and an acceptance graded on it is unsatisfiable. Any substitute fault must satisfy three conditions the builder verifies rather than assumes: raised INSIDE the pipeline, raised AFTER the pending declaration is written, and leaving the artifact previously committed nodes intact. THE END STATE: the call returns the typed ingest failure rather than success; the committed binding read for that (artifact_id, branch) still returns the OLD profile with its stored bytes byte-unchanged; and the surviving corpus nodes for that key are unchanged in COUNT and in identity, so the ordinary keyed reader resolves every one of them to the profile they were actually ingested under. A SECOND call for the same artifact, clean and forward, supplying that same OLD profile then succeeds, the binding still reads the OLD profile, and the abandoned declaration was reconciled away rather than rolled forward - the PT-P6 WIPE arm, because the corpus never reached that candidate and holds no active checkpoint for it. A handler that promotes before the graph write fails the first half by returning the NEW profile over nodes that never ingested under it; one that promotes regardless of the pipeline result fails it the same way; one that never reconciles fails the second half; and an inert tree fails because neither call exists."
+    "ONE ARTIFACT, TWO MCP CALLS, ONE PAIR OF REAL ON-DISK DATABASES, AND THE SECOND OBSERVATION IS RE-CUT SO THE RECONCILED AND UNRECONCILED PATHS DIFFER. Start from an artifact with COMMITTED corpus nodes and a COMMITTED binding to an OLD profile. CALL ONE: an MCP ingest supplying a DIFFERENT profile, NEW, whose graph write then FAILS DETERMINISTICALLY on a fault this surface can actually produce in one ordinary call - the dirty git work tree default-reject, IngestError::DirtyTree, raised inside the pipeline BEFORE any walk, build or apply and therefore AFTER the handler has written its pending declaration. Re-derive that refusal; crates/hylla-ingest/src/pipeline.rs:333 for the variant and the guard block at :763-779 raising at :766 are HINTS. THE FAULT MUST NOT BE THE NON-FORWARD REFUSAL: crates/hylla-mcp/src/tools/ingest.rs:673-678 derives the candidate as head plus one exactly as the CLI does, so an ordinary MCP call CANNOT reach the non-forward arm and an acceptance graded on it is unsatisfiable. Any substitute fault must satisfy three conditions the builder VERIFIES rather than assumes: raised INSIDE the pipeline, raised AFTER the pending declaration is written, and leaving the artifact previously committed nodes intact. FIRST OBSERVATION: the call returns the typed ingest failure rather than success; the binding for that (artifact_id, branch) still resolves to OLD with its stored bytes byte-unchanged; and the surviving corpus nodes for that key are unchanged in COUNT and in identity. CALL TWO IS THE ROUND-5 RE-CUT AND IT OMITS THE PROFILE PARAMETER, WHICH IS WHY IT DISCRIMINATES: the previous revision re-called supplying OLD, and because ANY supplied profile writes a pending declaration, an UNRECONCILED handler simply overwrote the abandoned NEW declaration with OLD, promoted OLD, and produced a final binding and a cleared pending half IDENTICAL to the reconciled path - the oracle could not tell them apart, which a lens correctly refuted. With the parameter OMITTED against an already-bound artifact, PT-P3 case three is a TYPED IngestToolError REFUSAL THAT WRITES NOTHING, so call two cannot overwrite the abandoned declaration and only the reconcile call at the head of the handler can remove it. SECOND OBSERVATION, taken AFTER call two: the refusal names OLD on the wire, and PT-P10 resolve_bound_profile for that key, supplied with a committed head of the failed call candidate N and no active checkpoint, returns OLD. A handler that never calls reconcile_ingest_binding leaves the abandoned NEW declaration in place and that same call returns NEW - the enrichment-visible defect, since an abandoned declaration only becomes dangerous once a head reaches its candidate. A handler that promotes before the graph write fails the first observation by resolving NEW over nodes that never ingested under it; one that promotes regardless of the pipeline result fails it the same way; one that never reconciles fails the second observation; and an inert tree fails because neither call exists.",
+    "GUARD, and it can only say NO: call two omits the profile and must therefore be REFUSED with a typed IngestToolError rather than silently carrying the bound profile forward. It grades the shape of that refusal only - it names the bound profile on the wire - and it is not evidence about recovery, which is the second observation above."
   ],
   "context_blocks": [
     {
@@ -89,7 +91,9 @@
   "validation_plan": [
     "cargo nextest run -p hylla-mcp -E test(ingest_profile_residue)",
     "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is a SUPERSTRING of PT-P2 test(ingest_profile) under the same crate, so those commands are NOT disjoint - that is why this droplet is blocked_by PT-P5 and may never be co-scheduled with PT-P2 or PT-P5. A whole-crate run is deliberately avoided: hylla-mcp is large and PT-C children run filters in it.",
-    "FALSIFIER, must be RUN and go RED, and it mutates THIS node production file: move commit_ingest_binding to BEFORE the graph write at crates/hylla-mcp/src/tools/ingest.rs:649 - re-derive that line - so the declaration is promoted whatever the pipeline returns. The first half must go RED by reporting the NEW profile against the surviving old nodes. SECOND MUTATION separately: delete the reconcile_ingest_binding call at the head of the handler - the second half must go RED because the next call rolls the abandoned declaration forward instead of wiping it. Each mutation must redden only its own half. Restore both and show GREEN."
+    "FALSIFIER ONE, must be RUN and go RED, mutating THIS node production file: move commit_ingest_binding to BEFORE the graph write at crates/hylla-mcp/src/tools/ingest.rs:649 - re-derive that line - so the declaration is promoted whatever the pipeline returns. The FIRST observation must go RED by resolving NEW against the surviving old nodes, while the second stays GREEN. Restore and show GREEN.",
+    "FALSIFIER TWO, AND IT IS THE ONE THE ROUND-5 RE-CUT EXISTS FOR: delete the reconcile_ingest_binding call at the head of the handler. The SECOND observation must go RED, because PT-P10 resolve_bound_profile at head N then returns NEW from the abandoned declaration instead of OLD. Under the PREVIOUS acceptance this mutation could stay GREEN, since call two supplied a profile and overwrote the abandoned declaration; call two now omits it and writes nothing. RUN THE PREVIOUS SHAPE TOO - re-call supplying OLD - and SHOW THAT IT STAYS GREEN under this same mutation, which is the executable evidence that the old oracle could not discriminate and the new one can. Restore and show GREEN.",
+    "Each mutation must redden only its own observation; a mutation that reddens both means the observations are not independent and the split is wrong."
   ],
   "unknowns": [],
   "seams": [],
@@ -103,5 +107,28 @@
       "body": "ROUND-4 BLOCKING 1, MCP HALF: REPAIRED HERE on the same byte fact as PT-P7. crates/hylla-mcp/src/tools/ingest.rs:633 calls next_committed_snapshot and :673-678 is the same head-plus-one derivation the CLI documents as STRICTLY FORWARD, so the forward-only refusal at crates/hylla-ingest/src/pipeline.rs:826-836 is UNREACHABLE from an ordinary MCP call and this node acceptance was unsatisfiable as written. The fault is replaced with the dirty git work tree default-reject, IngestError::DirtyTree at crates/hylla-ingest/src/pipeline.rs:333 raised at :757 before any walk, build or apply, and the acceptance states the three conditions any substitute fault must verifiably meet. The second call is now clean and forward so the abandoned declaration lands in PT-P6 WIPE arm, consistent with that node three-way rule. context_blocks re-anchored, including DL-262 from 9739 to 9757. PROCESS: graphify first; reads via Read and Grep; writes via node.py only. No instruction preferring shell reads or heredoc writes reached me."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T23:13:00Z",
+      "by": "planner-round-6",
+      "basis": "PLAN-TIME re-derivation after the same round-5 re-cut on the MCP surface; build-QA still owes the from-diff measurement. Production nearly unchanged - the handler gains the reconcile call, the promote call and the PT-P9 token thread. test_loc 145 rather than 110 because call two now OMITS the profile parameter, the second observation is taken through PT-P10 resolve_bound_profile at a supplied head, and the plan requires the old call-two shape to be run under the same mutation and shown GREEN. prod_files 1 unchanged.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 25,
+        "test_loc": 145,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 25
+        },
+        "test_loc": {
+          "recorded": 110,
+          "measured": 145
+        }
+      }
+    }
+  ]
 }

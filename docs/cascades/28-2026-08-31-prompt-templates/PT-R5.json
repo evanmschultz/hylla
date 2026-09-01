@@ -22,7 +22,7 @@
   ],
   "acceptance": [
     "DL-263 CONDITIONS 1 AND 2 ON ONE FUNCTION. One body and one content argument, rendered twice through the checked render, differing ONLY in whether the declared unfenced-content marker is present: with the declaration the render succeeds, the content appears verbatim with no fence markers around it, and the returned outcome REPORTS UNFENCED as an explicit discriminant read off the outcome rather than inferred from the absent markers; without it the identical call is refused by the PT-R2 named error. THE FORM IS ASSERTED IN BYTES, NOT ONLY DESCRIBED: the declaring body is built from the exported constant UNFENCED_CONTENT_SLOT, and the test asserts that constant bytes are the double-angle-bracket token spelling HYLLA_UNFENCED_CONTENT, so a builder choosing a different marker fails rather than passing on a marker of its own invention. Accept-versus-control on one function, so an inert change fails the accept arm because no such declaration exists today, and a render that quietly drops the unfenced report fails it too.",
-    "DL-263 CONDITION 3, RANGED OVER THE SHIPPED POPULATION RATHER THAN SAMPLED: NEITHER DEFAULT NOR INHERITED. Iterating EVERY shipped builtin body in the registry - enumerated by an exhaustive match over PromptKind so a kind added tomorrow fails to compile until it is covered, with the iterated count asserted non-zero and equal to the registry cardinality - every builtin renders FENCED and NONE reports UNFENCED. And the opt-out attaches to the exact body bytes that declare it and to nothing else: in the SAME process and through the SAME renderer, immediately after a declaring body has rendered UNFENCED, a body whose bytes are that declaring body with the declaration REMOVED - the copied-template and unmigrated-row case - is refused by the PT-R2 named error rather than rendering unfenced, and a DIFFERENT registered key rendered next still reports FENCED. So an implementation that caches the unfenced state on the renderer, attaches it to a profile or a registry entry, ships one unfenced builtin, or lets it survive removal of the declaration FAILS, while a strictly per-body decision passes.",
+    "DL-263 CONDITION 3, IN TWO PARTS OF DIFFERENT STRENGTH, AND THE ROUND-5 REPAIR IS THAT THE DECLARED SCOPE IS NOW NARROWER THAN THE CONDITION RATHER THAN PRETENDING TO COVER IT. PART A, RANGED OVER THE SHIPPED POPULATION: iterating EVERY shipped builtin body in the registry - enumerated by an exhaustive match over PromptKind so a kind added tomorrow fails to compile until it is covered, with the iterated count asserted non-zero and equal to the registry cardinality - every builtin renders FENCED and NONE reports UNFENCED. PART B, UNCONSTRUCTIBLE RATHER THAN CHECKED, AND STATED AS A SIGNATURE FACT: the checked render takes a BODY and a CONTENT argument and NOTHING ELSE - no profile, no registry key, no row identity - so an opt-out attached to a profile, a key or a stored row is not expressible at this seam at all, and the only inheritance an implementation here CAN express is carrying the decision ACROSS CALLS. That residue is graded: in the SAME process and through the SAME renderer, immediately after a declaring body has rendered UNFENCED, a body whose bytes are that declaring body with the declaration REMOVED is refused by the PT-R2 named error rather than rendering unfenced, and a DIFFERENT registered key rendered next still reports FENCED. WHAT THIS CLAUSE DOES NOT COVER, NAMED BY CONSTRUCTION PER CASCADE_METHODOLOGY section 2.9 BECAUSE A DECLARED SCOPE WIDER THAN THE ACTUAL ONE IS THE SAME DEFECT AS A MISLABELLED GUARD: DL-263 condition 3 also names a COPIED TEMPLATE and an UNMIGRATED ROW, and both of those are STORAGE events at crates/hylla-settings/src/prompt.rs and at the PT-W write surfaces, not render events. A resolver or an editor that copies a DECLARING body verbatim into another profile row hands this renderer a body that still declares, and this clause is GREEN because the render decision is correct for the bytes it was given. Whether such a copy should be permitted is a STORAGE and WRITE-SURFACE obligation that this cascade does not own anywhere; it is reported to the orchestrator as unowned rather than claimed here. So an implementation that caches the unfenced state on the renderer, ships one unfenced builtin, or lets the state survive removal of the declaration FAILS; a per-body decision passes; and the storage half is out of scope and says so.",
     "GUARD, inert-satisfied and LABELLED one per DL-241, DL-263 CONDITION 4: a body declaring BOTH an untrusted slot and an unfenced slot is refused by that same named error rather than resolved by precedence. It can only say NO - it stops an ambiguous declaration being silently resolved in one direction, and it is not evidence that either branch works."
   ],
   "context_blocks": [
@@ -34,11 +34,11 @@
       "label": "DL-253 RULING 4 verbatim - a user who deliberately wants no fence must say so as a declaration"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9845",
+      "ref": "docs/MVP_DECISIONS_LOG.md:9870",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-263 - the carve-out and its FOUR required conditions; this droplet grades all four"
+      "label": "DL-263 re-derived from 9845 - the carve-out and its FOUR required conditions; this droplet grades conditions 1 2 and 4 and the render half of 3"
     },
     {
       "ref": "SPEC.md:350",
@@ -73,14 +73,21 @@
       "anchor_state": "new",
       "kind": "code",
       "importance": "critical",
-      "label": "PT-R2 checked render - the function this declaration branches inside"
+      "label": "PT-R2 checked render - the function this declaration branches inside; its signature takes a body and a content argument and nothing else, which is why a per-profile or per-row opt-out is unconstructible here"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "ref": "crates/hylla-settings/src/prompt.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the stored-body surface where the COPIED-TEMPLATE and UNMIGRATED-ROW halves of DL-263 condition 3 actually live - deliberately OUTSIDE this droplet and unowned in this cascade"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9768",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "high",
-      "label": "DL-262 - an invariant is amended in SPEC.md by a dated ruling never reinterpreted in the node that needs the exception; DL-263 is that amendment"
+      "label": "DL-262 re-derived from 9757 - an invariant is amended in SPEC.md by a dated ruling never reinterpreted in the node that needs the exception; DL-263 is that amendment"
     }
   ],
   "sizing": {

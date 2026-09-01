@@ -9832,6 +9832,22 @@ an unregistered pair. Body resolution is `settings(profile, key)` -> `builtin(ke
 only when both miss. Neither is a stage of the other, and a node modelling them as one pipeline of
 three arms is wrong however the arms are labelled.**
 
+**A BOUNDARY THIS CORRECTION KEEPS BEING READ TOO WIDE — clarified 2026-09-01 after two agents
+disagreed about the same node. "THE CONFIG LAYER DOES NOT EXIST" AND "TAXONOMY IS NOT A LAYER" ARE
+BOTH STATEMENTS ABOUT *BODY* RESOLUTION. Neither forbids the TAXONOMY KEY SPACE from being layered,
+and neither forbids a GENERIC layering mechanism.** A shared `resolve_layered` with a `Provenance` of
+`Default | File | Env | Settings` is legitimate, and DIFFERENT KEY SPACES CARRY DIFFERENT LAYER SETS:
+- **Taxonomy keys** (raw kind -> semantic kind) genuinely have a FILE layer, because a taxonomy
+  declaration file IS being minted in `hylla-config`. Three arms there is CORRECT.
+- **Prompt BODY keys** have `settings -> builtin` and NO file layer, because `hylla-config` has no
+  prompt-body surface — a body caller passing `None` for the middle layer is CORRECT, not a defect.
+**The test that decides it: does the middle arm carry a PROMPT BODY, or a taxonomy mapping?** A node
+exercising a generic ladder's middle arm THROUGH THE TAXONOMY KEY SPACE, while stating that no
+prompt-body config layer exists, conforms to this ruling and must NOT be flagged for it. What is
+forbidden is a BODY resolving through a file layer, or key-resolution failure being reported as
+"no override" — which would silently serve the wrong prompt instead of failing loud on an unknown
+kind.
+
 **WHY.** DL-253 ruled prompts must be customizable *"as granular as their hearts desire"* — a profile
 is a CUSTOMIZATION LAYER, not a separate universe. Requiring a user to define all nineteen prompts
 before a new profile works at all would make profiles hostile to create, which is the opposite of that

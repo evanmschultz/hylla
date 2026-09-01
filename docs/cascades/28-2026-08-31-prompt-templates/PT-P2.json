@@ -15,7 +15,9 @@
     "PT-P3",
     "PT-P6",
     "PT-W1",
-    "PT-W2"
+    "PT-W2",
+    "PT-W3",
+    "PT-P9"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

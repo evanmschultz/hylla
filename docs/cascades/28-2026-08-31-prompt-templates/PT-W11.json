@@ -1,0 +1,80 @@
+{
+  "id": "PT-W11",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "GET /prompt list rows carry the fence state, so a stored declared-unfenced template is visible without a save",
+  "objective": "DL-263 CONDITION 2 ON THE READ PATH OF THE HTTP TRANSPORT, minted in round 5 because the branch graded VISIBILITY only on the SAVE response. PT-W3 makes the write response report UNFENCED and PT-W10 makes the editor show it, but the LIST row carries no fence state at all, so a template stored unfenced yesterday reloads today with nothing indicating it - the silent loss of the instruction/data boundary INV-102 exists to prevent, and exactly what the round-5 lens named. || WHAT THIS DROPLET ADDS: PromptRow (crates/hylla-fe-api/src/bin/devserver.rs:992, widened by PT-W1 with profile, layer and body_hash) gains the FENCE STATE of the RESOLVED body, and prompt_list (:1000-1014) fills it from the PT-R2 and PT-R5 checked render rather than by scanning the bytes for markers. THE HANDLER DECIDES NOTHING: a substring test here would be a second authority over DL-253 RULING 4 and DL-263, divergent by construction, and is refused. || THE STATE IS DERIVED PER ROW FROM THE RESOLVED BODY, WHICH IS WHY IT CANNOT BE INHERITED: DL-263 condition 3 says the opt-out attaches to the EXACT BODY BYTES that declare it, so a row whose settings override is deleted and falls back to the builtin reports FENCED again with no separate invalidation step. That is a consequence of deriving rather than storing, and it is graded. || SCOPE FENCE: the Tauri mirror is PT-W13 and the editor rendering is PT-W12; this droplet changes only the wire row and the list handler. || UNKNOWNS AND SEAMS HAVE NO WRITER AND ARE FOLDED HERE. SEAM: the fence-state field on the HTTP list row and its derivation from the checked render. No sibling may add a second fence-state field to that row or compute one locally. || If the developer overturns DL-263, PT-R5 is deleted and this droplet is deleted with it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W3",
+    "PT-R5"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE ON THE LIST ROW, one endpoint, three arms, every value read OFF the response and none inferred from bytes. Against a real libsql settings.db: (1) with a settings row stored under a generated profile P whose body carries the PT-R5 declared no-fence marker, GET /prompt for P returns that key badged Settings AND reports its fence state as UNFENCED; (2) with a settings row for the SAME key under P whose body carries the enclosure markers instead, the same call reports FENCED; (3) DL-263 CONDITION 3 ON THE READ PATH, and it is the arm that makes the state DERIVED rather than remembered: deleting the unfenced override from arm 1 and repeating the byte-identical call returns that key badged Default with the REGISTRY bytes and reports FENCED, because every builtin stays fenced and the opt-out attaches to the exact body bytes that declared it - so an implementation that stores the fence state as a column, caches it per key or per profile, or otherwise lets it survive the body it came from FAILS. The fence state is the one the PT-R2 and PT-R5 checked render produced, so a rule that render gains tomorrow reaches this surface with no edit to this file. THIS RANGES OVER THE RETURNED ROWS RATHER THAN OVER SAMPLED KEYS: the assertion walks EVERY row the listing returns and requires each to carry a fence state the render also produces for that row resolved body, so a handler that fills the field for the key the test stored and leaves it absent or constant elsewhere FAILS. WHAT IT DOES NOT COVER, NAMED: it observes the HTTP transport only - the Tauri list row is PT-W13 - and it observes the wire, not the editor, which is PT-W12. An inert change fails: a DATED WITNESS re-derived 2026-09-01, PromptRow (crates/hylla-fe-api/src/bin/devserver.rs:992) carries node_type, action, template and updated_at and has no fence-state field of any kind."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:992",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptRow - the wire row PT-W1 widens with profile, layer and body_hash and this droplet widens with the fence state"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1000",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_list at :1000-1014 - projects raw settings rows today; the derivation lands here"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R2 and PT-R5 checked render - the SOLE authority over fenced-ness; this handler asserts through it and re-implements nothing"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 four conditions :9886 to :9898, entry at :9870 - condition 2 VISIBLE AT EVERY SURFACE is why the read path owes this, condition 3 NEVER INHERITED is why the state is derived rather than stored"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 carve-out as amended - rendering REPORTS UNFENCED and the editor shows it"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --all-features -E test(prompt_list_fence_state) - --all-features is MANDATORY per HYLLA.md section 2.1, since the plain per-crate command skips every devserver test. Re-derive the filter baseline BEFORE editing and report both numbers. NARROWEST-COMMAND DISJOINTNESS: the filter is disjoint from PT-W1 test(prompt_effective), PT-W2 and PT-W3 test(prompt_upsert_fence), but all four run -p hylla-fe-api --all-features and the first three edit the SAME file, so the chain W1 then W2 then W3 then W11 is strictly serial and this droplet is the tail.",
+    "env -C app pnpm check-types is NOT run here and is not owed here: this droplet changes the Rust wire row only. The TypeScript DTO and the editor rendering are PT-W12.",
+    "FALSIFIER, must be RUN and go RED, every mutation in crates/hylla-fe-api/src/bin/devserver.rs which this droplet owns: (1) hardcode the fence state to FENCED for every row - arm 1 must go RED; (2) hardcode it to the state of the FIRST resolved row and reuse it for the rest - the every-row half must go RED once the listing holds one unfenced and one fenced body, which is the direction that proves the field is derived per row rather than once; (3) compute the state with a local substring test for the enclosure markers instead of calling the checked render - arm 3 must go RED for a body that declares no fence and no markers, because the local test cannot produce the typed outcome the render does; (4) DL-263 CONDITION 3 DIRECTLY: cache the fence state per (profile, key) so it survives deletion of the override - arm 3 must go RED by reporting UNFENCED for a row now serving the fenced builtin. Restore all four and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

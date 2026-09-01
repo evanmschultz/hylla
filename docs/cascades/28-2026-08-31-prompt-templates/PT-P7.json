@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "PT-P4",
-    "PT-P6"
+    "PT-P6",
+    "PT-P10"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
@@ -20,7 +21,8 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "ONE ARTIFACT, TWO RUNS, ONE END STATE ON ONE PAIR OF REAL ON-DISK DATABASES. Start from an artifact with COMMITTED corpus nodes and a COMMITTED binding to an OLD profile. Run a CLI ingest that supplies a DIFFERENT profile and whose graph write then FAILS DETERMINISTICALLY on a fault the surface can actually produce in one ordinary call - the dirty git work tree default-reject, IngestError::DirtyTree, raised inside the pipeline before any walk, build or apply and therefore after the CLI has written its pending declaration. Re-derive that refusal; the coordinates crates/hylla-ingest/src/pipeline.rs:333 and :757 are HINTS. THE FAULT MUST NOT BE THE NON-FORWARD REFUSAL, and that is the round-4 repair: crates/hylla-cli/src/cmd/ingest.rs:417-425 documents next_committed_snapshot as STRICTLY FORWARD of latest_version, so an ordinary CLI call CANNOT reach the non-forward arm, and an acceptance graded on it is unsatisfiable. Any substitute fault must satisfy three conditions the builder verifies rather than assumes: it is raised INSIDE the pipeline, it is raised AFTER the pending declaration is written, and it leaves the artifact previously committed nodes intact. THE END STATE: the command reports that ingest failure rather than success; the committed binding read for that (artifact_id, branch) still returns the OLD profile with its stored bytes byte-unchanged; and the surviving corpus nodes for that key are unchanged in COUNT and in identity, so the ordinary keyed reader resolves every one of them to the profile they were actually ingested under. Then run the SAME artifact again, clean and forward, supplying that same OLD profile: it succeeds, the binding still reads the OLD profile, and the abandoned declaration from the failed run was reconciled away rather than rolled forward - which under the PT-P6 three-way rule is the WIPE arm, because the corpus never reached that candidate and holds no active checkpoint for it. A surface that promotes before the graph write fails the first half by returning the NEW profile over nodes that never ingested under it; a surface that promotes regardless of the pipeline result fails it the same way; a surface that never reconciles fails the second half by rolling the abandoned declaration forward; and an inert tree fails because neither call exists."
+    "ONE ARTIFACT, TWO CLI RUNS, ONE PAIR OF REAL ON-DISK DATABASES, AND THE SECOND OBSERVATION IS RE-CUT SO THE RECONCILED AND UNRECONCILED PATHS DIFFER. Start from an artifact with COMMITTED corpus nodes and a COMMITTED binding to an OLD profile. RUN ONE: a CLI ingest that supplies a DIFFERENT profile, NEW, and whose graph write then FAILS DETERMINISTICALLY on a fault this surface can actually produce in one ordinary call - the dirty git work tree default-reject, IngestError::DirtyTree, raised inside the pipeline BEFORE any walk, build or apply and therefore AFTER the CLI has written its pending declaration. Re-derive that refusal; crates/hylla-ingest/src/pipeline.rs:333 for the variant and the guard block at :763-779 raising at :766 are HINTS, and the head read at :781 follows it. THE FAULT MUST NOT BE THE NON-FORWARD REFUSAL: crates/hylla-cli/src/cmd/ingest.rs:417-424 documents next_committed_snapshot as STRICTLY FORWARD of latest_version, so an ordinary CLI call CANNOT reach the non-forward arm and an acceptance graded on it is unsatisfiable. Any substitute fault must satisfy three conditions the builder VERIFIES rather than assumes: raised INSIDE the pipeline, raised AFTER the pending declaration is written, and leaving the artifact previously committed nodes intact. FIRST OBSERVATION: the command reports that ingest failure rather than success; the binding for that (artifact_id, branch) still resolves to OLD with its stored bytes byte-unchanged; and the surviving corpus nodes for that key are unchanged in COUNT and in identity. RUN TWO IS THE ROUND-5 RE-CUT AND IT SUPPLIES NO PROFILE, WHICH IS WHY IT DISCRIMINATES: the previous revision re-ran supplying OLD, and because ANY supplied profile writes a pending declaration, an UNRECONCILED implementation simply overwrote the abandoned NEW declaration with OLD, promoted OLD, and produced a final binding and a cleared pending half IDENTICAL to the reconciled path - the oracle could not tell them apart, which a lens correctly refuted. With NO profile supplied against an already-bound artifact, PT-P3 case three is a TYPED REFUSAL THAT WRITES NOTHING, so run two cannot overwrite the abandoned declaration and the only thing that can remove it is the reconcile call at the head of the run. SECOND OBSERVATION, taken AFTER run two: the refusal names OLD, and PT-P10 resolve_bound_profile for that key, supplied with a committed head of the failed run candidate N and no active checkpoint, returns OLD. A surface that never calls reconcile_ingest_binding leaves the abandoned NEW declaration in place and that same call returns NEW - which is exactly the enrichment-visible defect, since the abandoned declaration only becomes dangerous once a head reaches its candidate. So the two paths are now distinguishable by an observable rather than by inspection. A surface that promotes before the graph write fails the first observation by resolving NEW over nodes that never ingested under it; one that promotes regardless of the pipeline result fails it the same way; one that never reconciles fails the second observation; and an inert tree fails because neither call exists.",
+    "GUARD, and it can only say NO: run two supplies no profile and must therefore be REFUSED rather than silently carrying the bound profile forward. It grades the shape of that refusal only - it names the bound profile - and it is not evidence about recovery, which is the second observation above. It can only say NO because a surface that succeeds here has already failed the clause above."
   ],
   "context_blocks": [
     {
@@ -89,7 +91,9 @@
   "validation_plan": [
     "cargo nextest run -p hylla-cli -E test(ingest_profile_residue)",
     "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is a SUPERSTRING of PT-P1 test(ingest_profile) and shares the crate with PT-P4, so these commands are NOT disjoint - that is why this droplet is blocked_by PT-P4 and may never be co-scheduled with PT-P1 or PT-P4.",
-    "FALSIFIER, must be RUN and go RED, and it mutates THIS node production file: move commit_ingest_binding to BEFORE the graph write at crates/hylla-cli/src/cmd/ingest.rs:287 - re-derive that line - so the declaration is promoted whatever the pipeline returns. The first half must go RED by reporting the NEW profile against the surviving old nodes. SECOND MUTATION separately: delete the reconcile_ingest_binding call at the head of the run - the second half must go RED because the next run rolls the abandoned declaration forward instead of wiping it. The two mutations attack opposite ends of the one journal and each must redden only its own half. Restore both and show GREEN."
+    "FALSIFIER ONE, must be RUN and go RED, mutating THIS node production file: move commit_ingest_binding to BEFORE the graph write at crates/hylla-cli/src/cmd/ingest.rs:287 - re-derive that line - so the declaration is promoted whatever the pipeline returns. The FIRST observation must go RED by resolving NEW against the surviving old nodes, while the second observation stays GREEN. Restore and show GREEN.",
+    "FALSIFIER TWO, AND IT IS THE ONE THE ROUND-5 RE-CUT EXISTS FOR: delete the reconcile_ingest_binding call at the head of the run. The SECOND observation must go RED, because PT-P10 resolve_bound_profile at head N then returns NEW from the abandoned declaration instead of OLD. Under the PREVIOUS acceptance this mutation could stay GREEN, since run two supplied a profile and overwrote the abandoned declaration; run two now supplies NONE and writes nothing, so the reconcile call is the only thing that can remove it. RUN THE PREVIOUS SHAPE TOO - re-run run two supplying OLD - and SHOW THAT IT STAYS GREEN under this same mutation, which is the executable evidence that the old oracle could not discriminate and the new one can. Restore and show GREEN.",
+    "The two falsifiers attack opposite ends of one journal and each must redden only its own observation; a mutation that reddens both means the observations are not independent and the split is wrong."
   ],
   "unknowns": [],
   "seams": [],
@@ -103,5 +107,28 @@
       "body": "ROUND-4 BLOCKING 1: REPAIRED HERE, AND THE REPAIR IS A BYTE FACT, NOT A RE-WORDING. The lens showed PT-P6 roll-forward and PT-P7 wipe were mutually impossible because production defines non-forward as candidate at or below head, so a failed non-forward declaration necessarily lands in the roll-forward arm. RE-DERIVED THIS SESSION: crates/hylla-cli/src/cmd/ingest.rs:417-425 documents next_committed_snapshot as producing a result STRICTLY FORWARD of latest_version - so the non-forward refusal at crates/hylla-ingest/src/pipeline.rs:826-836 is UNREACHABLE from an ordinary single CLI call, the contradiction has no reachable instance, AND this node acceptance was unsatisfiable as written because its fault could not be produced. The lens second paragraph said exactly that and it is correct. THE FAULT IS REPLACED with the dirty git work tree default-reject - IngestError::DirtyTree at crates/hylla-ingest/src/pipeline.rs:333, raised at :757 BEFORE any walk, build or apply, verified by Grep this session. It satisfies the three conditions the acceptance now states and requires the builder to verify rather than assume: raised INSIDE the pipeline, raised AFTER the pending declaration is written, and leaving the previously committed nodes intact. The acceptance also names the second run as clean and forward, so the abandoned declaration lands in PT-P6 WIPE arm - head below N, no active checkpoint at N - which is now internally consistent with PT-P6 three-way rule. context_blocks re-anchored: the dirty-tree pair added, the non-forward pair replaced by the strictly-forward derivation stated as the REASON it may not be the fault, and DL-262 moved 9739 to 9757. NOT REPAIRED HERE AND ESCALATED ON PT-P6 INSTEAD: the finalize-then-die staleness window, which needs a startup or read-path reconcile that no node owns. PROCESS: graphify first; reads via Read and Grep; writes via node.py only. No instruction preferring shell reads or heredoc writes reached me."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T23:12:00Z",
+      "by": "planner-round-6",
+      "basis": "PLAN-TIME re-derivation after the round-5 re-cut of the second observation; build-QA still owes the from-diff measurement. Production is nearly unchanged - the CLI run gains the reconcile call, the promote call and the token thread from PT-P9 - so prod_symbols 1 and prod_loc 25. test_loc 145 rather than 110 because run two now supplies NO profile and the second observation is taken through PT-P10 resolve_bound_profile at a supplied head, and because the plan additionally requires the OLD run-two shape to be executed under the same mutation and shown GREEN as evidence the previous oracle could not discriminate. prod_files 1 unchanged.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 25,
+        "test_loc": 145,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 25
+        },
+        "test_loc": {
+          "recorded": 110,
+          "measured": 145
+        }
+      }
+    }
+  ]
 }

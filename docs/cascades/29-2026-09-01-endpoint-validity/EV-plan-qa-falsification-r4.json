@@ -1,0 +1,62 @@
+{
+  "id": "EV-plan-qa-falsification-r4",
+  "cascade": "endpoint-validity",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification twin for EV: can this plan ship a green tree with a leak still open?",
+  "objective": "FALSIFICATION LENS on the EV plan. Your job is to REFUTE, not to confirm. The question is not whether the plan is reasonable; it is whether a conforming implementation can satisfy every written clause while an endpoint-validity leak REMAINS REACHABLE at HEAD. Find that implementation and describe it concretely, or report that you could not. ATTACK THESE SPECIFICALLY. (1) THE UNIVERSAL-OVER-SAMPLE DEFECT, this project's dominant failure with five instances in one day: for every universal word in every droplet acceptance - every, all, any, no - ask what the check does when a NEW read path is added to hylla-search tomorrow, or a NEW writer closes a node window without retiring its embedding. If the answer is nothing, the clause ENUMERATES while claiming to RANGE, and that is a refutation. EV-3 mints a helper and EV-4/EV-5 call it: nothing in that shape stops a SIXTH consumer from being written next week that never calls it, so ask whether any clause would notice. (2) THE ROOT IS VACUOUS. EV carries an EMPTY acceptance array with require_children_complete true. An inert EV satisfies its own node-local contract by construction. Decide whether that is legitimate for a cascade root whose children carry the real contracts, or whether it is the same defect that refuted PT-C in cascade 28 twice - and argue it, do not assert it. (3) THE RED TEST IS THE PLAN'S ORACLE AND IT IS UNPROTECTED BY CONSTRUCTION. probe_deleted_node_vector_leak.rs is deliberately in NO droplet paths array. Ask the adversarial question: what stops a builder from making it pass by weakening it, deleting it, or marking it ignore, given that no clause anywhere grades its CONTENT? A test excluded from every scope is not thereby protected; it is merely unowned. (4) THE COST ARGUMENT IS LOAD-BEARING AND MAY BE WRONG. The cross-crate rejection rests on node_exists_at being a full scope scan because NodeQuery has no id filter. If any production impl is actually a point read, or an id filter exists, the ruling loses its evidence and the tree has the wrong shape. Check it adversarially. (5) LEAK 1'S FIX IS AN ANTI-JOIN SWEEP ON EVERY COMMITTED APPLY TRANSACTION, and the plan admits its cost is unmeasured (u1). Ask what a builder does when it finds that hot: the plan says report rather than cap, but ask whether any clause would CATCH a silent cap. A cap that quietly bounds the sweep would leave exactly the leak the cascade exists to close, and would pass a test that only checks the common case. (6) EV-1 and EV-2 are described as ONE helper with TWO wirings. Ask whether an implementation can wire route 2 correctly and route 1 vacuously while both acceptances pass. (7) god_nodes/EV-5 is flagged a dev ruling fork. Ask whether EV-1..EV-4 are ACTUALLY unaffected if the ruling drops EV-5, or whether EV-3's helper contract silently depends on having three callers. Report BLOCKING, MAJOR and MINOR separately, and lead with the single most damaging finding.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-storage-libsql",
+    "hylla-search"
+  ],
+  "acceptance": [
+    "The verdict either EXHIBITS a concrete conforming implementation that satisfies every written acceptance clause in the tree while leaving at least one of the four leaks reachable at HEAD - described specifically enough to be built - or states plainly that no such implementation was found and names what was attacked to establish that. A verdict that merely lists concerns without attempting the exhibit fails this clause.",
+    "Every universal quantifier in every droplet acceptance in this cascade is enumerated and individually judged RANGES or ENUMERATES, with the tomorrow-test stated for each: what the check does when a new consumer, a new read path, or a new window-closing writer appears. A clause judged without its tomorrow-test stated fails this clause.",
+    "The protection status of probe_deleted_node_vector_leak.rs is decided adversarially and reported as a finding either way: name what mechanism, if any, would fail if a builder weakened, ignored or deleted it, and if none exists say so as a BLOCKING finding rather than noting it in passing. The plan relies on this file as its oracle.",
+    "The load-bearing cost premise is attacked, not accepted: whether NodeQuery truly carries no id filter and whether EVERY production impl of node_exists_at truly performs a full scope scan with a linear id compare. Report each impl found, by location, with its actual shape. A single counterexample refutes the cross-crate rejection and MUST be reported as BLOCKING if found.",
+    "The root EV node's empty acceptance under require_children_complete is judged legitimate-for-a-root or vacuous, WITH the argument, and cross-referenced against how the same shape was treated in cascade 28. An unargued verdict either way fails this clause."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/29-2026-09-01-endpoint-validity/EV.json",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "the plan under attack, including the shared-helper ruling and the three recorded unknowns"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "RED BY DESIGN - the plan's oracle, in no droplet paths array"
+    },
+    {
+      "ref": "docs/CASCADE_METHODOLOGY.md",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "one seam one oracle, and the inert-change test that separates an oracle from a guard"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. Adversarial reading of every record in docs/cascades/29-2026-09-01-endpoint-validity plus the production files their claims rest on, and of the two probe tests as SOURCE to judge what grades their content.",
+    "Runs NO cargo command. The proof twin owns the executed probe run; duplicating it here would collide on the hylla-storage-libsql suite for no added evidence, and this lens's question is about what the PLAN permits, not about what the tree currently does."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -808,6 +808,36 @@ propose it and a build persona execute it.
 **Falsifiable:** any brief instructing a `cas_*_qa_*` persona to edit, mutate, patch or revert a
 file. Any node whose mutation evidence traces only to the builder that wrote the test.
 
+### 5.3b THE VERDICT KEYS ON **BLOCKING** — a graded finding set must not collapse into a binary refusal (measured 2026-09-01)
+
+**A binary verdict over graded findings cannot converge, because a diligent lens ALWAYS finds a
+MAJOR.** Measured on a six-branch cascade: by round six the branches had converged hard — one went
+STILL-OPEN 4 → 1 with CLOSED 4 → 7, another reached CLOSED 10 / OPEN 1 — and **one verdict opened with
+the literal words `## BLOCKING` / `None.`** and was still `VERDICT: REFUTED` on the strength of one
+MAJOR and one MINOR. Under §5.4 that record is `failed` and terminal, so the seal is held by a lens
+that found nothing blocking. **Thirty-six lens runs on one cascade, converging the whole way, and the
+instrument could not say so.**
+
+**THE RULE.**
+- **BLOCKING → REFUTED.** Terminal, earns a fix, no discretion. §5.4 is untouched for this class:
+  one lens refuting IS the verdict.
+- **MAJOR → the verdict is REFUTED *UNLESS EVERY MAJOR IS DISPOSITIONED AS OWED, ON A NAMED NODE,
+  WITH AN OWNER*.** A MAJOR is never waved through — it is either repaired or it becomes recorded,
+  owned work that something later will fail on. Carried MAJORs must be listed in the seal's own
+  record, so the seal states what it is knowingly passing over.
+- **MINOR → recorded, never blocking.**
+
+**WHY THIS IS NOT LOWERING THE BAR.** Nothing here permits an unfixed defect to become invisible; it
+forbids a defect from being INVISIBLY BLOCKING. The failure it prevents is a real one: a node that is
+finished sits RED forever, and the next round's repair has nothing left to repair, so agents start
+inventing changes to justify a dispatch. **That is how a cascade turns from converging into churning.**
+
+**HOW TO TELL WHICH SITUATION YOU ARE IN — count, do not eyeball.** Track per round: BLOCKING items,
+and CLOSED vs PARTIALLY CLOSED vs STILL OPEN. **Converging looks like CLOSED rising and OPEN falling
+with BLOCKING going to zero.** Churning looks like the same count of findings each round with the
+spellings getting more exotic (§2.9b). A lens must be TOLD which severities bind, or it will escalate
+everything to be safe — and by round six that caution is the expensive failure, not the cheap one.
+
 ### 5.4 A SPLIT VERDICT IS NOT A PASS
 
 **The twins are asymmetric so that one can refute the other. Taking the half that agrees throws the

@@ -1,0 +1,91 @@
+{
+  "id": "PT-W12",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "a11y",
+  "title": "the editor still shows the fence state AFTER A RELOAD, rendered from the list row",
+  "objective": "THE HALF OF DL-263 CONDITION 2 THAT PT-W10 EXPLICITLY LEFT OUT, and the round-5 lens was right that leaving it out contradicted VISIBLE AT EVERY SURFACE. PT-W10 shows the fence state on the SAVE RESPONSE; reload the editor and the indication is gone, so a user who opens a template stored unfenced last week sees nothing at all. This droplet makes the indication survive a reload by rendering it from the LIST row PT-W11 supplies. || WHAT THIS DROPLET ADDS: the PromptTemplate DTO (app/src/lib/hylla/types.ts:378) gains the list-row fence state and app/src/settings/sections/PromptTemplatesSection.tsx renders the SAME indication PT-W10 renders on save, now from the listing, so a freshly loaded editor shows it with no save having happened in that session. It is an IDENTITY RENDER of the wire value for the same structural reason PT-W10 and the PT-W6 badge are: no fence-state VALUE is spelled in TypeScript, so a two-value conditional cannot pass by restating a known string, and a labelled GUARD checks that. || THE EDITOR DECIDES NOTHING. It does not compute fenced-ness and does not scan the body for markers - that would be a second authority over DL-253 RULING 4 and DL-263, divergent by construction. || WHY A SEPARATE DROPLET FROM PT-W10: their falsifiers are unrelated. Dropping the SAVE-RESPONSE discriminant reddens PT-W10 and leaves this green; dropping the LIST-ROW discriminant reddens this and leaves PT-W10 green. DL-241 splits them, and the reload is the observable that only this one has. || THE MARKER SPELLING IS IN THE SPEC AND IS GRADED BY THE BACKEND, exactly as in PT-W10: no owned path exposes the PT-R5 Rust constant to Playwright and none is invented, so the seeding save must be REPORTED UNFENCED by the backend or the arm reddens, which is what makes a drifted spelling fail rather than pass. || SCOPE FENCE AND WHAT IS NOT REACHED, NAMED: Playwright drives the HTTP devserver, so this grades the PT-W11 row and NOT the PT-W13 Tauri row; desktop reload visibility rests on this same component and is a residual stated here rather than a claim. || SCHEDULING, THE BINDING CONSTRAINT: this is the FIFTH Playwright droplet in this drop. PT-W6, PT-W7, PT-W8, PT-W10 and PT-W12 all run env -C app pnpm test:e2e settings-prompts.spec.ts, share port 4952 and share one corpus, so they are STRICTLY SERIAL and blocked_by carries it - this droplet is last. It additionally needs PT-W11, whose list row it reads. || UNKNOWNS AND SEAMS HAVE NO WRITER AND ARE FOLDED HERE. SEAM: the reloaded fence-state indication, rendered from the LIST row. || If the developer overturns DL-263, PT-R5 is deleted and this droplet is deleted with it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W10",
+    "PT-W11"
+  ],
+  "paths": [
+    "app/src/settings/sections/PromptTemplatesSection.tsx",
+    "app/src/lib/hylla/types.ts",
+    "app/tests/e2e/settings-prompts.spec.ts"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, and the observable is THE RELOADED PAGE, which is what makes it a different claim from PT-W10. Against a real running devserver: save a template body carrying the PT-R5 declared no-fence marker under a generated profile and confirm the backend REPORTS UNFENCED on that save - that report is how the marker spelling is graded, since a spelling drifting from the PT-R5 exported constant makes the backend answer FENCED or refuse, and the arm reddens. THEN RELOAD THE PAGE, WITH NO SAVE IN THE NEW SESSION, and the editor renders a fence-state indication on that row whose text is BYTE-IDENTICAL to the fence state carried on that row of the LIST response captured in the same test. Reload again after storing a FENCED body for the same key and the indication is byte-identical to the FENCED state the listing reports, with no unfenced indication left over. This is an IDENTITY RENDER quantified over the state the backend actually returned on the LISTING, so a third fence-state value added tomorrow renders with no edit to the component and no edit to this clause, and an editor that only remembers the last save response - which is exactly what PT-W10 alone leaves - FAILS. The indication is present and readable at 375x667, 768x1024 and 1280x800 and is exposed to assistive technology rather than conveyed by colour alone. An inert change fails - a DATED WITNESS re-derived 2026-09-01, not a check the builder runs: the PromptTemplate DTO (app/src/lib/hylla/types.ts:378) has no fence-state field and app/src/settings/sections/PromptTemplatesSection.tsx renders no fence state on any listing row. WHAT IT DOES NOT COVER, NAMED: Playwright drives the HTTP transport, so the PT-W13 Tauri list row is not rendered by any run here and desktop reload visibility is not observed.",
+    "GUARD - inert-satisfied, labelled as one, can only say NO. No fence-state VALUE is spelled in the component: rg -n --fixed-strings FENCED and rg -n --fixed-strings UNFENCED over app/src/settings/sections/PromptTemplatesSection.tsx each return ZERO matches, and rg -n --fixed-strings HYLLA_UNFENCED_CONTENT over app/src returns ZERO - the marker is spelled only in app/tests/e2e/settings-prompts.spec.ts, which is outside app/src. WHAT IT MISSES, NAMED BY ATTEMPT because a declared scope wider than the actual scope is the same defect as a mislabelled guard: these are FIXED-STRING SYNTAX RECOGNISERS over ONE file plus one token over app/src, so a display mapping imported from a sibling module, a value assembled by template literal or concatenation, a lookup keyed on an enum defined elsewhere, and a lowercase or localised spelling all evade them. Only the ORACLE catches a mapping that handles todays values and collapses a new one."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/settings/sections/PromptTemplatesSection.tsx:231",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the editor row region - the reloaded fence-state indication lands here, after PT-W6 has replaced the hardcoded badge and PT-W10 has added the save-response indication"
+    },
+    {
+      "ref": "app/src/lib/hylla/types.ts:378",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptTemplate DTO - gains the LIST-row fence state this droplet renders"
+    },
+    {
+      "ref": "app/tests/e2e/settings-prompts.spec.ts:214",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "the spec file this droplet extends after PT-W6, PT-W7, PT-W8 and PT-W10"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-W11.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "the HTTP list row carrying the fence state - this droplet reads it and must not compute a rival value"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 four conditions :9886 to :9898, entry at :9870 - condition 2 VISIBLE AT EVERY SURFACE, the half PT-W10 explicitly left out of scope"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 carve-out as amended - rendering REPORTS UNFENCED and the editor shows it"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 65,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e settings-prompts.spec.ts - against a real running devserver per HYLLA.md section 9; the script lives in app/package.json, there is NO root package.json. ONE Playwright agent at a time - port 4952 and the corpus are shared with PT-W6, PT-W7, PT-W8 and PT-W10, and the blocked_by chain W6 then W7 then W8 then W10 then W12 serializes all five. This droplet is LAST in that chain. Re-derive the spec-file baseline BEFORE editing and report both numbers.",
+    "env -C app pnpm check-types and env -C app pnpm lint - the DTO gains a field and neither is covered by any Cargo command.",
+    "THE GUARD CLAUSE, run and REPORTED with its output: rg -n --fixed-strings FENCED and rg -n --fixed-strings UNFENCED over app/src/settings/sections/PromptTemplatesSection.tsx and rg -n --fixed-strings HYLLA_UNFENCED_CONTENT over app/src, each ZERO matches. A GUARD has no falsifier by construction and is reported, never claimed to have gone red.",
+    "FALSIFIER, must be RUN and go RED, and BOTH mutations are in production this droplet owns: (1) in app/src/settings/sections/PromptTemplatesSection.tsx render the fence indication ONLY from the last save response and not from the listing row - the reload arm must go RED because a freshly loaded page has no save to read, and this is the mutation that discriminates this droplet from PT-W10; (2) hardcode the indication text while leaving the widened DTO in place - the identity assertion must go RED on the FENCED reload because both reloads then render the same string. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

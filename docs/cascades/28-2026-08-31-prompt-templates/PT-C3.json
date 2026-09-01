@@ -55,11 +55,11 @@
       "label": "DL-195 - the raw kind universe is open; the refusal must name the key rather than fold it"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9845",
+      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-263 - the declared-unfenced carve-out under four conditions; conditions 1 and 2 are what this seam must report at the wire"
+      "label": "DL-263 THE RULING - the four required conditions run :9886 to :9898, the entry itself beginning at :9870; conditions 1 and 2 are what this seam must report at the wire, and condition 4 (both marker families present is a typed REFUSAL) is relayed here from the PT-R5 render rather than decided here. The earlier :9845 citation was stale and sat inside DL-262."
     },
     {
       "ref": "SPEC.md:363",

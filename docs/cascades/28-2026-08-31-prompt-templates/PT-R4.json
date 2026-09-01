@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "PT-R3",
-    "PT-G2"
+    "PT-G2",
+    "PT-R7"
   ],
   "paths": [
     "crates/hylla-llm/src/prompts/effective.rs"

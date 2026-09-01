@@ -1,0 +1,79 @@
+{
+  "id": "PT-W13",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the Tauri list row carries the fence state - the desktop half of DL-263 condition 2 on the read path",
+  "objective": "THE DESKTOP TRANSPORT MIRROR OF PT-W11, minted in round 5 for the same reason: DL-263 condition 2 requires the declared no-fence state to be VISIBLE AT EVERY SURFACE, and the desktop LIST row carries none, so a template stored unfenced reloads on the desktop with nothing indicating it. PT-W5 makes the desktop WRITE result report UNFENCED; nothing made the READ path report it. || WHAT THIS DROPLET ADDS: PromptTemplateWire (app/src-tauri/src/settings_cmds.rs:91, widened by PT-W4 with profile, layer and body_hash) gains the FENCE STATE of the RESOLVED body, and prompt_list_impl (:265) fills it from the PT-R2 and PT-R5 checked render through to_wire_prompt (:188). THE COMMAND DECIDES NOTHING - a local marker scan would be a second authority over DL-253 RULING 4 and DL-263 and is refused. || THE STATE IS DERIVED PER ROW FROM THE RESOLVED BODY, WHICH IS WHY IT CANNOT BE INHERITED: DL-263 condition 3 attaches the opt-out to the EXACT BODY BYTES that declare it, so a row whose override is deleted and falls back to the builtin reports FENCED again with no invalidation step. That is graded rather than assumed. || SCOPE FENCE: the HTTP mirror is PT-W11 and the editor rendering is PT-W12. This droplet changes only the wire row and the list command. || WHAT IT DOES NOT REACH, NAMED RATHER THAN IMPLIED: Playwright drives the HTTP devserver, so no e2e run in this cascade renders THIS wire row. Desktop editor visibility rests on the SAME React component PT-W12 grades over HTTP, and that is a residual stated here rather than a claim made anywhere. || UNKNOWNS AND SEAMS HAVE NO WRITER AND ARE FOLDED HERE. SEAM: the fence-state field on the Tauri list row and its derivation from the checked render. || app/src-tauri is workspace-EXCLUDED, so the manifest-path run is the only evidence. If the developer overturns DL-263, PT-R5 is deleted and this droplet is deleted with it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W9",
+    "PT-R5"
+  ],
+  "paths": [
+    "app/src-tauri/src/settings_cmds.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE ON THE TAURI LIST ROW, one command, three arms, every value read OFF the wire row and none inferred from bytes. Against a real on-disk settings.db: (1) with a settings row stored under a generated profile P whose body carries the PT-R5 declared no-fence marker, the prompt list command for P returns that key badged Settings AND reports its fence state as UNFENCED; (2) with a row for the SAME key under P whose body carries the enclosure markers instead, the same call reports FENCED; (3) DL-263 CONDITION 3 ON THE READ PATH: deleting the unfenced override from arm 1 and repeating the byte-identical call returns that key badged Default with the REGISTRY bytes and reports FENCED, because every builtin stays fenced and the opt-out attaches to the exact body bytes that declared it - so an implementation that stores the fence state as a column, caches it per key or per profile, or lets it survive the body it came from FAILS. THIS RANGES OVER THE RETURNED ROWS RATHER THAN OVER SAMPLED KEYS: the assertion walks EVERY row the command returns and requires each to carry a fence state the render also produces for that row resolved body, so a command that fills the field for the key the test stored and leaves it absent or constant elsewhere FAILS. The fence state is the one the PT-R2 and PT-R5 checked render produced, so a rule that render gains tomorrow reaches this surface with no edit here. WHAT IT DOES NOT COVER, NAMED: it observes the Tauri wire row only. No Playwright run in this cascade renders this row, so desktop EDITOR visibility is not observed by this droplet and is not claimed by it. An inert change fails: a DATED WITNESS re-derived 2026-09-01, PromptTemplateWire (app/src-tauri/src/settings_cmds.rs:91) has no fence-state field of any kind and prompt_list_impl (:265) takes only a SettingsDb."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/settings_cmds.rs:91",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptTemplateWire - the wire row PT-W4 widens with profile, layer and body_hash and this droplet widens with the fence state"
+    },
+    {
+      "ref": "app/src-tauri/src/settings_cmds.rs:265",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_list_impl - takes only a SettingsDb today; to_wire_prompt at :188 is the projection the derivation lands in"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R2 and PT-R5 checked render - the SOLE authority over fenced-ness; this command asserts through it and re-implements nothing"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 four conditions :9886 to :9898, entry at :9870 - condition 2 is why the desktop read path owes this and condition 3 is why the state is derived rather than stored"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 carve-out as amended - VISIBLE AT EVERY SURFACE, which includes the desktop transport"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 85,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E test(prompt_list_fence_state_tauri) - the ONLY evidence for this workspace-EXCLUDED crate, so the workspace all-features check is blind to it. Re-derive the filter baseline BEFORE editing and report both numbers. NARROWEST-COMMAND DISJOINTNESS: the filter is disjoint from PT-W4, PT-W5 and PT-W9, but all four run the same manifest-path command against the same target dir and the first three edit the SAME file, so the chain W4 then W5 then W9 then W13 is strictly serial and this droplet is the tail.",
+    "FALSIFIER, must be RUN and go RED, every mutation in app/src-tauri/src/settings_cmds.rs which this droplet owns: (1) hardcode the fence state to FENCED for every row - arm 1 must go RED; (2) compute it once for the first resolved row and reuse it - the every-row half must go RED once the listing holds one unfenced and one fenced body, which proves the field is derived per row; (3) compute it with a local substring test for the enclosure markers rather than the checked render - arm 3 must go RED for a body declaring neither family, because the local test cannot produce the typed outcome the render does; (4) cache the state per (profile, key) so it survives deletion of the override - arm 3 must go RED by reporting UNFENCED for a row now serving the fenced builtin, which is DL-263 condition 3 directly. Restore all four and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

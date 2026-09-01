@@ -12,7 +12,8 @@
   "blocked_by": [
     "PT-S3",
     "PT-P3",
-    "PT-P6"
+    "PT-P6",
+    "PT-P9"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
