@@ -1,0 +1,48 @@
+{
+  "id": "DD-DOC-FIX3",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guarantee is anchored in the module doc and cannot be assembled from fragments",
+  "objective": "ANCHOR THE GUARANTEE POSITIONALLY: it must appear inside the file's LEADING MODULE-DOC BLOCK - the contiguous run of module-doc lines at the top of the file, before the first item - and the match must happen WITHIN THAT BLOCK ALONE. WHY PRESENCE-ANYWHERE FAILED, and it failed on the ONE property it existed to buy. The extractor filters comment lines and joins ALL of them into a single string, then searches that string once. So the phrase can be ASSEMBLED ACROSS UNRELATED ITEMS from fragments that are nowhere adjacent in the source; and it can survive on a PRIVATE HELPER after being deleted from the documentation a reader actually meets, leaving the lock green through exactly the deletion it claims to detect. The code called that over-acceptance safe. It is not - it is a silent pass. A LEADING MODULE-DOC BLOCK IS DECIDABLE WITHOUT RESOLVING ITEMS, which is what makes this different from every earlier round: it is a POSITION, not a judgement about prose. It kills cross-item assembly because only one contiguous block is read; it kills the private-helper hole because a module doc is not an item's doc; and it is where a reader meets a file's contract. A PROSE CHANGE IS EXPLICITLY AUTHORISED HERE AND THE EARLIER PROHIBITION IS LIFTED. Two of the three files already state the guarantee in their module doc; the third states it only on an item. Add the sentence to that file's module doc. THE PREVIOUS ROUNDS FORBADE TOUCHING PROSE AND THAT CONSTRAINT IS WHAT FORCED THE RULE TO CONTORT - a file-level guarantee belongs in the file-level documentation, and moving it there is an improvement rather than a concession. Do not delete the existing item-level sentence; an item may legitimately restate its own contract. DECIDE AND RECORD ONE OPEN QUESTION: block-form module documentation is legal Rust and the current predicate cannot see it. Either admit it or refuse it deliberately, and say why. Refusing is defensible IF the failure is a loud red rather than a silent pass, because all three files use the line form today and a future file using the block form would fail visibly and be fixed - but that reasoning must be WRITTEN, not assumed. ALSO CORRECT AN OVERCLAIM RATHER THAN CHASING IT: the self-scan searches four exact former spellings, so a RENAMED reintroduction of the negation machinery evades it. It is a guard over four names, not a proof that no negation analysis remains. Say that plainly where the claim is made; do not attempt to detect arbitrary renamed reintroductions, which is the same undecidable trap in a new costume. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX2",
+    "DD-DOC-FIX2-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-doc/src/loader.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "THE GUARANTEE IS PRESENT IN THE LEADING MODULE-DOC BLOCK OF ALL THREE FILES, and its absence from that block REDS EVEN WHEN IT REMAINS ELSEWHERE IN THE FILE. That second half is the whole point and is what round five refuted: accept-vs-control over synthetic sources where the control carries the sentence ONLY on a later item, or split across two non-adjacent doc comments, and MUST FAIL while the real files PASS.",
+    "GUARD, and labelled one: the DENIAL half still REDS on a false ordering claim placed in an ordinary comment inside the test module. It can only say NO, and it is here so that narrowing the affirmative half again cannot narrow the denial with it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config. Re-derive the baseline BEFORE any edit; it is 182 passed and 1 skipped at HEAD.",
+    "THE CROSS-ITEM ASSEMBLY CASE IS MANDATORY AND IS THE ROUND-FIVE REFUTATION MADE EXECUTABLE: a synthetic source whose module doc lacks the sentence while two later, non-adjacent doc comments each carry half of it MUST RED. A rule that still joins the file into one string passes this and is refused.",
+    "THE PROSE ADDITION IS PART OF THE DIFF. Report it explicitly and confirm the other two files' prose is untouched.",
+    "FALSIFIER, MUST BE RUN AND GO RED TWICE, MUTATING THE SOURCE UNDER TEST AND NEVER AN ASSERTION: delete the sentence from one file's MODULE DOC while leaving it on an item in the same file, and confirm the affirmative half REDS - that is the exact silent pass this droplet closes; then place a false ordering claim in an ordinary test-module comment and confirm the DENIAL half REDS. RETAIN THE VERBATIM OUTPUT of both, because two prior rounds had their mutation REDs called UNVERIFIED for want of a retained artifact.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
