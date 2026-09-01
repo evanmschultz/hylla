@@ -1,0 +1,56 @@
+{
+  "id": "CW-N14",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an answered refutation clears its split verdict; an unanswered one still does not",
+  "objective": "A SPLIT BUILD-QA VERDICT IS CURRENTLY UNRESOLVABLE ONCE BOTH TWINS ARE TERMINAL, AND FOUR NODES IN THIS CASCADE ARE STUCK IN THAT STATE TODAY. The checker reports the split correctly and its reasoning is right - one lens refuting IS the verdict, and the agreeing half is not a pass - but NOTHING CAN ACT ON THE REPORT, so it is a permanent red that no work will ever clear. REPRODUCED BY THE ORCHESTRATOR ATTEMPTING EVERY ROUTE THE TOOLING OFFERS, all refused, and each refusal is individually CORRECT which is what makes this a design gap rather than a bug in any one guard. Rerunning the refuted falsification twin succeeds and mints a fresh round, but the split check compares the BASE pair, so the new round does not clear it. Rerunning the PROOF twin is refused because a rerun supersedes a REFUTED round and a live twin is amended in place. Setting the proof twin to failed is refused because complete is TERMINAL with no legal transition. So the only state that would clear the report is unreachable. THE UNDERLYING QUESTION, AND IT IS A DESIGN DECISION RATHER THAN A PATCH: the check keys on the BASE twin ids while reruns mint ROUND-SUFFIXED successors, so a cascade that does exactly what the methodology asks - rerun the refuted lens - still reports red forever. Either the check must follow ROUNDS and grade the LATEST pair, or the correction must be made expressible. DECIDE DELIBERATELY AND RECORD THE WHY. If the check follows rounds, define precisely what the latest pair IS when the two lenses have run different numbers of rounds - that is the case that makes a naive latest-wins rule wrong. If instead a terminal proof twin becomes correctable, say what stops that from becoming a general escape hatch out of terminal status, because TERMINAL-MEANS-TERMINAL is load-bearing everywhere else and must not be weakened to fix a reporting problem. A THIRD OPTION EXISTS AND MAY BE THE RIGHT ONE: leave both mechanisms alone and let the SEAL, not the pair check, own whether a refuted round was answered. Judge it. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N13",
+    "CW-N1",
+    "CW-N12",
+    "CW-N2-build-qa-proof",
+    "CW-N11",
+    "CW-N2",
+    "CW-N3-build-qa-proof",
+    "CW-N1-build-qa-proof",
+    "CW-N10",
+    "CW-N3",
+    "CW-N11-build-qa-proof",
+    "CW-N10-build-qa-proof"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/node_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A CASCADE THAT RERUNS A REFUTED BUILD-QA LENS AND PASSES THE NEW ROUND NO LONGER REPORTS A SPLIT VERDICT FOR THAT TARGET, while a target whose refutation was NEVER answered STILL DOES. Both halves are required and they are the whole clause: the first is what makes the report actionable, and the second is what stops the fix being achieved by deleting the check. Proven accept-vs-control on real records in this cascade, which already contains four answered-by-rerun targets and can be given an unanswered one."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/node_test.py, plus python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Re-derive both baselines BEFORE any edit; the cascade currently reports a nonzero problem count and the four split verdicts are part of it.",
+    "THE FOUR REAL STUCK TARGETS ARE THE FIXTURE. Do not invent synthetic records where live ones exist - if the change is right, the live count drops by exactly four and nothing else moves. Report the before and after problem lines, not just the totals.",
+    "TERMINAL-MEANS-TERMINAL MUST NOT BE WEAKENED AS A SIDE EFFECT. Assert that a complete node still refuses every status transition, and that a rerun still refuses a non-refuted twin. Whichever option is chosen, those two guards stay green.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: make the check ignore split verdicts entirely and confirm the UNANSWERED control case goes GREEN when it must stay RED. That is the mutation that distinguishes a real fix from deleting the check, and it is the one this droplet most needs to prove it did not do.",
+    "IF THE DECISION CHANGES WHAT AN AUTHOR MAY DO, docs/cascades/FORMAT.md moves in the same change."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

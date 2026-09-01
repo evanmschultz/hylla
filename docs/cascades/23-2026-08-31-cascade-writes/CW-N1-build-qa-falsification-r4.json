@@ -1,0 +1,43 @@
+{
+  "id": "CW-N1-build-qa-falsification-r4",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification on CW-N1 \u2014 attack the split ordering and the surviving guards",
+  "objective": "BUILD-QA on CW-N1, which is SHIPPED. DL-213 requires QA twins on EVERY droplet, routine included; the deterministic suite is a FLOOR that catches compile and test failure and nothing else, so it never substituted for this lens.\n\nWHAT LANDED, from the builder's own report - every claim here is a CLAIM TO CHECK against the diff and the real bytes, never accepted:\n  .claude/skills/cascade/node.py gained PATH_SHAPED = {paths, crates}; AMENDABLE became {acceptance, validation_plan} | PATH_SHAPED; cmd_replace flattens a PATH_SHAPED field through _split BEFORE the emptying check.\n  .claude/skills/cascade/node_test.py gained cases. Counts reported: 50/50 before, 54/54 after.\n  Falsifier A, PATH_SHAPED removed from AMENDABLE: reported 51/54 with the not-replaceable refusal.\n  Falsifier B, verbatim storage instead of _split: reported 52/54, create=['a/x.rs','a/y.rs','b/z.rs'] versus replace=['a/x.rs,a/y.rs','b/z.rs'].\n\nTHE ORACLE YOU ARE GRADING, from CW-N1 acceptance clause 1: for the SAME element list, create and replace must produce the IDENTICAL paths array. An INERT change must FAIL it, and a VERBATIM implementation must ALSO fail it.\n\nTHE ORCHESTRATOR ALREADY EXERCISED IT ON A REAL RECORD - re-derive this rather than trusting it. CW.paths was repaired through the new writer with a single comma-packed --value, and read back as two separate elements: ['.claude/skills/cascade/node.py', '.claude/skills/cascade/node_test.py']. That was the droplet's own recorded follow-up and its first production use.\n\nEXECUTE, do not infer, and report VERBATIM:\n  python3 -B .claude/skills/cascade/node_test.py .\n  git diff -- .claude/skills/cascade/node.py .claude/skills/cascade/node_test.py\nConfirm or refute 54/54. A count you did not run is not evidence.\n\nSPECIFIC ATTACK SURFACES, ranked by where this change can actually be wrong:\n1. ORDERING. _split runs BEFORE the emptying check. Prove `replace --field paths --value \",\"` is REFUSED rather than silently blanking the scope, and that `replace --field paths` with no --value is still refused.\n2. THE GUARDS THAT MUST STILL FIRE: replace --field blocked_by still REFUSED naming block and unblock; the backtick guard in cmd_replace untouched and still refusing a --value holding a backtick pair; --value-file still reaching one element.\n3. SCOPE CREEP. AMENDABLE must have widened by EXACTLY paths and crates. SETTABLE, blocked_by, outcome, id, parent, kind, target_id must be untouched. context_blocks belongs to CW-N3 and must NOT have been touched here.\n4. THE EQUIVALENCE ITSELF. Drive create and replace with the same elements supplied in DIFFERENT shapes - one comma-packed --value versus repeated --value flags - and confirm the stored array is identical in both directions, including element ORDER.\n5. PROSE MUST STAY VERBATIM. acceptance and validation_plan must NOT split on commas. A clause containing a comma must survive whole; that is the whole reason PATH_SHAPED is a subset rather than the rule.\n\nAlso grade the COMMENTS the diff adds against HYLLA.md section 8: they must say WHY, never HOW and never history. A comment naming a date, a round, or a DL number as narrative is a finding.\n\nRE-DERIVE every line number before relying on it, including any in this brief.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N1",
+    "CW-N12",
+    "CW-N2-build-qa-proof",
+    "CW-N11",
+    "CW-N2",
+    "CW-N3-build-qa-proof",
+    "CW-N1-build-qa-proof",
+    "CW-N10",
+    "CW-N3",
+    "CW-N11-build-qa-proof",
+    "CW-N10-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

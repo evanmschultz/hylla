@@ -20,7 +20,13 @@
     "CW-N11-build-qa-falsification",
     "CW-N12-build-qa-proof",
     "CW-N12-build-qa-falsification",
-    "CW-N13"
+    "CW-N13",
+    "CW-N3-build-qa-falsification-r3",
+    "CW-N1",
+    "CW-N2-build-qa-proof",
+    "CW-N2",
+    "CW-N1-build-qa-proof",
+    "CW-N14"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",
