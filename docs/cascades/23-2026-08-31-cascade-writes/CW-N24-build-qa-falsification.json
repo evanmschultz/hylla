@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N24"
+    "CW-N24",
+    "CW-N24-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

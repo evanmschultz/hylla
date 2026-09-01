@@ -1,0 +1,46 @@
+{
+  "id": "CW-N25",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Stop hardcoding the suite count in prose that cannot be checked",
+  "objective": "THE SUITE THAT ENFORCES A DRIFT RULE REPRODUCES THAT DRIFT INSIDE ITSELF. CW-N24 acceptance clause eight says the suite count must be RE-DERIVED and reported as observed, and forbids carrying 103, 107 or 112 forward as fact - because the count has drifted repeatedly in this chain. THREE DOCSTRINGS IN THE SUITE HARDCODE IT ANYWAY. RE-DERIVE: .claude/skills/cascade/node_test.py:220, :226 and :623 each embed a literal 119 of 119 in prose. The CW-N24 proof lens reported ONE of these; the orchestrator found THREE. All are ACCURATE TODAY and all are GUARANTEED TO ROT - the count has already moved 107 to 112 to 119 within this cascade, and this node own outcome evidence still cites 112 and no longer reproduces. WHY A LITERAL IS THE WRONG INSTRUMENT HERE, and it is not a tidiness point: the sentences use the count to make a MEASUREMENT claim - that some boundary was tried and the suite stayed green at that number. The number is doing rhetorical work it cannot support, because nothing re-checks it and no gate can. When it rots, the sentence does not merely go stale, it makes a FALSE measurement claim while reading as evidence. That is the same shape as the two docstring defects found on the sibling cascade today: a true statement compressed or pinned until it became checkably wrong. THE REPAIR IS TO KEEP THE MEASUREMENT AND DROP THE FIGURE. Say that the boundary was tried and the suite stayed GREEN, without naming a total that only a rerun can confirm. The green is the load-bearing fact; the specific total is not, and it is the only part that can go false on its own. DO NOT delete the surrounding explanation - the orchestrator has ruled those passages ACCEPTABLE under HYLLA.md section 8 as measurement-as-WHY rather than changelog, since each states a measured boundary that explains why a constant is what it is. Removing them would trade an honesty defect for an unexplained constant. NO BEHAVIOUR CHANGES. This is comment text only and the suite must run identically.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N24-build-qa-proof"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "NO SUITE-COUNT LITERAL REMAINS IN ANY DOCSTRING OR COMMENT IN .claude/skills/cascade/node_test.py. RECOGNISER a reviewer can run: a search for a digit-slash-digit total in prose returns nothing. State what the recogniser misses - it cannot see a count spelled in words (GUARD)",
+    "THE MEASUREMENT SURVIVES THE EDIT. Each of the three passages still states that the boundary was TRIED and that the suite stayed GREEN, so the constant it explains is still justified. A reader must still learn WHY the bound is what it is; deleting the explanation to remove the number is the wrong repair and fails this clause.",
+    "NO BEHAVIOUR CHANGE: the suite runs and reports the SAME number of cases before and after, and that number is re-derived and reported rather than carried forward. Confirm by diff that only comment or docstring lines changed (GUARD)"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 6,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py",
+    "RE-DERIVE THE COUNT AND REPORT WHAT YOU OBSERVE, before and after. Do not carry 107, 112 or 119 forward as fact - that is the very defect this droplet repairs.",
+    "THERE IS NO FALSIFIER FOR A COMMENT REPAIR AND INVENTING ONE WOULD BE THEATRE. Grading is by the recogniser plus a diff showing only comment lines changed. A mutation that reddened a case would prove the droplet changed behaviour it is forbidden to change - say so rather than manufacturing a red.",
+    "DO NOT EDIT node.py - every planner, every QA landing and the orchestrator own record writes execute it, and a torn read there makes the write path for every cascade record unreliable. This droplet touches node_test.py ONLY.",
+    "DO NOT CREATE ANY FILE UNDER .claude/skills/cascade/ - the second-writer guard globs that directory on the REAL tree, so a stray file makes the suite report a false SECOND WRITER. Keep any scratch OUTSIDE the repository.",
+    "DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
