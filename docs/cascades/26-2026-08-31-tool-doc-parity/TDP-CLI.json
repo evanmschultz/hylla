@@ -1,0 +1,90 @@
+{
+  "id": "TDP-CLI",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the CLI ingest warning reaches the help an operator actually renders",
+  "objective": "THE UNTRUSTED-CODE WARNING HAS A THIRD, UNOWNED COPY AND NO TEST TOUCHES IT. Re-derived 2026-08-31: crates/hylla-cli/src/cmd/ingest.rs:57-59 is a clap doc comment on IngestAction::Repo - enum at :56, arm at :60 - carrying the same two sentences as crates/hylla-mcp/src/registry.rs:446-447 and crates/hylla-mcp/src/tools/ingest.rs:597-598. TDP-LOCK locks the two hylla-mcp copies against each other; without this droplet the cascade can close green while the CLI copy silently drifts or disappears. DL-250 (docs/MVP_DECISIONS_LOG.md:9014) names EVERY ingest tool definition AND CLI SURFACE, so the CLI copy is in the ruling's scope and being outside a test is the defect. REACHABILITY IS SETTLED BY EXECUTION AND THE ANSWER IS GREEN, SO THIS DROPLET IS A LOCK AND NOT A REPAIR. Executed read-only 2026-08-31, CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo run -q -p hylla-cli --bin hylla -- ingest --help renders the repo row ending: WARNING: ingestion runs language servers, which EXECUTE code from the ingested source. Ingest only trusted code - and hylla ingest repo --help renders the same about line. TWO MEASURED FACTS CORRECT WHAT THIS RECORD PREVIOUSLY ASSERTED, and both change what a test may assert. FIRST, clap derive takes the first PARAGRAPH into about, not the first LINE; :57-59 is one paragraph with no blank line, so all three lines land in about and the subcommand-list row carries the COMPLETE warning. The earlier wording here said clap puts only the FIRST doc line into about and the rest into long_about; that is MEASURED FALSE and is struck. SECOND, CLAP STRIPS THE TERMINAL PERIOD from a rendered about line: the source sentence ends 'Ingest only trusted code.' and every rendered surface ends 'Ingest only trusted code'. The abandon row loses its source period the same way. So the observable is the RENDER and never the source string, and a test quoting the source literal verbatim would RED on UNMODIFIED production - which is exactly why acceptance names the period-free rendered form and forbids chasing the artifact with a production edit. THE WARNING STAYS A WARNING. DL-250 rules that MVP ingestion runs code, assumes trusted input, builds NO ingest-side trust gate, and that this warning IS the entire control - so do not add a confirmation prompt, a refusal, or a trust check, and do not demote the text to a non-rendered comment. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "THE COMPLETE UNTRUSTED-CODE WARNING IS PRESENT IN THE HELP TEXT THE INGEST SURFACE RENDERS TO AN OPERATOR, ENFORCED BY A TEST RATHER THAN BY HAND, AND ASSERTED EXACTLY AS THE SURFACE RENDERS IT. The test builds the real clap Command from the production types and renders the help an operator gets for BOTH surfaces: the hylla ingest subcommand list, whose repo row carries the about line, and hylla ingest repo --help. CLAP STRIPS THE TERMINAL PERIOD from about/long_about - measured 2026-08-31 by executing the binary: crates/hylla-cli/src/cmd/ingest.rs:59 ends the sentence 'Ingest only trusted code.' WITH a period and every rendered surface ends 'Ingest only trusted code' WITHOUT one, the same stripping the abandon row shows. So the RENDER and never the source string is the observable, and the asserted literal carries NO terminal punctuation; an assertion quoting the source literal verbatim REDS on UNMODIFIED production and is refused. THE ASSERTION IS ONE CONTIGUOUS SPAN COVERING BOTH SENTENCES - the rendered help contains 'which EXECUTE code from the ingested source. Ingest only trusted code' - so deleting the imperative alone breaks the span and REDS, and deleting the warning sentence alone breaks the span and REDS, and neither sentence can vanish under a passing test. A looser substring that either sentence alone would satisfy is NOT an oracle and does not satisfy this clause; neither does asserting on the source string, on a constant, or on a doc comment read back from anywhere other than rendered clap help, because the defect being closed is text that exists in the source and never reaches the operator. NO PRODUCTION CHANGE IS REQUIRED AND NONE IS LICENSED BY DEFAULT: the render measures GREEN on both surfaces today, so this droplet is a LOCK and not a repair. A builder measuring otherwise re-derives first and reports the rendered help verbatim; any production edit MUST keep the source sentence byte-identical to the two hylla-mcp copies at crates/hylla-mcp/src/registry.rs:447 and crates/hylla-mcp/src/tools/ingest.rs:598, and an edit whose only purpose is to chase clap's punctuation stripping is REFUSED."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:56-60",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "Ingest only trusted code.",
+      "label": "the third copy - a clap doc comment on IngestAction::Repo at :57-59 with the enum arm at :60"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:71",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "#[command(long_about = None)]",
+      "label": "the sibling arm that deliberately suppresses long help - the attribute is at :71 and the explanatory comment naming it is at :69-70"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs:443-452",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "Ingest only trusted code.",
+      "label": "the copy TDP-LOCK owns - same text different crate no shared file"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9012-9017",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "anchor_text": "DO NOT INGEST UNTRUSTED CODE",
+      "label": "DL-250 - names the CLI surface explicitly and rules the control is a warning not a gate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli. Run it BEFORE any edit to re-derive the baseline. DISJOINT from TDP-LOCK's -p hylla-mcp in what it ASSERTS, and the two share no file. SCHEDULING EDGE, NAMED RATHER THAN LEFT SILENT: hylla-cli DEPENDS on hylla-mcp (crates/hylla-cli/Cargo.toml:29), so this command COMPILES the crate TDP-LOCK mutates. Every TDP-LOCK falsifier deletes string-literal content only, so hylla-mcp always compiles and no assertion here reads hylla-mcp text - the two droplets stay genuinely concurrent, with cargo's build lock as the only interaction, which HYLLA.md section 5 rules is not a reason to serialize. If a TDP-LOCK falsifier is ever widened past a string literal, this becomes a blocked_by.",
+    "REPORT THE RENDERED HELP VERBATIM in the outcome, for BOTH surfaces, so the reachability question is settled by bytes rather than by the clap derive rules being quoted. BASELINE MEASURED 2026-08-31, A HINT TO RE-DERIVE AND NEVER A FACT: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo run -q -p hylla-cli --bin hylla -- ingest --help renders the repo row ending 'which EXECUTE code from the ingested source. Ingest only trusted code' with NO terminal period, and hylla ingest repo --help renders the same about line. The whole doc comment reaches about because clap takes the first PARAGRAPH and :57-59 has no blank line.",
+    "FALSIFIER ONE, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: delete ONLY the source sentence 'Ingest only trusted code.' from crates/hylla-cli/src/cmd/ingest.rs:59, leaving the preceding warning sentence at :58 intact, and confirm the test REDS. Restore and confirm green.",
+    "FALSIFIER TWO, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: delete the whole warning from the doc comment at crates/hylla-cli/src/cmd/ingest.rs:58-59, leaving the first summary line at :57 intact, and confirm the test REDS naming the missing text. Restore and confirm green.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-cli --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires the droplet to build and lint clean alone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T22:12:00Z",
+      "author": "cas_rs_plan",
+      "body": "OWED NON-WRITABLE FIELD EDIT - sizing is create-only and node.py exposes no writer for it (SETTABLE node.py:50-51, AMENDABLE node.py:71, rule stated at node.py:48-49), so only a hand edit by the orchestrator can apply this. THE RECORD IS INTERNALLY INCONSISTENT AS IT STANDS: prod_files 1 with prod_symbols 0 and prod_loc 0 claims a production file is touched while no production symbol or line changes. EXACT REPLACEMENT for the TDP-CLI.json sizing object: prod_symbols 0, prod_loc 0, test_loc 45, prod_files 0. BASIS: the rendered-help question is now SETTLED GREEN by execution - both surfaces already carry the complete warning, measured 2026-08-31 - so this droplet is a LOCK, changes no production byte, and prod_files 0 is the honest count. test_loc 45 stands re-derived: one test fn building the clap Command from the production types, rendering help for hylla ingest and for hylla ingest repo, and asserting the contiguous two-sentence span on each. Counts are TELEMETRY per DL-241 and none of this is a veto. DELIBERATELY NOT ALSO APPENDED TO sizing_rederived: doing both is the exact comment-versus-field ambiguity r3 MINOR 2 raised on TDP-LOCK, where a value landed on the append path while the planner field kept asserting zeros. ONE mechanism here - this comment is the authority, and it is struck by appending the APPLIED BY ORCHESTRATOR marker once the field is set (check_nodes.py:1194-1202)."
+    },
+    {
+      "ts": "2026-08-31T22:20:00Z",
+      "author": "cas_rs_plan",
+      "body": "OWED NON-WRITABLE FIELD EDIT - RE-REGISTERED, because the preceding comment on this node NEUTRALIZED ITSELF. check_nodes.py:1195-1197 counts a comment as owed only while its body lacks the strike marker, and that comment quoted the marker verbatim while explaining how to strike it, so the queue never saw the item and the checker reported zero advisories on this node for an edit that has not been applied. Comments are append-only, so the earlier text stands and this one carries the claim. EXACT REPLACEMENT for the TDP-CLI.json sizing object: prod_symbols 0, prod_loc 0, test_loc 45, prod_files 0. sizing is create-only with no node.py writer (SETTABLE node.py:50-51, AMENDABLE node.py:71, rule at node.py:48-49), so only a hand edit by the orchestrator can apply it. BASIS: prod_files 1 with prod_symbols 0 and prod_loc 0 is internally inconsistent - it claims a production file is touched while no production symbol or line changes. The rendered-help question is SETTLED GREEN by execution, both surfaces already carrying the complete warning as measured 2026-08-31, so the droplet is a LOCK, changes no production byte, and prod_files 0 is the honest count. test_loc 45 stands re-derived: one test fn building the clap Command from the production types, rendering help for hylla ingest and for hylla ingest repo, and asserting the contiguous two-sentence span on each. Counts are TELEMETRY per DL-241 and none of this is a veto. Strike THIS comment, not the earlier one, once the field is set - and do it by appending the strike marker check_nodes.py:1197 names, which is deliberately not spelled here."
+    },
+    {
+      "ts": "2026-09-01T01:00:00Z",
+      "author": "orchestrator",
+      "body": "DISPOSITION OF THE OWED sizing EDIT: NOT APPLIED, AND DELIBERATELY NOT BY HAND. The repairing planner is correct that the sizing FIELD has no writer - the sizing verb only APPENDS to sizing_rederived - and its suggested remedy was a hand edit of the JSON. I am refusing that REMEDY, not the finding. Cascade records are writable ONLY through node.py; hand-editing one would put the tree in a state no tool produced and no tool can reproduce, which is worse than a field reading zero.\n\nTHE MEASURED VALUES ARE NOT LOST. This node's re-derived counts live in the append path and in the planner's comment above. A reader should treat sizing_rederived as current and the zeroed sizing field as an artefact of create time.\n\nTHIS IS THE FOURTH node.py WRITE GAP FOUND THIS SESSION, alongside the split-verdict deadlock, the un-rerunnable failed seal, and write-once outcome. It belongs to the cascade-writes cascade with the others. A field the FORMAT requires, that QA is asked to re-derive, and that no verb can correct after create, will keep producing exactly this comment."
+    }
+  ],
+  "outcome": null
+}

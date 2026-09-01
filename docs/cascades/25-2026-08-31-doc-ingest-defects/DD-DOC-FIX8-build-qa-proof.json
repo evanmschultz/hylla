@@ -1,0 +1,42 @@
+{
+  "id": "DD-DOC-FIX8-build-qa-proof",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: the unified prose source in the doc-lock",
+  "objective": "IS THE BUILD'S CLAIM SUPPORTED? DD-DOC-FIX8 made a STRUCTURAL change rather than an eleventh point fix: the doc-lock's two halves now consume ONE shared prose source covering line comments, block comments with gutters, and doc attributes. The premise was that every one of ten prior defects had the same cause - the halves disagreeing about what counts as prose - so unifying makes the asymmetry structurally impossible instead of repeatedly patched. GRADE THE PREMISE, NOT JUST THE DIFF. Is the shared source genuinely the ONLY path both halves read? A unification that leaves either half with a second private route restores the exact class it claims to have closed, and would pass a naive reading of the diff. THEN GRADE THE DIRECTION THAT IS EASY TO GET WRONG: unifying must not have NARROWED the affirmative half down to the denial half's older, smaller view. That trades one asymmetry for its mirror image. Confirm a TRUE claim is still accepted in every form previously accepted - line comment, block comment, guttered block comment, and doc attribute. Re-derive the suite yourself; the builder reports 34 passed / 1 skipped for hylla-doc.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX8",
+    "DD-DOC-FIX7-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - whether the shared source is the only path for BOTH halves, which prose forms each half now reaches, and an executed suite count - not what the builder reported."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc, and the two-crate form with -p hylla-config. Report both counts you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

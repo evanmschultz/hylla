@@ -32,10 +32,16 @@
       "label": "the shipped plus-https user agent whose shape this resolver rejects"
     },
     {
-      "ref": "crates/hylla-config/src/provenance.rs:1-20",
+      "ref": "crates/hylla-config/src/provenance.rs:19-27",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "Resolved and Provenance - what a declared value carries"
+      "label": "Provenance - the layer that supplied a resolved value"
+    },
+    {
+      "ref": "crates/hylla-config/src/provenance.rs:45-50",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Resolved - what a declared value carries alongside its provenance"
     },
     {
       "ref": "crates/hylla-config/src/web.rs",

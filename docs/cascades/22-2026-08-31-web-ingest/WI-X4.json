@@ -19,9 +19,10 @@
   ],
   "crates": [],
   "acceptance": [
-    "THE ORACLE: the fenced accessor on an extracted article returns a string that contains the HYLLA_DATA open marker and the HYLLA_DATA close marker exported by hylla-llm, with the extracted body text appearing strictly BETWEEN them and the caller task text appearing BEFORE the open marker. Asserted by locating both markers in the returned string and checking the body offset falls between them - not by checking the string merely contains the markers somewhere, which a concatenation in the wrong order would satisfy.",
+    "THE ORACLE: the fenced accessor on an extracted article, called with a caller-supplied task string, returns a string that contains the HYLLA_DATA open marker and the HYLLA_DATA close marker exported by hylla-llm, with the extracted body text appearing strictly BETWEEN them and the supplied task text appearing BEFORE the open marker. Asserted by locating both markers in the returned string and checking the body offset falls between them - not by checking the string merely contains the markers somewhere, which a concatenation in the wrong order would satisfy.",
+    "GUARD, WHERE THE TASK COMES FROM, AND IT IS NOT FROM HERE: the accessor takes the task as a PARAMETER from its caller and hylla-readability contains no task literal, no prompt text and no default task, asserted against the crate source. fence_untrusted at crates/hylla-llm/src/fence.rs:33 takes task and its docstring at fence.rs:26 says the task is the type-specific instruction body from the hylla-llm prompts registry. HYLLA.md section 1 requires prompts to be per node-TYPE times ACTION registered templates with NO generic fallback, so a literal task compiled into hylla-readability would be a prompt outside the registry - the hardcodes-nothing violation WI-C1 through WI-C4 exist to prevent. The registry lookup belongs to the consumer that already owns it; this crate only fences what it is handed.",
     "GUARD, THE STRUCTURAL HALF: a compile_fail doctest names the private text field from an external-crate vantage point and MUST fail to compile. If it compiles, the seal does not exist and the accessor is merely the polite path.",
-    "GUARD: hylla-readability takes the fence from hylla-llm rather than reproducing the marker strings. A second copy of a delimiter is how the two copies drift apart and a fence stops matching what a prompt parser expects.",
+    "GUARD: hylla-readability takes the fence from hylla-llm rather than reproducing the marker strings. A second copy of a delimiter is how the two copies drift apart and a fence stops matching what a prompt parser expects. This is the dependency edge that makes the WI-X1 HTTP clause constructed-or-called rather than tree-shaped, and that trade is recorded on WI-X1 rather than left implicit here.",
     "GUARD: no accessor returns the raw extracted text to an external crate. If a lossless raw form is genuinely needed by a later consumer, it is a named request to the orchestrator, not a public getter added here in anticipation."
   ],
   "context_blocks": [
@@ -29,7 +30,13 @@
       "ref": "crates/hylla-llm/src/fence.rs:33",
       "anchor_state": "existing",
       "kind": "symbol",
-      "label": "fence_untrusted - the single fence helper"
+      "label": "fence_untrusted - the single fence helper. It takes task first and content second"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:26",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "the task is the type-specific instruction body from the hylla-llm prompts registry and is trusted instruction text - which is why this crate must be handed it rather than compile one"
     },
     {
       "ref": "crates/hylla-llm/src/fence.rs:17",
@@ -42,6 +49,12 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "the re-export of the fence and both markers"
+    },
+    {
+      "ref": "crates/hylla-llm/Cargo.toml:12",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "hylla-llm declares reqwest - the dependency edge this droplet introduces into hylla-readability's resolved tree"
     },
     {
       "ref": "crates/hylla-readability/src/extract.rs",

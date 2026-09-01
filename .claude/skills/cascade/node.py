@@ -111,6 +111,15 @@ def die(msg: str) -> NoReturn:
 # whole-file refs and `new` carrying anchor_text are contradictions the checker owns, not this.
 CB_KEYS = {"ref", "anchor_state", "kind", "label", "importance", "anchor_text"}
 
+# The advertised contract DERIVES from the accepted set: a second hand-written list of the same
+# keys drifts out of agreement with the parser, and a key the help omits is a key no reader can
+# discover. Only the required pair constrains its value; every other CB_KEYS member is optional
+# and free-form, so it advertises itself.
+CB_GRAMMAR = {"ref": "<path-or-symbol>", "anchor_state": "existing|new"}
+CB_HELP = (",".join(f"{k}={v}" for k, v in CB_GRAMMAR.items())
+           + "".join(f"[,{k}=]" for k in sorted(CB_KEYS - set(CB_GRAMMAR)))
+           + "; repeatable")
+
 
 def _parse_blocks(specs) -> list:
     out = []
@@ -647,8 +656,7 @@ c.add_argument("--test-loc", dest="test_loc", type=int, default=0)
 c.add_argument("--prod-files", dest="prod_files", type=int, default=0)
 c.add_argument("--require-children-complete", dest="require_children_complete",
                action="store_true")
-c.add_argument("--context-block", dest="context_block", action="append",
-               help="ref=<path-or-symbol>,anchor_state=existing|new[,kind=][,label=]; repeatable")
+c.add_argument("--context-block", dest="context_block", action="append", help=CB_HELP)
 c.set_defaults(fn=cmd_create)
 
 # Anchors are DISCOVERED, not known up front: a planner learns a cited symbol moved while it is
@@ -656,7 +664,7 @@ c.set_defaults(fn=cmd_create)
 # back to hand-editing JSON, which is how the field came to be empty everywhere.
 k = common(sub.add_parser("anchor"))
 k.add_argument("--context-block", dest="context_block", action="append", required=True,
-               help="ref=<path-or-symbol>,anchor_state=existing|new[,kind=][,label=]; repeatable")
+               help=CB_HELP)
 k.set_defaults(fn=cmd_anchor)
 
 s = common(sub.add_parser("set"))

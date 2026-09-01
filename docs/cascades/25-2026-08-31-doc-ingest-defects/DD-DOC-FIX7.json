@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T00:20:00Z",
+      "author": "orchestrator",
+      "body": "DISPOSITION OF THE OWED outcome.evidence COORDINATE EDIT: DROPPED AS UNAPPLIABLE, recorded rather than left silent. node.py writes an outcome ONCE and offers no amend path, so the drifted coordinates in this node's evidence cannot be corrected in place by anyone. WHAT DRIFTED AND WHY IT IS NOT A DEFECT IN THIS NODE'S WORK: DD-DOC-FIX8 landed immediately after and restructured the same file, moving the cited spans by up to 21 lines. This node's evidence also claims no drift was found in its pass - true of its PRE-change re-derivation, and not of its own POST-change citations, which is a distinction worth stating because the two read alike. THE CORRECT CURRENT COORDINATES are recorded in DD-DOC-FIX8's report and are durable there; the shipped code is what any reader should re-derive against in any case. This is the third instance this session of write-once outcome blocking a legitimate correction, alongside RA and WI-INGEST, and it belongs to the cascade-writes cascade."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

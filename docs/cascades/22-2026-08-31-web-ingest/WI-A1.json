@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "audit",
   "lens": null,
-  "title": "Audit: the whole WI surface against DL-1 never-execute, the fence, one client, zero compiled policy",
-  "objective": "The invariants this cascade rests on are cross-cutting, and a per-droplet guard can only see its own droplet. Four of them can be checked once, at the end, across every byte WI added, and each has a specific way of being violated that no single droplet notices. ONE, NEVER EXECUTE: DL-1 permits untrusted ingestion under static analysis only. dom_smoothie parses and scores a DOM without executing it, but a transitive dependency could carry a JS engine and no droplet enumerates the whole tree. TWO, ALWAYS FENCE: WI-X4 seals hylla-readability, but the seal covers ONE type in ONE crate - the audit asks whether any string derived from fetched bytes reaches a prompt-shaped surface anywhere in WI without passing the hylla-llm fence. THREE, ONE HTTP CLIENT: each droplet guards its own manifest; the audit reads the resolved lockfile. FOUR, ZERO COMPILED POLICY: each config droplet guards its own crate, but the consumers are where a literal actually creeps in - a timeout, a cap, a base url, a CIDR, or a contact address written into hylla-web or hylla-readability rather than read from the declaration. THE AUDIT REPORTS. It does not fix. A violation becomes a named finding with an exact file and line, routed to the orchestrator as its own unit.",
+  "title": "Audit: the whole WI surface against DL-251 - no engine, no driver, no GPL, one client, always fenced, zero compiled policy",
+  "objective": "The invariants this cascade rests on are cross-cutting, and a per-droplet guard can only see its own droplet. Five of them can be checked once, at the end, across every byte WI added, and each has a specific way of being violated that no single droplet notices. THE AUTHORITY IS DL-251, NOT DL-1, AND THE DIFFERENCE IS LOAD-BEARING. DL-250 at docs/MVP_DECISIONS_LOG.md:8996, dev-ruled 2026-08-31, SUPERSEDES DL-249's never-execute clause, and HYLLA.md section 1 now reads that MVP INGESTION RUNS CODE and ASSUMES ITS INPUT IS TRUSTED. So never-execute is no longer a general ingestion invariant and citing DL-1 for it is citing a repealed authority. What DOES govern this cascade is DL-251 at :9049: Hylla ships NO browser and DOWNLOADS none, web ingest is static-first, and :9086-9088 names as falsifiable a browser, browser engine or driver binary bundled, vendored or downloaded, a dependency enabling chromiumoxide fetcher or thirtyfour manager, a web ingest that returns an empty extraction as success, and A GPL-LICENSED CONVERTER ON THE SHIPPED PATH. ONE, NO ENGINE AND NO DRIVER: dom_smoothie parses and scores a DOM without executing it, but a transitive dependency could carry a JS engine and no droplet enumerates the whole tree. TWO, LICENCE: DL-251 at :9082 rejects html2md as GPL-3.0-or-later for a shipped binary, and WI-R1 records that MPL-2.0 enters the tree for the first time on this path. No droplet audits a licence at all, so the tree-wide licence question is this audit's. THREE, ALWAYS FENCE: WI-X4 seals hylla-readability, but the seal covers ONE type in ONE crate - the audit asks whether any string derived from fetched bytes reaches a prompt-shaped surface anywhere in WI without passing the hylla-llm fence. FOUR, ONE HTTP CLIENT: each droplet guards its own manifest; the audit reads the resolved lockfile. FIVE, ZERO COMPILED POLICY: each config droplet guards its own crate, but the consumers are where a literal actually creeps in - a timeout, a cap, a base url, a CIDR, or a contact address written into hylla-web or hylla-readability rather than read from the declaration. THE AUDIT REPORTS. It does not fix. A violation becomes a named finding with an exact file and line, routed to the orchestrator as its own unit.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -21,7 +21,9 @@
     "hylla-config"
   ],
   "acceptance": [
-    "The audit enumerates the FULL resolved dependency tree of hylla-web and hylla-readability from the lockfile and reports, per crate, whether any is a JS engine, a browser driver, or an HTTP client other than the workspace reqwest. Naming the direct dependencies only would miss the case the audit exists for.",
+    "The audit enumerates the FULL resolved dependency tree of hylla-web and hylla-readability from the lockfile and reports, per crate, whether any is a JS engine or a browser driver, and whether any enables chromiumoxide fetcher or thirtyfour manager. Naming the direct dependencies only would miss the case the audit exists for. This clause IS tree-shaped and stays so - it is the DL-251 falsifiable at docs/MVP_DECISIONS_LOG.md:9086-9088.",
+    "THE HTTP-CLIENT CLAUSE IS GRADED IN THE EXACT WORDING WI-X1 CARRIES, AND THAT WORDING IS NOT TREE-SHAPED. The audit reports whether any HTTP client is CONSTRUCTED or CALLED in crates/hylla-web outside the workspace reqwest, and whether any HTTP client is CONSTRUCTED or CALLED anywhere in crates/hylla-readability. Separately and by lockfile, it reports whether Cargo.lock carries any HTTP client row other than reqwest. THE TWO QUESTIONS ARE REPORTED SEPARATELY BECAUSE THEY HAVE DIFFERENT ANSWERS: after WI-X4 hylla-readability depends on hylla-llm, which declares reqwest at crates/hylla-llm/Cargo.toml:12, so reqwest is legitimately in hylla-readability's resolved tree and a tree-shaped hylla-readability clause would report a false violation. An audit that collapses the two is reporting on a clause no node holds.",
+    "THE LICENCE CLAUSE. The audit enumerates the licence of every crate that ENTERS the resolved tree on the WI path and reports, per crate, its SPDX expression, flagging every GPL-family row as a BLOCKING finding under DL-251 at docs/MVP_DECISIONS_LOG.md:9082 and :9088. It reports the copyleft-adjacent rows explicitly rather than silently - WI-R1 records that MPL-2.0 enters the tree for the first time on this path - and it reports ZERO GPL rows explicitly rather than reporting nothing. A licence question that was not asked reads identically to one that was asked and came back clean, which is why the zero must be stated.",
     "The audit reports every production site in WI-added code where a value that WI-C1 through WI-C4 declare appears instead as a literal, with an exact file and line per site, and reports zero sites explicitly rather than reporting nothing.",
     "The audit reports every production path by which a string derived from fetched bytes could reach a prompt, and whether each passes the hylla-llm fence. A path that cannot be traced is reported as UNTRACED, never as clean - an unresolvable question fails closed.",
     "Findings carry a severity and an exact location. A finding with no location is not actionable and does not count."
@@ -34,10 +36,34 @@
       "label": "fence_untrusted - the single fence every untrusted string must pass"
     },
     {
+      "ref": "crates/hylla-llm/Cargo.toml:12",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "hylla-llm declares reqwest - which is why the hylla-readability HTTP clause is constructed-or-called and not tree-shaped after WI-X4"
+    },
+    {
       "ref": "Cargo.lock:4245-4246",
       "anchor_state": "existing",
       "kind": "code",
       "label": "reqwest 0.13.4 - the only HTTP client permitted in the resolved tree"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9049",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-251 - the governing ruling for this cascade"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9082",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-251 licence trap - html2md is GPL-3.0-or-later and REJECTED for a shipped binary"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:8996",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-250 - supersedes the DL-249 never-execute clause so DL-1 is no longer the authority for this audit"
     }
   ],
   "sizing": {

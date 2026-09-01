@@ -1,0 +1,64 @@
+{
+  "id": "WI-W5",
+  "cascade": "WI",
+  "parent": "WI",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A non-2xx response is a TERMINAL typed refusal carrying the url and the status, never a body handed onward",
+  "objective": "THE DOMINANT REAL FAILURE MODE ON THIS PATH IS NOT A CAP AND NOT AN SSRF - IT IS A 403 WITH A BODY. The cascade root's own 2026-08-30 measurement records PMC returning reCAPTCHA, ScienceDirect returning a challenge-platform 403 and OpenReview returning a verifying-your-browser page. Every one of those is a SUCCESSFUL HTTP transaction carrying about two kilobytes of prose HTML. Nothing else in this cascade stops it: the WI-W3 byte cap does not trip on 2 KB, the WI-X3 yield threshold is CLEARED by challenge prose, WI-X1 returns an article whose title is the challenge page, and WI-INGEST then mints a document node for the paper url containing anti-bot boilerplate which is embedded and summarized. That is the DL-251 falsifiable at docs/MVP_DECISIONS_LOG.md:9088 - a web ingest that returns an empty extraction as success - in its worse WRONG-CONTENT form, and DL-251 at :9065 records that anti-bot status codes rather than JavaScript are the real escalation trigger. THE CORRECT POSTURE IS FAIL LOUD AND TERMINAL. A non-2xx is a typed refusal naming the url, the status code and the reason phrase. It is NOT retried against a different user agent, NOT escalated to a browser (DL-251 forbids one), and its body is NOT returned to any caller - a caller that can reach the body will eventually parse it. WHY THIS IS ITS OWN DROPLET RATHER THAN A CLAUSE ON WI-W3: the byte cap and the status decision are two different observables over two different fixtures, and DL-241 splits on that. WHY NOT RISKY: the whole behaviour is settled by a deterministic loopback fixture answering a chosen status - there is no external mechanism whose behaviour must be discovered, which is what an executed probe buys.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WI-W3"
+  ],
+  "paths": [
+    "crates/hylla-web/src/client.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE, ACCEPT VERSUS CONTROL OVER ONE CALL SHAPE: a loopback fixture answering 403 with a well-formed HTML body of ordinary size yields a TYPED refusal naming the url and the status code 403, and NO body value is produced; the same fixture answering 200 with the same body yields that body. An implementation that only looks at the bytes passes the control and fails the accept arm, which is exactly the discrimination this droplet exists for. The 403 body is deliberately well-formed and under every declared cap so that no other guard in this cascade can be what refuses it.",
+    "GUARD: the refusal is TERMINAL. Against a recording fixture the refusal arm issues ZERO further outbound requests - no retry with a different header and no fetch of any other url. Counting requests at the server is the assertion; asserting only that an Err came back would be satisfied by an implementation that retries three times and then refuses.",
+    "GUARD: no accessor on the refusal path exposes the non-2xx response body to a caller. A body a caller can reach is a body that gets extracted.",
+    "GUARD: the 2xx-versus-non-2xx boundary is not a compiled list of blessed status codes. A 204 and a 301 that survived the declared hop limit are covered by named cases so the decision is stated rather than implied.",
+    "GUARD: every fixture server this droplet binds takes an EPHEMERAL port (port 0) and the test reads the bound address back rather than assuming one. A fixed port collides with a sibling fixture under nextest parallelism inside this lane. A bind failure is a sandbox condition per HYLLA.md section 2.1 and is reported as such never recorded as a product result."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-web/src/client.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the WI-W3 client this droplet gives a status decision"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9088",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-251 falsifiable - a web ingest that returns an empty extraction as success"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9063-9068",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-251 - anti-bot status codes and not JavaScript are the real escalation trigger and an empty extraction passed off as a result is a NO SILENT CAPS violation"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 70,
+    "test_loc": 100,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-web -E 'test(status_refusal)'",
+    "FALSIFIER RUN IT AND RECORD BOTH: delete the status check so the body is returned regardless of status. Re-run the SAME command with assertions untouched - it MUST go RED on the 403 arm while the 200 control stays green. Revert and both must be GREEN.",
+    "SANDBOX NOTE: loopback bind is denied under sandbox per HYLLA.md section 2.1. A bind failure is not a product result."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

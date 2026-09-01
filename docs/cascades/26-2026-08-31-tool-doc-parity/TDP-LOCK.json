@@ -6,22 +6,90 @@
   "kind": "build",
   "lens": null,
   "title": "a safety phrase in a wire description cannot vanish from its summary",
-  "objective": "TEST-LOCK THE TEXT RELATIONSHIP BETWEEN A TOOL'S WIRE DESCRIPTION AND ITS REGISTRY SUMMARY, for the NON-SKILL routers, which is exactly the set the existing parity tests do not reach. THE OBVIOUS ORACLE IS THE WRONG ONE AND MUST NOT BE BUILT. Byte equality between the two strings is FALSE BY DESIGN: the summary is a short catalogue line and the description is the full wire contract, so an equality assertion would either fail everywhere or force every summary to swell into a duplicate of its description. That would make the registry worse, not safer. THE PROPERTY THAT ACTUALLY MATTERS IS SAFETY-PHRASE CONTAINMENT: whatever the description says that an operator must not miss has to survive into the summary, because the summary is what the generated docs render. Decide DELIBERATELY, and record the decision with its why, how a safety-bearing phrase is identified - a declared per-tool phrase set, a marker in the description, or some other rule - and why the alternatives were rejected. A rule that silently matches nothing is the failure mode to design against here: it would pass forever and lock nothing, which is worse than no test because it reports coverage that does not exist. Assert that the rule actually MATCHES on the real hylla_ingest pair, so the test cannot be vacuous. SCOPE IT HONESTLY. If the lock covers only tools that declare a phrase, say so in the test's own name and its why-comment rather than letting a reader infer universal coverage. An enumerated check that claims to be universal is the labelling defect this cascade exists to stop. DO NOT WEAKEN OR DUPLICATE THE EXISTING PARITY TESTS - the name-and-flag registry-router test and the skills router test both stay green and untouched; this is a THIRD property, not a replacement. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "objective": "TEST-LOCK THE TEXT RELATIONSHIP BETWEEN A TOOL'S WIRE DESCRIPTION AND ITS REGISTRY SUMMARY, ITERATING EVERY TOOL THE COMBINED ROUTER SERVES (crates/hylla-mcp/src/lib.rs:642, re-derived 2026-08-31: fn combined_tool_router at :642, twelve router sums :643-654, no category filter) RATHER THAN A CATEGORY-FILTERED SUBSET. BOTH HALVES OF THE PAIR ARE IN SCOPE AND BOTH ARE FALSIFIED. The summary lives at crates/hylla-mcp/src/registry.rs:445-447 and the wire description at crates/hylla-mcp/src/tools/ingest.rs:596-598 under the tool attribute at :594-599 and the tool_router attribute at :585; the description file is in paths and falsifier three MUTATES IT, so nothing about this pair is locked by construction while demonstrated by nothing. THE NON-SKILL SET IS NOT AN UNCOVERED SET AND THE PLAN NO LONGER CLAIMS IT IS: hylla_search_description_is_locked_to_the_wire_contract (crates/hylla-mcp/src/tools/search.rs:1094) reads the routed description off search_tool_router and asserts summary-vs-description containment for hylla_search, a NON-SKILL routed tool. It is the hand-written instance of the property being generalised here; it STAYS GREEN AND UNMODIFIED and must not be deleted as redundant. Iterating the COMBINED router, with no non-skill filter at all, is what removes the whole class of green-while-covering-zero mistakes: a loop fed the wrong router, or a filter written over ToolCategory that drops ToolCategory::Ingest as privileged, cannot occur if there is no filter. THE OBVIOUS ORACLE IS THE WRONG ONE AND MUST NOT BE BUILT. Byte equality between the two strings is FALSE BY DESIGN: the summary is a short catalogue line and the description is the full wire contract, so an equality assertion would either fail everywhere or force every summary to swell into a duplicate of its description. Note the trap - for hylla_ingest the two are byte-IDENTICAL today, and the skill-router test at crates/hylla-mcp/src/tools/skill.rs:1489 already uses assert_eq, so equality LOOKS right on the one pair under test and is wrong for hylla_search, whose summary literal is at crates/hylla-mcp/src/registry.rs:134 - the ToolSpec opens at :132 and :133 is its wire_name, not the summary. Containment is the relation. THE PROPERTY THAT ACTUALLY MATTERS IS SAFETY-PHRASE CONTAINMENT: whatever the description says an operator must not miss has to survive into the summary, because the summary is what crates/hylla-mcp/src/skills_content.rs:142 renders verbatim into the generated agent-protocol skill. THE ANCHOR BINDS TO THE CLAIM, NEVER TO A POSITION. A rule anchored on the first sentence, or on any leading substring, lets the imperative sentence 'Ingest only trusted code.' be deleted from the summary alone while the test stays green - and that sentence is the operative half of the DL-250 control. The locked phrase is the COMPLETE warning the marker introduces, through to the end of the warning, so that deleting any sentence of it from one side alone REDS. TWO FAILURE MODES TO DESIGN AGAINST, both first-class defects rather than nits: a rule that silently matches nothing, which would pass forever and lock nothing while reporting coverage that does not exist; and an iteration that SKIPS what it cannot resolve, which reports green for the wrong reason. Record the chosen marker-extraction rule and its why, and why the alternatives were rejected. THE WARNING STAYS A WARNING - DL-250 (docs/MVP_DECISIONS_LOG.md:9008-9017) rules that no ingest-side trust gate is built at MVP and that its absence is CORRECT, so this droplet locks the TEXT and must not add a refusal, a prompt, or any trust check. DO NOT WEAKEN OR DUPLICATE THE EXISTING PARITY TESTS - all FOUR stay green and untouched; this is a FIFTH property, not a replacement. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "TDP-SEAL"
   ],
   "paths": [
-    "crates/hylla-mcp/src/registry.rs"
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/lib.rs"
   ],
   "crates": [
     "hylla-mcp"
   ],
   "acceptance": [
-    "A SAFETY-BEARING PHRASE PRESENT IN A NON-SKILL TOOL'S WIRE DESCRIPTION IS PRESENT IN ITS REGISTRY SUMMARY. THE IDENTIFICATION RULE MUST BE DERIVED FROM THE DESCRIPTION TEXT ITSELF - a marker the description carries - NEVER A HAND-MAINTAINED PER-TOOL LIST, and it MUST be applied by ITERATING EVERY NON-SKILL ROUTED TOOL, so a tool that gains a warning later is covered without a second edit. Accept-vs-control in one run: the real hylla_ingest pair MATCHES the rule and PASSES, and a pair carrying the phrase on one side only FAILS. Both halves are required - the match half is what stops the rule being vacuous, and the iteration requirement is what stops it covering exactly one tool while the clause claims to cover all of them."
+    "A SAFETY-BEARING PHRASE PRESENT IN A ROUTED TOOL'S WIRE DESCRIPTION IS PRESENT IN ITS REGISTRY SUMMARY. THE IDENTIFICATION RULE IS DERIVED FROM THE DESCRIPTION TEXT ITSELF - a marker the description carries - NEVER A HAND-MAINTAINED PER-TOOL LIST, and it is applied by ITERATING EVERY TOOL crates/hylla-mcp/src/lib.rs:642 SERVES, with NO category filter, so a tool that gains a warning later is covered without a second edit. NO SILENT SKIP: a routed tool the iteration cannot resolve against the registry FAILS THE TEST AND THE FAILURE NAMES THAT TOOL - continue, skip, filter_map or unwrap_or_default over an unresolved entry is a refusal condition, because a checker that silently skips what it cannot resolve reports green for the wrong reason. NOT VACUOUS: the marker-carrying set the ITERATION ITSELF produces is asserted NON-EMPTY and asserted to CONTAIN hylla_ingest, computed from the loop's own output - a separate crate::registry::find lookup (crates/hylla-mcp/src/registry.rs:462) alongside an empty loop does NOT satisfy this and is the specific counterexample being closed. ACCEPT-VS-CONTROL IN ONE RUN: the real hylla_ingest pair MATCHES and PASSES, and a pair carrying the phrase on one side only FAILS.",
+    "THE LOCKED PHRASE IS THE COMPLETE WARNING THE MARKER INTRODUCES, NOT ITS FIRST SENTENCE, so the anchor binds to the claim rather than to a position. Deleting ONLY the sentence 'Ingest only trusted code.' from the registry summary (crates/hylla-mcp/src/registry.rs:447), leaving the preceding warning sentence intact, REDS this test. That sentence is the operative imperative DL-250 requires at the point of use, and crates/hylla-mcp/src/skills_content.rs:142 renders the summary verbatim into the generated skill, so a lock that cannot notice its disappearance is inert.",
+    "THE FOUR EXISTING PARITY TESTS STAY GREEN AND UNMODIFIED, and the fourth is the one the earlier record omitted: skill_tool_descriptions_match_registry_summaries (crates/hylla-mcp/src/tools/skill.rs:1484), registry_and_router_are_in_bidirectional_parity (crates/hylla-mcp/src/lib.rs:1059), agent_skill_generated_block_is_byte_parity_with_visible_registry (crates/hylla-mcp/src/skills_content.rs:187), and hylla_search_description_is_locked_to_the_wire_contract (crates/hylla-mcp/src/tools/search.rs:1094). The last is the hand-written instance of this very property and deleting or loosening it as redundant FAILS this droplet."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs:443-452",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "Ingest only trusted code.",
+      "label": "the registry summary side - the docs point of use"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:594-599",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "Ingest only trusted code.",
+      "label": "the wire description side"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:642-655",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "fn combined_tool_router",
+      "label": "the router the iteration walks - no category filter so no tool can be dropped"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/search.rs:1094-1115",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "hylla_search_description_is_locked_to_the_wire_contract",
+      "label": "the hand-written per-tool instance of this property - a NON-SKILL tool, stays green"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/skill.rs:1484-1495",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "skill_tool_descriptions_match_registry_summaries",
+      "label": "existing skill-router parity - assert_eq equality, correct only for that router"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:1059",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "registry_and_router_are_in_bidirectional_parity",
+      "label": "existing name-and-flag parity - never reads text"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/skills_content.rs:139-143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "tool.summary",
+      "label": "where the SUMMARY becomes the generated agent-facing doc"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/skills_content.rs:187",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "agent_skill_generated_block_is_byte_parity_with_visible_registry",
+      "label": "fourth existing parity test - registry to docs only"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9012-9017",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "anchor_text": "DO NOT INGEST UNTRUSTED CODE",
+      "label": "DL-250 - warning not gate and it must reach the point of use"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -29,10 +97,13 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Run it BEFORE any edit to re-derive the baseline yourself; new cases must raise the total.",
-    "ASSERT THE RULE FIRES ON REAL DATA, not only on a constructed pair. The test must show the real hylla_ingest description and summary both carry the phrase - if the identification rule were changed to match nothing, that assertion must be what fails.",
-    "THE TWO EXISTING PARITY TESTS STAY GREEN AND UNMODIFIED. Name them in the report and paste their results; a fix that buys its clause by loosening neighbouring coverage is refused.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: strip the warning from the registry summary alone, confirm the new test REDS while the name-and-flag parity test stays GREEN, then restore and confirm the raised total.",
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Run it BEFORE any edit to re-derive the baseline yourself; new cases must raise the total. DISJOINT from TDP-CLI's -p hylla-cli in what it ASSERTS, and the two share no file. SCHEDULING EDGE, NAMED RATHER THAN LEFT SILENT: hylla-cli DOES depend on hylla-mcp (crates/hylla-cli/Cargo.toml:29), so TDP-CLI's command COMPILES this crate. Every falsifier below deletes string-literal content only, so hylla-mcp always compiles and no hylla-cli assertion reads hylla-mcp text - the two droplets therefore stay genuinely concurrent, with cargo's build lock as the only interaction, which HYLLA.md section 5 rules is not a reason to serialize. If a falsifier is ever widened past a string literal, this edge becomes a blocked_by.",
+    "ASSERT THE RULE FIRES ON REAL DATA, from the ITERATION'S OWN OUTPUT and not from a side lookup: the marker-carrying set the loop discovers is non-empty and contains hylla_ingest, and the real hylla_ingest description and summary both carry the complete warning. If the identification rule were changed to match nothing, that assertion must be what fails.",
+    "ASSERT THE LOUD FAILURE PATH EXISTS: a routed tool absent from the registry fails the test naming that tool. Demonstrate it, do not assert it in prose - the existing crates/hylla-mcp/src/tools/skill.rs:1487 panic message is the shape to follow.",
+    "THE FOUR EXISTING PARITY TESTS STAY GREEN AND UNMODIFIED - skill_tool_descriptions_match_registry_summaries, registry_and_router_are_in_bidirectional_parity, agent_skill_generated_block_is_byte_parity_with_visible_registry, hylla_search_description_is_locked_to_the_wire_contract. Name all four in the report and paste their results; a fix that buys its clause by loosening neighbouring coverage is refused.",
+    "FALSIFIER ONE, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: strip the whole warning from the registry summary alone (crates/hylla-mcp/src/registry.rs:445-447, re-derived 2026-08-31 - ToolSpec hylla_ingest opens at :443, summary literal :445-447, closing bracket :452), confirm the new test REDS while registry_and_router_are_in_bidirectional_parity stays GREEN, then restore and confirm the raised total.",
+    "FALSIFIER TWO, THE ANCHOR FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: delete ONLY the sentence 'Ingest only trusted code.' from the registry summary at crates/hylla-mcp/src/registry.rs:447, leave the preceding warning sentence at :446 intact, and confirm the new test REDS. Green here means the anchor binds to a position and the lock is inert; restore and confirm green.",
+    "FALSIFIER THREE, THE VACUITY FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE TEST: delete the whole warning from the WIRE DESCRIPTION at crates/hylla-mcp/src/tools/ingest.rs:596-598, leaving its leading 'Privileged: ingests an artifact into the graph (full tier only).' sentence intact, and confirm the new test REDS on the non-empty / contains-hylla_ingest assertion rather than passing vacuously. This is the one production mutation that EMPTIES the discovered set, because hylla_ingest is the sole marker carrier today: re-derived 2026-08-31, rg -n WARNING over crates/hylla-mcp/src/tools and crates/hylla-mcp/src/registry.rs returns exactly two lines, registry.rs:446 and tools/ingest.rs:597. IT IS ALSO THE ONLY FALSIFIER THAT MUTATES THE DESCRIPTION HALF OF THE PAIR, which DL-250 requires every ingest tool definition to carry and which no earlier falsifier touched. THE EARLIER FORM OF THIS FALSIFIER IS REFUSED: pointing the iteration at a router serving no marker-carrying tool is a TEST rewire, and a red obtained by rewiring the loop's input proves where an assertion sits, never that production drift REDS it. Restore and confirm green.",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires the droplet to build and lint clean alone."
   ],
   "unknowns": [],
@@ -40,6 +111,41 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "cas_rs_plan",
+      "body": "OWED NON-WRITABLE FIELD EDIT - sizing is CREATE-ONLY per FORMAT.md:178 and this record carries all zeros, which asserts the droplet writes no test at all. EXACT REPLACEMENT for the sizing object: prod_symbols 0, prod_loc 0, test_loc 70, prod_files 0. Basis: one new test fn iterating the combined router, plus the loud-failure demonstration and the marker-extraction helper; zero production symbols because the droplet locks existing text and changes no production behaviour. paths now lists two files because the natural home for a combined-router test is lib.rs while a marker helper may sit beside REGISTRY in registry.rs - the builder picks one and the unused path is not a defect."
+    },
+    {
+      "ts": "2026-08-31T22:10:00Z",
+      "author": "cas_rs_plan",
+      "body": "SIZING RECONCILIATION - STATED AS A TOOLING LIMITATION RATHER THAN LEFT AMBIGUOUS (r3 MINOR 2). node.py has NO writer for sizing: SETTABLE (node.py:50-51) excludes it, AMENDABLE (node.py:71) excludes it, and node.py:48-49 records the create-only rule in terms, so cmd_sizing (node.py:432-450) can only APPEND to sizing_rederived BESIDE the planner field and never over it - by design, because appending is what keeps a disagreement visible. The 70 was therefore applied to sizing_rederived[0].derived.test_loc while the sizing field itself still reads all zeros. THAT IS A REAL DEFECT IN THE RECORD, not a cosmetic one: anything reading PLANNER_FIELDS sizing (check_nodes.py:12, consumed at :53) still sees a build droplet declaring ZERO test lines, which asserts the droplet writes no test at all. IT IS NOT REPAIRABLE BY ANY AGENT WRITE PATH - only a hand edit of the JSON by the orchestrator can set the field, which is exactly what the standing owed-edit comment by cas_rs_plan asks for and what nothing has done. EXACT REPLACEMENT for the TDP-LOCK.json sizing object: prod_symbols 0, prod_loc 0, test_loc 70, prod_files 0. Then clear the advisory by appending the APPLIED BY ORCHESTRATOR marker to that earlier comment's body - per check_nodes.py:1194-1202 nothing else clears it, and a rerun never will. BASIS, RE-DERIVED INDEPENDENTLY: one test fn iterating combined_tool_router (crates/hylla-mcp/src/lib.rs:642) with a registry resolve plus a loud panic in the shape of crates/hylla-mcp/src/tools/skill.rs:1485-1494 is about 30 lines; a marker-extraction helper about 10; the non-empty and contains-hylla_ingest assertions about 8; the one-sided control plus the loud-failure demonstration about 20 - about 68, rounding to the recorded 70. All production counts stay ZERO and that is the honest shape: the lock is a test, it ships no production symbol and adds no production line, and a non-zero prod count here would be the smell. Counts are TELEMETRY per DL-241; none of this is a veto. FOR THE BUILDER: prod_symbols 0 holds only if the marker helper lives inside the test module - a helper placed beside REGISTRY in crates/hylla-mcp/src/registry.rs makes it 1, which is reportable drift and not a defect."
+    },
+    {
+      "ts": "2026-09-01T01:00:00Z",
+      "author": "orchestrator",
+      "body": "DISPOSITION OF THE OWED sizing EDIT: NOT APPLIED, AND DELIBERATELY NOT BY HAND. The repairing planner is correct that the sizing FIELD has no writer - the sizing verb only APPENDS to sizing_rederived - and its suggested remedy was a hand edit of the JSON. I am refusing that REMEDY, not the finding. Cascade records are writable ONLY through node.py; hand-editing one would put the tree in a state no tool produced and no tool can reproduce, which is worse than a field reading zero.\n\nTHE MEASURED VALUES ARE NOT LOST. This node's re-derived counts live in the append path and in the planner's comment above. A reader should treat sizing_rederived as current and the zeroed sizing field as an artefact of create time.\n\nTHIS IS THE FOURTH node.py WRITE GAP FOUND THIS SESSION, alongside the split-verdict deadlock, the un-rerunnable failed seal, and write-once outcome. It belongs to the cascade-writes cascade with the others. A field the FORMAT requires, that QA is asked to re-derive, and that no verb can correct after create, will keep producing exactly this comment."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T19:40:00Z",
+      "by": "orchestrator",
+      "basis": "Re-derived by the repairing planner and applied here because sizing is create-only. All production counts are ZERO and that is the honest shape of this droplet: the parity lock is a test, so it ships no production symbols and adds no production lines. A non-zero prod count here would be the smell, not the zero.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 70,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 70
+        }
+      }
+    }
+  ]
 }

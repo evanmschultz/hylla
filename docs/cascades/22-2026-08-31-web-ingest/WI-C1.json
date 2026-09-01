@@ -28,19 +28,19 @@
   ],
   "context_blocks": [
     {
-      "ref": "crates/hylla-config/src/pdf_gate.rs:38",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:41",
       "anchor_state": "existing",
       "kind": "code",
       "label": "PDF_GATE_DEFAULTS_TOML - the defaults-layer const pattern to mirror"
     },
     {
-      "ref": "crates/hylla-config/src/pdf_gate.rs:88-101",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:91-104",
       "anchor_state": "existing",
       "kind": "code",
       "label": "resolve_cap - positive validation with typed InvalidCap and preserved provenance"
     },
     {
-      "ref": "crates/hylla-config/src/pdf_gate.rs:108",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:111",
       "anchor_state": "existing",
       "kind": "symbol",
       "label": "resolve_pdf_gate_caps - the resolver shape to mirror"

@@ -38,7 +38,7 @@
       "label": "the second compiled base url on a live path"
     },
     {
-      "ref": "crates/hylla-config/src/pdf_gate.rs:108",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:111",
       "anchor_state": "existing",
       "kind": "symbol",
       "label": "resolve_pdf_gate_caps - the resolver shape to mirror"

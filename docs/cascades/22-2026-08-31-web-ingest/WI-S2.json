@@ -21,7 +21,9 @@
     "THE ORACLE, THREE ARMS OVER RECORDED FIXTURES, ONE CALL SHAPE: a response carrying a direct pdf url yields that url; a response carrying is_oa true with a null pdf url yields a TYPED refusal naming the DOI and the reported open-access status; a response reporting not open access yields the same typed refusal shape with its own status. The middle arm is the one an implementation that trusts is_oa gets wrong, and it is why the three arms are one oracle rather than three - they are the exhaustive branch set of a single decision.",
     "GUARD, AND IT IS THE TRUST-BOUNDARY CLAUSE: on every refusal arm the resolver makes ZERO further outbound requests. Asserted against a recording fixture server by counting the requests it received - one, and none to any publisher host. Asserting only that a refusal was returned would be satisfied by an implementation that scrapes first and refuses afterwards.",
     "GUARD: the Unpaywall email parameter comes from the WI-C2 declaration, and an Undeclared contact makes the Unpaywall arm a typed refusal naming the missing declaration rather than a request sent without the parameter. A service that requires identification is not queried anonymously and quietly.",
-    "GUARD: no code path anywhere in this droplet constructs a publisher landing-page url or an HTML request. The absence is asserted, not asserted-by-reading."
+    "GUARD: no code path anywhere in this droplet constructs a publisher landing-page url or an HTML request. The absence is asserted, not asserted-by-reading.",
+    "GUARD, ONE DOI IDENTITY: the DOI this resolver keys on is produced by the hylla-model normalizer WI-D1 promoted, the same one WI-S1 calls and the same one the retraction path calls after WI-D1. Asserted by driving the resolver with a mixed-case resolver-prefixed DOI and showing it keys the identical fixture record as the bare lowercase form. This is the clause that makes the objective's claim that the same normalized DOI keys both paths an observable rather than an assertion.",
+    "GUARD: every fixture server this droplet binds takes an EPHEMERAL port (port 0) and the test reads the bound address back rather than assuming one. A fixed port collides with a sibling fixture under nextest parallelism inside this lane. A bind failure is a sandbox condition per HYLLA.md section 2.1 and is reported as such, never recorded as a product result."
   ],
   "context_blocks": [
     {
@@ -31,10 +33,10 @@
       "label": "OPENALEX_WORKS_BASE - the same service already wired into the veracity pipeline"
     },
     {
-      "ref": "crates/hylla-ingest/src/retraction/openalex.rs:20",
+      "ref": "crates/hylla-ingest/src/retraction/openalex.rs:19-21",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the works-by-doi url shape already in the tree"
+      "label": "work_url - the works-by-doi url shape already in the tree"
     },
     {
       "ref": "crates/hylla-config/src/web.rs",

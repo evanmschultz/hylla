@@ -10,7 +10,7 @@ tempdir, so nothing under docs/cascades/ is read and nothing survives the run.
 
     python3 -B .claude/skills/cascade/node_test.py
 """
-import json, pathlib, shlex, subprocess, sys, tempfile
+import importlib.util, json, pathlib, shlex, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -187,9 +187,10 @@ METACHAR_STEP = ("python3 -B .claude/skills/cascade/node_test.py; "
 
 
 # A REAL span of a REAL file, so the checker's anchor_text comparison actually runs against
-# bytes. `def` pins the line the way FORMAT.md asks: a declaration cannot drift out of its own
-# range while the function still exists.
-ANCHOR_REF = ".claude/skills/cascade/node.py:115-141"
+# bytes. The range is a coordinate into a file that moves — anything inserted above shifts it —
+# so it is re-derived whenever node.py changes. anchor_text is what makes a stale range fail
+# LOUDLY here rather than resolve against whatever bytes drifted into the numbers.
+ANCHOR_REF = ".claude/skills/cascade/node.py:124-150"
 ANCHOR_TEXT = "def _parse_blocks"
 
 # The set a refuted lens disowns, and the two blocks that replace it. Both replacement refs are
@@ -352,6 +353,41 @@ def value_file_flattens_into_a_path_shaped_field() -> bool:
         if not ok:
             print(f"        rc={rc} paths={got!r}\n        {out.strip()[:200]}")
         return ok
+
+
+# The contract as a reader of --help sees it today. Whitespace-free because argparse wraps
+# mid-token at any terminal width.
+EXPECT_CB_HELP = ("ref=<path-or-symbol>,anchor_state=existing|new"
+                  "[,anchor_text=][,importance=][,kind=][,label=];repeatable")
+
+
+def help_advertises_every_accepted_context_block_key() -> bool:
+    """Both sanctioned --context-block flags advertise every key the parser accepts.
+
+    A key the help omits is a key no reader can discover, and the writer REQUIRES two of
+    these. The accepted set is read out of the module rather than restated, because a third
+    copy of the list is the defect. The literal pins the current contract: help derived from
+    CB_KEYS reddens this the moment a key joins the set, with no hand edit to any help string
+    — the only thing that separates a derivation from a correct hand-written list.
+    """
+    label = "both --context-block help strings advertise every accepted key"
+    spec = importlib.util.spec_from_file_location("node_under_test", NODE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ok, detail = True, []
+    for verb in ("create", "anchor"):
+        r = subprocess.run([sys.executable, "-B", str(NODE), verb, "--help"],
+                           capture_output=True, text=True)
+        got = "".join((r.stdout + r.stderr).split())
+        missing = sorted(k for k in mod.CB_KEYS if f"{k}=" not in got)
+        pinned = EXPECT_CB_HELP in got
+        if missing or not pinned:
+            ok = False
+            detail.append(f"{verb}: unadvertised={missing} contract_intact={pinned}")
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+    if not ok:
+        print("        " + "\n        ".join(detail))
+    return ok
 
 
 # The refutation itself. `failed` is terminal, which is what wedges every dependent.
@@ -902,6 +938,7 @@ R = [
     paths_agree_across_shapes(
         "repeated create, repeated replace spell ONE array", REPEATED, REPEATED),
     value_file_flattens_into_a_path_shaped_field(),
+    help_advertises_every_accepted_context_block_key(),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")

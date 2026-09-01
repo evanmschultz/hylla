@@ -25,7 +25,7 @@
     "GUARD: the installer persists each asset THROUGH hylla_workflow::WorkflowDefinition::persist (crates/hylla-workflow/src/lib.rs:146), which runs validate at :147 and the schema-version gate at :148-153 before reaching SettingsDb::workflow_upsert at :155. It MUST NOT call SettingsDb::workflow_upsert (crates/hylla-settings/src/workflow.rs:50) directly - that surface writes the row with NO gate, so a direct call ships a gate-bypassing installer and FALSIFIER 2 below could never go red.",
     "GUARD: the installer takes the definitions DIRECTORY as a parameter and no literal packaging path appears anywhere under crates/hylla-workflow/src. hylla-config is the sole env/config/path authority (HYLLA.md section 2), so a compiled packaging constant here is the violation, not the convenience.",
     "GUARD: zero new dependencies. serde_json (crates/hylla-workflow/Cargo.toml:16), thiserror (:17) and hylla-settings (:21) are already declared; builders never add deps and surface any need to the orchestrator instead.",
-    "GUARD: this droplet writes no file appearing in the D25 path union, DERIVED at build time by jq over docs/cascades/18-2026-08-29-d25/*.json against this droplet own paths - never checked against a list quoted in this record, because a quoted snapshot reports GREEN on a real collision the moment either cascade is re-planned. It therefore ships the loader WITHOUT its production call site. That call site, and the definitions-directory path authority, are owned by NEITHER cascade and are OUT OF SCOPE FOR RA: every candidate call site lands in a D25-claimed file, and crates/hylla-settings cannot host one at all because crates/hylla-workflow/Cargo.toml:21 makes hylla-settings a path dependency of hylla-workflow while crates/hylla-settings/Cargo.toml declares none on hylla-workflow, so the reverse call is a Cargo dependency cycle that will not compile. RA-X records that gap as measured and MUST NOT attribute it to any D25 node."
+    "GUARD: this droplet writes no file appearing in the D25 path union, DERIVED at build time by jq over docs/cascades/18-2026-08-29-d25/*.json against this droplet own paths - never checked against a list quoted in this record, because a quoted snapshot reports GREEN on a real collision the moment either cascade is re-planned. It therefore ships the loader WITHOUT its production call site. THIS RECORD ASSERTS NO OWNERSHIP FINDING OF ITS OWN AND MUST NOT BE READ AS ONE: that call site and the definitions-directory path authority are out of scope for RA ON THE FINDING RA-X DERIVES AT LEDGER TIME, and a NON-ZERO derivation there invalidates the bound - RA is then re-planned rather than this guard kept. The durable owner of the bound is docs/DEFERRED.md AF57, which records the gap outside this cascade so out-of-scope means postponed with an owner owed. RA-X records the finding as MEASURED and MUST NOT attribute it to any D25 node."
   ],
   "context_blocks": [
     {
@@ -69,6 +69,12 @@
       "anchor_state": "new",
       "kind": "test",
       "label": "the round-trip lock against a real on-disk settings.db"
+    },
+    {
+      "ref": "docs/DEFERRED.md:1137",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "AF57 - where the missing production call site is tracked outside this cascade. READ-ONLY here; this droplet ships the loader and no call site"
     }
   ],
   "sizing": {

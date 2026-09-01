@@ -1133,3 +1133,33 @@ they ruled most important, with no measurement yet showing the join is free.
 
 **Falsifiable:** a measured range query over an interned schema matching or beating the
 non-interned one at corpus scale, after `ANALYZE`.
+
+## AF57 — the workflow-definition install path has ZERO production callers and NO owning cascade
+
+**Routed 2026-08-31 out of cascade 21 (`run-assembly`), after an independent lens refused to accept
+the out-of-scope declaration as sufficient on its own.** Its wording is the reason this row exists:
+*an out-of-scope bound with no owner is indistinguishable from forgetting.*
+
+**THE GAP, re-derived across the whole workspace including `app/src-tauri` and `xtask`:**
+`WorkflowDefinition::persist` (`crates/hylla-workflow/src/lib.rs`) has seven call sites and EVERY ONE
+is inside a `#[cfg(test)]` module, so it has zero production callers. `hylla_workflow::shipped`
+does not exist yet. `crates/hylla-cli/src/cmd/workflow.rs` still returns its typed miss. So a
+shipped workflow definition has no path into the database, and the definitions-directory path
+authority is declared nowhere.
+
+**WHY IT IS OUT OF SCOPE FOR CASCADE 21, and both legs were verified rather than asserted.** (i)
+Every candidate call site is already claimed by cascade 18 (`d25`) — its path union contains
+`crates/hylla-cli/src/cmd/mod.rs` and `crates/hylla-cli/src/cmd/workflow.rs` — so cascade 21 taking
+one would be the two-cascades-one-file defect the seal exists to catch. (ii) The obvious alternative
+site cannot compile: `crates/hylla-workflow/Cargo.toml` declares `hylla-settings` as a path
+dependency, and `hylla-settings` declares only `hylla-config`, so `hylla-settings` calling into
+`hylla_workflow` would close a dependency cycle. Declaring it out of scope beat relocating it a
+third time into a node that then could not be built.
+
+**Why deferred:** the gap is real but belongs to whichever lane owns the CLI workflow command
+surface, and neither cascade 21 nor cascade 18 currently claims it. Recorded here so that "out of
+scope" means POSTPONED WITH AN OWNER OWED rather than dropped.
+
+**Falsifiable:** `hylla_workflow::shipped::install` or `WorkflowDefinition::persist` gaining a
+production caller without this row being closed; or a cascade claiming the definitions-directory
+path authority without reconciling against cascade 18's path union.

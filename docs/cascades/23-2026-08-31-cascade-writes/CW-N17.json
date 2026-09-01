@@ -1,0 +1,45 @@
+{
+  "id": "CW-N17",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "anchor_text is required on existing context blocks",
+  "objective": "ANCHOR VERIFICATION IS OPTIONAL, SO IT IS ABSENT EXACTLY WHERE IT IS NEEDED, AND A CASCADE WHOSE ANCHORS HAVE ALL ROTTED STILL REPORTS GREEN.\n\nCORRECTION FIRST, BECAUSE THIS NODE'S OWN FIRST DRAFT WAS WRONG AND A BUILDER MUST NOT INHERIT IT. I originally wrote that check_nodes.py \"does not resolve anchors at all\". That is FALSE. It DOES compare anchor_text against the cited lines when a block carries one, it refuses an anchor_text that can never be compared, and it refuses an anchor_text on an anchor_state of new. Verified by reading the validator. The real gap is narrower and different in kind.\n\nTHE REAL GAP: anchor_text is OPTIONAL. A context_block that cites a location and omits anchor_text is never compared against anything, so it drifts silently and the validator reports GREEN. The verification exists; nothing requires it.\n\nMEASURED THIS SESSION, BOTH DIRECTIONS, WHICH IS WHY THIS IS WORTH BUILDING. Where anchor_text was PRESENT it worked: a repair to CW-N2 wrote coordinates taken from a file that shifted underneath it mid-repair, and check_nodes failed five anchor_text comparisons and caught it before it landed. Where anchor_text was ABSENT it did not: cascade 00-pdfcaps sat GREEN at 61 nodes, 0 problems, through five commits that moved pdf_gate.rs by +3, loader.rs by +13 and gate.rs by +7, and both round-11 lenses then refuted it on system-wide anchor drift, including clauses asserting in their own text that they had been re-derived at HEAD. Same validator, same session, opposite outcomes, and the only difference was whether the optional field was there.\n\nWHY THIS IS THE EXPENSIVE GAP RATHER THAN A COSMETIC ONE: anchor drift is the most frequently refuted defect across this whole run - it refuted WI twice, LI-F twice, CW-N2 twice, TDP once and pdfcaps once - and every one was caught by an LLM lens spending real tokens re-deriving coordinates by hand. That is the most expensive possible way to check something the validator already knows how to check in milliseconds. Lenses should be spending their attention on whether a plan is SOUND, not on arithmetic.\n\nWHAT TO BUILD: make anchor_text REQUIRED on every context_block whose anchor_state is existing, so the comparison that already works can no longer be skipped by omission. Keep it FORBIDDEN on anchor_state new - that rule is correct and already enforced, because new names bytes the node will create and there is nothing yet to compare.\n\nDESIGN CARE, because the naive form is worse than nothing. Existing records across many cascades omit the field, so turning it on makes a large number of them fail at once. Decide deliberately how that lands: a report a human can act on, naming node, block, what was claimed and what is actually there, beats a wall of failures that trains everyone to ignore the validator. Say what you chose and why.\n",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [
+    "cascade"
+  ],
+  "acceptance": [
+    "ORACLE: a context_block with anchor_state existing and NO anchor_text makes check_nodes.py FAIL and names the node and the block. Inert code passes such a record silently today - that is the entire finding - so this clause is inert-failing by construction.",
+    "ORACLE: a record whose existing blocks all carry a RESOLVING anchor_text still passes. Stated separately because the cheapest way to satisfy the first clause is to fail everything, and a validator that always fails is exactly as useless as one that never does.",
+    "GUARD, labelled one: anchor_state new still FORBIDS anchor_text, and that refusal keeps working. It denotes bytes the node will create, so requiring text to compare would invert the field's meaning. An inert change satisfies this - it exists to stop the fix over-reaching."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/skills/cascade/check_nodes_test.py, plus python3 -B .claude/skills/cascade/node_test.py to prove the writer did not regress. Re-derive both baselines BEFORE editing and report them; the writer suite measured 97/97 at HEAD.",
+    "RUN IT AGAINST THE REAL TREE, on docs/cascades/00-2026-08-09-pdfcaps, which two independent lenses refuted for system-wide anchor drift while the validator called it GREEN at 61 nodes. It must now go RED there. That is the executed proof; a synthetic fixture alone would not have it.",
+    "REPORT THE BLAST RADIUS BEFORE DECIDING HOW TO LAND IT: count how many existing context_blocks across ALL cascades omit anchor_text, and say how many nodes that touches. A change that turns hundreds of records red at once needs that number stated, not discovered afterwards.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION NEVER AN ASSERTION: strip anchor_text from one block that currently carries and resolves it, confirm the validator names that exact node and block, then restore it and confirm green returns. Paste both runs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

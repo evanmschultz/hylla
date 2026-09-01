@@ -49,78 +49,79 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "ORACLE: one claim, TWO nextest test fns (see the process-isolation GUARD for why one process cannot hold both). THE GATE REJECTS ONLY ON pages > caps.max_pages (crates/hylla-doc/src/gate.rs:243) and minimal_pdf_bytes at crates/hylla-doc/src/loader.rs:220 emits /Type /Pages /Count 1 with a single Kid at :227 - exactly ONE page - so a pages 1 cap 1 pair returns Ok and CAN NEVER GO RED. A cap of 0 is NOT the repair: hylla-config refuses a zero or negative cap with ConfigError::InvalidCap (crates/hylla-config/src/pdf_gate.rs:88-95, locked by zero_cap_is_a_loud_invalid_cap at :204-215), so a zero-cap red arm would exercise a configuration the cascade can never produce. THE FIXTURE IS WHAT CHANGES: this droplet adds a TWO-page sibling helper beside minimal_pdf_bytes inside the SAME mod tests (opened at crates/hylla-doc/src/loader.rs:206) - catalog, /Type /Pages /Count 2 with TWO Kids, two /Type /Page objects each with its own content stream, byte offsets and xref computed exactly as the one-page helper does at :238-257. RED FN: a PdfiumDocLoader bound with max_pages = 1 loading those two-page bytes returns Err whose source is PdfGateError::PageCountExceeded { pages: 2, cap: 1 } (variant at crates/hylla-doc/src/gate.rs:141-148, raised at :244). CONTROL FN: a loader bound with hylla_doc::gate::PdfGateCaps::default() loads the SAME bytes Ok and yields TWO LoadedPage entries - the control is what proves the red arm is a cap doing its job rather than a fixture pdfium cannot read. An INERT tree fails the red fn: crates/hylla-doc/src/loader.rs:165 hands the gate a compiled default. BOTH HALVES OF THE SEAM BELONG TO THIS ORACLE AND NOT TO ANY GUARD, because the red fn cannot be written without them and an inert tree FAILS them: PdfiumDocLoader::bind_at takes the caps as a REQUIRED parameter - HEAD ships a caps-free bind_at at crates/hylla-doc/src/loader.rs:143 - and PdfiumDocLoader exposes pub fn caps(&self) -> PdfGateCaps returning the SAME field DocLoader::load hands to gate(), which HEAD does not carry at all. The accessor adds no behaviour; it makes ARRIVAL observable, which is what PC-B3 and PC-B5 assert against.",
-    "VEHICLE GUARD - NOT #[ignore]. Both fns need PdfiumDocLoader::bind_at and therefore the native dylib, and the crate ONLY existing bind_at test is #[ignore]d behind HYLLA_PDFIUM_LIB_DIR (attribute crates/hylla-doc/src/loader.rs:277-281, fn at :282), as is crates/hylla-ingest/tests/builder_doc.rs (attribute :304-306, bind_at at :311). A plain cargo nextest run -p hylla-doc would therefore report the ORACLE AND ITS MANDATED RED FALSIFIER green-by-skip - the exact silence this cascade exists to close, reproduced inside its own verification. Adopt instead the SKIP-guarded pattern already shipping at crates/hylla-cli/src/cmd/ingest.rs:756-835 (guard :772-778): resolve the vendored library from CARGO_MANIFEST_DIR joined with ../../vendor/pdfium/lib (present on this machine, libpdfium.dylib, 7150544 bytes), eprintln a SKIP line and early-return when absent. A SKIPped fn is reported UNRUN, never green. REFUTED BY: an #[ignore] attribute on either new fn; REFUTED BY: the SKIP line present in the captured stdout of the reported run.",
-    "GUARD: the two arms MUST be SEPARATE #[test] fns relying on nextest process-per-test isolation. crates/hylla-doc/src/loader.rs:134-137 states that pdfium-render binds into a process-global OnceCell and Pdfium::new asserts it is unset, so a second bind_at in ONE process panics rather than rebinding; caps are a REQUIRED constructor parameter so a single loader cannot carry both arms. REFUTED BY: two bind_at calls inside one test fn.",
-    "GUARD, INERT-SATISFIED: PdfiumDocLoader offers exactly ONE construction path. HEAD carries exactly one - bind_at at crates/hylla-doc/src/loader.rs:143 - and this droplet changes its SIGNATURE rather than adding a sibling, so the clause holds before and after and can only say NO. That the surviving constructor TAKES the caps is asserted by the ORACLE, which is where an inert-failing claim belongs. REFUTED BY: a second construction path in any impl block on PdfiumDocLoader; REFUTED BY: a caps parameter that is Option-wrapped, defaulted, or supplied implicitly by a builder - each of those restores the silently-defaulted ceiling this cascade closes.",
+    "ORACLE: one claim, TWO nextest test fns (see the process-isolation GUARD for why one process cannot hold both). ALL COORDINATES BELOW ARE RE-DERIVED AT HEAD 59d73762 AND ARE STILL HINTS - re-derive before use. THE GATE REJECTS ONLY ON pages > caps.max_pages (crates/hylla-doc/src/gate.rs:250) and minimal_pdf_bytes at crates/hylla-doc/src/loader.rs:233 emits /Type /Pages /Count 1 with a single Kid at :240 - exactly ONE page - so a pages 1 cap 1 pair returns Ok and CAN NEVER GO RED. A cap of 0 is NOT the repair: hylla-config refuses a zero or negative cap with ConfigError::InvalidCap (crates/hylla-config/src/pdf_gate.rs:91-98, locked by zero_cap_is_a_loud_invalid_cap_never_unlimited at :207-218), so a zero-cap red arm would exercise a configuration the cascade can never produce. THE FIXTURE IS WHAT CHANGES: this droplet adds a TWO-page sibling helper beside minimal_pdf_bytes inside the SAME mod tests (opened at crates/hylla-doc/src/loader.rs:220 under the #[cfg(test)] at :219) - catalog, /Type /Pages /Count 2 with TWO Kids, two /Type /Page objects each with its own content stream, byte offsets and xref computed exactly as the one-page helper does at :251-270. RED FN: a PdfiumDocLoader bound with max_pages = 1 loading those two-page bytes returns Err whose source is PdfGateError::PageCountExceeded { pages: 2, cap: 1 } (variant at crates/hylla-doc/src/gate.rs:150 under its #[error] at :149, raised at :251). CONTROL FN: a loader bound with hylla_doc::gate::PdfGateCaps::default() loads the SAME bytes Ok and yields TWO LoadedPage entries - the control is what proves the red arm is a cap doing its job rather than a fixture pdfium cannot read. An INERT tree fails the red fn: crates/hylla-doc/src/loader.rs:178 hands the gate a compiled default. BOTH HALVES OF THE SEAM BELONG TO THIS ORACLE AND NOT TO ANY GUARD, because the red fn cannot be written without them and an inert tree FAILS them: PdfiumDocLoader::bind_at takes the caps as a REQUIRED parameter - HEAD ships a caps-free bind_at at crates/hylla-doc/src/loader.rs:154 - and PdfiumDocLoader exposes pub fn caps(&self) -> PdfGateCaps returning the SAME field DocLoader::load hands to gate(), which HEAD does not carry at all. The accessor adds no behaviour; it makes ARRIVAL observable, which is what PC-B3 and PC-B5 assert against.",
+    "VEHICLE GUARD - NOT #[ignore]. Both fns need PdfiumDocLoader::bind_at and therefore the native dylib, and the crate ONLY existing bind_at test is #[ignore]d behind HYLLA_PDFIUM_LIB_DIR (attribute crates/hylla-doc/src/loader.rs:291, its rustdoc at :285-290, fn pdfium_loads_a_real_pdf_into_all_three_layers at :295), as is crates/hylla-ingest/tests/builder_doc.rs (attribute :304-306, bind_at at :311). A plain cargo nextest run -p hylla-doc would therefore report the ORACLE AND ITS MANDATED RED FALSIFIER green-by-skip - the exact silence this cascade exists to close, reproduced inside its own verification. Adopt instead the SKIP-guarded pattern already shipping at crates/hylla-cli/src/cmd/ingest.rs:758-837 (guard :774-780, the eprintln at :775-778): resolve the vendored library from CARGO_MANIFEST_DIR joined with ../../vendor/pdfium/lib (present on this machine, libpdfium.dylib, 7150544 bytes), eprintln a SKIP line and early-return when absent. A SKIPped fn is reported UNRUN, never green. REFUTED BY: an #[ignore] attribute on either new fn; REFUTED BY: the SKIP line present in the captured stdout of the reported run.",
+    "GUARD: the two arms MUST be SEPARATE #[test] fns relying on nextest process-per-test isolation. crates/hylla-doc/src/loader.rs:140-147 states that pdfium-render binds into a process-global OnceCell and Pdfium::new asserts it is unset, so a second bind_at in ONE process panics rather than rebinding; caps are a REQUIRED constructor parameter so a single loader cannot carry both arms. REFUTED BY: two bind_at calls inside one test fn.",
+    "GUARD, INERT-SATISFIED: PdfiumDocLoader offers exactly ONE construction path. HEAD carries exactly one - bind_at at crates/hylla-doc/src/loader.rs:154 - and this droplet changes its SIGNATURE rather than adding a sibling, so the clause holds before and after and can only say NO. That the surviving constructor TAKES the caps is asserted by the ORACLE, which is where an inert-failing claim belongs. REFUTED BY: a second construction path in any impl block on PdfiumDocLoader; REFUTED BY: a caps parameter that is Option-wrapped, defaulted, or supplied implicitly by a builder - each of those restores the silently-defaulted ceiling this cascade closes.",
     "GUARD, VACUOUSLY SATISFIED ON AN INERT TREE which carries no accessor at all: no accessor on PdfiumDocLoader returns anything other than the caps field DocLoader::load hands to gate(). The accessor EXISTENCE is an ORACLE obligation and is stated there; this clause only says NO to a wrong one. WHY IT MATTERS: without a faithful accessor PC-B3 and PC-B5 can only assert on their own extracted resolvers, and an implementation that resolves the caps, satisfies that test, DISCARDS them and still passes a compiled default into bind_at would pass every one of their guards. REFUTED BY: an accessor returning a freshly constructed, cloned-from-default, or otherwise non-field PdfGateCaps.",
-    "GUARD: rg -n PdfGateCaps::default crates/hylla-doc/src/loader.rs returns hits ONLY at line numbers BELOW the #[cfg(test)] module boundary at loader.rs:206 - the CONTROL fn constructs one and must be allowed to. ZERO hits above :206. THE UNCARVED FORM WAS JOINTLY UNSATISFIABLE WITH THE ORACLE and forced the builder to dodge the literal token. crates/hylla-doc/src/gate.rs:82-93 keeps its impl Default. REFUTED BY: any hit above the boundary, crates/hylla-doc/src/loader.rs:165 in particular.",
-    "GUARD: cargo check -p hylla-doc --all-targets and cargo nextest run -p hylla-doc are green; the pre-existing #[ignore]d pdfium_loads_a_real_pdf_into_all_three_layers (fn at crates/hylla-doc/src/loader.rs:282, bind_at at :287) and crates/hylla-ingest/tests/builder_doc.rs:311 - the only other bind_at call sites in the tree - are updated in THIS droplet so cargo nextest run -p hylla-ingest -E test(builder_doc) is green too.",
-    "OBSERVATION CLAUSE: after this droplet cargo check -p hylla-cli and -p hylla-mcp are RED at exactly TWO sites - crates/hylla-cli/src/cmd/ingest.rs:567 and crates/hylla-mcp/src/tools/ingest.rs:703 - and nowhere else. Enumerate the errors. Any error outside those two call sites is a FINDING and stops the droplet; never edit those files here (CASCADE_METHODOLOGY 5.1). PC-B3 and PC-B5 own the repairs."
+    "GUARD, AND ITS BOUNDARY IS DERIVED, NEVER A LITERAL LINE NUMBER. rg -n PdfGateCaps::default crates/hylla-doc/src/loader.rs returns hits ONLY at line numbers STRICTLY GREATER than the SINGLE #[cfg(test)] attribute line in that file, which is DERIVED in the same run by rg -n -x for that attribute and which MUST resolve to exactly one line - the CONTROL fn constructs one below it and must be allowed to. A THRESHOLD WRITTEN AS A LITERAL FAILS OPEN AND FAILS TOWARD THIS CASCADE OWN DEFECT: a stale number leaves a window of PRODUCTION lines above the real boundary in which a compiled caps default passes the guard, which is precisely the silent ceiling being closed. THE UNCARVED ZERO-HITS FORM WAS JOINTLY UNSATISFIABLE WITH THE ORACLE and forced the builder to dodge the literal token, which is why the carve-out is by derived boundary rather than by deletion. crates/hylla-doc/src/gate.rs:89-100 keeps its impl Default. At HEAD the boundary derives to :219 and the sole hit is crates/hylla-doc/src/loader.rs:178 - both HINTS, and neither may be substituted for the derivation. REFUTED BY: any hit at or above the derived boundary, crates/hylla-doc/src/loader.rs:178 in particular; REFUTED BY: a report of this guard that does not state the boundary it derived.",
+    "GUARD: cargo check -p hylla-doc --all-targets and cargo nextest run -p hylla-doc are green; the pre-existing #[ignore]d pdfium_loads_a_real_pdf_into_all_three_layers (fn at crates/hylla-doc/src/loader.rs:295, bind_at at :300) and crates/hylla-ingest/tests/builder_doc.rs:311 - the only other bind_at call sites in the tree - are updated in THIS droplet so cargo nextest run -p hylla-ingest -E test(builder_doc) is green too.",
+    "GUARD - THE DOC-LOCK OVER THIS FILE PROSE, AND IT IS A REAL CROSS-FILE COUPLING RATHER THAN TIDINESS. crates/hylla-doc/src/loader.rs is one of the THREE sites crates/hylla-doc/src/gate.rs reads as production bytes via include_str! through GATE_DOC_SITES (gate.rs:628-635), and gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee (gate.rs:834) PANICS when any site prose contains a FALSE_ORDERING_CLAIMS phrase (gate.rs:640-646) or when the sentence rejected bytes are never parsed is absent from that site. This droplet rewrites the bind_at docstring and the load body, both of which carry that prose - the guarantee sentence appears at loader.rs:67-70 in the DocLoadError::Gate rustdoc and at :171-177 in the load body comment, and the bind-ordering paragraph the lock exists to police is at :140-147. The lock reads EVERY comment and doc attribute in the file, cfg(test) included, so no prose in this file is out of its scope. This droplet narrowest command already compiles hylla-doc, so the lock costs no new lane. REFUTED BY: new or edited prose in this file that asserts the gate runs before pdfium binds under any of the five denied spellings; REFUTED BY: a diff that leaves the file carrying no occurrence of the guarantee sentence.",
+    "OBSERVATION CLAUSE: after this droplet cargo check -p hylla-cli and -p hylla-mcp are RED at exactly TWO sites - crates/hylla-cli/src/cmd/ingest.rs:569 and crates/hylla-mcp/src/tools/ingest.rs:709, the two PdfiumDocLoader::bind_at call sites - and nowhere else. Enumerate the errors. Any error outside those two call sites is a FINDING and stops the droplet; never edit those files here (CASCADE_METHODOLOGY 5.1). PC-B3 and PC-B5 own the repairs."
   ],
   "context_blocks": [
     {
+      "ref": "crates/hylla-doc/src/loader.rs:163-178",
+      "anchor_state": "existing",
       "kind": "code",
-      "ref": "crates/hylla-doc/src/gate.rs:66-93",
       "importance": "primary",
-      "label": "PdfGateCaps derives Copy, so the field costs no clone; Default stays for tests and is NOT removed",
-      "anchor_state": "existing"
+      "label": "DocLoader::load opens at :166 - :178 gate(and bytes and PdfGateCaps::default()) becomes gate(and bytes and self.caps). This ONE line is the defect"
     },
     {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/loader.rs:215-290",
-      "importance": "supporting",
-      "label": "the hand-built single-page PDF helper + the existing bind_at test call at :287 that must be updated",
-      "anchor_state": "existing"
-    },
-    {
-      "kind": "code",
-      "ref": "crates/hylla-doc/src/loader.rs:129-132",
-      "importance": "supporting",
-      "label": "bind_at's existing docstring already explains why this type takes resolved values rather than reading config itself - extend it, do not contradict it",
-      "anchor_state": "existing"
-    },
-    {
-      "ref": "crates/hylla-doc/src/loader.rs:119-150",
+      "ref": "crates/hylla-doc/src/loader.rs:125-160",
       "anchor_state": "new",
       "kind": "code",
-      "label": "PdfiumDocLoader { pdfium } at :119-121 gains a caps field; bind_at at :143 gains the required parameter. Its docstring at :129-132 already explains why this type takes RESOLVED values rather than reading config - extend that reasoning never contradict it"
+      "importance": "primary",
+      "label": "PdfiumDocLoader at :125-127 gains a caps field beside pdfium at :126; bind_at at :154 gains the required parameter. Its docstring at :135-138 already explains why this type takes RESOLVED values rather than reading config itself - extend that reasoning never contradict it"
     },
     {
-      "ref": "crates/hylla-doc/src/loader.rs:155-165",
+      "ref": "crates/hylla-doc/src/gate.rs:70-100",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "DocLoader::load - :165 gate(&bytes &PdfGateCaps::default()) becomes gate(&bytes &self.caps). This ONE line is the defect"
+      "importance": "primary",
+      "label": "PdfGateCaps rustdoc :70-72 carrying the PdfGateCaps::default link; derives Copy at :73 so the field costs no clone; struct :74-87; impl Default :89-100 STAYS - tests build tighter caps from it"
     },
     {
-      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "ref": "crates/hylla-doc/src/gate.rs:148-155",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "PdfGateCaps derives Copy at :66 so the field costs no clone; impl Default at :82-93 STAYS - tests build tighter caps from it"
+      "importance": "primary",
+      "label": "PdfGateError::PageCountExceeded at :150 under its #[error] attribute at :149 - the variant the RED ARM asserts. Raised at crates/hylla-doc/src/gate.rs:251"
     },
     {
-      "ref": "crates/hylla-doc/src/gate.rs:141-148",
+      "ref": "crates/hylla-doc/src/loader.rs:140-147",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "PdfGateError::PageCountExceeded { pages cap } at :143 - the variant the RED ARM asserts. Raised at gate.rs:244"
+      "importance": "supporting",
+      "label": "the process-global paragraph - Pdfium::new sets a OnceCell so bind_at succeeds at most once per process. Why the two oracle arms must be separate nextest fns; also prose the doc-lock polices"
     },
     {
-      "ref": "crates/hylla-doc/src/loader.rs:207-295",
+      "ref": "crates/hylla-doc/src/loader.rs:219-330",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "mod tests at :207; minimal_pdf_bytes at :220; the existing bind_at call at :287 inside pdfium_loads_a_real_pdf_into_all_three_layers at :282 which must be updated"
+      "importance": "supporting",
+      "label": "the #[cfg(test)] at :219 and mod tests at :220; minimal_pdf_bytes :233-273 building /Count 1 with a single Kid at :240 and its byte-offset and xref computation at :251-270 which the new TWO-page sibling mirrors with /Count 2 and two Kids; the #[ignore] attribute at :291 and pdfium_loads_a_real_pdf_into_all_three_layers at :295 whose bind_at call at :300 must be updated"
     },
     {
-      "ref": "crates/hylla-ingest/tests/builder_doc.rs:311",
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs:298-311",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the only OTHER bind_at call site in the tree - test-only and cross-crate. Update it here or hylla-ingest will not compile"
+      "importance": "supporting",
+      "label": "the only OTHER bind_at call site in the tree at :311 - test-only and cross-crate behind the #[ignore] attribute at :304-306. Update it here or hylla-ingest will not compile"
     },
     {
-      "ref": "crates/hylla-doc/src/loader.rs:220-260",
-      "anchor_state": "new",
+      "ref": "crates/hylla-doc/src/gate.rs:628-651",
+      "anchor_state": "existing",
       "kind": "code",
-      "label": "minimal_pdf_bytes builds /Count 1 with a single Kid at :227 and computes xref offsets at :238-257. The TWO-page sibling helper this droplet adds mirrors that shape with /Count 2 and two Kids"
+      "importance": "primary",
+      "label": "GATE_DOC_SITES at :628-635 reads this crate own loader.rs as production bytes via include_str!; FALSE_ORDERING_CLAIMS at :640-646 and PARSER_GUARANTEE at :651 are what gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee at gate.rs:834 enforces over the prose this droplet edits"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:67-70",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "the DocLoadError::Gate rustdoc carrying the sentence rejected bytes are never parsed - the affirmative half of the doc-lock as it applies to this file"
     }
   ],
   "sizing": {
@@ -134,10 +135,11 @@
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-doc --all-targets",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(builder_doc)",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_PDFIUM_LIB_DIR=/Users/evanschultz/Developer/hylla/hylla/main/vendor/pdfium/lib cargo nextest run -p hylla-doc --run-ignored ignored-only   # the PRE-EXISTING #[ignore]d bind_at test must still bind after the arity change; without the env var it reports green-by-skip and proves nothing",
-    "rg -n PdfGateCaps::default crates/hylla-doc/src/loader.rs   # every hit must be at a line number greater than the #[cfg(test)] at :206",
-    "rg -n ignore crates/hylla-doc/src/loader.rs   # neither NEW fn may carry #[ignore]; only the pre-existing attribute at :277-281 may appear",
+    "rg -n PdfGateCaps::default crates/hylla-doc/src/loader.rs   # THE GUARD, AND ITS BOUNDARY IS DERIVED IN THE SAME RUN RATHER THAN HARDCODED. A THRESHOLD PINNED TO A LINE NUMBER IN A FILE THAT MOVES FAILS OPEN, AND IT FAILS IN THE EXACT DIRECTION OF THE DEFECT THIS CASCADE CLOSES: a caps field landing in the window between a stale threshold and the real boundary is PRODUCTION code that the guard waves through. STEP ONE, DERIVE THE BOUNDARY: rg -n -x \"#\\[cfg\\(test\\)\\]\" crates/hylla-doc/src/loader.rs, pattern passed as ONE single-quoted argv word. It MUST report EXACTLY ONE line; zero or more than one is a FINDING and this step is UNRUN, never a pass, because with two boundaries no single number orders the file. Call that line B. STEP TWO, GRADE AGAINST B AND AGAINST NOTHING ELSE: every PdfGateCaps::default hit in this file must sit at a line number STRICTLY GREATER than B. ZERO hits at or above B. The CONTROL fn lives below B and constructs one, which is why the carve-out is by DERIVED BOUNDARY and not by count. At HEAD B is 219 and the sole hit is at :178, so the guard is currently RED and this droplet is what makes it green - both numbers are HINTS to re-derive and NEITHER may be substituted for step one. REFUTED BY: any hit at or above B; REFUTED BY: reporting this step without printing the derived B.",
+    "rg -n ignore crates/hylla-doc/src/loader.rs   # neither NEW fn may carry #[ignore], AND THE PERMITTED HIT IS IDENTIFIED BY WHAT IT ATTACHES TO, NEVER BY A LINE RANGE. A permitted-hit window spelled as line numbers names lines that hold neither the attribute nor its prose the moment the file moves. ENUMERATE every hit with file:line and CLASSIFY each as: the ONE pre-existing #[ignore = ...] ATTRIBUTE, identified by reading the fn immediately below it and confirming that fn is pdfium_loads_a_real_pdf_into_all_three_layers; rustdoc prose belonging to that same fn; or INTRODUCED-BY-THIS-DIFF. THE FINDING is an #[ignore] attribute whose following fn is either of the two NEW fns. At HEAD the attribute is at :291, its rustdoc at :285-290 and the fn at :295 - telemetry to re-derive, never the check itself.",
     "FIXTURE PRECONDITION, RUN BEFORE THE ORACLE IS BELIEVED: the CONTROL fn must report TWO LoadedPage entries. One page means the new two-page helper did not actually produce a second page and the RED fn would then be red for the wrong reason - report FINDING, not green.",
-    "FALSIFIER MUST BE RUN AND MUST GO RED: in DocLoader::load restore the compiled ceiling - hand the gate PdfGateCaps::default() while LEAVING the new caps field, the accessor and the required bind_at parameter in place. Everything still compiles and clippy stays green: the field is read by the accessor but no longer by the gate. Re-run cargo nextest run -p hylla-doc --no-capture. The RED FN must fail with the two-page fixture loading Ok, AND the run must not have SKIPped - a SKIPped falsifier is not a red falsifier, it is no falsifier at all. A green suite under that mutation means the test asserts on construction rather than on the cap reaching the gate, which is the exact silent-discard shape this cascade exists to close. Revert before reporting."
+    "FALSIFIER MUST BE RUN AND MUST GO RED: in DocLoader::load restore the compiled ceiling - hand the gate PdfGateCaps::default() while LEAVING the new caps field, the accessor and the required bind_at parameter in place. Everything still compiles and clippy stays green: the field is read by the accessor but no longer by the gate. Re-run cargo nextest run -p hylla-doc --no-capture. The RED FN must fail with the two-page fixture loading Ok, AND the run must not have SKIPped - a SKIPped falsifier is not a red falsifier, it is no falsifier at all. A green suite under that mutation means the test asserts on construction rather than on the cap reaching the gate, which is the exact silent-discard shape this cascade exists to close. Revert before reporting.",
+    "DOC-LOCK, RUN BECAUSE THIS DROPLET EDITS A LOCKED PROSE SITE: crates/hylla-doc/src/loader.rs is one of the THREE files crates/hylla-doc/src/gate.rs reads as production bytes through GATE_DOC_SITES (gate.rs:628-635), and gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee (gate.rs:834) PANICS if this file prose gains one of FALSE_ORDERING_CLAIMS (gate.rs:640-646) or loses the sentence rejected bytes are never parsed, which sits in the DocLoadError::Gate rustdoc at loader.rs:67-70 and in the load body comment at :171-177. Every rustdoc, line comment and doc attribute in the file feeds that lock, including any written below the cfg(test) boundary. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -E test(gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee) MUST be green and MUST select exactly that fn; a selection of ZERO is UNRUN, never a pass. Entry 1 already compiles this crate so no new lane is introduced."
   ],
   "unknowns": [
     "The DL-143 two-versus-three-symbol counting plea is REPEALED by DL-241/DL-242: counts are reported telemetry, never a veto. The single-oracle argument now lives in this node's comments."

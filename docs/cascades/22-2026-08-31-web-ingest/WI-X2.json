@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "An extraction that hits a declared cap says so, and one that does not says that too",
-  "objective": "The caps WI-C3 declares live INSIDE dom_smoothie, and a cap enforced inside a dependency reports to nobody by default. If a page exceeds max_elements_to_parse and the extractor quietly stops, we mint a document node containing a fraction of the page, embed it, summarize it, and no surface anywhere carries the fact. That is the same failure class the ChangeSet truncation reporting exists to prevent, and HYLLA.md section 1 makes NO SILENT CAPS one of the seven invariants rather than a nicety. This droplet makes the cap outcome a RETURNED VALUE alongside the article - which cap, its declared value, the observed quantity, and whether it tripped - so a consumer cannot obtain an article without also obtaining the answer. THE OPEN QUESTION THIS DROPLET MUST RESOLVE FIRST, and it is why WI-R1 is a blocker: whether dom_smoothie itself signals that it hit a cap. If it does not, this droplet counts the relevant quantity on our side BEFORE handing bytes to the extractor, which is strictly better anyway because it makes the report ours rather than a reading of upstream behaviour. The builder MUST NOT assume a reporting hook exists; WI-R1 answers it from the crate own source.",
+  "title": "An extraction that exceeds the declared element budget says so, and one that does not says that too, and both still return the article",
+  "objective": "THE OPEN QUESTION IS NOW ANSWERED AND THE ANSWER CHANGES THE DESIGN. WI-R1 established from dom_smoothie's own source, not from its README, that max_elements_to_parse is the ONLY cap the crate reports at all AND THAT IT DEFAULTS TO 0, MEANING OFF; and that char_threshold reports NOTHING - on a low yield the crate retries and returns the LONGEST attempt as a successful document, with no error and no length signal. So the extractor supplies no reporting hook this droplet could read, and a droplet written on the assumption that it does would be carrying a SILENT CAP, which DL-251 and the NO SILENT CAPS invariant forbid. THE CAP IS THEREFORE OURS, AND SO IS THE COUNT. This droplet counts the element quantity ITSELF, over the parsed bytes and BEFORE the extractor call, and compares it against the WI-C3 declaration. It leaves dom_smoothie's own max_elements_to_parse at 0, which is both its default and the only setting under which the crate cannot short-circuit us: WI-R1 records that on the configured-cap path the crate's verify_doc returns an Err naming the found count and the max, and NO Article at all - so passing our declared cap down to the crate would make it structurally impossible to return an article and its report together, which is precisely what the last clause below requires. WHY A REPORT AND NOT A REFUSAL: nothing is truncated on this path, because the extractor's cap is off and the whole document is parsed. What the declaration expresses is a BUDGET, and a budget breach that nobody hears is the failure this droplet exists to prevent - we mint a document node for a page far outside the declared envelope, embed it, summarize it, and no surface anywhere carries the fact. The precedent is the shipped PDF gate, which returns warnings alongside a successful parse and reserves Err for the cap it actually enforces. REFUSAL ON LOW YIELD IS WI-X3'S, NOT THIS DROPLET'S, and the two are separate because they are two observables over two fixtures.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -19,22 +19,23 @@
   ],
   "crates": [],
   "acceptance": [
-    "THE ORACLE, ACCEPT VERSUS CONTROL: a checked-in fixture whose element count EXCEEDS the declared cap yields a report whose tripped flag is true and which names the cap, its declared value, and an observed quantity at or above it; a fixture UNDER the cap yields a report whose tripped flag is false and whose observed quantity is below the declared value. Both from the same call shape. A report that is always false passes the control and fails the accept arm; a report that is always true does the reverse.",
-    "GUARD: the same fixture driven under two different declared caps flips the tripped flag, so the report is a function of the declaration rather than of the fixture alone.",
-    "GUARD: the article and the report are returned TOGETHER from one call - there is no accessor that yields an article without its report. A report a caller can skip is a report that gets skipped."
+    "THE ORACLE, ACCEPT VERSUS CONTROL: a checked-in fixture whose element count EXCEEDS the declared budget yields a report whose tripped flag is true and which names the budget, its declared value, and an observed quantity at or above it; a fixture UNDER the budget yields a report whose tripped flag is false and whose observed quantity is below the declared value. Both from the same call shape, and on BOTH arms a fully extracted article is returned. A report that is always false passes the control and fails the accept arm; a report that is always true does the reverse.",
+    "THE RETURN SHAPE IS NAMED, NOT LEFT TO THE BUILDER: one call returns an Ok carrying BOTH the article and the report - there is no accessor that yields an article without its report, and the over-budget path is NOT an Err. A report a caller can skip is a report that gets skipped, and an Err on the over-budget path would delete the article this clause requires to be returned alongside it.",
+    "GUARD, THE COUNT IS OURS: the observed quantity is counted by hylla-readability over the parsed bytes BEFORE the extractor call, and dom_smoothie's own max_elements_to_parse is left at 0. Asserted two ways - the configured value passed to the crate is 0, and the over-budget fixture still yields an article. If our declared budget were passed down, WI-R1 records that the crate returns an Err with no Article, so the accept arm would be structurally unsatisfiable.",
+    "GUARD: the same fixture driven under two different declared budgets flips the tripped flag, so the report is a function of the declaration rather than of the fixture alone."
   ],
   "context_blocks": [
     {
-      "ref": "crates/hylla-doc/src/gate.rs:164",
+      "ref": "crates/hylla-doc/src/gate.rs:169",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "PdfGateWarning - the shipped precedent for surfacing a cap outcome rather than swallowing it"
+      "label": "PdfGateWarning at HEAD line 169 - the shipped precedent for surfacing an outcome alongside a successful parse rather than swallowing it. HEAD coordinates - gate.rs is under concurrent modification and the working tree differs"
     },
     {
-      "ref": "crates/hylla-doc/src/gate.rs:186",
+      "ref": "crates/hylla-doc/src/gate.rs:191",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "GateReport - a report returned alongside the parsed result"
+      "label": "GateReport at HEAD line 191 - a report returned alongside the parsed result. It carries WARNINGS only. The PDF gate's enforced cap is NOT in this report - it is Err(PdfGateError::TooLarge) at HEAD lines 104 and 108 - so this is the precedent for the budget REPORT in this droplet and not for a cap refusal. HEAD coordinates"
     },
     {
       "ref": "crates/hylla-readability/src/extract.rs",

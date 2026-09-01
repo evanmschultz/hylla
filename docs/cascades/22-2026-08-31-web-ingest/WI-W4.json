@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "WI-W3"
+    "WI-W5"
   ],
   "paths": [
     "crates/hylla-web/src/ratelimit.rs",
@@ -21,7 +21,8 @@
   "acceptance": [
     "THE ORACLE, MEASURED AT THE SERVER NOT AT THE CLIENT: two loopback fixture hosts record the arrival timestamp of every request they receive. Three requests to host A must arrive separated by at least the declared interval as measured from those RECORDED ARRIVAL TIMES, while three concurrent requests to host B must NOT be delayed by host A traffic - the B arrivals overlap the A spacing window. Measuring at the client would be satisfied by an implementation that sleeps and then sends everything at once; measuring at the server is what makes the clause falsifiable.",
     "GUARD: the interval comes from the resolved declaration - the same test body run under two different declared intervals produces two different measured spacings, so a compiled constant fails.",
-    "GUARD: a cancelled or dropped request releases its host slot, asserted by cancelling one in-flight request and showing the next request to that host is not blocked beyond the declared interval. A leaked permit is a deadlock that only appears under load."
+    "GUARD: a cancelled or dropped request releases its host slot, asserted by cancelling one in-flight request and showing the next request to that host is not blocked beyond the declared interval. A leaked permit is a deadlock that only appears under load.",
+    "GUARD: BOTH fixture hosts bind EPHEMERAL ports (port 0) and the test reads each bound address back rather than assuming one. This droplet binds two servers at once, so a fixed port collides with its own sibling as well as with another test under nextest parallelism. A bind failure is a sandbox condition per HYLLA.md section 2.1 and is reported as such, never recorded as a product result."
   ],
   "context_blocks": [
     {

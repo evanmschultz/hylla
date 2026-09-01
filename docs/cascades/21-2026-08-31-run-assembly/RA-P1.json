@@ -77,7 +77,7 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -E 'test(kanban_visibility)' --nocapture",
-    "FALSIFIER, RUN IT AND RECORD BOTH: pass a run_id that no event carries to events_after, assertions untouched, and the fold must yield an EMPTY column map - a probe whose board is non-empty for an unknown run is folding across runs, the cross-run collision the Board::fold docstring warns about at crates/hylla-workflow/src/board.rs:116-117 with fold itself at :118."
+    "FALSIFIER, RUN IT AND RECORD BOTH: pass a run_id that no event carries to events_after, assertions untouched, and the fold must yield an EMPTY column map - a probe whose board is non-empty for an unknown run is folding across runs, the cross-run collision the Board::fold docstring warns about at crates/hylla-workflow/src/board.rs:114-117 with fold itself at :118."
   ],
   "unknowns": [],
   "seams": [],
