@@ -1,0 +1,54 @@
+{
+  "id": "EV-1-FIX5",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Fail loud when an embedding matches more than one node window",
+  "objective": "FIFTH REFUTATION, AND THIS ONE IS NOT ANOTHER AGGREGATE - IT IS THE UNIQUENESS ASSUMPTION THE WHOLE CORRELATION RESTS ON, NEVER ENFORCED. EV-1-FIX4 eliminated the aggregate by correlating each embedding to THE node window containing its version_start, on the premise that windows for one identity are non-overlapping and forward-only so that window is UNIQUE. NOTHING ENFORCES THAT PREMISE. RE-DERIVED FROM REAL BYTES: the nodes primary key at crates/hylla-storage-libsql/src/schema.rs:88 is scope_kind, artifact_id, branch, node_id, version_start - it forbids duplicate STARTS, NOT overlapping WINDOWS, so an overlap is representable. EXECUTED BY THE CROSS-FAMILY LENS: a closed window [1M,4M) together with an open window [3M, unbounded) MULTIPLIED one embedding at 3M into TWO candidate rows. One carried node_close None and reached the live-generation SKIP; the other carried Some(4M) and reached the RETIREMENT UPDATE. The sweep returned Ok(1) and THE TRANSACTION COMMITTED with the embedding window set to (3M, Some(4M)). THAT IS A SILENT WRONG COMMIT - the same embedding simultaneously classified as live and as retired, with no error and no report. AND THE VERIFICATION READ CANNOT SEE IT: the overlapping OPEN node row satisfies its NOT EXISTS, so the check that exists to catch survivors is blind to exactly this shape. That is worse than the already-known false docstring: the two queries do not merely SHARE a predicate, they share an ACTUAL BLIND SPOT. THE LEFT JOIN IS NOT ONE-TO-ONE AND THE CODE ASSUMES IT IS. THE FIX IS FAIL-LOUD, NOT A TIE-BREAK. Do NOT pick one of the multiplied rows by any rule - picking is how an aggregate re-enters, and this cascade has now been refuted four times by exactly that move. An embedding matching MORE THAN ONE node window means the forward-only window invariant is already violated upstream, which is corruption, and HYLLA.md section 1 and section 3 require surfacing the real error UP rather than papering over it. Raise the typed error naming the identity and the conflicting windows. FIRST DETERMINE, AND RECORD, WHETHER A PRODUCTION WRITER CAN ACTUALLY CREATE AN OVERLAP: if no production path can, this is a GUARD against corruption arriving another way and must be labelled as one; if some path can, that is a SEPARATE and more serious defect to report rather than fix here. Say which you found and how you established it - do not assume either answer.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1-FIX4",
+    "EV-1-FIX4-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "AN EMBEDDING MATCHING MORE THAN ONE NODE WINDOW RAISES THE TYPED ERROR NAMING THE IDENTITY, and the transaction does NOT commit. Named construction, the one the lens executed: a CLOSED window [1M,4M) plus an OPEN window [3M, unbounded) for one identity, with an open embedding starting at 3M. Today that returns Ok(1) and commits (3M, Some(4M)); after this droplet it must refuse. This is an ORACLE - an inert change leaves the silent commit in place.",
+    "THE REFUSAL IS NOT A TIE-BREAK. No rule anywhere selects among multiplied rows - not first, not last, not the earliest or latest close, not a max. RECOGNISER: the classification path contains no selection over multiple candidates for one embedding. Picking is how the aggregate re-enters, and it has already been the refuted answer four times (GUARD)",
+    "WHETHER A PRODUCTION WRITER CAN CREATE AN OVERLAP IS DETERMINED AND RECORDED, not assumed in either direction. State the paths examined and the method. If no production path can produce one, this clause is a GUARD against corruption arriving by another route - say so and label it. If some path CAN, report it as a separate and more serious defect rather than repairing it here; that would be a write-path invariant failure, not a sweep failure.",
+    "THE VERIFICATION READ CAN OBSERVE THE MULTIPLIED CASE, or its inability is stated precisely. Today the overlapping OPEN row satisfies its NOT EXISTS so it is blind to the shape - the same blind spot as the sweep, which is the substantive half of the known docstring defect (GUARD)",
+    "THE FALSE DOCSTRING GUARANTEE IS CORRECTED. The verification read currently claims it SHARES NO CORRELATION PREDICATE WITH THE SWEEP, which is byte-false - both carry the version_start comparison - and the lens has now shown they also share a real blind spot. Replace it with what is true: a different SHAPE rather than the sweep query renamed, deliberately reusing the start comparison because that is what makes the check generation-aware, and naming the overlap blind spot explicitly.",
+    "A REOPENED LIVE IDENTITY IS ASSERTED FOR RECALL. After its stale prior-generation row retires, that identity has ZERO open embedding rows and is ABSENT from top_k at HEAD until re-embedded. That is correct under the ruling - stale content is worse than absence - but no assertion covers it. Add one that states the consequence rather than leaving it as prose, so a future change that makes such an identity silently reappear with stale content is caught.",
+    "NO REGRESSION: full -p hylla-storage-libsql suite with the ONLY failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k, EV-2 scope and RED BY DESIGN. All four multi-close tests, the live-generation skip, the working-band deferral, the negative refusal and the unbounded refusal all still pass. Both probe blobs at their anchored ids."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "FALSIFIER 1, with its four-part 6.4b record. MUTATION: remove the multi-match refusal so the classification loop processes each multiplied row as before. STATE IT LEAVES: an embedding under overlapping windows is classified twice - skipped as live by one row and retired by another - and the transaction COMMITS with the retirement applied. OBSERVED BY: the overlap assertion, which goes RED because the call returns Ok and the committed window is (3M, Some(4M)) instead of the expected typed error. REACHED because the fixture seeds both windows by direct SQL - legal, since the primary key permits overlap - and calls the sweep directly with nothing conditional in between. STAYS GREEN: every non-overlapping test, because each of their embeddings matches exactly one window, which is why no existing assertion observes this. COMPILE-ABSORPTION CHECK: the mutation removes a guard clause of unchanged type at one site, so it cannot be absorbed by a compile error.",
+    "FALSIFIER 2, GUARDING AGAINST OVER-REFUSAL. MUTATION: widen the multi-match refusal to raise whenever an identity has more than one node window AT ALL, rather than more than one window CONTAINING that embedding start. STATE IT LEAVES: an ordinary closed-reopened-closed identity - the normal multi-generation case - now fails loud. OBSERVED BY: the first-generation oracle and the three-generation case, which go RED by receiving an error instead of their endpoints. STAYS GREEN: the overlap refusal itself. IF THIS DOES NOT GO RED the refusal is too broad and has broken the multi-generation support EV-1-FIX4 exists to provide.",
+    "A CORRECTION CARRIED FORWARD SO IT IS NOT RE-INTRODUCED: EV-1-FIX4 falsifier 4 record was FALSE. It claimed that dropping the open-window protection RETIRES a live embedding, observed by the live-generation and route-level assertions. Executed, that mutation instead produced a typed CasDrift from the UNBOUNDED refusal, and both tests went red at their expect call BEFORE any retirement assertion ran. The red was real but its stated state and observer chain were never reached. THAT IS THE THIRD FALSE REACHABILITY RECORD ON THIS SEAM - any falsifier written here must name the arm the mutation ACTUALLY reaches, verified by running it, not the arm it seems to target.",
+    "Every falsifier MUST MUTATE PRODUCTION SOURCE and NEVER loosen a test assertion. Restore every mutation and show GREEN, reporting run/pass/fail before and after.",
+    "KEEP ALL SCRATCH OUTSIDE THE REPOSITORY - a rustfmt-dirty stray under any crate tests directory BLOCKS ALL COMMITS repo-wide, which happened on this cascade today."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
