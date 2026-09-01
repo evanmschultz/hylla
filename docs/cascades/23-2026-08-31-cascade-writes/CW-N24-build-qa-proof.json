@@ -14,7 +14,16 @@
   ],
   "paths": [],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "CLAUSE 1, THE RANGING PROPERTY - the one CW-N24 objective calls properly fixable. The cycle family must GENERATE its fixture at the depth each case needs rather than borrowing a fixed one, so a case exists at every depth up to the declared bound. VERIFY THE BOUND EXCEEDS THE FIXTURE SIZE and that a self-check refuses a bound that does not - a family bounded by the fixture is the enumeration defect this droplet exists to remove, and it previously reported whole-domain coverage while covering seven ids.",
+    "CLAUSE 2, REFUSAL ATOMICITY BY BYTE IDENTITY: the cycle cases assert the record is BYTE-IDENTICAL across the refusal, by hash, not merely that the tail parent is None. Confirm the mechanism is actually WIRED to the cycle family and not merely available - the mechanism existing while the case does not pass it is exactly how this defect survived a round on a sibling node.",
+    "CLAUSE 3, MODE AWARENESS: a read-mode open on a record path is NOT flagged as a second writer, and a write-mode open on the SAME path IS. BOTH halves are required - a detector that flags everything passes the second alone, and one that flags nothing passes the first alone.",
+    "CLAUSE 4, THE LABEL IS HONEST: the second-writer check is labelled a GUARD, not an ORACLE, because an INERT tree with no second writer satisfies it. Confirm no acceptance clause anywhere in this cascade rests on it being an oracle. There is no red to observe here - the check is that the text matches the bytes.",
+    "CLAUSE 5, THE STATED SCOPE IS TRUE: the docstring names the classes the analysis does NOT follow and describes itself as best-effort over common spellings. Verify against the analysis bytes that every class it claims to follow IS followed and every class it disclaims is genuinely disclaimed. A docstring that says LESS and is TRUE is the required form; totality re-claimed after adding two hops is the defect.",
+    "CLAUSE 6, SECTION 8: the new helpers say WHY rather than narrating their mechanics, and NO docstring recounts decision history. GRADE THIS AGAINST BYTES AND NOT AGAINST ANY REPORT - the previous droplet reported this residual corrected and that claim was FALSE against the bytes, which is why it recurred.",
+    "CLAUSE 7, CITATIONS RESOLVE: every coordinate CW-N24 cites points at the construct named. Re-derive them; do not carry them forward.",
+    "CLAUSE 8, THE SUITE COUNT IS RE-DERIVED AND REPORTED AS OBSERVED. Do NOT carry 103, 107 or 112 forward as fact - the objective forbids it by name and the count has drifted repeatedly in this chain."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
@@ -22,7 +31,13 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes",
+    "READ-ONLY on code and git. You verify; you do not repair. THE REPOSITORY COPY OF node.py AND node_test.py MUST NOT BE EDITED - every planner, every QA landing and the orchestrator own comment and outcome calls execute node.py, and a torn read there makes the write path for every cascade record unreliable.",
+    "DO NOT CREATE ANY FILE UNDER .claude/skills/cascade/ - the second-writer guard globs that directory on the REAL tree, so a stray file there makes the suite report a false SECOND WRITER. This is a measured hazard, not a formality.",
+    "DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. You do not record your own outcome and you do not set your own status. Keep any scratch OUTSIDE the repository."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
