@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "EV-1",
-    "EV-1-FIX"
+    "EV-1-FIX",
+    "EV-1-FIX2"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/promote.rs",

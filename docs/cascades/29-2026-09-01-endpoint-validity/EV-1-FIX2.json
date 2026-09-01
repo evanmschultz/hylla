@@ -1,0 +1,55 @@
+{
+  "id": "EV-1-FIX2",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the sweep decision keys on committed windows closed, not on a batch-wide maximum",
+  "objective": "THE SWEEP IS GATED ON A BATCH-WIDE MAXIMUM, SO A WORKING SIBLING HIDES A COMMITTED CLOSE. EV-1-FIX wired apply_cas to the sweep and a cross-family lens then proved the wiring is still bypassable BY AN EXISTING INPUT FORM OF THAT SAME ROUTE. Executed public-API counterexample: a Structural apply_cas batch combining a LEGACY COMMITTED node at [7, committed(1)) with a valid working(1,1) SIBLING closed the committed node and left its embedding OPEN - MIXED_TOP_K returned the closed identity. THE MECHANISM, re-derived from the lens's citations which are HINTS: the authority guard permits committed endpoints at or below the session base around crates/hylla-storage-libsql/src/apply.rs:931; write_batch closes the node around :500-516; but the sweep is SKIPPED because the decision is taken on the batch's MAXIMUM version_start, and the working sibling raises that maximum above the committed band - around :551. The transaction then commits around :576 with an orphaned embedding row. WHY THIS IS THE SAME DEFECT CLASS TWICE AND WHY THE FIX MUST BE SHAPED DIFFERENTLY: EV-1 was refuted for CALL-SITE coverage - a route-agnostic helper called from one route. EV-1-FIX closed that and is refuted for INPUT-FORM coverage - the call site exists but a per-batch predicate short-circuits it. A gate computed from an AGGREGATE over a heterogeneous batch cannot express a per-node property. The sweep must run whenever the transaction CLOSED A COMMITTED NODE WINDOW, decided from what was actually closed, never from a batch-wide maximum or any other summary statistic over the input.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1-FIX",
+    "EV-1-FIX-build-qa-proof",
+    "EV-1-FIX-build-qa-falsification",
+    "EV-1-build-qa-falsification-r2"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/tests/apply_cas_mixed_band.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE ORACLE, AND AN INERT CHANGE MUST FAIL IT: a Structural apply_cas batch that closes a COMMITTED node window while ALSO carrying a working-band sibling leaves ZERO open node_embeddings rows for the closed identity, and top_k at HEAD does not return it. Reproduce the lens's exact mixed batch - a legacy committed node plus a valid working sibling - in the test file this droplet owns, and assert the embedding window is CLOSED at the committing snapshot rather than merely absent from top_k.",
+    "THE SWEEP DECISION IS TAKEN FROM WHAT WAS CLOSED, NOT FROM A SUMMARY OVER THE INPUT. A reviewer reads the guard and finds it keyed on committed node windows actually closed by this transaction. It references NO batch-wide maximum, minimum, first or last element, and no count. RANGING HALF, STATED HONESTLY: this is a SOURCE-SHAPE GUARD over the decision expression - it cannot prevent a future aggregate being reintroduced elsewhere, and it does not claim to.",
+    "MIXED BATCHES RANGE OVER BOTH ORDERINGS AND BOTH BANDS: committed-then-working and working-then-committed both retire, and a batch that closes ONLY working-band rows still performs no committed retirement - so the fix does not buy the oracle by sweeping unconditionally, which would retire live working embeddings (GUARD).",
+    "EVERYTHING EV-1 AND EV-1-FIX ESTABLISHED STILL HOLDS: probe_plain_apply_empty_evict_..., control_evict_route_retires_the_embedding_window, sweep_cardinality and apply_cas_sweep all still pass, with both probe files BYTE-UNCHANGED (GUARD).",
+    "EV-2'S PROBE STILL FAILS: probe_gdd_commit_route_deleted_node_still_returned_by_top_k must remain RED. A run in which it passes means promote_working was wired, which is EV-2's scope and a scope violation here (GUARD).",
+    "THE ROUTE-COVERAGE CLAIM IS RESTATED HONESTLY. The prior record named THREE routes and omitted apply_ingest_candidate, then treated apply_cas as wholly wired despite this short-circuit. The corrected clause enumerates the committed write routes FOUND BY READING THE CRATE, records that enumeration, and states for each whether it is wired, exempt, or carries an input form that bypasses the sweep. A route named as wired must have no such form."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql. Re-derive the baseline BEFORE editing; it stands at 393 run / 392 pass / 1 fail and that ONE failure is EV-2's probe, which must still fail when you finish.",
+    "clippy -p hylla-storage-libsql --all-targets --all-features -- -D warnings and cargo fmt must both be clean.",
+    "FALSIFIER ONE, MUST BE RUN AND GO RED, MUTATING PRODUCTION NEVER THE ASSERTION: restore the batch-maximum gate. The mixed-batch oracle must go RED while the single-band apply_cas oracle from EV-1-FIX stays GREEN - that direction is what proves the new test discriminates the MIXED form specifically rather than re-testing what EV-1-FIX already covered. Record which assertion failed BY NAME.",
+    "FALSIFIER TWO, MUST BE RUN AND GO RED: make the sweep unconditional - run it even when no committed window closed. The working-band-only clause must go RED, proving the fix did not buy the oracle by over-sweeping and retiring live working embeddings.",
+    "BEFORE WRITING EITHER FALSIFIER, REASON EXPLICITLY about the state the mutant leaves and which assertion observes it, and RECORD that reasoning here. Five findings on a sibling cascade this session were prescribed mutations that could not produce their required colour; this node's own predecessor was refuted twice by input forms nobody had enumerated.",
+    "THE TWO PROBE FILES ARE OFF LIMITS. Confirm with git ls-files -s that probe_deleted_node_vector_leak.rs reads f1018ede99508abc98dee435b558fe92a3cbeee5 and probe_control_evict_retires_embedding.rs reads 98e6054362a0830adec18631e7acc7f867ae52f3, and report what you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

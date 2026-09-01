@@ -250,6 +250,24 @@ given that today: the hook that confines Claude-family subagents does not apply 
 workspace-write would hand an unconfined process write access to the whole tree to save one
 deterministic script. Choose that deliberately, never by default.
 
+**⚠ `-s workspace-write` IS ALREADY GRANTED ON EVERY SOL DISPATCH — IT HAS TO BE, OR CARGO CANNOT
+RUN AT ALL — SO "NOT GIVEN THAT TODAY" IS ENFORCED ONLY BY THE PROMPT. STATE IT IN EVERY BRIEF:**
+
+> **DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/`.** Your verdict is returned as TEXT and
+> landed by a separate deterministic step. Writing a record yourself corrupts the state machine that
+> consumes it. Write access exists for cargo artifacts and for falsifier mutations you restore.
+
+**MEASURED 2026-09-01, and the damage was unrecoverable.** A falsification lens wrote its own
+`*-build-qa-falsification.json` with `status: complete` and `verdict: refuted`. `sol_record.py` would
+have written `refuted`/**`failed`** — terminal but RERUNNABLE. `complete` is terminal and FROZEN:
+`set --field status` answers *"illegal transition complete -> failed. Legal: none — terminal"* and
+`rerun` answers *"is 'complete', not 'failed'"*. **A QA twin that is `complete` also structurally
+UNBLOCKS ITS DEPENDENTS**, so a refutation recorded that way opens the gate it exists to hold shut —
+`check_nodes.py` catches the state but nothing can repair it. The only exit is minting a fresh round
+under the same base id and letting the latest-round collapse discharge the frozen one.
+**Do not hand-edit the JSON to tidy this** — records are writable only through `node.py`, and
+reaching around that rule to fix a record destroys the property that makes the rule worth having.
+
 Keep the raw JSONL as a durable artifact outside model context; promote it into `docs/evidence/`
 when it backs an accepted verdict. The `cas_*_qa_falsification`
 personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /
