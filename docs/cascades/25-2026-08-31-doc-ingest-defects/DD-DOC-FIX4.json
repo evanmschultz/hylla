@@ -1,0 +1,48 @@
+{
+  "id": "DD-DOC-FIX4",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a preamble does not hide the module doc, and a paragraph is the match unit",
+  "objective": "TWO DEFECTS, BOTH FOUND BY EXECUTION RATHER THAN ARGUMENT - the lens compiled real Rust and ran rustdoc to confirm each. One is a LIVE FOOTGUN that would fire on ordinary work. DEFECT ONE, AND IT IS THE URGENT ONE: the leading-block reader skips only EMPTY lines before the module doc. A shebang, an INNER ATTRIBUTE, or an ordinary copyright comment ahead of the doc lines all stop the scan immediately, yielding an empty block and a hard failure - on files whose line-form module documentation exists and which rustdoc renders perfectly well. ADDING A CRATE-LEVEL ALLOW ATTRIBUTE TO ANY OF THESE THREE FILES WOULD BREAK THE BUILD, which is a perfectly ordinary edit. Worse, the failure message blames missing documentation or block form, so it points the reader away from the real cause. The plan defined the block as the run before the first ITEM, and an inner attribute is not an item - so this is the rule failing to match its own stated definition, not the definition being wrong. Skip a preamble of shebang lines, inner attributes, ordinary comments and blanks, then take the doc run. DEFECT TWO: the guarantee can still be ASSEMBLED ACROSS SEMANTIC BOUNDARIES INSIDE one block, because the block is flattened into a single string before it is searched - blank doc lines, line breaks and case are all discarded. The lens rendered a heading carrying most of the sentence and a separate paragraph carrying the last word; a reader sees a heading and an unrelated paragraph, and the matcher sees the sentence. So the plan's claim that the guarantee cannot be assembled from fragments is STILL FALSE, narrower than before but false. Match within ONE PARAGRAPH: a blank doc line separates paragraphs, and a heading line is its own paragraph. THIS IS STILL A POSITIONAL RULE AND MUST STAY ONE. Do not reintroduce any judgement about what prose MEANS - four earlier rounds died there and the withdrawn-spellings guard exists to stop it coming back. Paragraph structure is a POSITION, exactly like the block boundary. CORRECT THE FAILURE MESSAGE so it names the cause it actually found: no doc run after the preamble, versus a doc run that does not carry the sentence. A misleading red costs a reader more than a missing one. THE BLOCK-FORM REFUSAL STAYS as it is, with its reasoning intact - it fails loudly and is fixed in one line. Do not widen scope to parse it. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX3",
+    "DD-DOC-FIX3-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A FILE WHOSE MODULE DOC IS PRECEDED BY A PREAMBLE STILL PASSES. Accept-vs-control over synthetic sources: an inner attribute, a shebang, and an ordinary comment each placed before the doc run, each carrying the guarantee - all PASS; and the same sources with the guarantee removed from the doc run all FAIL. An implementation that skips only blank lines fails the first half, which is exactly the footgun this closes.",
+    "THE GUARANTEE MUST SIT IN ONE PARAGRAPH. A source whose doc block carries the sentence split across a heading and a following paragraph, or across two paragraphs separated by a blank doc line, MUST FAIL - while the three real files, which state it in running prose, PASS. A rule that still flattens the block passes the failing case and is refused.",
+    "GUARD, and labelled one: the DENIAL half still REDS on a false ordering claim in an ordinary comment inside the test module, and the withdrawn negation spellings are still absent. Neither may regress while the affirmative half is narrowed again."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config. Re-derive the baseline BEFORE any edit - it is 183 passed and 1 skipped at HEAD.",
+    "THE PREAMBLE CASES ARE THE POINT AND MUST BE SEPARATE ASSERTIONS, one per preamble kind, so a fix that handles attributes but not comments is visible rather than averaged away.",
+    "PROVE THE FAILURE MESSAGE DISTINGUISHES THE TWO CAUSES: assert on the message text for a file with no doc run at all versus one whose doc run lacks the sentence. A red that names the wrong cause is the defect being fixed, so a test that only checks THAT it failed is insufficient.",
+    "FALSIFIER, MUST BE RUN AND GO RED TWICE, MUTATING THE SOURCE UNDER TEST AND NEVER AN ASSERTION: restore the blank-only preamble skip and confirm the attribute case REDS; then restore the flattened whole-block match and confirm the split-paragraph case REDS. Restore after each and confirm the raised total. RETAIN THE VERBATIM OUTPUT and hand back the artifact path - the previous round did this and it is now the standard here.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. NO PRODUCTION PROSE CHANGES: all three files already state the guarantee in running prose in their module doc, so if the rule needs prose edited to pass, the rule is wrong."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
