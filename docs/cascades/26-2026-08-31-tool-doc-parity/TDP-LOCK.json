@@ -9,7 +9,9 @@
   "objective": "TEST-LOCK THE TEXT RELATIONSHIP BETWEEN A TOOL'S WIRE DESCRIPTION AND ITS REGISTRY SUMMARY, for the NON-SKILL routers, which is exactly the set the existing parity tests do not reach. THE OBVIOUS ORACLE IS THE WRONG ONE AND MUST NOT BE BUILT. Byte equality between the two strings is FALSE BY DESIGN: the summary is a short catalogue line and the description is the full wire contract, so an equality assertion would either fail everywhere or force every summary to swell into a duplicate of its description. That would make the registry worse, not safer. THE PROPERTY THAT ACTUALLY MATTERS IS SAFETY-PHRASE CONTAINMENT: whatever the description says that an operator must not miss has to survive into the summary, because the summary is what the generated docs render. Decide DELIBERATELY, and record the decision with its why, how a safety-bearing phrase is identified - a declared per-tool phrase set, a marker in the description, or some other rule - and why the alternatives were rejected. A rule that silently matches nothing is the failure mode to design against here: it would pass forever and lock nothing, which is worse than no test because it reports coverage that does not exist. Assert that the rule actually MATCHES on the real hylla_ingest pair, so the test cannot be vacuous. SCOPE IT HONESTLY. If the lock covers only tools that declare a phrase, say so in the test's own name and its why-comment rather than letting a reader infer universal coverage. An enumerated check that claims to be universal is the labelling defect this cascade exists to stop. DO NOT WEAKEN OR DUPLICATE THE EXISTING PARITY TESTS - the name-and-flag registry-router test and the skills router test both stay green and untouched; this is a THIRD property, not a replacement. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TDP-SEAL"
+  ],
   "paths": [
     "crates/hylla-mcp/src/registry.rs"
   ],
