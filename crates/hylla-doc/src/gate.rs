@@ -720,56 +720,40 @@ mod tests {
         &source[..cut]
     }
 
-    /// Words that invert the claim when they lead into it, or sit in its own
-    /// clause. A bare substring test is also satisfied by a sentence DENYING
-    /// the very property it names.
-    const GUARANTEE_NEGATORS: [&str; 5] = ["not", "never", "no", "cannot", "without"];
-
-    /// Words that withdraw the claim from later in the same sentence, kept
-    /// apart from the negators because REINFORCING negation is ordinary in this
-    /// prose: a trailing clause restating that hostile input reaches no parser
-    /// supports the guarantee rather than retracting it, and treating its
-    /// `never` as a negator would refuse honest documentation.
-    const GUARANTEE_RETRACTORS: [&str; 5] =
-        ["false", "untrue", "wrong", "misleading", "overstates"];
-
-    fn words(text: &str) -> impl Iterator<Item = &str> {
-        text.split(|c: char| !c.is_alphanumeric())
-    }
-
-    /// Whether `prose` states the claim affirmatively.
+    /// Whether the API-surface rustdoc CONTAINS the guarantee sentence.
     ///
-    /// WHAT THIS DECIDES, and it is deliberately narrower than "the docs are
-    /// honest": an occurrence counts when nothing leading into it in the same
-    /// sentence negates it, nothing in its own trailing clause negates it, and
-    /// nothing later in that sentence retracts it. WHAT IT DOES NOT DECIDE:
-    /// arbitrary natural language. A denial spread across two sentences, or
-    /// phrased outside these two word sets, passes. Read this as a tripwire on
-    /// the shapes it names, never as proof the documentation means what it
-    /// says — chasing general negation detection is how a lock like this grows
-    /// a new hole per attempt.
-    fn states_guarantee(prose: &str) -> bool {
-        prose.match_indices(PARSER_GUARANTEE).any(|(at, phrase)| {
-            let lead = &prose[..at];
-            let sentence_lead = lead.rsplit_once('.').map_or(lead, |(_, tail)| tail);
-            let rest = &prose[at + phrase.len()..];
-            let sentence_tail = rest.split_once('.').map_or(rest, |(head, _)| head);
-            let clause_tail = sentence_tail
-                .split_once([',', ';', ':', '—', '–'])
-                .map_or(sentence_tail, |(head, _)| head);
-            !words(sentence_lead)
-                .chain(words(clause_tail))
-                .any(|word| GUARANTEE_NEGATORS.contains(&word))
-                && !words(sentence_tail).any(|word| GUARANTEE_RETRACTORS.contains(&word))
-        })
+    /// PRESENCE ONLY, and the bound is the whole point. This detects that the
+    /// sentence is GONE — deleted or reworded away — and decides NOTHING about
+    /// whether the prose around it affirms or denies the claim. Whether a
+    /// passage AFFIRMS something is a natural-language question and no
+    /// substring rule settles it: a word-list form of this check both accepted
+    /// a sentence that denied the guarantee, because a comma emptied the
+    /// clause it scanned, and refused a sentence that stated it, because the
+    /// sentence used a withdrawing word innocently. One rule, a false positive
+    /// and a false negative; widening the vocabulary moves the hole rather
+    /// than closing it. Deletion is the failure that actually happens here:
+    /// these are our own docs in our own repo, so the hazard is a careless
+    /// edit, not an author sabotaging their own documentation.
+    ///
+    /// THE API-SURFACE PREDICATE STAYS LEXICAL — rustdoc markers plus the cut
+    /// ahead of the test module — BY DECISION, not by omission. It
+    /// over-accepts (a three-slash comment on a private helper counts, though
+    /// no API reader sees it) and under-accepts (block rustdoc and `#[doc]`
+    /// carry no `//` prefix, so they do not count). A predicate that actually
+    /// decided API visibility would have to resolve items, which is the same
+    /// undecidable-by-substring trap. Under presence-only both errors are
+    /// safe: over-acceptance still requires someone to DELETE the sentence to
+    /// red the lock, and under-acceptance can only produce a FALSE RED, which
+    /// is loud and immediately fixable, never a silent pass.
+    fn api_doc_carries_guarantee(path: &str, source: &str) -> bool {
+        doc_comment_prose(api_surface(path, source)).contains(PARSER_GUARANTEE)
     }
 
     /// WHAT THIS LOCK DECIDES: no denied ordering phrase appears in any comment
-    /// in the three sites, and each site's API-surface rustdoc carries the
-    /// guarantee free of the negating and retracting shapes `states_guarantee`
-    /// names. WHAT IT DOES NOT DECIDE: whether the prose is honest — arbitrary
-    /// natural language is outside its reach, so a green here is the tripwire
-    /// it is and not a proof.
+    /// in the three sites, and each site's API-surface rustdoc still contains
+    /// the guarantee sentence. WHAT IT DOES NOT DECIDE: whether the prose is
+    /// honest. A denial written beside the guarantee passes both halves, so a
+    /// green here is a deletion tripwire and not a proof of meaning.
     #[test]
     fn gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee() {
         for (path, source) in GATE_DOC_SITES {
@@ -782,50 +766,56 @@ mod tests {
                 );
             }
             assert!(
-                states_guarantee(&doc_comment_prose(api_surface(path, source))),
-                "{path} must state, unnegated, in a DOC comment on its API surface, \
-                 the guarantee it has: {PARSER_GUARANTEE:?}"
+                api_doc_carries_guarantee(path, source),
+                "{path} must carry, in a DOC comment on its API surface, the \
+                 guarantee it has: {PARSER_GUARANTEE:?}"
             );
         }
     }
 
-    /// A synthetic file in the shape of the real sites, so the accept case and
-    /// the three refuse cases are decided in one run: a rule that bought the
-    /// clause by refusing everything would fail the accept case here.
+    /// A synthetic file in the shape of the real sites, so accept and control
+    /// are decided in one run: a rule that bought the control case by refusing
+    /// everything would fail the accept case here.
     fn synthetic_site(api_doc: &str, test_comment: &str) -> String {
         format!(
             "{api_doc}\npub fn f() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {test_comment}\n    fn h() {{}}\n}}\n"
         )
     }
 
-    #[test]
-    fn affirmative_half_refuses_test_module_four_slash_and_in_sentence_denial() {
-        let states =
-            |source: &str| states_guarantee(&doc_comment_prose(api_surface("synthetic", source)));
-        let stated = format!("//! The guarantee is that {PARSER_GUARANTEE}.");
+    /// Identifiers of the withdrawn negation machinery, spelled in halves so
+    /// this file can search itself for them without matching its own needle.
+    /// Dead machinery is worse than none: left in place it would tell the next
+    /// reader the lock still weighs meaning, which is the belief that let the
+    /// original false claim through review.
+    const WITHDRAWN_MACHINERY: [&str; 4] = [
+        concat!("GUARANTEE_", "NEGATORS"),
+        concat!("GUARANTEE_", "RETRACTORS"),
+        concat!("states_", "guarantee"),
+        // The clause-versus-sentence split had no name of its own; this is the
+        // only call shape it was ever built from.
+        concat!("split_", "once"),
+    ];
 
+    #[test]
+    fn affirmative_half_detects_a_deleted_guarantee_and_keeps_no_negation_machinery() {
+        let stated = format!("//! The guarantee is that {PARSER_GUARANTEE}.");
         assert!(
-            states(&synthetic_site(&stated, "// note")),
-            "documentation on the API surface must satisfy the affirmative half"
+            api_doc_carries_guarantee("synthetic", &synthetic_site(&stated, "// note")),
+            "the sentence in API rustdoc must pass"
         );
         assert!(
-            !states(&synthetic_site(
-                "//! Caps only.",
-                &format!("/// {PARSER_GUARANTEE}.")
-            )),
-            "a doc line inside the test module is not documentation a reader sees"
+            !api_doc_carries_guarantee("synthetic", &synthetic_site("//! Caps only.", "// note")),
+            "the same source with the sentence removed must fail"
         );
-        assert!(
-            !states(&synthetic_site(&stated.replace("//!", "////"), "// note")),
-            "four slashes is an ordinary comment, not rustdoc"
-        );
-        assert!(
-            !states(&synthetic_site(
-                &format!("//! The claim that {PARSER_GUARANTEE} is false."),
-                "// note"
-            )),
-            "a sentence that names the guarantee and then retracts it is not a statement of it"
-        );
+
+        let (path, source) = GATE_DOC_SITES[0];
+        for name in WITHDRAWN_MACHINERY {
+            assert!(
+                !source.contains(name),
+                "{path} still carries {name:?}; this lock reports PRESENCE of the \
+                 guarantee and must not appear to judge whether prose affirms it"
+            );
+        }
     }
 
     #[test]

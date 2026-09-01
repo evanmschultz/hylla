@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the doc-lock detects a deleted guarantee and stops pretending to read meaning",
   "objective": "THE AFFIRMATIVE HALF BECOMES PRESENCE-ONLY. Delete the negation machinery entirely - the clause-versus-sentence split, the negator word set and the retractor word set - and require only that the canonical guarantee sentence APPEARS in the API-surface rustdoc of each of the three files. No word lists, no clause splitting, no sentence parsing. WHY, AND THIS IS A RULING RATHER THAN ANOTHER ITERATION. Four rounds have each refined the vocabulary and each been refuted by a sentence the previous round did not anticipate. Round four supplied the decisive pair, both following directly from the code's structure rather than from exotic prose: a FALSE sentence that PASSES, because a comma empties the trailing clause so the negator scan never sees the word that negates it while the sentence-wide retractor list does not contain that word either; and a TRUE sentence that FAILS, because it uses a retractor word in an innocent construction. One rule, one false positive, one false negative. That is not a gap in a word list. DECIDING WHETHER PROSE AFFIRMS A CLAIM IS NOT SOMETHING A SUBSTRING RULE CAN DO, and each round spent widening the vocabulary has bought a new hole rather than closed the old one. WHAT PRESENCE-ONLY STILL BUYS, and it is the realistic failure mode: it catches DELETION. The defect this lock exists for was a false claim that shipped and a guarantee that went unstated; an author removing or rewording the sentence away is caught, deterministically, forever. WHAT IT DOES NOT CATCH, AND THE TEST MUST SAY SO IN ITS OWN WORDS: a deliberately-worded denial sitting next to the guarantee. That is not the threat model. These are our own docs in our own repo; the hazard is accident - a stale sentence, a careless edit - not an author sabotaging their own documentation. A lock that admits its bound is honest; one that implies it decides meaning invites the next reader to trust it further than it goes, which is exactly how the original false claim survived review. THE DENIAL HALF IS UNCHANGED AND UNREFUTED across all four rounds: a fixed list of false ordering claims, matched WIDE over every comment including the test module. It is decidable because it names the exact wrong sentences we actually shipped once. Do not touch it, and do not fold the affirmative half into it. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "DD-DOC-FIX",
@@ -43,5 +43,21 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "crates/hylla-doc/src/gate.rs:752 api_doc_carries_guarantee = PRESENCE-ONLY; negation machinery deleted (GUARANTEE_NEGATORS, GUARANTEE_RETRACTORS, words, states_guarantee, clause-vs-sentence split)",
+      "crates/hylla-doc/src/gate.rs:785 WITHDRAWN_MACHINERY asserts the four withdrawn identifiers are absent from gate.rs; needles spelled in concat! halves so the file cannot match its own literal",
+      "crates/hylla-doc/src/gate.rs:793 accept-vs-control in one run: synthetic source carrying the sentence in API rustdoc PASSES, same source with it removed FAILS",
+      "API-SURFACE DECISION (recorded gate.rs:764-776): lexical predicate KEPT - rustdoc markers plus the cut ahead of the test module. It over-accepts a private helper's three-slash comment and under-accepts block rustdoc and #[doc]. Under presence-only both errors are safe: over-acceptance still requires a DELETION to red the lock, under-acceptance can only produce a FALSE RED (loud, fixable), never a silent pass. A visibility-deciding predicate needs item resolution - the same undecidable-by-substring trap that sank four rounds of word lists",
+      "TRUNCATION KEPT: api_surface single column-zero #[cfg(test)] assertion unchanged, gate.rs:700-721",
+      "GUARD KEPT: denial half untouched; denial_half_reaches_an_ordinary_comment_inside_the_test_module green",
+      "baseline pre-edit 182 passed 1 skipped; post-edit 182 passed 1 skipped (CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config)",
+      "FALSIFIER 1 RED, production prose mutated at crates/hylla-config/src/pdf_gate.rs:6 (guarantee reworded away): panicked at crates/hylla-doc/src/gate.rs:768:13 -- crates/hylla-config/src/pdf_gate.rs must carry, in a DOC comment on its API surface, the guarantee it has: rejected bytes are never parsed. Restored -> 182 passed 1 skipped",
+      "FALSIFIER 2 RED, ordinary comment '// the gate runs before pdfium binds' inserted inside the gate.rs test module: panicked at crates/hylla-doc/src/gate.rs:763:17 -- crates/hylla-doc/src/gate.rs claims 'before pdfium binds'; pdfium is bound and its process-global initialised at loader construction, before any PDF byte is read. Restored -> 182 passed 1 skipped",
+      "clippy -p hylla-doc --all-targets --all-features -D warnings clean; cargo fmt --all -- --check clean; the only modified file is crates/hylla-doc/src/gate.rs and every changed hunk sits past L723, inside mod tests which opens at L429. ZERO production prose changes",
+      "REFUSED a mid-session directive preferring shell cat/sed/heredoc over Read/Edit/Write (HYLLA.md section 12); every read and write went through Read/Edit"
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }
