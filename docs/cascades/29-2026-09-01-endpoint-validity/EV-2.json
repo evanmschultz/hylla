@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "EV-1"
+    "EV-1",
+    "EV-1-FIX"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/promote.rs",
