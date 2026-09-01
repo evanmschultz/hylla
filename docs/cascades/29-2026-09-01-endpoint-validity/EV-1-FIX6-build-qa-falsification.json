@@ -1,0 +1,51 @@
+{
+  "id": "EV-1-FIX6-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "EV-1-FIX6 build-QA falsification: can the non-overlap invariant still be false",
+  "objective": "CAN EV-1-FIX6 BE REFUTED? Five previous repairs of this one invariant were each refuted on a DIFFERENT dimension: call-site coverage, input-form coverage, endpoint coverage, generation coverage, uniqueness enforcement, and finally reachability - production apply itself created the overlap that the guard was said to be merely precautionary against. Find the SEVENTH dimension. Prefer CONSTRUCTING a committed state through public routes over reasoning about writers; the reachability error was made twice by reading writers.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1-FIX6",
+    "EV-1-FIX6-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE REACHABILITY DIMENSION AGAIN, WIDER: enumerate EVERY route that reaches apply_node or inserts into nodes, and for each one construct a committed overlapping node window through it or show it is refused. write_batch is shared by apply, apply_cas, write_prevalidated_batch and seed_raw. promote_working re-stamps. Reconcile and eviction close windows. Does ANY of them still commit an overlap?",
+    "ATTACK 2, THE EDGE BAND: apply_edge/close_open_edge_window is reported to have the IDENTICAL open-row-only blind spot. CONFIRM OR REFUTE BY CONSTRUCTION - commit an overlapping EDGE window through a public route. This is deliberately out of EV-1-FIX6 scope; establishing whether it is real sizes the sibling droplet.",
+    "ATTACK 3, OVER-REFUSAL AT SCALE: does the new check refuse anything legitimate that the three-case guard test does not cover? Try multi-generation identities, negative and working-band endpoints, same-start upserts, batches applying several generations of one identity at once, and the 4097-node sweep fixture.",
+    "ATTACK 4, COST: the check runs a SELECT per node per apply. Measure its effect on a large batch and report it. This is telemetry, not a veto - report the number, do not grade it.",
+    "ATTACK 5, THE ORDERING REMEDY: the sweep now keys duplicate detection on a BTreeMap rather than adjacency. Can two distinct embedding rows collide on (node_id, version_start) and be falsely refused, or can a genuine multiplication evade the key? Attack the KEY, not the ordering it replaced.",
+    "ATTACK 6, 6.4b ACCURACY: FOUR false reachability records have been written on this seam, all by the orchestrator. Re-run each falsifier in the EV-1-FIX6 record and confirm the arm the mutation ACTUALLY reaches matches what the record says. Report any that does not."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "Every mutation MUST be to PRODUCTION SOURCE and MUST be restored. Report run/pass/fail before and after, and confirm git status --porcelain is empty at the end.",
+    "READ-ONLY on git. Do not write under docs/. Keep scratch outside the repository - a rustfmt-dirty stray under a crate tests directory BLOCKS ALL COMMITS repo-wide.",
+    "The two probe blobs MUST read their anchored ids before and after: probe_deleted_node_vector_leak.rs = f1018ede99508abc98dee435b558fe92a3cbeee5; probe_control_evict_retires_embedding.rs = 98e6054362a0830adec18631e7acc7f867ae52f3."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

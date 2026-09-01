@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-FIX5-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "PT-S0-FIX5 build-QA falsification: find the SIXTH invisible class",
+  "objective": "CAN PT-S0-FIX5 BE REFUTED? Four proof lenses have passed this predicate and four falsification lenses have each then found a further invisible class it accepted: White_Space, Default_Ignorable, Cc controls, General_Category=Mark, and now Cf-minus-Default-Ignorable. FIVE ROUNDS OF EXCLUSION IS ITSELF EVIDENCE THE PREDICATE IS INVERTED - a denylist chasing classes it cannot enumerate, where an ALLOWLIST requiring one scalar of L/N/P/S would be closed by construction. Your primary target is a SIXTH constructible zero-width or zero-column profile name. Your secondary target is a reasoned position on whether the denylist shape can ever be complete.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-FIX5"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ATTACK 1: construct a ProfileName that parses successfully and renders to ZERO columns, or that is visually indistinguishable from another distinct accepted name. Sweep unassigned scalars, private use, noncharacters, variation selectors, tag characters, Hangul filler, and any newer-UCD addition. Report platform wcwidth alongside the parse result, and state plainly where the two disagree and which you treat as authoritative and why.",
+    "ATTACK 2, THE TABLE ITSELF: is NON_IGNORABLE_FORMAT actually equal to Cf minus Default_Ignorable, or a sample of it? Derive independently from the UCD at 16.0 and 17.0. A hand-transcribed table is exactly where a sample masquerades as a class. Check the older DEFAULT_IGNORABLE table in the same pass - it must not rot behind the newer one.",
+    "ATTACK 3, OVER-REFUSAL: does the predicate now reject a name a real user would legitimately want? Attack with scripts requiring format or mark scalars for correct rendering - Indic ZWNJ/ZWJ, Arabic, emoji ZWJ sequences, skin-tone modifiers, Hangul jamo. The mark arm is DELIBERATELY over-broad (Mn union Mc union Me, because Mc cannot be separated with what is available); confirm the docstring SAYS SO and report anything over-refused beyond that stated breadth.",
+    "ATTACK 4, THE PIN: unicode_normalization::UNICODE_VERSION is the only drift detector for BOTH transcribed tables. Name precisely what it CANNOT detect - a Unicode release the dependency has not adopted, corruption while the version is unchanged, drift in std White_Space and Cc tables. Confirm the failure message names both tables.",
+    "ATTACK 5, THE SHAPE: give a reasoned verdict on denylist-versus-allowlist for this predicate. std exposes no General_Category, and is_alphanumeric would over-refuse names made only of punctuation, so an allowlist needs a DEPENDENCY DECISION. State what the allowlist would cost and whether five rounds of exclusion justifies paying it. This is input to an orchestrator ruling, not a finding to grade."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "Every mutation MUST be to PRODUCTION SOURCE and MUST be restored. Report run/pass/fail before and after, and confirm git status --porcelain is empty at the end.",
+    "READ-ONLY on git. Do not write under docs/. Keep scratch outside the repository - a rustfmt-dirty stray under a crate tests directory BLOCKS ALL COMMITS repo-wide, which happened on this cascade."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

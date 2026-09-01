@@ -216,14 +216,14 @@ def path_shaped_piece_cases() -> list:
 # rather than chr(1)..chr(127), and every eaten/real POSITION pattern up to PIECE_DEPTH.
 # SAMPLED, and named rather than implied: run LENGTH — 1, 2 and 3 carry every code point in
 # every position, 4 through 16 carry one run each, 29 carries them all, and a run of any
-# other length is UNGRADED. Tried: a writer eating whitespace-only pieces of length 18 stays
-# green at 119/119, so the boundary is measured, not a cautious guess. Surviving
+# other length is UNGRADED. Tried: a writer eating whitespace-only pieces of length 18 left
+# the suite GREEN, so the boundary is measured, not a cautious guess. Surviving
 # pieces are sampled too — a survivor is any string at all — so they are drawn from a pool
 # carrying inner and outer whitespace, non-ASCII and punctuation instead of one stem.
 # SAMPLED SECOND: how many OCCURRENCES of the carrier flag deliver the value. The range
 # below spells every piece into ONE occurrence; `eaten_piece_cases` spells two. THREE OR
 # MORE IS UNGRADED, and that is measured rather than cautious — a writer eating blank
-# pieces only when `len(vals) >= 3` stays green at 119/119, while the same writer at
+# pieces only when `len(vals) >= 3` left the suite GREEN, while the same writer at
 # `>= 2` is red.
 WHITESPACE = tuple(c for c in map(chr, range(sys.maxunicode + 1)) if c and not c.strip())
 PIECE_DEPTH = 4
@@ -620,7 +620,7 @@ def ancestry_walk_carries_no_bound() -> bool:
         imported under another name, or aliased by a top-level binding.
 
     NOT COVERED. The first is TRIED — `(_PARENT_HOPS := 5001)` bound at module level and
-    read as the walk's bound leaves this scan green at 119/119 while the walk accepts a
+    read as the walk's bound left this scan GREEN while the walk accepts a
     5,002-record cycle, and the same cap rewritten `_PARENT_HOPS = 5001` turns it red, so
     the boundary is measured rather than assumed:
       · a name bound by anything that is not a top-level `Assign`/`AnnAssign` — a walrus
