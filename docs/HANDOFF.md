@@ -27,33 +27,45 @@
 >   fails on a breach because that failure is the review trigger, but a breach is answered by
 >   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
 >   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
-> - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity` IS SEALED AND BUILDING, AND ONE OF THE TWO
->   DELIBERATE RED PROBES IS NOW GREEN.** This is the push-critical path: the gate's only test-tier
->   failures were two probes committed RED BY DESIGN at `f6f72cba`.
->   **⚠ `EV-1` AND `EV-3` EXIST ONLY IN THE WORKTREE — THEY ARE NOT COMMITTED.** `git status` shows
->   `crates/hylla-storage-libsql/src/{apply,vector}.rs` and
->   `crates/hylla-search/src/analytics/{concept_group,mod}.rs` modified, with
->   `analytics/endpoint.rs`, `hylla-storage-libsql/tests/sweep_cardinality.rs` and
->   `hylla-storage-libsql/tests/apply_cas_sweep.rs` UNTRACKED. Do not read "landed" here as
->   "committed"; re-derive with `git status --porcelain` before assuming either.
->   `EV-1` plus `EV-1-FIX` wire embedding retirement into the committed write transaction rather than
->   the `evict_file_paths` route alone: `-p hylla-storage-libsql` stands at **393 run / 392 pass / 1
->   fail**. That one failure, `probe_gdd_commit_route_deleted_node_still_returned_by_top_k`, is
->   **`EV-2`'s scope and RED BY DESIGN** — it is NOT a regression, and a run in which it PASSES means
->   someone wired `promote_working` out of scope. `EV-3` added the shared
->   `crates/hylla-search/src/analytics/endpoint.rs` mechanism; `hylla-search` stands at 71/71.
->   **`EV-1` IS REFUTED AT BUILD-QA AND `EV-1-FIX` OWNS THE REPAIR.** The cross-family lens broke it
->   with an executed probe after the proof lens had passed it 7/7: a committed, non-evict
->   `Structural` `apply_cas` closes a node and leaves its embedding OPEN, because it runs only the
->   route-specific retirement list and never the set-wise sweep. **The sweep itself is sound and
->   route-agnostic; what was incomplete is CALL-SITE COVERAGE** — a route-agnostic helper called from
->   one route out of three is a helper, not an invariant. A second, MAJOR defect: the invalid-close
->   fail-loud arm returns early on an EMPTY ORPHAN SET before validating the snapshot, so a negative
->   or GDD-working `close_at` is silently accepted in that state.
->   **THIS IS THE CASE FOR THE ASYMMETRIC TWINS.** The proof lens ran the same suite and reported
->   7/7 SUPPORTED. Only the falsification twin, on a different model family, constructed the route
->   that breaks the claim. A single-lens acceptance here would have shipped the bug the cascade
->   exists to close.
+> - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity` IS BUILDING, AND ITS ONE INVARIANT HAS NOW BEEN
+>   REFUTED THREE TIMES.** This is the push-critical path: the gate's only test-tier failures were two
+>   probes committed RED BY DESIGN at `f6f72cba`, and one of them is now green.
+>   **`EV-1`, `EV-1-FIX`, `EV-1-FIX2` AND `EV-3` ARE COMMITTED** — the earlier "worktree only, not
+>   committed" warning here is RETIRED. Re-derive `git status --porcelain` and `git log --oneline -1`
+>   anyway; that state flips on every commit, which is why it is never read from this file.
+>   `-p hylla-storage-libsql` stands at **395 run / 394 pass / 1 fail**, measured by the round-3 lens
+>   after a package clean. That one failure,
+>   `probe_gdd_commit_route_deleted_node_still_returned_by_top_k`, is **`EV-2`'s scope and RED BY
+>   DESIGN** — NOT a regression, and a run in which it PASSES means someone wired `promote_working`
+>   out of scope. `EV-3` added `crates/hylla-search/src/analytics/endpoint.rs`; `hylla-search` 71/71.
+>   **THREE REFUTATIONS OF ONE INVARIANT, EACH ON A DIFFERENT DIMENSION, AND EACH AFTER A PROOF LENS
+>   HAD ALREADY PASSED THE NODE 6/6 OR 7/7.** This is the single most instructive record in the repo:
+>   (1) `EV-1` — **CALL-SITE** coverage: `apply_cas` never called the sweep. A route-agnostic helper
+>   called from one route of three is a helper, not an invariant.
+>   (2) `EV-1-FIX` — **INPUT-FORM** coverage: a batch mixing a committed close with a `working(1,1)`
+>   sibling skipped the sweep, because the gate keyed on the batch's **MAXIMUM** `version_start` and
+>   the working sibling ranked highest. An aggregate over a heterogeneous batch cannot express a
+>   per-node property.
+>   (3) `EV-1-FIX2` — **ENDPOINT** coverage, the same class as (2) one layer down: the gate was
+>   corrected but the *endpoint* stayed a batch scalar. `apply.rs:562` reduces `committed_node_closes`
+>   with `.max()`, and `vector.rs` binds `close_value` ONCE and writes it to EVERY orphan, so a batch
+>   closing node A at `committed(1)` and node B at `committed(2)` left A's embedding valid across the
+>   gap — executed: `left: [(7, Some(2000000))]` vs `right: [(7, Some(1000000))]`.
+>   **`EV-1-FIX3` OWNS THE REPAIR AND DESIGNS THE CLASS OUT RATHER THAN PATCHING A FOURTH SITE:** each
+>   orphan retires at ITS OWN node's close endpoint, read in the same query that finds it, so no
+>   caller supplies an endpoint at all. **Re-derive every line number above before acting on it.**
+>   **THIS IS THE CASE FOR THE ASYMMETRIC TWINS, three times over.** Every one of these was found by
+>   the falsification twin on a different model family, after the proof twin ran the same suite and
+>   reported SUPPORTED. A single-lens acceptance would have shipped the bug the cascade exists to
+>   close — three separate times.
+>   **A SECOND, MAJOR `EV-1` DEFECT, REPAIRED:** the invalid-close fail-loud arm returned early on an
+>   EMPTY ORPHAN SET before validating the snapshot, silently accepting a negative or GDD-working
+>   `close_at` in that state.
+>   **⚠ `EV-1-FIX-build-qa-falsification` IS FROZEN AND CANNOT BE REPAIRED.** A lens wrote its own
+>   outcome record as `complete`/`refuted`; `complete` is terminal so `set` refuses the transition and
+>   `rerun` refuses a non-`failed` node. It therefore reports a permanent SPLIT VERDICT. The cause is
+>   closed at source — the cascade SKILL now forbids any lens writing under `docs/` — but this node
+>   stays red. Do not try to "fix" it by editing the record.
 >   **The two probe blobs still match the ids held OUTSIDE this repo** (`f1018ede…`, `98e60543…`) —
 >   no in-tree anchor for them can exist, so that comparison is the only integrity check that means
 >   anything. **Never make a probe pass by editing it.**
