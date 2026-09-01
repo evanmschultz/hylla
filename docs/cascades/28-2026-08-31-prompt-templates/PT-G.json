@@ -1,0 +1,71 @@
+{
+  "id": "PT-G",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "the three GATE-OWED SPEC gates become load-bearing",
+  "objective": "SPEC names three gates for INV-100 through INV-102 and all three are currently GATE-OWED (SPEC.md:344, :347, :361). PT's own validation plan makes them this cascade's oracles, so a plan that leaves them owed has not closed the invariants. Each becomes a REAL named test function whose name is the gate name verbatim, so a grep for the gate name in SPEC finds the test that discharges it - that is how every non-owed gate in SPEC already works (see SPEC.md:42 pointing at xtask env-guard, or :61 pointing at the storage contract suite). ALL THREE CHILDREN RUN cargo nextest run -p hylla-llm, the same command PT-R's children run, so the whole set is a STRICT SERIAL CHAIN behind PT-R3 and behind each other. That serialization is deliberate and named; it is not a planning oversight.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-R3"
+  ],
+  "paths": [
+    "crates/hylla-llm/tests/gate_fence.rs",
+    "crates/hylla-llm/tests/gate_register_lint.rs",
+    "crates/hylla-llm/tests/gate_coverage.rs",
+    "SPEC.md"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:344",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-100 gate templates_pass_register_lint, GATE-OWED"
+    },
+    {
+      "ref": "SPEC.md:347",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-101 gate every_node_type_has_a_registered_template, GATE-OWED"
+    },
+    {
+      "ref": "SPEC.md:361",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 gate every_template_fences_interpolated_content, GATE-OWED"
+    },
+    {
+      "ref": "SPEC.md:42",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "medium",
+      "label": "an example of a DISCHARGED gate pointing at a real runnable check"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm (children only; strictly serial)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

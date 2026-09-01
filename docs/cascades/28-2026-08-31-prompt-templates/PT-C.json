@@ -1,0 +1,98 @@
+{
+  "id": "PT-C",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "confluence",
+  "kind": "plan",
+  "lens": null,
+  "title": "SUB-PLAN: a production call path actually sends the resolved prompt",
+  "objective": "DECOMPOSE THIS YOURSELF. This is the branch PT's first acceptance clause lives in, and it is where every other branch converges. THE MEASURED FINDING THAT SHAPES IT, and re-derive it before planning: the ONLY production consumer of the prompt registry is the pairwise analogy judge (crates/hylla-concept/src/analogy/verdict.rs:169 and :21). Summaries are NOT generated through ChatModel at all - DL-193 rules that all summary and concept generation runs as spawned harness agents - so for summary prompts the production call path is MCP, and EnrichmentContextOutput (crates/hylla-mcp/src/tools/enrich.rs:263) carries node_id, content, eligible, ineligible_reason and children, and NO PROMPT WHATSOEVER. That absence is the real gap: today there is no seam through which any summary prompt, builtin or declared, reaches the thing that writes the summary. So the effective prompt must become part of what hylla_enrichment_context hands back, resolved for the node's semantic kind (PT-T's map), the action, and the profile bound to its artifact (PT-S3's binding), through PT-R3's resolution object with the stored body fetched from PT-S2's repo. TWO CALL PATHS, TWO CHILDREN AT LEAST: (1) the MCP enrichment path, where the server already holds the SettingsDb it needs (crates/hylla-mcp/src/lib.rs:310, fail-loud accessor at :585); (2) the analogy judge, where hylla-concept has hylla-llm but NOT hylla-settings, so the resolved prompt must be HOST-INJECTED exactly as BlendWeights already are at the devserver and Tauri hosts - do not add a settings dependency to hylla-concept. A THIRD child is likely: the hosts that do the injecting (crates/hylla-fe-api/src/bin/devserver.rs, app/src-tauri/src/hylla.rs, the CLI). ACCEPTANCE BAR YOU INHERIT: registry presence is NOT acceptance. Every child must be falsified by an accept-versus-control on the BYTES a call path emits with and without a settings row, with source and body_hash read off the object rather than inferred. Consider making the effective prompt's body_hash checkable against the algo_version an agent submits back through hylla_submit_summary (SummarySubmissionParam at enrich.rs:288) - that is the strongest available observable that the prompt was really consumed. SCHEDULING YOU MUST HONOUR: your MCP children run cargo nextest run -p hylla-mcp with a NARROW filter and must not collide with each other; your concept child runs -p hylla-concept; your host child runs the Tauri suite, which is why this whole node is blocked_by PT-W. Do not let two children share a filter without blocked_by between them.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R3",
+    "PT-S3",
+    "PT-T",
+    "PT-P2",
+    "PT-W"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs",
+    "crates/hylla-concept/src/analogy/verdict.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-concept",
+    "hylla-fe-api"
+  ],
+  "acceptance": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/enrich.rs:263",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "EnrichmentContextOutput - carries no prompt today, the central gap"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/enrich.rs:288",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "SummarySubmissionParam with algo_version - the return-side observable"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/handlers/context.rs:332",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "EnrichmentContext in the handler crate - also promptless"
+    },
+    {
+      "ref": "crates/hylla-concept/src/analogy/verdict.rs:169",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the ONE live production registry consumer"
+    },
+    {
+      "ref": "crates/hylla-concept/Cargo.toml:14",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "hylla-concept deps hylla-llm and hylla-config but NOT hylla-settings - why injection not lookup"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:310",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the MCP server's SettingsDb handle"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "critical",
+      "label": "section 3 G12 bar - consumed by a production call path, registry presence is not acceptance"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "children only; every child carries its own narrowest filter and no two may share one without blocked_by"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

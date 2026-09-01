@@ -1,0 +1,79 @@
+{
+  "id": "PT-W",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "SUB-PLAN: the editing surfaces become profile-aware",
+  "objective": "DECOMPOSE THIS YOURSELF - it is a sub-plan, not a droplet, because it spans three surfaces with three different oracles and one of them is Playwright. SCOPE: the profile axis must reach every place a human edits a prompt, or the axis exists only in the database. The three surfaces, all keyed today on (node_type, action) and all needing the third key: the devserver HTTP routes (crates/hylla-fe-api/src/bin/devserver.rs:566, GET/POST/DELETE /prompt, with PromptRow at :992, PromptUpsertReq at :1019, PromptKeyParam at :1041), the Tauri commands (app/src-tauri/src/settings_cmds.rs:264 onward, wire type at :91, projection at :188), and the 479-line FE editor (app/src/settings/sections/PromptTemplatesSection.tsx). SCHEDULING YOU MUST HONOUR AND CANNOT DELEGATE: the devserver child runs cargo nextest run -p hylla-fe-api --all-features (the plain per-crate command SKIPS all 18 devserver tests - HYLLA.md section 2.1), the Tauri child runs cargo nextest run --manifest-path app/src-tauri/Cargo.toml, and the FE child runs Playwright against a real devserver. Those three commands are disjoint from each other, so the children may be concurrent - but the FE child depends on the route it drives, so it needs blocked_by on whichever backend surface it exercises. ONE MORE CONSTRAINT FROM OUTSIDE THIS BRANCH: PT-C also edits app/src-tauri and therefore also runs the Tauri suite. PT-C is blocked_by this whole node for that reason, so your Tauri child owns app/src-tauri/src/settings_cmds.rs exclusively and must NOT touch app/src-tauri/src/hylla.rs, which belongs to PT-C. ALSO IN SCOPE: the editor must show WHICH source a body came from and must not let a user save a body the PT-R2 checked render would refuse - surface the named refusal, do not swallow it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S2"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/settings_cmds.rs",
+    "app/src/settings/sections/PromptTemplatesSection.tsx"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:566",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the /prompt route triple"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1019",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptUpsertReq - the two-key wire body"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1041",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "PromptKeyParam - the two-key delete query"
+    },
+    {
+      "ref": "app/src-tauri/src/settings_cmds.rs:91",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptTemplateWire"
+    },
+    {
+      "ref": "app/src/settings/sections/PromptTemplatesSection.tsx:1",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the 479-line FE editor"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --all-features (devserver child ONLY - the plain per-crate command skips all 18 devserver tests)",
+    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri (Tauri child ONLY)",
+    "pnpm test:e2e against a real running devserver (FE child ONLY; one Playwright agent at a time, port 4952 is shared)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

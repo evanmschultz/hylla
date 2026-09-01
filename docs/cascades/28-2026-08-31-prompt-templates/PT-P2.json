@@ -1,0 +1,65 @@
+{
+  "id": "PT-P2",
+  "cascade": "prompt-templates",
+  "parent": "PT-P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the MCP ingest tool takes a profile and records the same binding",
+  "objective": "Give the MCP ingest tool the same profile declaration the CLI gets in PT-P1, recording through PT-S3's repo. The MCP server already holds an optional SettingsDb (crates/hylla-mcp/src/lib.rs:310, with the fail-loud accessor at :585), so the fetch path exists and must be USED rather than re-invented. A tool invocation naming a profile with no SettingsDb wired FAILS LOUD through that existing accessor - it never records nothing and reports success, because a declaration Hylla cannot enforce is a hard failure under HYLLA.md section 1. Omission still means the reserved default. The tool's generated documentation must show the parameter (SPEC GENERATED TOOL DOCS invariant), so a parameter added without reaching the generated docs is not done.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S3"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "An MCP ingest call naming a profile leaves that profile bound to its (artifact_id, branch) in a real settings.db, the same call with the parameter omitted leaves no binding, and the same call against a server with no SettingsDb wired returns the typed fail-loud refusal instead of recording nothing - one tool, three arms of one observable."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:310",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the server's optional SettingsDb handle"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:585",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the existing fail-loud require-settings accessor to reuse"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the ingest tool this parameter joins"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 50,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(ingest)'",
+    "Re-derive that filter's baseline BEFORE editing - hylla-mcp is large and a whole-crate run here would collide with PT-C's children.",
+    "FALSIFIER, must be RUN and go RED: replace the fail-loud settings accessor with a silent no-op when no SettingsDb is wired - the no-SettingsDb arm must go RED by reporting success while recording nothing; restore the accessor and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,73 @@
+{
+  "id": "PT-S2",
+  "cascade": "prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the prompt repo is profile-keyed and a miss names the profile it missed in",
+  "objective": "Make crates/hylla-settings/src/prompt.rs profile-aware over the PT-S1 schema: PromptTemplate gains a profile field, prompt_upsert / prompt_get / prompt_delete take profile, prompt_list orders by (profile, node_type, action), and SettingsError::PromptNotFound gains a profile field so the fail-loud miss names the exact three-part key. THE POINT OF THE DROPLET, and the falsifier DL-253 names: a profile that has no row for a (node_type, action) MUST return PromptNotFound naming that profile - it may never read another profile's row, and it may never read the default profile's row. There is no cross-profile fallback anywhere in this repo, ever. NOTE FOR THE BUILDER: adding a field to SettingsError makes the devserver's only exhaustive SettingsError match (crates/hylla-fe-api/src/bin/devserver.rs:653) fail to compile unless it is pattern-tolerant, so the workspace all-features check in the validation plan is MANDATORY, not optional - see HYLLA.md section 2.1 on the devserver blindness.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S1"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/prompt.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "Two rows sharing (node_type, action) but differing in profile round-trip to their OWN distinct template bytes through a real libsql settings.db, and a get for a third profile with no such row returns PromptNotFound naming that third profile - one database, one observable, covering both the isolation clause and the fail-loud clause."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:33",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_upsert today, two-part key"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:64",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_get today, PromptNotFound carries node_type and action only"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:170",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "miss_is_typed_not_found_no_fallback - the existing no-fallback lock this droplet must widen not weaken"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:653",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the workspace's only exhaustive SettingsError match"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 6,
+    "prod_loc": 70,
+    "test_loc": 95,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings -E 'test(prompt)'",
+    "cargo check --workspace --all-targets --all-features - MANDATORY because this droplet changes a SettingsError variant's shape.",
+    "FALSIFIER, must be RUN and go RED: drop the profile predicate from prompt_get's WHERE clause so it matches any profile - the two-profile isolation assertion must go RED by returning the other profile's body; restore it and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,73 @@
+{
+  "id": "PT-R2",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "render refuses a body that interpolates untrusted content outside the fence",
+  "objective": "Add the structural enforcement DL-253 RULING 4 requires, in a new module crates/hylla-llm/src/prompts/render.rs so it does not share a file with PT-R1: a checked render that, for a body of ARBITRARY user-supplied text, verifies every untrusted-slot occurrence is enclosed - an opening marker before it, a closing marker after it, and no closing marker between the opening marker and the slot - and that the follow-no-instructions clause precedes the opening marker. A body failing any of those is REFUSED with a named typed error variant carrying the offending slot, and the refusal happens BEFORE any string reaches a model. A user who genuinely wants no fence must declare that; they may not reach it by deleting a line they did not understand. The mechanical definition of interpolated untrusted content is exactly PT-R1's declared untrusted slot - that is what makes the check expressible at all, and it is why PT-R1 settles the format first.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R1"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/render.rs",
+    "crates/hylla-llm/src/prompts/mod.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A custom body that names the untrusted slot with the markers deleted is REFUSED by the checked render with the named error rather than returning a string, and the SAME body with the markers restored renders successfully with the payload between them - accept-versus-control on one function, so no inert change satisfies it.",
+    "A custom body placing the untrusted slot AFTER the closing marker, and one placing the clause AFTER the opening marker, are each refused by that same named error - the same observable, since both are the enclosure predicate failing."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:26",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptError - the typed fail-loud enum this variant joins"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the new checked-render module"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9190",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULING 4 verbatim"
+    },
+    {
+      "ref": "SPEC.md:361",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "high",
+      "label": "INV-102 falsifier and its GATE-OWED gate name"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 95,
+    "test_loc": 120,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(render)'",
+    "FALSIFIER, must be RUN and go RED: weaken the enclosure predicate to a bare contains check for the two markers - the slot-after-close arm must go RED because that body contains both markers and is still unfenced; restore the real predicate and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

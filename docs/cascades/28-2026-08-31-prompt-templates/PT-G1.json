@@ -1,0 +1,58 @@
+{
+  "id": "PT-G1",
+  "cascade": "prompt-templates",
+  "parent": "PT-G",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "gate every_template_fences_interpolated_content",
+  "objective": "Write the INV-102 gate as a test function named every_template_fences_interpolated_content in a new crates/hylla-llm/tests/gate_fence.rs, and update SPEC.md:361's gate marker from GATE-OWED to a pointer at that function. The gate must range over EVERY registered builtin body AND over a stored-body case, because the whole point of DL-253 RULING 4 is that a CUSTOM body is where the fence can go missing - a gate that only checks the builtins proves nothing about the editable path. It asserts through PT-R2's checked render, not by re-implementing the predicate, so the gate and the production check can never drift apart.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-R3"
+  ],
+  "paths": [
+    "crates/hylla-llm/tests/gate_fence.rs",
+    "SPEC.md"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "The named gate function passes over every registered builtin body and FAILS when handed a stored body whose markers were removed - the gate's own red arm is exercised in the same file, so a gate that can only ever be green is refuted."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:361",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "the GATE-OWED marker this droplet discharges"
+    },
+    {
+      "ref": "crates/hylla-llm/tests/gate_fence.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "importance": "critical",
+      "label": "the new gate file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 95,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(every_template_fences_interpolated_content)'",
+    "FALSIFIER, must be RUN and go RED: delete the closing marker from one registered builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that template rather than reporting a bare count; restore it and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

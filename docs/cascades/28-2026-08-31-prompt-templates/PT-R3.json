@@ -1,0 +1,73 @@
+{
+  "id": "PT-R3",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "EffectivePrompt: a settings body shadows the builtin, loudly, or both miss and it fails",
+  "objective": "Build DL-114's PR1a resolution OBJECT in a new module crates/hylla-llm/src/prompts/effective.rs: EffectivePrompt carrying the resolved body, a Builtin-or-Settings source discriminant, a body_hash over the resolved body bytes, a version, and the model and provider identifiers, plus a pure resolve function taking the registry key and an OPTIONAL stored body. Precedence is DL-10/M0 verbatim and is NOT reopened: a stored body SHADOWS the builtin and the object says so in its source field; absent a stored body the builtin resolves with source Builtin; a miss in BOTH is a typed fail-loud error and never a generic template. PURITY IS THE POINT: the function takes the stored body as a VALUE, so hylla-llm stays a leaf crate and no settings-to-cascade bridge is built for prompts. The hosts that hold a SettingsDb do the fetch - that wiring is PT-C, not this droplet. body_hash exists so downstream provenance (the G12 manifest, and the algo_version an agent submits back through hylla_submit_summary) can be compared against what was actually sent, which is what makes registry presence insufficient as acceptance.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R2"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/effective.rs",
+    "crates/hylla-llm/src/prompts/mod.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "For one registry key, resolving with a stored body yields source Settings and that body's bytes with a body_hash over them; resolving the SAME key with no stored body yields source Builtin and the registry bytes with a different body_hash - accept-versus-control on one function, and the source and hash are READ OFF the object rather than inferred.",
+    "Resolving a key that is neither registered nor stored returns the typed fail-loud error and no EffectivePrompt at all - the same function, the same call, the third arm."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9149",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 restating DL-10/M0 shadowing and DL-114 PR1a - not reopened"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:2686",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-114 PR1a - the effective-prompt object carrying body, source, version or body hash, and model/provider provenance"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:190",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the single V version tag the builtin arm reports"
+    },
+    {
+      "ref": "crates/hylla-llm/Cargo.toml:37",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "hylla-llm's only hylla-* dep is a dev-dep - the leafness this droplet must preserve"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 125,
+    "test_loc": 135,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(effective)'",
+    "FALSIFIER, must be RUN and go RED: make resolve ignore the stored body and always return the registry body - the source Settings arm must go RED on both the source discriminant and the body_hash; separately make the both-miss arm return a builtin - the fail-loud arm must go RED. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,46 @@
+{
+  "id": "CW-N19",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the write arm judges every command word, and a relative write after cd fails closed",
+  "objective": "THE SHELL-WRITE MECHANISM CHECK IS BYPASSED BY A COMPOUND-CONSTRUCT KEYWORD, AND BY A RELATIVE PATH AFTER A DIRECTORY CHANGE. Both were found by code read by the CW-N18 falsification lens and then CONFIRMED BY EXECUTION against the real hook by the orchestrator. CW-N18's acceptance clause 1 is therefore FALSE and its supported outcome is wrong; the node is terminal, so this droplet carries the repair.\n\nEXECUTED EVIDENCE, agent_type cas_rs_build, real hook, full PreToolUse payload, harness soundness established first on a known-DENY control which correctly DENIED.\nDENY, correct: tee crates/hylla-model/src/lib.rs\nALLOW, WRONG: echo pwned | if true; then tee crates/hylla-model/src/lib.rs; fi\nALLOW, WRONG: for x in 1; do tee crates/hylla-model/src/lib.rs; done\nALLOW, WRONG: while true; do tee crates/hylla-model/src/lib.rs; done\nALLOW, WRONG: if false; then :; else tee crates/hylla-model/src/lib.rs; fi\nALLOW, WRONG: cd crates && tee ../HYLLA.md\nDENY, correct: cd crates && tee ../../hylla/main/crates/hylla-model/src/lib.rs\n\nDEFECT ONE, THE COMPOUND-CONSTRUCT KEYWORD, AND THE FIX ALREADY EXISTS IN THE SAME FILE. The write arm calls the effective-command-index helper ONCE and judges that single word. Segment splitting cuts on semicolons and pipes, so a segment beginning with a construct keyword - then, do, else, elif - tokenizes with the keyword FIRST and the real command second, and only the keyword is judged. The GIT arm does not have this defect: it iterates over every command word in the segment, and its own docstring states the rule the write arm breaks - a compound construct is not a separator, so every command word in it must be judged, not just the first. Make the write arm iterate the same way. Prefer reusing the existing helper the git arm uses over writing a second one; two implementations of one rule is how they diverged in the first place.\n\nDEFECT TWO, THE RELATIVE PATH AFTER A DIRECTORY CHANGE, AND THE WIDENING INVERTED IT FROM FAIL-CLOSED TO FAIL-OPEN. The confinement helper resolves every non-absolute target against the hook's own location rather than the shell's actual working directory, and its docstring already admits a segment that changes directory first is a different problem, recorded as AF37. On the CONFINED arm the polarity is not-confined-means-deny, so that weakness OVER-denies and fails CLOSED. On the MECHANISM arm the polarity is inverted - confined-means-deny - so the SAME weakness fails OPEN. This is the sharper of the two findings because the widening did not merely miss a case, it converted an existing safe-direction weakness into an unsafe-direction one. Decide deliberately: either track the working directory across a directory change, or refuse a segment that changes directory and then writes a relative path. Refusing is acceptable and fails closed; silently resolving against the wrong root is not.\n\nSETTLED AND NOT IN SCOPE, so do not spend effort re-deriving it: the SYMLINK case is already covered. Both resolvers call realpath, so a link outside the repo whose target is inside resolves inside and denies, and the link-creating command is already mapped to judge its destination. The malformed-payload ALLOW is also correct and deliberate, reasoned in the code and test-locked: parsing raises before the subagent flag is set, so failing closed there would hard-stop the main session, which this gate never gates, and name a cause that is not the real one. It is also not agent-reachable. Leave both alone.\n\nALSO OWED, from the same lens, against the NODE rather than the code: CW-N18's acceptance clause 2 was satisfied by a FIXED ENUMERATED LIST of builder capabilities, so it could never go red for a capability nobody listed. Two capabilities the widening removes were outside that list and surfaced only by code read - the mutating-command set means rm, mkdir, touch, chmod, dd, patch and unlink on any repo path are now denied to builders. Decide whether each of those SHOULD be denied. Several plausibly should; mkdir on a repo path plausibly should not, since creating a directory writes no file bytes. State the ruling either way rather than inheriting it by accident.\n",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "CW-N18"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [
+    "cascade"
+  ],
+  "acceptance": [
+    "ORACLE: a shell write into a repo path is DENIED for a builder when it stands behind a compound-construct keyword. Cover all four executed forms - if/then, for/do, while/do, and else - since each ALLOWS today. Inert code fails every one, which is what makes this inert-failing.",
+    "ORACLE: a segment that changes directory and then writes a relative path into the repo does NOT silently allow. Whether it denies outright or resolves the real working directory is the droplet's ruling to make and state, but the executed counterexample - a cd followed by a tee through a parent-relative path - must stop being ALLOW.",
+    "GUARD, labelled one: the simple forms already denied stay denied, and the legitimate builder operations already allowed stay allowed. An inert change satisfies this; it exists so the repair cannot regress the twelve forms already executed and confirmed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: python3 -B .claude/hooks/subagent_gate_test.py. Three independent runs measured 609/609. Re-derive before editing and report both numbers.",
+    "DRIVE THE REAL HOOK with full PreToolUse payloads and paste every verdict. ESTABLISH HARNESS SOUNDNESS FIRST on a known-DENY control - a malformed payload reads as ALLOW and the orchestrator already misread a working control as broken exactly that way. Then run all four keyword forms, the cd form, and a regression pass over the twelve forms already confirmed.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION NEVER AN ASSERTION: revert the write arm to judging a single command word and confirm the keyword tests go RED. Restore and confirm green. If the permission classifier refuses an on-disk control-weakening edit, do NOT route around it with a shell write - run the mutation in memory against real production bytes, as a previous builder correctly did, and say plainly that on-disk restoration is vacuous."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

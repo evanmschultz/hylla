@@ -1,0 +1,64 @@
+{
+  "id": "PT-P1",
+  "cascade": "prompt-templates",
+  "parent": "PT-P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla ingest --profile records the artifact-to-profile binding",
+  "objective": "Add a profile declaration to IngestArgs (crates/hylla-cli/src/cmd/ingest.rs:143) and record the (artifact_id, branch) to profile binding through PT-S3's repo as part of the ingest run. Omitting the flag records nothing and therefore resolves to the reserved default profile later - that is the ONE legitimate default in this cascade and it is stated, not silent. The flag must appear in the surface's own help text and, per HYLLA.md section 1's ingest warning rule, sit alongside the existing declarations rather than being inferred from anything.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S3"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "An ingest run naming a profile leaves that exact profile bound to the run's (artifact_id, branch) in a real on-disk settings.db, and an otherwise identical run with no flag leaves no binding for its own artifact - accept-versus-control against one database, so an inert flag that parses but records nothing fails."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "IngestArgs and its existing declared flags"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:162",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "medium",
+      "label": "release_version - the shape of an optional declared ingest flag"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9163",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULING 1 - profile selected at ingest, unset resolves to default"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -E 'test(ingest)'",
+    "FALSIFIER, must be RUN and go RED: parse the flag but skip the bind call - the accept arm must go RED while the control arm stays green, which is exactly the inert-change case this droplet must not be able to satisfy; restore the call and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,73 @@
+{
+  "id": "PT-S3",
+  "cascade": "prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "DDL_V13 binds an artifact to the profile chosen at ingest",
+  "objective": "DL-253 says a profile is CHOSEN AT INGEST, which is unimplementable unless the choice is persisted somewhere enrichment can read it back per node. Append DDL_V13 to crates/hylla-settings/src/migrate.rs creating artifact_profiles (artifact_id, branch, profile, bound_at) with PRIMARY KEY (artifact_id, branch), plus a small typed repo in a new crates/hylla-settings/src/profile.rs (bind, get, list) exported from lib.rs. WHY settings.db AND NOT THE CORPUS DB: the binding is a DECLARATION, not graph data, and settings.db is the only store here with a versioned step-wise migration framework - the corpus schema (crates/hylla-storage-libsql/src/schema.rs:52) is one CREATE IF NOT EXISTS batch with ad hoc additive columns and no user_version ladder, so a keyed column there could not be migrated deliberately. THE MISS RULE: an artifact with no binding resolves to the reserved DEFAULT profile - that is the ONE place a default is legitimate (DL-253 says unset resolves to the default profile) and it is emphatically NOT a cross-profile fallback: once a profile is named, a missing template in it stays fail-loud.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S2"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/profile.rs",
+    "crates/hylla-settings/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "Binding an (artifact_id, branch) to a named profile and reading it back through a real on-disk libsql settings.db returns that exact name, an unbound artifact reads back as the reserved default name, and re-binding the same artifact to a different profile replaces rather than duplicates - one migrated database, one observable."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:20",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "importance": "critical",
+      "label": "step-wise migration contract, one DDL_V{n} per shipped change"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "corpus SCHEMA_SQL - no user_version ladder, the reason the binding does not live here"
+    },
+    {
+      "ref": "crates/hylla-model/src/artifact.rs:24",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "ArtifactRef - the (artifact_id, branch) key this table mirrors"
+    },
+    {
+      "ref": "crates/hylla-settings/src/trust.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "medium",
+      "label": "trusted_paths repo - the shape to copy for a small typed settings repo"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 110,
+    "test_loc": 90,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings -E 'test(profile) + test(migrate)'",
+    "FALSIFIER, must be RUN and go RED: make the unbound-artifact read return the first row in the table instead of the reserved default name - the unbound assertion must go RED by returning another artifact's profile; restore it and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

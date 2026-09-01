@@ -1,0 +1,74 @@
+{
+  "id": "PT-G2",
+  "cascade": "prompt-templates",
+  "parent": "PT-G",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "gate every_node_type_has_a_registered_template, over the DECLARED taxonomy",
+  "objective": "Write the INV-101 gate as a test function named every_node_type_has_a_registered_template in a new crates/hylla-llm/tests/gate_coverage.rs, and update SPEC.md:347's marker. COVERAGE IS MEASURED OVER PT-T's DECLARED SEMANTIC KINDS, never over the compiled CodeBlockKind enum - DL-195 explicitly rejected expanding that enum and a gate that ranged over it would certify the exact mismatch DL-195 measured (3 of 92). The gate walks the declared required (semantic kind, action) pairs and asserts each resolves to a template, and asserts a declared kind with NO template fails loud rather than resolving to anything. DEPENDENCY NEEDED, FLAGGED TO ORCH, BUILDER MUST NOT ADD IT: this gate needs both hylla-llm's registry and hylla-config's declared map, and hylla-llm today has no hylla-config dependency at all. The intended shape is hylla-config as a DEV-dependency of hylla-llm, which is acyclic because hylla-config is a leaf with zero hylla-* dependencies, and dev-only so nothing enters a shipped artifact. If the orchestrator prefers not to add it, the alternative home is crates/hylla-ingest/tests, which already deps both (Cargo.toml:20 and :38) - that choice is the orchestrator's, not the builder's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-G3",
+    "PT-T"
+  ],
+  "paths": [
+    "crates/hylla-llm/tests/gate_coverage.rs",
+    "crates/hylla-llm/Cargo.toml",
+    "SPEC.md"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "The named gate resolves a template for every declared required (semantic kind, action) pair and FAILS when the declared map is extended with a kind that has no template - both arms in the same file, and the failing arm names the uncovered kind rather than reporting a bare count."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:346",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-101 and its GATE-OWED marker"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9173",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULING 2 - coverage keys on the declared taxonomy"
+    },
+    {
+      "ref": "crates/hylla-ingest/Cargo.toml:20",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the alternative gate home - a crate already deping both"
+    },
+    {
+      "ref": "crates/hylla-llm/tests/gate_coverage.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "importance": "critical",
+      "label": "the new gate file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 100,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(every_node_type_has_a_registered_template)'",
+    "FALSIFIER, must be RUN and go RED: add one semantic kind to the declared map's required set with no template registered for it - the gate must go RED naming that uncovered kind; remove it and show GREEN. A gate that stays green here is measuring the compiled enum instead of the declared map, which is the exact DL-195 defect."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

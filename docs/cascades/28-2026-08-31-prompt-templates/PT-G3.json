@@ -1,0 +1,65 @@
+{
+  "id": "PT-G3",
+  "cascade": "prompt-templates",
+  "parent": "PT-G",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "gate templates_pass_register_lint",
+  "objective": "Write the INV-100 gate as a test function named templates_pass_register_lint in a new crates/hylla-llm/tests/gate_register_lint.rs, and update SPEC.md:344's marker. THE HARD PART IS MAKING NARRATIVE REGISTER MECHANICALLY CHECKABLE, and the builder must not hand-wave it: the lint is a DETERMINISTIC predicate over a template body - a declared inventory of banned filler and hedging openers, a bound on sentence count for the instruction half, and a ban on the correction-narrative forms HYLLA.md section 8 already forbids in prose (a date, a round number, a DL number used as narrative, a description of a prior version). The inventory is DECLARED in the test rather than compiled into the product, because this is a lint on OUR shipped defaults, not a restriction on what a user may write - a user's own prompt is theirs and this gate must never refuse one. State that scope in the gate's own docstring so nobody later widens it into a user-facing validator. PT-R1's added WHY text is the most likely thing to trip this lint, which is exactly why the gate is worth having.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-G1"
+  ],
+  "paths": [
+    "crates/hylla-llm/tests/gate_register_lint.rs",
+    "SPEC.md"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "The named gate passes over every shipped builtin body including PT-R1's fence WHY text, and FAILS over a body seeded with a banned filler opener - both arms in the same file, so the lint is proven capable of going red."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:343",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-100 and its GATE-OWED marker"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "high",
+      "label": "section 8 comment and prose rules the lint's banned forms come from"
+    },
+    {
+      "ref": "crates/hylla-llm/tests/gate_register_lint.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "importance": "critical",
+      "label": "the new gate file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 115,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(templates_pass_register_lint)'",
+    "FALSIFIER, must be RUN and go RED: prepend a banned filler opener to one shipped builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that body and the offending phrase; restore it and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

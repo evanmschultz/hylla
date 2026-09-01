@@ -1,0 +1,81 @@
+{
+  "id": "PT-T",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the declared raw-to-semantic node-type map, without which coverage is uncheckable",
+  "objective": "JUDGEMENT CALLED, NOT ASSUMED: the DL-195 user-declared raw-to-semantic map DOES NOT EXIST - a workspace search for a taxonomy or kind-map surface returns nothing, and HANDOFF.md:1354 still carries it as owed row 4. This cascade therefore BUILDS the minimum of it, because PT's own validation plan owns the gate every_node_type_has_a_registered_template and that gate is literally uncheckable without a declared set of semantic kinds. SCOPE FENCE, explicit: this droplet builds the MAP and its consumption ON THE PROMPT PATH ONLY. It does NOT touch how hylla-ingest mints NodeCore.kind, it does NOT close DL-195, and nobody may report DL-195 done from it. SHAPE: a declared inventory in a new crates/hylla-config/src/prompts.rs following the exact idiom of resolve_file_root_kinds (crates/hylla-config/src/ingest.rs:34) - a defaults TOML shipped as an editable declaration, a dotted key, fail-loud MissingKey on absence and EmptyInventory on an explicitly empty map, provenance on every resolved value. The map is raw-kind to semantic-kind, plus the declared set of REQUIRED (semantic kind, action) pairs that coverage is measured over. A raw kind absent from the map is FAIL-LOUD at prompt resolution, never silently passed through, which is the DL-195 rule and the direct opposite of today's from_bage_kind synonym-folding. OPEN FORK FLAGGED TO ORCH, not silently picked: config-cascade declaration (recommended, and what this droplet builds) versus a settings.db table with FE CRUD. Recommendation stands on three grounds - it is operator-level declaration data read at resolution time, the cascade already supplies fail-loud plus provenance, and no FE editing of the taxonomy is specified anywhere. If the developer wants the map FE-editable, this droplet's shape changes and the orchestrator must say so before dispatch.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-config/src/prompts.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A raw kind declared in the shipped defaults resolves to its semantic kind with Default provenance, a TOML layer overriding the map wins and reports File provenance, and a raw kind absent from the map returns the typed fail-loud error naming that kind rather than passing it through - one cascade, one resolve function, all three arms.",
+    "An explicitly empty map is the typed EmptyInventory error and an absent key is the typed MissingKey error, naming the dotted key in both - the same resolve function, because an empty inventory silently matching nothing is the exact misconfiguration the existing idiom already refuses."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "resolve_file_root_kinds - the declared-inventory idiom to copy verbatim in shape"
+    },
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:18",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "INGEST_DEFAULTS_TOML - defaults shipped as a declaration, not compiled behaviour"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:5001",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-195 - 92 kinds, 3 recognised, the compiled enum expansion rejected"
+    },
+    {
+      "ref": "docs/HANDOFF.md:1354",
+      "anchor_state": "existing",
+      "kind": "state",
+      "importance": "critical",
+      "label": "DL-195 normalization still owed - the evidence this map does not exist"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:79",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "from_bage_kind - the compiled synonym fold this map supersedes on the prompt path"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 95,
+    "test_loc": 115,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-config -E 'test(prompts)'",
+    "Re-derive that filter's baseline BEFORE editing and report both numbers.",
+    "FALSIFIER, must be RUN and go RED: make the undeclared-raw-kind path pass the raw kind through unchanged instead of erroring - the fail-loud arm must go RED; separately delete the empty-map check - the EmptyInventory arm must go RED. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

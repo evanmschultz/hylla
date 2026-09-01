@@ -1,0 +1,73 @@
+{
+  "id": "PT-S1",
+  "cascade": "prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "DDL_V12 rebuilds prompt_templates onto a three-column PK carrying profile",
+  "objective": "Append DDL_V12 to crates/hylla-settings/src/migrate.rs in the established step-wise form (a new frozen DDL_V{n} const keyed on the pre-step version, plus a SCHEMA_VERSION bump 11 to 12), rebuilding prompt_templates as (profile, node_type, action, template, updated_at) with PRIMARY KEY (profile, node_type, action). SQLite cannot widen an existing PRIMARY KEY in place, so the step is create-new / copy-across / drop / rename inside the migration transaction, and every pre-existing v11 row is copied with profile set to the reserved default name. This droplet changes SCHEMA ONLY - the repo in prompt.rs still compiles against the old column list only because the rebuilt table keeps the same column NAMES plus one; making the repo profile-aware is PT-S2 and MUST NOT be done here.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A settings.db opened at schema 11 with prompt rows already in it, migrated by this build, reports user_version 12 and every pre-existing row is readable under the reserved default profile name with its template bytes unchanged - the ONE observable is a real on-disk libsql database round-tripped across the migration.",
+    "After migration the table rejects a second row with the same (profile, node_type, action) and ACCEPTS a row differing only in profile - the same observable database proves the key really widened rather than the column merely being appended."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "SCHEMA_VERSION const to bump"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:77",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "DDL_V1 prompt_templates definition being superseded"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:344",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "DDL_V11 the most recent step and the exact form to copy"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:20",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "importance": "high",
+      "label": "module docstring stating shipped DDL blocks are FROZEN and later reshapes are new steps"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 45,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings -E 'test(migrate)'",
+    "Re-derive the baseline for that exact filter BEFORE editing and report both numbers.",
+    "FALSIFIER, must be RUN and go RED: delete the copy-across clause from DDL_V12 so the rebuild drops pre-existing rows - the migrated round-trip assertion must go RED naming the lost row; restore it and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

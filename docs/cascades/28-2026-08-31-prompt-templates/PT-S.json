@@ -1,0 +1,61 @@
+{
+  "id": "PT-S",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "settings.db carries the profile axis: schema plus repo",
+  "objective": "OWN THE PROFILE AXIS IN settings.db. DECIDED SHAPE, and the WHY is load-bearing: the profile becomes a THIRD PRIMARY-KEY COLUMN on prompt_templates, not a config keypath. WHY NOT A KEYPATH: the config cascade (crates/hylla-config/src/cascade.rs:18) resolves operator-declared scalars by dotted key with LAYERED PRECEDENCE and has no write path at all, so an FE CRUD editor cannot reach it, and its layered resolution is precisely the silent-fallback semantics DL-253 forbids for a profile miss. WHY THE COLUMN: settings.db already owns the whole prompt surface end to end - the table (crates/hylla-settings/src/migrate.rs:77), the repo (crates/hylla-settings/src/prompt.rs), the HTTP routes (crates/hylla-fe-api/src/bin/devserver.rs:566), the Tauri commands (app/src-tauri/src/settings_cmds.rs:264) and a 479-line editor - all keyed on (node_type, action). A column EXTENDS that surface; a keypath builds a rival one. MIGRATION CONSEQUENCE: SQLite cannot add a column to an existing PRIMARY KEY, so the step is a table REBUILD (create new, copy with profile set to the reserved default name, drop, rename), appended as DDL_V12 in the step-wise form migrate.rs already uses and bumping SCHEMA_VERSION from 11 to 12. TWO migration steps land in this drop and they are the sharpest collision in the cascade: both edit migrate.rs and both bump SCHEMA_VERSION, so the children are a STRICT SERIAL CHAIN, never concurrent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/prompt.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "SCHEMA_VERSION = 11 today"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:77",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_templates DDL_V1 two-column composite PK"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9163",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULING 1 the profile axis is new ground"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings (children only; this node runs nothing itself)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

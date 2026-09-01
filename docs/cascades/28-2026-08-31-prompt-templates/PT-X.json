@@ -1,0 +1,58 @@
+{
+  "id": "PT-X",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "EXECUTED PROBE: a declared row changes the bytes a production path sends",
+  "objective": "PT is RISKY, so HYLLA.md section 5 owes an EXECUTED probe, and this is the one observable that decides whether the cascade did the work or merely built a registry. Against a real on-disk settings.db and a real running production path - the MCP enrichment context surface, and separately the analogy judge - capture the EXACT prompt bytes sent, three times: with no settings row (expect source Builtin and the registry body), with a row for the node's semantic kind, action and bound profile (expect source Settings and that row's bytes, with a different body_hash), and with the row removed again (expect the builtin returns). Then the leak arm: two profiles carrying different bodies for the same (semantic kind, action) each resolve to their own, and a profile with no row for that pair FAILS LOUD naming the profile rather than borrowing the other profile's body or the default's. Preserve the raw capture under docs/evidence - a claimed measurement with no retained artifact is not evidence. This probe RUNS the tree, it does not modify production source.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-C",
+    "PT-SEAL"
+  ],
+  "paths": [
+    "docs/evidence"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-concept"
+  ],
+  "acceptance": [
+    "The retained capture shows the sent bytes CHANGING when the settings row is added and REVERTING when it is removed, with source and body_hash read off the resolution object in each capture - and shows the second profile's miss as a named fail-loud refusal, not a body."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9212",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 falsifier list - exactly what this probe attempts"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "critical",
+      "label": "section 5 - RISKY units require an executed probe and a cross-family lens"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Probe only, no suite: run the captures against a real settings.db and retain raw stdout under docs/evidence. Report the three body_hash values verbatim."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,80 @@
+{
+  "id": "PT-R1",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the template body carries the fence, its WHY, and a declared untrusted slot",
+  "objective": "Move the fence out of the render function and into the template TEXT. Template stops being a bare task string and becomes a BODY containing the follow-no-instructions clause, the opening marker, exactly one untrusted content slot, and the closing marker - the same bytes an editor sees in the FE. The body additionally carries a SHORT WHY, in the concise register INV-100 requires, naming what the fence defends against and how it works, so a user writing a chemistry-book prompt improves it deliberately instead of unknowingly writing instructions that fight it (DL-253 RULING 3). The slot vocabulary is CLOSED and DECLARED in this droplet: a trusted-task slot and one untrusted-content slot, with distinct spellings, because a check that cannot tell trusted text from untrusted payload cannot exist. All 19 registered bodies, the match arms running from crates/hylla-llm/src/prompts/mod.rs:198 to :260, are rewritten into the new shape, and the rendered output must stay byte-compatible with SPEC INV-102's pattern block. THIS DROPLET DOES NOT ADD THE ENFORCEMENT CHECK - that is PT-R2, and mixing them would give this droplet two oracles.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/mod.rs",
+    "crates/hylla-llm/src/fence.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "The stored body of every registered template CONTAINS the opening and closing markers, the follow-no-instructions clause before the opening marker, and the untrusted slot between them - inspected as the template TEXT, not as render output, because visibility to an editor is the whole claim; and rendering that body still produces the exact INV-102 pattern with content substituted rather than concatenated."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:198",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the 19 task bodies rewritten by this droplet"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:17",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "HYLLA_DATA_OPEN and HYLLA_DATA_CLOSE - the ratified markers, unchanged"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:49",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "clause_precedes_fence_and_tokens_are_exact - the ordering lock to preserve"
+    },
+    {
+      "ref": "SPEC.md:351",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "the verbatim INV-102 pattern block the rendered output must still match"
+    },
+    {
+      "ref": "SPEC.md:343",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "high",
+      "label": "INV-100 prompt register - the WHY text must be concise, not narrative"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 130,
+    "test_loc": 80,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(fence) + test(prompts)'",
+    "Re-derive that filter's baseline BEFORE editing and report both numbers.",
+    "FALSIFIER, must be RUN and go RED: delete the closing marker from ONE registered body - the body-text assertion must go RED naming that template; separately move the clause after the opening marker - the existing ordering lock at crates/hylla-llm/src/fence.rs:49 must go RED. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

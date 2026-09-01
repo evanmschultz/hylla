@@ -1,0 +1,74 @@
+{
+  "id": "PT-R",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "hylla-llm: the fence moves into the body and resolution becomes an object",
+  "objective": "REALISE DL-114's PR1a CORE inside crates/hylla-llm, which is a LEAF crate (its Cargo.toml carries no hylla-* runtime dependency, only a hylla-test-support dev-dep at crates/hylla-llm/Cargo.toml:37). That leafness is a design constraint and a gift: resolution stays a PURE function taking an optional stored body, so hylla-llm never grows a settings.db dependency and no settings-to-cascade bridge is needed for prompts at all. THE FENCE SUBTLETY, worked out: making the fence editable requires the template FORMAT to distinguish trusted task text from untrusted payload, because otherwise no enclosure check is even expressible. Today fence_untrusted (crates/hylla-llm/src/fence.rs:33) is a format macro with two implicit holes, and Template (crates/hylla-llm/src/prompts/mod.rs:170) carries only a task string. The template therefore becomes a BODY with a CLOSED, DECLARED SLOT VOCABULARY, where exactly one slot family is UNTRUSTED, and the enclosure check is then mechanical: every untrusted-slot occurrence must sit between an opening and a closing marker with no intervening close, and the follow-no-instructions clause must precede the opening marker (SPEC INV-102). Three children, all running the same narrowest command cargo nextest run -p hylla-llm, therefore a STRICT SERIAL CHAIN.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/prompts/mod.rs",
+    "crates/hylla-llm/src/fence.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:33",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "fence_untrusted - the invisible fence being relocated"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:170",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "Template - task plus prompt_version, no slot vocabulary today"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:183",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "Template::render - where the fence is applied invisibly"
+    },
+    {
+      "ref": "SPEC.md:349",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 the mandatory fence pattern, verbatim"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9182",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULINGS 3 and 4 - visible, editable, not loseable by omission"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm (children only; this node runs nothing itself)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

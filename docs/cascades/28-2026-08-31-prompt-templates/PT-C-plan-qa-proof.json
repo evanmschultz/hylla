@@ -1,0 +1,57 @@
+{
+  "id": "PT-C-plan-qa-proof",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof: SUB-PLAN: a production call path actually sends the resolved",
+  "objective": "IS THE CLAIM SUPPORTED? Re-derive from real bytes; a citation that does not resolve is itself a finding. TARGET PT-C. Read PT-C.json in full - it is the authority and this brief is orientation only. Read DL-253, DL-114, DL-195, DL-10 and HYLLA.md section 1's prompt bullet; this cascade IMPLEMENTS those rulings and must not re-litigate them.\n\nWHERE TO SPEND YOUR ATTENTION: a PRODUCTION call path actually sends the resolved prompt. Today exactly ONE path consumes a template - the pairwise analogy judge - and HYLLA.md section 3's G12 bar is that registry presence is NOT acceptance.\n\nSTANDING CHECKS: every acceptance clause is either an ORACLE an inert change FAILS or a GUARD that is inert-satisfied and LABELLED one (DL-241); every anchor_state 'existing' resolves against real bytes; no two droplets able to run concurrently share a file, a suite or a migration without a blocked_by; and no seam is named but unowned.\n\nTWO FACTS THAT CONSTRAIN EVERY BRANCH, verified this session: a settings-db prompt row is read by NO model path today, and hylla-config has no prompt key at all - so any claim that a declaration reaches a model is a claim about NEW wiring, not existing wiring. And there is no canonical node-type enumeration: NodeCore.kind is a free-form string, measured at 92 distinct kinds of which the registry recognises 3.\n\nRECORD YOUR OWN OUTCOME through node.py; set status in_progress first, since outcome refuses pending-to-complete. --value refuses text containing a backtick pair - use --value-file, ONE FILE PER ELEMENT. Never write to another node.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - which anchors resolved, which acceptance clauses are oracles versus guards, and which seams have owners - not what the record asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings. Report the counts you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-C",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ANCHORS ALL RESOLVE (re-derived, Read only): crates/hylla-mcp/src/tools/enrich.rs:263 EnrichmentContextOutput fields = node_id:265 content:271 eligible:276 ineligible_reason:279 children:284 - EXACTLY the five the brief names, ZERO prompt field",
+      "crates/hylla-mcp/src/tools/enrich.rs:288 SummarySubmissionParam; algo_version at :300, algo_provenance at :298 - the return-side observable exists as claimed",
+      "crates/hylla-enrich/src/handlers/context.rs:332 EnrichmentContext { node:334, target_eligibility:340, children:343 } - promptless, confirmed",
+      "crates/hylla-concept/Cargo.toml:14 hylla-llm; :15 hylla-config; NO hylla-settings in [dependencies] OR [dev-dependencies] - host-injection rationale is sound",
+      "crates/hylla-mcp/src/lib.rs:310 settings: Option<hylla_settings::SettingsDb>; fail-loud accessor settings_db() spans :583-589 (brief cites :585 = the return-type line). MINOR anchor drift, resolves, label correct",
+      "ONE PRODUCTION CONSUMER CONFIRMED, cfg(test) boundary checked per path: crates/hylla-concept/src/analogy/verdict.rs:21 import, :169 ChatAnalogyJudge::new, :194 build_prompt - all ABOVE the mod tests boundary at :225. Same file :350/:364 are BELOW it = test-only. Reached in production from crates/hylla-mcp/src/tools/concepts.rs:782 (cfg(test) in that file starts at :1010) inside run_link_corpus:726, wired to MCP tool hylla_link_corpus at concepts.rs:565-573 and registry.rs:288",
+      "REGISTRY = 19 ENTRIES CONFIRMED: crates/hylla-llm/src/prompts/mod.rs:143-163 PromptKind::ALL = 10 Code + 4 Paper + 3 Concept + EmbedInput + AnalogyJudge. Only AnalogyJudge has a consumer; rg for PromptKind/prompts::lookup across crates+app/src-tauri returns hits ONLY in hylla-llm itself, verdict.rs, and hylla-llm/src/lib.rs:32 re-export",
+      "CONSTRAINING FACT 1 UPHELD: settings.db prompt rows are read by NO model path. prompt_get/prompt_list/prompt_upsert/prompt_delete callers outside hylla-settings = app/src-tauri/src/settings_cmds.rs:264-353 ONLY (CRUD projection to PromptTemplateWire:91). Zero model-path reader",
+      "CONSTRAINING FACT 2 UPHELD: rg prompt over crates/hylla-config/src/ returns ZERO - hylla-config has no prompt key at all",
+      "HOST-INJECTION PRECEDENT IS REAL: crates/hylla-fe-api/src/bin/devserver.rs:138-140 and app/src-tauri/src/hylla.rs:315-316 both resolve_weights_config then LiveFeApi::new(storage).with_blend_weights(...) in PRODUCTION fns - the pattern PT-C tells its concept child to copy exists",
+      "SERIALIZER NAMED AND CORRECT: PT-C.paths and PT-W.paths BOTH list crates/hylla-fe-api/src/bin/devserver.rs, and both branches run the Tauri suite; PT-C.blocked_by includes PT-W (PT-C.json:17) and PT-W.json:9 partitions ownership - PT-W owns app/src-tauri/src/settings_cmds.rs, PT-C owns app/src-tauri/src/hylla.rs. No unguarded file or suite share",
+      "blocked_by targets all exist as records: PT-R3.json PT-S3.json PT-T.json PT-P2.json PT-W.json",
+      "GATE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings => Summary [9.406s] 336 tests run: 336 passed, 2 skipped",
+      "ORACLE/GUARD CLASSIFICATION: PT-C.acceptance is [] and PT-C has NO children on disk - by design (objective = DECOMPOSE THIS YOURSELF, blocked_by 5 upstream sub-plans). Nothing to classify at this phase; the parallelization graph and per-clause oracle/guard grading are DEFERRED to a re-run of this QA pair after PT-C decomposes. Recorded as an ADVISORY, not a finding",
+      "ADVISORY (MINOR): PT-C.seams is [] while the objective NAMES two seams - the host-injected resolved prompt into hylla-concept, and the effective-prompt field on EnrichmentContextOutput. Ownership is legitimately deferred to children, but the seams array should carry them once decomposition lands"
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
+}

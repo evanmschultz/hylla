@@ -1,0 +1,56 @@
+{
+  "id": "PT-P",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "the profile is chosen at ingest, on both ingest surfaces",
+  "objective": "DL-253 says a profile is a user-named set SELECTED AT INGEST. That is only implementable once PT-S3's binding table exists, and it must be reachable from BOTH ingest surfaces or one of them silently produces default-profile corpora. Two children, deliberately split by SURFACE rather than by file, because their narrowest commands are disjoint: the CLI child runs -p hylla-cli and the MCP child runs -p hylla-mcp, so they are genuinely concurrent once PT-S3 lands. NOT IN SCOPE HERE: reading the binding back at enrichment time - that is PT-C.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S3"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "IngestArgs - the declaration surface a profile flag joins"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the MCP ingest tool surface"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "children only; this node runs nothing itself"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
