@@ -885,6 +885,44 @@ about control flow, subject to the same re-derivation as any cited line number. 
 mutation this assertion kills that the others survive" over naming one — the builder reads the
 control flow, the clause author usually has not.
 
+#### 6.4b THE REACHABILITY ARGUMENT IS A FIELD, NOT A HOPE — record it at PLAN time (measured 2026-09-01)
+
+**§6.4 above catches an unreachable mutation at BUILD time, when a builder executes it and reports.
+That is one full round too late, and the cost compounds.** Measured on one cascade in two lens
+rounds: **NINE separate BLOCKING findings, every one the same shape** — a prescribed falsifier that
+cannot go RED, or a prescribed control that cannot stay GREEN. Three examples, each fixed only after
+a lens spent a round finding it:
+- A mutant rejected by a PRIMARY KEY constraint before ever reaching the cardinality assertion it was
+  meant to redden — and the two "fixed" variants (`OR REPLACE`, `OR IGNORE`) still leave exactly one
+  row, so **no write verb could falsify a cardinality claim over a keyed table.**
+- A control requiring a `pub use` of a crate-private item: E0364/E0365, so the control went RED where
+  the plan mandated GREEN and the node could not be completed by doing the work it specified.
+- A rollback falsifier whose mutant left the only observed state — table contents and `user_version`
+  — identical, because verification ran BEFORE the drop; nothing asserted the residue it did change.
+
+**THE RULE. A clause that names a mutation MUST carry, in `validation_plan`, four things:**
+1. the exact mutation;
+2. **the state it leaves behind**;
+3. **which assertion observes that state, and why it is reached** — i.e. that no earlier assertion,
+   constraint, or compile error absorbs it first;
+4. which assertions must stay GREEN, and why the mutation cannot disturb them.
+
+**Write (2) and (3) BEFORE writing the clause, not after.** If you cannot state which assertion
+observes the mutant's state, the clause is not gradeable and no amount of prose will make it so.
+
+**Two failure modes to check by name.** A mutation that a COMPILE ERROR absorbs reddens every test in
+the target, so no clause can be prescribed GREEN alongside it — renaming a typed variant the tests
+name is the measured case. And a property that is **unfalsifiable by construction** — a cardinality
+claim over a primary-keyed table, a working-band exclusion the storage layer already enforces — must
+be relabelled an honest GUARD under §2.9 and its real content re-carried by a recogniser that CAN
+range, not left as an oracle nobody can kill.
+
+**Why this belongs at plan time.** The lens can only report that a mutation is unreachable; it cannot
+supply the reachable one without re-planning the node. So an unreachable falsifier costs a full
+round-trip every time, and the same cascade paid that nine times. **Recording the argument turns the
+next round's job from REDISCOVERING the gap into GRADING the reasoning** — which is cheap, and which
+is what a lens is for.
+
 **QA RECORDS ITS RE-DERIVED SIZE, IT DOES NOT REPORT IT IN PROSE.** `node.py sizing` appends the
 measured value BESIDE the planner's rather than over it, prints every drifting field, and flags an
 unusually large droplet as a SMELL that obliges the planner to name its single oracle (DL-241).

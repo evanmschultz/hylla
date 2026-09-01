@@ -1,0 +1,99 @@
+{
+  "id": "PT-R10",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the key-binding FORMAT: an injective byte encoding of (profile, node_type, action), settled here and spelled nowhere else",
+  "objective": "ROUND 8 RULED THE KEY-BOUND DECLARATION BYTE GRAMMAR UNSPECIFIED: PT-R5 fixed only a prefix ending in a colon, and neither it nor PT-R8 said how the three components are encoded, delimited, escaped or terminated - while PT-R8 claimed an exact recogniser comparing the key spelled after that prefix against the (profile, node_type, action) triple. That is a DECLARED SCOPE WIDER THAN THE NAMED RECOGNISER, CASCADE_METHODOLOGY 2.9b, and the two consequences the lens named are that a builder must INVENT the remaining syntax and that a generated fixture can adopt the same invented convention without ever exercising a tuple collision.\\n\\nTHIS NODE OWNS THE FORMAT. It is split OUT of PT-R5 rather than folded into it because the two carry DIFFERENT observables and therefore different falsifier families, which DL-241 splits: PT-R5 observable is what the RENDER returns; this node observable is the BYTE STRING the encoder produces. PT-R5 keeps the render branch and now IMPORTS this form; PT-R8 IMPORTS the same formatter and compares bytes.\\n\\nTHE FORM, DECIDED HERE AND NOT RE-CHOOSABLE DOWNSTREAM. Three items are declared beside HYLLA_DATA_OPEN at crates/hylla-llm/src/fence.rs:17 and HYLLA_DATA_CLOSE at :20, in the SAME double-angle-bracket token family, each carrying its own short WHY exactly as the fence markers do: UNFENCED_CONTENT_SLOT, the declaration token spelled HYLLA_UNFENCED_CONTENT inside the brackets - a SLOT and not a pair, since there is nothing to enclose; UNFENCED_BINDING_PREFIX, whose bytes are the opening token U+27EA, the spelling HYLLA_UNFENCED_FOR, and one ASCII colon; and the FORMATTER unfenced_binding(profile, node_type, action) -> String, which is the ONLY spelling of the grammar anywhere in the workspace.\\n\\nWHY NETSTRING LENGTHS RATHER THAN A DELIMITER, REASONED AND NOT ASSERTED. A separator-joined key needs an escape rule, and every escape rule invented downstream is a rule nobody graded; worse, a naive join is NOT INJECTIVE - the two distinct tuples (a SEP b, c, d) and (a, b SEP c, d) join to the same bytes for any separator SEP, so two different rows can carry the SAME binding and a copied template would resolve DECLARED-UNFENCED under a foreign key, which is precisely the DL-263 condition 3 violation PT-R8 exists to prevent. Length prefixes remove the question rather than answering it: no byte is special, so nothing needs escaping, and the boundaries are decided by the lengths.\\n\\nWHAT THE STORE THEN DOES, STATED HERE SO THE SEAM IS ONE FACT AND NOT TWO: PT-R8 PARSES NOTHING. It re-formats its OWN key through this formatter and compares the resulting bytes against the bytes following the single binding-prefix occurrence in the stored body. That is why a component containing the delimiter, the digits, or the token characters cannot fool it, and it is why this node owes injectivity rather than a parser.\\n\\nSERIALISATION: it edits crates/hylla-llm/src/fence.rs, which PT-R1 owns, and it sits inside the single -p hylla-llm chain between PT-T3 and PT-R5 - blocked_by PT-R2 (itself blocked_by PT-R1) and PT-T3, with PT-R5 now blocked_by this node. Nothing that this node waits on waits on it, so no cycle is introduced.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R2",
+    "PT-T3"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/fence.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "THE BINDING ENCODING IS INJECTIVE OVER ADVERSARIAL KEYS, AND ITS BYTES ARE PINNED. ONE OBSERVABLE - the byte string unfenced_binding(profile, node_type, action) returns - RANGED OVER A GENERATED TUPLE POPULATION RATHER THAN A HANDFUL OF EXAMPLES. At least 200 (profile, node_type, action) tuples are minted PROGRAMMATICALLY, each component derived from its own ordinal so no two tuples are interchangeable, and the population is DELIBERATELY ADVERSARIAL BY CONSTRUCTION: components containing the ASCII colon; components that are ONLY decimal digits; components containing the opening U+27EA and closing U+27EB token characters themselves; components containing the UNFENCED_BINDING_PREFIX bytes verbatim; the EMPTY component; multi-byte non-ASCII components whose UTF-8 byte length differs from their character count; and AT LEAST ONE EXPLICITLY CONSTRUCTED COLLIDING PAIR - two DISTINCT tuples whose naive separator-joined spelling profile SEP node_type SEP action is IDENTICAL for a separator named in the test. THE ASSERTION IS A UNIVERSAL OVER THE POPULATION: the produced byte strings are PAIRWISE DISTINCT, the count of distinct outputs is asserted EQUAL to the tuple cardinality and non-zero, and the colliding pair is asserted distinct BY NAME as well as by the cardinality count so the case cannot be lost in an aggregate. THE GRAMMAR IS ASSERTED IN BYTES AND NOT ONLY DESCRIBED, so no builder may re-choose it: the returned string equals UNFENCED_BINDING_PREFIX, then the three components in the FIXED ORDER profile, node_type, action, each as its UTF-8 BYTE LENGTH in decimal ASCII digits with no leading zeros, then one ASCII colon, then exactly that many bytes verbatim, then the closing token U+27EB IMMEDIATELY with no separator, padding or trailing byte - pinned exactly on one NAMED LITERAL tuple: unfenced_binding(\"math-books\", \"code.function\", \"summarize\") equals UNFENCED_BINDING_PREFIX followed by 10:math-books13:code.function9:summarize followed by the closing token, and pinned again on one MULTI-BYTE tuple whose asserted length digits are its BYTE count and not its character count. THE TWO CONSTANTS ARE ASSERTED IN BYTES ON THE SAME CALL: UNFENCED_CONTENT_SLOT is the double-angle-bracket token spelling HYLLA_UNFENCED_CONTENT, and UNFENCED_BINDING_PREFIX is the opening token plus HYLLA_UNFENCED_FOR plus one ASCII colon. AN INERT CHANGE FAILS EVERY ARM: crates/hylla-llm/src/fence.rs declares only HYLLA_DATA_OPEN at :17, HYLLA_DATA_CLOSE at :20 and fence_untrusted at :33, so neither constant nor the formatter exists and the clause does not compile. WHAT THIS CLAUSE DOES NOT GRADE, NAMED AS A RECOGNISER PER CASCADE_METHODOLOGY 2.9b: it grades the ENCODER only. It does not grade the RENDER branch or the UNFENCED report (PT-R5), the STORE comparison against a rows own key (PT-R8), or the dual-family refusal (PT-R9 at the store, PT-R5 acceptance[2] at the render). NO DECODER IS BUILT OR GRADED, and that is deliberate rather than an omission: PT-R8 re-formats its own key and compares bytes, so a decoder would be a second spelling of this grammar and the divergence this node exists to prevent.",
+    "GUARD, inert-satisfied and LABELLED one per DL-241: crates/hylla-llm/src/fence.rs is the ONE declaration site - the two constants and the formatter are declared there beside the fence markers, and no second spelling of the prefix bytes or of the encoding exists in the crate. It can only say NO. It catches a later change that respells the form in a second module, and it is NOT evidence that the encoding is injective, which acceptance[0] grades."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:17",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "HYLLA_DATA_OPEN at :17 HYLLA_DATA_CLOSE at :20 fence_untrusted at :33 - the whole declaration site today which is why the two constants and the formatter are inert-absent"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9910",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 CONDITION 3 at :9910-9912 - a COPIED TEMPLATE resolves FENCED and the opt-out applies only to the exact body that declares it; a non-injective encoding would let two distinct keys share a binding and void it"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9190",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "high",
+      "label": "DL-253 RULING 4 - a user who deliberately wants no fence must SAY SO as a declaration; this node owns the bytes that declaration is written in"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 ONE CARVE-OUT as amended by DL-263 - declared visible never-default never-inherited and dual-family refusal"
+    },
+    {
+      "ref": "SPEC.md:364",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "high",
+      "label": "INV-102 falsifier line - an opt-out INHERITED by a new profile node type or COPIED TEMPLATE is a named falsifier which a colliding encoding would produce"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R8.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "PT-R8 - the STORE consumer; it re-formats its own key through this formatter and compares bytes rather than parsing so no decoder is owed here"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R5.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "PT-R5 - the RENDER consumer split from this node in round 8; it imports these items and asserts the render IGNORES the binding"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 30,
+    "test_loc": 95,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E test(unfenced_binding_form)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers, and re-derive that the substring matches nothing pre-existing; if it collides, narrow it and record the observed collision. It must not collide with the PT-R5 filter test(no_fence_declaration). THE CRATE IS THE SERIALISER: this node sits inside the single -p hylla-llm chain between PT-T3 and PT-R5 - blocked_by PT-R2 and PT-T3, with PT-R5 blocked_by this node - so no two hylla-llm droplets run concurrently.",
+    "cargo check -p hylla-llm -p hylla-harness -p hylla-concept --all-targets - the measured blast radius: this droplet only ADDS items to crates/hylla-llm/src/fence.rs and changes no signature; the two production consumers of that module outside the crate are crates/hylla-harness/src/workflow.rs:504 and crates/hylla-concept/src/analogy/verdict.rs:199, both of which call fence_untrusted and are untouched.",
+    "FALSIFIER ONE, THE INVENTED-CONVENTION MUTATION - must be RUN and go RED, mutating crates/hylla-llm/src/fence.rs which this node owns: replace the netstring encoding inside unfenced_binding with the naive separator join profile SEP node_type SEP action, for the SAME separator the colliding pair was constructed against. REASONED STATE THE MUTANT LEAVES, RECORDED SO THE NEXT ROUND GRADES THE REASONING RATHER THAN REDISCOVERING THE GAP: every binding in the test is produced THROUGH this function, so the whole population is re-encoded consistently and nothing breaks by accident; the two tuples of the colliding pair then produce IDENTICAL bytes, so the named colliding-pair assertion fails directly AND the distinct-output count falls below the cardinality - RED on both, while the byte-pinning assertions for the two non-colliding literal tuples happen to stay GREEN under a join that coincides with them only if the separator matches, which is why the colliding pair and not the pinned tuples is the arm that carries this mutation. Restore and show GREEN.",
+    "FALSIFIER TWO, same file: emit the CHARACTER count instead of the UTF-8 BYTE count for each component length. REASONED STATE: the ASCII-only tuples are unaffected and stay GREEN; the multi-byte pinned tuple asserts the byte-count digits literally and observes the change - RED on that arm alone. That split is what shows the length is specified in BYTES rather than merely being some number. Restore and show GREEN.",
+    "FALSIFIER THREE, same file: drop the closing token from the encoding, or emit the three components in a different order. REASONED STATE: both pinned-byte assertions fail immediately - RED - while injectivity survives an order permutation, so the two halves of the clause are shown to catch different mutations rather than to be one assertion twice. Restore both and show GREEN.",
+    "FALSIFIER FOUR, same file: change the UNFENCED_BINDING_PREFIX bytes, and separately the UNFENCED_CONTENT_SLOT bytes, to spellings of the builder own choosing. REASONED STATE: the two constant-byte assertions go RED one at a time; the injectivity assertion never compares against a literal prefix and stays GREEN, so it is shown not to be doing the constants job. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "PT-P-plan-qa-falsification-r9",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: the profile is chosen at ingest, on both ingest surfaces",
+  "objective": "CAN THE CLAIM BE FALSE? Attack it to REFUTE. A refuted verdict with a concrete reproducible defect is a SUCCESS; a manufactured finding is worse than none. TARGET PT-P. Read PT-P.json in full - it is the authority and this brief is orientation only. Read DL-253, DL-114, DL-195, DL-10 and HYLLA.md section 1's prompt bullet; this cascade IMPLEMENTS those rulings and must not re-litigate them.\n\nWHERE TO SPEND YOUR ATTENTION: whether the two ingest surfaces can disagree about the profile, and what happens when none is supplied. An unset profile must resolve to the default, never to whatever was used last.\n\nSTANDING CHECKS: every acceptance clause is either an ORACLE an inert change FAILS or a GUARD that is inert-satisfied and LABELLED one (DL-241); every anchor_state 'existing' resolves against real bytes; no two droplets able to run concurrently share a file, a suite or a migration without a blocked_by; and no seam is named but unowned.\n\nTWO FACTS THAT CONSTRAIN EVERY BRANCH, verified this session: a settings-db prompt row is read by NO model path today, and hylla-config has no prompt key at all - so any claim that a declaration reaches a model is a claim about NEW wiring, not existing wiring. And there is no canonical node-type enumeration: NodeCore.kind is a free-form string, measured at 92 distinct kinds of which the registry recognises 3.\n\nRECORD YOUR OWN OUTCOME through node.py; set status in_progress first, since outcome refuses pending-to-complete. --value refuses text containing a backtick pair - use --value-file, ONE FILE PER ELEMENT. Never write to another node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - which anchors resolved, which acceptance clauses are oracles versus guards, and which seams have owners - not what the record asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings. Report the counts you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-P",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

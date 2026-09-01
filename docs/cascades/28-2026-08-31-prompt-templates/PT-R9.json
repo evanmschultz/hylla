@@ -1,0 +1,121 @@
+{
+  "id": "PT-R9",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the STORE refuses a stored row carrying BOTH marker families - DL-263 condition 4 at the read, not a fence-state verdict",
+  "objective": "ROUND 8 FOUND DL-263 CONDITION 4 HAD NO STORE-SIDE OWNER AND RULED THAT RECORDING THE GAP ON PT-SEAL IS NOT A DISPOSITION - a disposition needs a NAMED NODE WITH AN OWNER, CASCADE_METHODOLOGY 5.3b. THIS NODE IS THAT OWNER. Re-derived this session from real bytes: DL-263 condition 4 is docs/MVP_DECISIONS_LOG.md:9913-9914 verbatim - a body carrying both the fence markers and the declared no-fence marker is a contradiction and must be a typed refusal, not a precedence rule - and SPEC.md:363 carries it as the fourth of the four required conditions with SPEC.md:364 naming both marker families resolving by precedence instead of refusing as an INV-102 falsifier.\\n\\nWHY A NEW NODE RATHER THAN A CLAUSE FOLDED INTO PT-R8, DECIDED AND NOT LABELLED PAST. PT-R8 owns ONE observable: the FENCE STATE the store attributes to a row, DECLARED-UNFENCED or FENCED. Condition 4 is a DIFFERENT observable - a typed Err variant that exists nowhere today - and it carries its own falsifier family, so under DL-241 it is a second oracle and splits. It also touches a second file, crates/hylla-settings/src/error.rs, which PT-R8 does not name.\\n\\nWHERE THE REFUSAL LIVES, AND WHY THE READ RATHER THAN THE WRITE. A row inserted by an older build or by any foreign writer never passed through prompt_upsert, so no write-time check can reach it; the read is the only place that sees EVERY row. So prompt_get refuses, and prompt_upsert stays PERMISSIVE at this droplet - stated rather than left implicit, because a write-time refusal would make half of this nodes own population unconstructible and would silently overlap the PT-W3 and PT-W5 write surfaces this branch does not own. Once the read refuses, no consumer can obtain a fence verdict for a dual-family row by any route.\\n\\nTHE RECOGNISER, NAMED RATHER THAN THE CATEGORY, PER CASCADE_METHODOLOGY 2.9b: BOTH FAMILIES PRESENT means the stored bytes contain the exported UNFENCED_CONTENT_SLOT declaration token AND at least one of the exported HYLLA_DATA_OPEN or HYLLA_DATA_CLOSE. Both constants are IMPORTED from crates/hylla-llm/src/fence.rs - PT-R5 declares the declaration family there beside the fence family - and never respelled, because a second spelling in a second crate is the divergence this cascade exists to prevent. NAMED EXCLUSIONS: a near-miss of either token is not that family; a row carrying only one family is not dual and is graded by PT-R8; the render seam is PT-R5 acceptance[2].\\n\\nORDER AGAINST PT-R8 IS LOAD-BEARING AND IS GRADED, NOT ASSERTED: the dual-family refusal is evaluated BEFORE the PT-R8 key-binding comparison. That is exactly the round-8 finding - the PT-R8 recogniser as stated would classify a matching unfenced declaration as UNFENCED, and a NON-matching one as FENCED, in both cases regardless of accompanying fence markers - so the arm that observes the ordering is a dual-family body whose binding names a FOREIGN key, which must REFUSE where PT-R8 alone would report FENCED.\\n\\nPT-R8 POPULATION DISJOINTNESS, REPAIRED IN PT-R8 IN THE SAME ROUND SO THE TWO SUITES CANNOT CONTRADICT EACH OTHER: no PT-R8 generated body carries members of both families, so nothing PT-R8 asserts changes when this refusal lands. This node supplies the dual population.\\n\\nDEPS: none acquired. crates/hylla-settings already gains the workspace-internal hylla-llm path dep in PT-R8 (DL-259, docs/MVP_DECISIONS_LOG.md:9585); this node inherits it and adds nothing.\\n\\nSERIALISATION, RE-DERIVED THIS SESSION AGAINST THE STORED EDGES. The -p hylla-settings lane is now THIRTEEN droplets: PT-S0, PT-S1, PT-S1V, PT-S1B, PT-S2, PT-S3, PT-T2, PT-P3, PT-P6, PT-P9, PT-P10, PT-R8 and this node, which is the LAST. ONE edge is sufficient and is the one taken: blocked_by PT-R8, which is itself blocked_by PT-P10 (the tail of the S3-T2-P3-P6-P9-P10 chain), PT-S (require_children_complete true, so PT-S1V off that chain is covered), PT-R4 (last -p hylla-llm mutator, transitively covering PT-R5 which declares the constants imported here), PT-P7 (cli tail) and PT-W11 (fe-api tail). This node shares crates/hylla-settings/src/prompt.rs with PT-R8 and crates/hylla-settings/src/error.rs with PT-S2 and PT-S1V, both PT-S children and therefore transitively ordered before it. NO NODE IN THIS CASCADE IS blocked_by PT-R8, so appending this node behind it introduces no cycle.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R8"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/prompt.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "DL-263 CONDITION 4 AT THE STORE, WHICH ROUND 8 FOUND UNOWNED: A STORED ROW CARRYING BOTH MARKER FAMILIES PRODUCES A TYPED REFUSAL, NEVER A FENCE-STATE VERDICT. ONE OBSERVABLE - the Result prompt_get returns for a key - RANGED OVER A GENERATED POPULATION RATHER THAN A HANDFUL OF CASES. Against ONE real on-disk libsql settings.db, at least 200 rows are minted PROGRAMMATICALLY, each body derived from its own ordinal so no two are interchangeable, every ordinal assigned one of SEVEN shapes by construction: DUAL-A the exported UNFENCED_CONTENT_SLOT declaration token PLUS the exported unfenced_binding naming THAT ROWS OWN key PLUS HYLLA_DATA_OPEN and HYLLA_DATA_CLOSE around ordinal content; DUAL-B the declaration plus a binding naming a DIFFERENT rows key plus both fence markers; DUAL-C the declaration with NO binding plus both fence markers; DUAL-D the declaration plus HYLLA_DATA_CLOSE alone with no opening marker; CONTROL-E the declaration plus its own-key binding and NO fence marker; CONTROL-F both fence markers and NO declaration; CONTROL-G an ordinal-derived NEAR-MISS of a fence marker or of the declaration token that is not the exported constant, carried together with the other family. HALF THE POPULATION IS WRITTEN THROUGH prompt_upsert AND HALF INSERTED BY RAW SQL DIRECTLY INTO prompt_templates, BYPASSING THE WRITE PATH - that raw half is the unmigrated-row and foreign-writer case, and it is why the refusal must live at the READ: no write-time check can reach a row it never saw. THE ASSERTION IS A UNIVERSAL OVER THE WHOLE TABLE, not a sample: EVERY row whose returned bytes contain the exported UNFENCED_CONTENT_SLOT AND at least one of the exported HYLLA_DATA_OPEN or HYLLA_DATA_CLOSE returns Err of the NEW named SettingsError variant carrying the exact (profile, node_type, action) key - so DUAL-A, DUAL-B, DUAL-C and DUAL-D refuse, in BOTH halves, at EVERY ordinal - and EVERY other row returns Ok, so CONTROL-E, CONTROL-F and CONTROL-G are NOT refused, which is what shows the recogniser requires BOTH families rather than reacting to either. The read-back row count is asserted non-zero and equal to the minted cardinality, so a rebuild written with a LIMIT fails it. DUAL-B AND DUAL-C ARE THE LOAD-BEARING ARMS AND THEY ENCODE THE ROUND-8 FINDING VERBATIM: they refuse where the PT-R8 derivation alone would report FENCED, so the dual-family check is shown to run BEFORE the PT-R8 key comparison rather than inside its DECLARED-UNFENCED branch. AN INERT CHANGE FAILS EVERY REFUSING ARM: SettingsError at crates/hylla-settings/src/error.rs:12 carries no such variant, so the assertion does not even compile against an inert tree, and prompt_get at crates/hylla-settings/src/prompt.rs:80-87 returns Ok for any row that exists. WHAT THIS CLAUSE DOES NOT GRADE, NAMED AS A RECOGNISER PER CASCADE_METHODOLOGY 2.9b RATHER THAN A CATEGORY: it grades what the STORE returns for a stored row. It does NOT grade the RENDER, where DL-263 condition 4 is PT-R5 acceptance[2]. It does NOT grade the HTTP or Tauri write surfaces (PT-W3, PT-W5): prompt_upsert stays PERMISSIVE at this droplet, deliberately, because a write-time refusal would make the upsert half of this population unconstructible, and because once the read refuses no consumer can obtain a fence verdict for a dual-family row by any route. It does NOT grade the editor display (PT-W7).",
+    "GUARD, inert-satisfied and LABELLED one per DL-241: crates/hylla-settings/src/prompt.rs declares NO precedence between the two marker families - no branch resolves a dual-family body to either familys verdict, and no column, configuration value or evaluation order makes one family win. It can only say NO. It catches a later change that reintroduces precedence in place of the refusal, exactly the shape SPEC.md:364 names as a falsifier, and it is NOT evidence that the refusal is correct, which acceptance[0] grades."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9913",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 CONDITION 4 verbatim at :9913-9914 re-derived this session - both marker families present is a typed refusal and not a precedence rule; the heading is :9886 and the four conditions run :9902-9914"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 ONE CARVE-OUT as amended by DL-263 - condition 4 is the fourth of the four required conditions inside the invariant itself"
+    },
+    {
+      "ref": "SPEC.md:364",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "high",
+      "label": "INV-102 falsifier line - both marker families resolving by precedence instead of refusing is a NAMED falsifier which is what falsifier TWO mutates toward"
+    },
+    {
+      "ref": "crates/hylla-settings/src/error.rs:12",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "SettingsError enum at :12 with PromptNotFound at :18 as the shape the new refusal variant follows - it carries no dual-family variant today which is why an inert tree cannot compile acceptance[0]"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:64",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_get at :64-87 - returns Ok for any row that exists and Err only on a miss at :82-85 so the refusal arm is inert-failing"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:33",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "prompt_upsert at :33-55 - the write path the RAW-SQL half deliberately bypasses and which this droplet leaves PERMISSIVE"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:636",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the workspace ONLY exhaustive match over SettingsError re-derived at :636 - devserver-feature gated so a check without --all-features is blind to it; this is why validation_plan runs --all-features"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:17",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 - the fence family this recogniser IMPORTS; PT-R5 declares the declaration family beside them"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R8.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "PT-R8 - the fence-state derivation this refusal is ordered BEFORE; its population carries no dual-family body by construction so the two suites cannot contradict each other"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R5.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "high",
+      "label": "PT-R5 acceptance[2] - DL-263 condition 4 at the RENDER seam; this node is the STORE-side owner the round-8 lens found missing"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 150,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings -E test(stored_dual_family_refusal)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers, and re-derive that the substring matches nothing pre-existing; if it collides, narrow it and record the observed collision. It must also NOT collide with the PT-R8 filter test(stored_fence_state), which is a different suite on the same crate. THE CRATE IS THE SERIALISER AND ONE EDGE COVERS IT: the -p hylla-settings lane is THIRTEEN droplets - PT-S0, PT-S1, PT-S1V, PT-S1B, PT-S2, PT-S3, PT-T2, PT-P3, PT-P6, PT-P9, PT-P10, PT-R8 and this node, the LAST - and blocked_by PT-R8 orders this node behind all twelve, because PT-R8 is blocked_by PT-P10 (chain tail), PT-S (require_children_complete true, covering PT-S1V) and PT-R4.",
+    "cargo check -p hylla-settings -p hylla-fe-api -p hylla-cli --all-targets --all-features - REQUIRED, NOT OPTIONAL, and it is the MEASURED blast radius rather than the workspace: this droplet ADDS A VARIANT TO SettingsError, and crates/hylla-fe-api/src/bin/devserver.rs:636 holds the workspace ONLY exhaustive match over that enum, behind the devserver feature - so a per-crate check without --all-features compiles clean and lands E0004 on whoever next builds with it (HYLLA.md section 2.1). ORDERED, NOT MERELY DECLARED: blocked_by PT-R8, which is blocked_by PT-P7 (cli tail) and PT-W11 (fe-api tail), so no mutator of either crate runs concurrently with this check.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating crates/hylla-settings/src/prompt.rs which this node owns: evaluate the dual-family check ONLY INSIDE the PT-R8 DECLARED-UNFENCED branch, after the key comparison has already succeeded. REASONED STATE THE MUTANT LEAVES, RECORDED SO THE NEXT ROUND GRADES THE REASONING: DUAL-A carries an own-key binding, so it still reaches that branch and still refuses - it stays GREEN. DUAL-B (foreign-key binding), DUAL-C (no binding) and DUAL-D never reach the branch, so prompt_get returns Ok carrying the PT-R8 FENCED verdict; the clause asserts Err of the named variant, and Ok is observed by that assertion, so those three arms go RED at every ordinal in both halves. The GREEN/RED split is the point: it shows the check is ORDERED BEFORE the key comparison rather than merely responsive. Restore and show GREEN.",
+    "FALSIFIER TWO, same file: replace the refusal with a PRECEDENCE RULE - a dual-family body resolves to FENCED and returns Ok. REASONED STATE: all four DUAL shapes return Ok in both halves, so all four refusing arms go RED, while CONTROL-E, CONTROL-F and CONTROL-G are untouched and stay GREEN. This is verbatim the mutation SPEC.md:364 names as an INV-102 falsifier. Restore and show GREEN.",
+    "FALSIFIER THREE, same file, AND IT IS THE DIRECTION TEST: broaden the recogniser to refuse on EITHER family alone rather than on both. REASONED STATE: the four DUAL arms still refuse and stay GREEN, so the mutation is invisible to them; CONTROL-E (declaration only) and CONTROL-F (fence markers only) now return Err where the clause asserts Ok, so those two arms go RED. Without this mutation a recogniser that refuses on any marker at all would pass, which is why the controls are assertions and not decoration. Restore and show GREEN.",
+    "FALSIFIER FOUR, same file: replace the constants imported from crates/hylla-llm/src/fence.rs with locally respelled string literals that differ from the exported bytes. REASONED STATE: every generated body is built from the EXPORTED constants, so no row matches the mutant spelling and all four DUAL arms return Ok - RED in both halves. The CONTROL-G near-miss strings are ordinal-derived and constructed to differ from the mutant literal as well as from the exported constants, so they remain non-refused and stay GREEN. This proves the recogniser is the EXPORTED constants and not a second spelling in a second crate. Restore and show GREEN.",
+    "FALSIFIER FIVE, same file, AND IT IS THE ONE THAT ATTACKS THE OUT-OF-BAND CARRIER DL-263 CONDITION 3 FORBIDS: compute the refusal inside prompt_upsert and persist it as a stamped column that prompt_get reads back instead of deriving from the returned bytes. REASONED STATE: the upsert half of the population carries the stamp and keeps refusing - GREEN; the RAW-SQL half never passed through the write path, reads back a default or NULL stamp, and returns Ok where Err is asserted - so the raw half of all four DUAL arms goes RED while the upsert half stays GREEN. That split is what shows the refusal is a read-time derivation over the rows own bytes rather than a write-time stamp. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

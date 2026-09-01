@@ -76,13 +76,6 @@
       "label": "Provenance - the source vocabulary this object reports extended with Settings by PT-M"
     },
     {
-      "ref": "crates/hylla-llm/src/prompts/taxonomy.rs",
-      "anchor_state": "new",
-      "kind": "code",
-      "importance": "critical",
-      "label": "PT-T3 bridge - supplies the declared key that makes the both-miss arm constructible"
-    },
-    {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:190",
       "anchor_state": "existing",
       "kind": "code",
@@ -102,6 +95,13 @@
       "kind": "code",
       "importance": "critical",
       "label": "the two-state miss PT-S2 replaces with FOUND or ABSENT on the full triple - the settings side of this three-state outcome"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/taxonomy.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-T3 bridge - it maps (raw kind, action) onto PromptKind and REFUSES an unregistered pair BEFORE any body key exists, so every key reaching this resolver is taxonomy-admitted; that admission plus the TOTAL builtin registry (crates/hylla-llm/src/prompts/mod.rs:197 lookup returns Ok for every variant) is exactly why the BOTH-MISS arm is UNCONSTRUCTIBLE today and is implemented-but-ungraded per this nodes objective. The former label claiming this bridge MAKES the both-miss arm constructible was stale and is struck."
     }
   ],
   "sizing": {
