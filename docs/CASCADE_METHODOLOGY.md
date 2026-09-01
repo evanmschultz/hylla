@@ -236,6 +236,83 @@ completely** — YAGNI is not licence to under-build a ratified design.
 - **Refresh graphify after each lane merges** — the next lane's planner reads that map to decide what
   is still independent.
 
+## 2.9 THE THREE TIERS OF A UNIVERSAL CLAIM — prefer UNCONSTRUCTIBLE over RANGING over ENUMERATING (measured 2026-09-01)
+
+**The dominant defect in this project is a check that asserts a UNIVERSAL while testing a FINITE
+SAMPLE** — five instances in one day, then five more across three cascades the next. The standard
+answer is "make it RANGE, don't ENUMERATE", and that is right but it is only the middle tier.
+
+1. **ENUMERATES — rejected.** The check lists cases. A new field, verb, kind, consumer, spelling or
+   row count added tomorrow gets NO automatic coverage. **Adding one more case to a list that has
+   just been refuted for enumerating produces the SAME defect with a bigger number** — a `LIMIT 1024`
+   sweep passed every fixture because each fixture created exactly ONE affected row, and a sixth
+   hardcoded spelling would have failed the next round identically.
+2. **RANGES — acceptable.** The check derives its cases from the PRODUCTION SET at run time, or scans
+   the source for the forbidden shape with no allowlist. A new member is covered by construction.
+   **Its limit, and lenses do find it: a source scan is a SYNTAX recogniser, not semantics.** SQL or a
+   call assembled through `format!`, a constant, concatenation, a macro or a helper evades it — *"no
+   allowlist" does not turn a finite syntax recogniser into semantic range.*
+3. **UNCONSTRUCTIBLE — best, and reach for it first.** Change the code so the defect CANNOT BE
+   EXPRESSED, then no check is needed. Worked examples, both from real repairs: an enum and its `ALL`
+   array generated from ONE macro declaration, so a variant missing from `ALL` is unconstructible
+   rather than merely detected — this replaced a hand-written array whose "completeness" test only
+   DEDUPLICATED it, a hole four separate lenses found independently. And an invariant re-verified
+   INSIDE the transaction that must hold it, returning a typed error and rolling back, so a capped or
+   partial implementation is a LOUD PRODUCTION FAILURE AT EVERY N rather than a silent leak above the
+   bound. **An exhaustive `match` is the cheapest form of this: a new variant FAILS TO COMPILE.**
+
+**How to apply:** when a lens refutes a clause for sampling, do NOT answer with another sample. Ask
+in order: can the defect be made unconstructible? If not, can the check range over the production set
+itself? Only if neither is possible, keep the sample — and then **label it a GUARD and say what it
+does not cover.** An honestly-labelled guard is fine; a guard described as an oracle is the defect.
+
+**AND THE LABEL IS NOT ENOUGH — THE DECLARED SCOPE MUST ALSO BE TRUE. A check whose STATED coverage
+exceeds its ACTUAL coverage is the same defect as a mislabelled guard, even when the general
+GUARD/ORACLE word is right.** Measured 2026-09-01, twice in one verdict, and both survived a round
+BECAUSE the honest-sounding disclaimer made the claim look already-qualified:
+- A cycle check declared ORACLE strength for "counted loops and module-level numeric bounds", but its
+  helper recognised only a literal `ast.Constant` and only BARE call names. So `PARENT_HOPS = 5000 + 1`
+  — a compile-time constant EXPRESSION — plus `itertools.islice(...)` stayed GREEN at 119/119 while
+  accepting a 5,002-record cycle. Changing `5000 + 1` to the literal `5001` turned it RED, which
+  PROVES the boundary is "literals only" and not what was declared. The general "GUARD for the wider
+  claim" line was honest; the narrower ORACLE claim was FALSE.
+- A writer guard declared it followed "function arguments and every sibling module", when helper
+  propagation was confined to ONE AST and sibling files were scanned INDEPENDENTLY. A cross-module
+  helper and a `map(lambda p: p.write_text(...), ...)` callback both evaded, and NEITHER appeared in
+  the stated exclusions.
+
+**So a disclaimer must name the boundary it actually has, not a comfortable one.** When writing a
+guard's docstring, state the exact recognised forms and then TRY THE NEAREST UNRECOGNISED SPELLING —
+constant folding, a dotted call, a helper in another module, a callback. Whatever survives goes in the
+exclusions BY NAME, or the claim gets narrowed to what survives the attempt. A precise small claim
+beats a vague large one, and "honestly non-total" is only honest if the boundary is stated correctly.
+
+### 2.9b THE STOPPING RULE FOR AN UNRESTRICTED DOMAIN — name the RECOGNISER, not a CATEGORY, and then stop
+
+**Some domains have NO total form, and rounds spent chasing them never converge.** A static analysis
+over a general-purpose language is the standard case: every round a lens finds the next unfollowed
+spelling — an attribute, a return value, a container, a callback, a walrus binding, a keyword
+argument. **Five rounds on one such check here produced strictly narrower evasions each time, which
+looks like progress and is actually an infinite series.**
+
+**THE RULE: a claim must name the FORMS THE RECOGNISER ADMITS, never the CATEGORY they belong to.**
+"Every module-level name holding a number" is a CATEGORY and is false the moment someone writes
+`(_HOPS := 5001)`. "Top-level `ast.Assign` and `ast.AnnAssign` whose value folds to a constant" is a
+RECOGNISER, is true, and stays true. Same for flow: not "propagates through function parameters", but
+"joins POSITIONAL parameters to POSITIONAL arguments within one file" — because keyword and
+keyword-only delivery is a different join and saying so costs one clause.
+
+**AND THE CONSEQUENCE THAT ACTUALLY ENDS THE LOOP: once the declared scope names the recogniser
+truthfully, A SPELLING OUTSIDE IT IS NOT A REFUTATION.** It is an enhancement request, and it is
+graded as MINOR or dropped. A lens must be told this explicitly, or it will keep returning REFUTED for
+a check that is behaving exactly as documented — and the tree stays RED on a node that is finished.
+**Claiming totality is the defect; incompleteness is not.**
+
+**How to recognise you are in this case rather than genuinely converging:** the evasions get MORE
+EXOTIC each round while the check's real coverage stops moving, and each repair adds recogniser
+special-cases rather than changing shape. When that pattern shows, stop extending the recogniser,
+narrow the claim to what it provably admits, record the residual, and move the node on.
+
 ## 3. A droplet is ONE SEAM WITH ONE ORACLE; sizing is MEASURED, never a veto
 
 A droplet is ONE OBSERVABLE CLAIM about ONE SEAM, plus whatever code on BOTH SIDES of that seam is
@@ -825,6 +902,87 @@ while anything in its `blocked_by` is incomplete or failed.
 plan-qa-falsification attacks missing `blocked_by` as a primary risk. This is the fan-out
 enabler: it lets the cascade go as wide as the lock graph allows and serialize only where
 necessary.
+
+### 7.0b THE COMPLETION GRAPH IS NOT THE `blocked_by` GRAPH — a cascade can pass the acyclic check and still be unable to finish (measured 2026-09-01)
+
+**`check_nodes.py`'s cycle check reads `blocked_by` only. `require_children_complete` adds edges it
+cannot see, and a cycle through those edges reports GREEN.** Found by TWO independent cross-family
+lenses on different branches of the same cascade. The live example: `PT-C` was `blocked_by PT-G`;
+`PT-G` carries `require_children_complete`, so it waits on every child; `PT-G6` is one of those
+children and was `blocked_by PT-C`. A Kahn/`tsort` pass over the stored edges is clean, yet nothing
+in that loop can ever start. **This is the silent direction — the gate ACCEPTS AN IMPOSSIBLE TREE.**
+
+**THE RULE THAT PREVENTS IT, and it is a structural invariant rather than a one-off rewire: A PLAN
+NODE MUST NEVER BLOCK ON ANOTHER PLAN NODE. ONLY DROPLETS CROSS BRANCHES.** A parent already waits
+on its own children; adding a parent-to-parent edge stacks a second whole-subtree wait on top of it,
+and any droplet-level edge running the other way closes a loop.
+
+**AND THE CROSSINGS THEMSELVES MUST BE DISCIPLINED: cross each shared crate EXACTLY ONCE, IN ONE
+DIRECTION.** Two crossings on DIFFERENT crates in OPPOSITE directions cannot close a loop — that is
+what makes the arrangement safe rather than merely currently-acyclic. In the repaired example
+`hylla-llm` is crossed G→C once and `hylla-mcp` is crossed C→G once, at droplet granularity. The
+distinction that does the work: `PT-C` completion depends on `PT-G2`/`PT-G5`, which are CHILDREN of
+`PT-G`, not on `PT-G` itself.
+
+**Until the checker models this, a planner must verify the COMPLETION graph by hand** — treat every
+`require_children_complete` parent as carrying an implicit `blocked_by` on each of its children, then
+re-check for cycles. A falsification lens should attack it directly; two did, and it is the only
+reason this was found at all.
+
+**A PARENT'S `blocked_by` IS NOT INHERITED BY ITS CHILDREN — a blocker placed there orders NOTHING
+that a builder does.** Measured 2026-09-01, by the orchestrator, twice in one hour. Suite-serialisation
+edges meant to stop two branches running the same crate suite concurrently were applied to the PARENT
+plan node; after the seal, builders launch subject to THEIR OWN blockers, and the children's arrays
+did not carry them. The runs could still overlap. **A blocker that must serialise a SUITE RUN,
+a SHARED FILE, a PORT or a FIXTURE DB belongs on the DROPLETS that do the running** — the parent edge
+is at best documentation and at worst a false sense of ordering.
+
+**AND ACYCLICITY IS NOT EFFICACY.** The same orchestrator ran a completion-graph cycle check over
+those parent edges, got ACYCLIC, and treated that as verification. It only ever proved the edges were
+SAFE, never that they would DO ANYTHING. When adding an ordering edge, ask both questions separately:
+*does it introduce a cycle?* and *does the thing I am trying to order actually read it?*
+
+### 7.1 EVERY FACT HAS EXACTLY ONE HOME — the single-home invariant (measured 2026-08-31)
+
+**ORDERING lives ONLY in `blocked_by`. SCOPE lives ONLY in `paths`. OWNERSHIP lives ONLY in the
+owning node's `acceptance`. RULING TEXT lives ONLY in the root comment log.** A copy of any of
+those anywhere else is a defect the moment it is written, even while it is still accurate —
+because the copy is what goes stale, and nothing checks a copy.
+
+**WHY THIS IS AN INVARIANT AND NOT A STYLE NOTE.** One cascade reached **ELEVEN plan-QA rounds**
+without converging, and the root cause was arithmetic, not carelessness: the plan stored each fact
+in two-to-four places, every ruling MULTIPLIED the copies, and each repair removed one
+hand-enumerated copy at a time. **Duplication rate exceeded repair rate, so no fixed point
+existed.** Its substance was largely sound — citations re-derived, the blocker graph was acyclic —
+and it still could not close. The sharpest instance: children whose acceptance clauses were
+*verbatim the strings their own parent quoted as REFUTED*, because ruling text had been copied down
+and only the parent's copy was later corrected.
+
+**THE AMPLIFIER, named independently by four lenses: a correction that lands as a COMMENT BESIDE
+the contradicted executable field instead of REPLACING it.** Two droplets there were "WITHDRAWN"
+in their titles while their `status`, `blocked_by`, `paths` and `acceptance` all stayed live, which
+deadlocked the parent. A node is withdrawn in its EXECUTABLE fields or it is not withdrawn. This is
+the same defect as repairing a record's prose and leaving its executable half.
+
+**HOW TO APPLY.** When a ruling changes, edit its ONE home and let every reader derive. When a
+plan-QA lens reports a stale fact, ask FIRST whether that fact should have existed at that site at
+all — if it is a copy, DELETE the copy rather than correcting it, or the next round finds the next
+copy. **A cascade past round three is evidence of duplication, not of bad luck: stop amending and
+re-plan the subtree, REPLACING child fields whole.** Amendment is the behaviour that produces
+round eleven.
+
+**ONE CARVE-OUT, AND IT IS MECHANICAL RATHER THAN EDITORIAL: a QA TWIN carries a copy of its
+target's `acceptance` BY CONSTRUCTION.** `regen_twins.py` writes it there from the target, so the
+copy is DERIVED and REGENERABLE — its single home is still the target, and re-running the generator
+re-syncs it. That is categorically different from a copy a human retyped into a sibling, which
+nothing re-syncs and nothing detects. **The test is not "does this text appear twice" but "is there
+a mechanism that makes the copy follow its home".** If you find yourself hand-editing a twin's
+acceptance, you have left the carve-out and created exactly the defect above: fix the target and
+regenerate.
+
+*Falsifiable: a child acceptance restating an ordering edge; a `paths` list narrated in prose; a
+parent map assigning ownership its children's acceptance already assigns; a node called withdrawn
+whose executable fields are live; a QA twin whose acceptance was hand-edited away from its target's.*
 
 ## 8. Failure handling
 

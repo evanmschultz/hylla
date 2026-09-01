@@ -340,3 +340,44 @@ decision, not a shortage of effort.
 - **The `epub` crate** — **REJECTED, GPL-3.0.** `rbook` (Apache-2.0) is the permissive alternative and
   is the one to use for the pure-Rust epub path. Recorded because `epub` is the obvious search hit and
   the licence is easy to miss.
+
+## Community detection — CD-1 candidate ledger (verified 2026-08-31, NO PIN TAKEN)
+
+Objective RULED by DL-173 R2 = Infomap / the map equation. **THE ROUTE FORK IS CLOSED: DL-254
+(dev-ruled 2026-08-31) rules the implementation is OUR OWN pure-Rust crate, and NO PIN IS TAKEN from
+this table.** The rows are retained as the REJECTION EVIDENCE that ruling rests on, not as a live
+shortlist — do not read this section as an open choice.
+
+Advisory status from `api.osv.dev/v1/querybatch` with positive controls (`atty` 0.2.14 → 3,
+`time` 0.1.44 → 2). **THE PROVEN ZERO APPLIES TO `infomap-rs` ONLY** — that is the one row whose
+OSV result and controls were both recorded. `scirs2-graph`, `graphina` and `rust-igraph` were
+rejected on other grounds BEFORE an advisory sweep, so their advisory state is UNASKED, not zero.
+
+| candidate | version | published | >72h | yanked | licence | direct deps | RUSTSEC/OSV | seed-deterministic | verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| infomap-rs | 0.1.1 | 2026-04-20 | yes | no | MIT OR Apache-2.0 | rand ^0.8, serde ^1 (opt) | 0 | YES (`seed`, default 42) | admissible on paper; REJECTED on compiled `max_iterations`/`min_improvement` + declared repo 404 |
+| scirs2-graph | 0.6.5 | 2026-07-31 | yes | no | Apache-2.0 | petgraph + scirs2-core direct; scirs2-core pulls libloading, ndarray, chrono, uuid, sysinfo transitively (exact count UNVERIFIED) | UNASKED | NO on exported path | REJECTED — symmetrizes silently, unseeded RNG |
+| graphina | 0.4.0-alpha.5 | 2026-07-11 | yes | no | UNRECORDED | n/a | UNASKED | UNVERIFIED | REJECTED — `max_stable_version = null`; all stable-numbered releases yanked |
+| rust-igraph | 0.7.0 | 2026-06-08 | yes | no | GPL-2.0-or-later | n/a | UNASKED (rejected on licence before capability was assessed) | UNVERIFIED | REJECTED on licence — copyleft-incompatible with the Apache-2.0 CLI |
+| mapequation/infomap (C++, FFI/vendor) | v2.15.1 | 2026-08-04 | yes | n/a | GPL-3.0 | CMake ≥3.21, C++; vendors fmt + nlohmann_json | n/a (not a crate) | YES (`--seed`, default 123) | only arm satisfying all three declaration clauses; GPL-3.0 is the deciding risk |
+
+**A dedicated Infomap crate DOES exist** — `infomap-rs 0.1.1`. Any note claiming a search surfaced no
+such crate is refuted: accept-vs-control on crates.io returned `serde` → 200 with body,
+`infomap` → 404 `crate does not exist`, `infomap-rs` → 200.
+
+**The resolution-role parameter is MARKOV TIME, not a Louvain-style γ.** `mapequation/infomap`
+v2.15.1 `src/io/ParameterCatalog.cpp:631-638`, verbatim: *"Scale link flow to change the cost of
+moving between modules. Higher values result in fewer modules."* — default `1`, min `0`, target
+`Config::markovTime`. A declaration must use that key and must not invent a γ.
+
+UNVERIFIED, blocked on CD-1's no-Cargo-invocation validation plan: transitive dep counts
+(`cargo tree`) and per-arm binary-size delta (`cargo xtask size`). Proxy recorded: standalone
+v2.15.1 macOS `Infomap` executable = 1,883,416 B (1.80 MiB). Size does not separate the arms —
+DL-252 moved the goal to 40 MiB against 37.82 MiB measured, so headroom is 2.18 MiB.
+
+RE-EVALUATION TRIGGER (event-based), **and it does NOT reopen the route** — DL-254 settled that.
+It would only revisit whether a third-party crate is worth using as an additional A/B COMPARISON ARM
+(never a shipped dependency): if `github.com/oneb/infomap-rs` becomes reachable, or `infomap-rs`
+publishes a version exposing `InfomapConfig` to `Infomap` so its iteration bounds become declarable,
+or a crates.io search for `infomap` returns a fifth result. Reopening the route itself needs a new
+dated ruling naming DL-254 as superseded.

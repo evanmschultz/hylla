@@ -23,14 +23,289 @@
 >   fails on a breach because that failure is the review trigger, but a breach is answered by
 >   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
 >   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
-> - **TWO `node.py` GAPS BLOCK SEALS ACROSS FIVE CASCADES, BOTH OWNED BY `CW-N14`.** (1) A SPLIT
->   VERDICT is unresolvable once both twins are terminal: `rerun` refuses a `complete` proof twin and
->   `complete` has no legal transition, so the agreeing half can never be re-pointed at a repaired
->   contract. (2) A SEAL THAT CORRECTLY FAILS CAN NEVER BE RE-RUN — `failed` is terminal, a seal is
->   not a lens so it has no rounds, and minting a replacement trips the one-seal check. Dev-ruled
->   2026-08-31: teach `node.py` a seal re-plan path that marks the failed seal SUPERSEDED, keeps it
->   in place, and re-points dependents. A third, smaller gap: `outcome` is WRITE-ONCE, so stale
->   evidence on a re-graded node cannot be corrected — dispositions are recorded as comments instead.
+> - **SEVEN `node.py` WRITE GAPS. SIX ARE OWNED BY `CW-N14`; GAP (7) IS OWNED BY `CW-N17`.** Four
+>   cascades are confirmed blocked by the seal/split-verdict pair (PT, LI, SZ, TDP) — note that is
+>   confirmed for the GAPS' existence and for those cascades being RED, not independently proven to
+>   be the sole cause of each seal being held. Every gap was found by an agent hitting it while doing
+>   real work, never by review. (1) A SPLIT VERDICT is unresolvable once both twins are terminal, and
+>   a `complete` lens cannot be re-pointed at an amended contract — ONE gap, not two: `rerun` refuses
+>   a `complete` twin and `node.py:34` gives `complete` an empty legal-transition set, so the
+>   agreeing half is frozen. (An earlier revision of this block counted that mechanism twice and said
+>   EIGHT.) (2) A SEAL THAT CORRECTLY FAILS CAN NEVER BE RE-RUN — `failed`
+>   is terminal, a seal is not a lens so it has no rounds (`rerun` refuses: *"only a lens has
+>   rounds"*), and minting a replacement trips the one-seal check. Dev-ruled 2026-08-31: teach
+>   `node.py` a seal re-plan path that marks the failed seal SUPERSEDED, keeps it in place, and
+>   re-points dependents. (3) `outcome` is WRITE-ONCE, so stale evidence on a re-graded node cannot be
+>   corrected — and a builder BURNED one on a probe call, leaving a placeholder where its real
+>   nine-entry evidence array belonged. (4) `sizing` is create-only; the verb only APPENDS a COMPLETE
+>   re-derived measurement, so a lens that measured one field cannot record its correction without
+>   fabricating the other three. Do NOT "fix" this by making the fields optional — that lets a partial
+>   measurement masquerade as a full one. (5) `unknowns` and `seams` have NO WRITER AT ALL — and are
+>   not create-settable either (`node.py:206` hardcodes both empty), so an open design fork recorded
+>   by a lens can be applied by nobody; two agents needed this independently and both fell back to
+>   objective prose. **`paths` and `crates` ARE writable via `replace`, and `blocked_by` via
+>   `block`/`unblock` — several lenses wrongly routed those upward as non-writable.** (6)
+>   `structural_type` and `kind` are not in SETTABLE, so a repair that needed to expand a node into a
+>   sub-plan minted four siblings instead; the tree carries a shape chosen by tooling limits. (7) An
+>   owed-edit comment is counted as struck if its body merely MENTIONS the
+>   strike marker — a planner registered an owed edit, quoted the marker while explaining it, and the
+>   checker then reported ZERO advisories for work nobody had done. Fails SILENT, which is the wrong
+>   direction for the one mechanism that notices an orchestrator-only edit was skipped. Owned by
+>   `CW-N17` with the `anchor_text` gap, same class: a thing checked incidentally rather than
+>   structurally.
+> - **THREE DEVELOPER FORKS ARE NOW EVIDENCED AND WAITING — none blocks the rest of the work, and
+>   each has its evidence already gathered so the ruling is a decision, not a research task.**
+>   (a) **`EV-5` / `god_nodes` — RULED 2026-09-01: FIX IT.** The docstring describes the MECHANISM of
+>   the empty-kind fallback, not a ruling that absent endpoints are legitimate results; DL-257 governs
+>   and calls such paths bugs, never exceptions. **The fix must close BOTH routes — the opt-in
+>   `include_all` path AND the pathological `include_kinds=[""]` case**, which the proof lens found
+>   and the plan does not mention; closing only the first will read as complete. Rest it on the
+>   `labels` map, which already IS the open-node set, so the fix is free; a per-id existence check
+>   would reintroduce the scan cost that made the cross-crate helper unadoptable. **The docstring must
+>   be rewritten IN THE SAME CHANGE** — leaving it asserts a contract the code no longer honours.
+>   (b) **`CD-8` weight derivation and orientation — STILL OPEN. But the admit-or-exclude fork it was
+>   filed under is RULED and DISSOLVED by `DL-261`**, which rejected the framing: an uningested
+>   dependency is DATA ON THE NODE, never a graph node, and edges materialise BY VERSION when the
+>   dependency's own artifact (including the language's stdlib) is later ingested. Nothing is lost;
+>   it is simply NOT YET AN EDGE. **The consequence to carry: the 543-singleton figure was ONE number
+>   hiding TWO unrelated problems. In-repo unresolved imports — ALL 371 cross-crate ones — point at
+>   files Hylla ALREADY HOLDS and are an INGEST RESOLVER DEFECT TO FIX, not a projection trade-off;
+>   external ones (`react`, `super`) are correctly not edges at all.** Never report them as one number
+>   again. DL-261 also SHRINKS the orientation fork (measured Rand 0.9976 under EXCLUDE vs 0.9329
+>   under ADMIT). **One question is explicitly left open and must not be hardened: EXACT version
+>   matching vs a RANGE. Planning proceeds on EXACT.**
+>   (c) **`PT-S0` case folding** — the case-fold rationale is asymmetric in `trust.rs`, and folding
+>   can MERGE TWO DISTINCT USER PROFILES. Must settle before PT-S0 dispatches.
+> - **`DL-259` and `DL-260` landed 2026-09-01, both orchestrator rulings under the standing
+>   delegation, both raised as explicit escalations by planners rather than decided silently** — which
+>   is the behaviour to keep rewarding. DL-259: a workspace-internal `path` dependency is NOT a
+>   dependency-policy event and a builder may add one; §2 governs ACQUIRING an external dep and has no
+>   machinery that grips a path dep. DL-260: `Extract`/`Refine`/`CrossJudge` are deferred-by-roadmap
+>   (`RM32`) and resolution must REFUSE a deferred key rather than fall back — a prompt resolving to
+>   something nobody declared is the HARDCODES-NOTHING failure the fence exists to prevent.
+> - **`CD-8` and `CD-16` are COMPLETE, and CD-16 caught a trap that would have made the whole A/B
+>   meaningless.** The reference's DEFAULT invocation is HIERARCHICAL and its printed codelength is
+>   NOT comparable to a two-level one; comparability needs `--two-level --markov-time 1` exactly.
+>   **So the gate shape is ONE evaluator scoring TWO partitions, never two self-reported numbers.**
+>   Two further traps recorded on `CD-13`: degree-0 isolates are placed ARBITRARILY (flow 0 is
+>   unconstrained by the objective, so isolate placement is not a signal), and EQUAL CODELENGTH IS NOT
+>   EQUAL PARTITION — measured, 3 modules scoring identically to 2.
+> - **A LENS FINDING IS A CLAIM TO VERIFY, NOT AN ORDER — established three times in one day and it
+>   changed outcomes each time.** A §8 narration finding was REFUTED by a builder that re-derived and
+>   correctly made NO edit; a TDP finding claimed an acceptance clause was missing that was already
+>   present; and on one re-anchoring dispatch **ZERO of six lens-supplied coordinates were correct**,
+>   one partial. Every dispatch brief must say "re-derive this" and require the result be reported,
+>   or a correct file gets "repaired" into a defect.
+> - **🔴 `DL-261` CANNOT BE IMPLEMENTED AS WRITTEN — three of its preconditions DO NOT EXIST in the
+>   code. Characterised 2026-09-01, memo at `docs/evidence/IMPORT_RESOLVER_GAP.md`.** This is the
+>   single most consequential finding of the session and it makes one of DL-261's own falsifiers
+>   CURRENTLY TRUE rather than hypothetical.
+>   1. **VERSION IS RETAINED NOWHERE ON THE IMPORT PATH** (`import_target_node`, around
+>      `crates/hylla-ingest/src/builder/code.rs:712-727`). DL-261 requires edges to be materialised BY
+>      VERSION when a dependency's artifact is later ingested — **there is nothing stored to match
+>      on.** Lockfile `deps.Package` nodes DO carry versions, but NOTHING JOINS THEM to imports, and
+>      stdlib has no version at all. DL-261's falsifier *"a declared dependency recorded without a
+>      version, leaving nothing to match on"* is a description of HEAD.
+>   2. **THE IN-REPO vs EXTERNAL SPLIT IS UNFALSIFIABLE FROM STORED DATA** — around
+>      `code.rs:1615` the `External` case is COLLAPSED INTO `Ambiguous`. DL-261 turns on exactly that
+>      distinction (in-repo = resolver bug to fix; external = correctly not an edge), and the stored
+>      data cannot currently express it. Fix this FIRST: without it, no one can even measure whether
+>      the rest is working.
+>   3. **EVERY RUST `crate::`/`super::`/CROSS-CRATE IMPORT IN A WORKSPACE IS STRUCTURALLY
+>      UNRESOLVABLE** — `resolve_rust` NEVER RECEIVES `from_file` and probes only repo-root
+>      `src/<base>` and `<base>`. That is the root cause of the 371 cross-crate misses, and it is
+>      **NOT an ordering artefact**, so a second pass would not fix it. TS `@/` fails for a sibling
+>      reason: only a repo-ROOT `tsconfig.json` is read, and this repo has none.
+>   **EVIDENCE STATUS, stated honestly by the agent rather than papered over: NO corpus measurement
+>   was possible this session (no Hylla read surface was bound), so every count above is CARRIED from
+>   the earlier CD-8 memo, not re-derived. The cause taxonomy is source-MEASURED plus REASONED.** The
+>   counts need re-deriving against a live corpus before anyone plans off them.
+> - **⚠ OWED, AND I CAUSED IT: the DL-263 amendment to `SPEC.md` INV-102 INSERTED 2 LINES, so every
+>   cascade citation at `SPEC.md:362` OR BELOW IS NOW OFF BY +2.** Measured: 11 citations to `:362`
+>   (the INV-102 `*F:*`/`*G:*` line, now `:364`) and 18 to `:397` (now `:399`), across roughly ten
+>   records in cascade 28. **Citations at `:361` and above are UNAFFECTED** — the insertion went in
+>   after the "Exact delimiter tokens" line, so `:343`–`:361` still resolve, which covers the other
+>   ~60 SPEC citations. Confirmed by `DES-130` moving `364 → 366`. The correction is mechanical: add 2
+>   to any cited SPEC line ≥ 362, then RE-DERIVE rather than trusting that arithmetic. Not applied yet
+>   because `node.py` was quiesced for a concurrent builder. **The durable lesson is the second-order
+>   one: an anchor pinned to `anchor_text` would have survived this edit untouched, and a
+>   line-number-only citation cannot.** Prefer `anchor_text` on every new context block.
+> - **✅ GAP (1) IS NOW PROVEN BY EXECUTION, NOT DESCRIBED — and it is the reason six cascades sit
+>   RED.** `CW-N11` and `CW-N12` are `status=complete` with `outcome.verdict=supported`, while their
+>   ROUND-5 falsification lenses returned REFUTED. Under DL-212 one lens refuting IS the verdict, so
+>   that combination is invalid. The sanctioned correction was attempted and `node.py` answered
+>   verbatim: **`REFUSED: illegal transition complete -> in_progress. Legal: none — terminal`.**
+>   **So those two records will permanently assert SUPPORTED while the lenses that graded them
+>   REFUTED, and no sanctioned write can reconcile them.** Do not read either verdict at face value.
+>   This is exactly what `CW-N14` must repair, and it converts the critical path from a scheduling
+>   argument into a demonstrated one: until the frozen-`complete` transition and the split-verdict
+>   pair are writable, every SPLIT VERDICT failure in cascades 16, 23, 26, 27, 28 and 29 is unfixable
+>   BY CONSTRUCTION — not unfixed, unfixABLE.
+> - **🔴 AN EIGHTH `node.py` GAP, found 2026-09-01: THE OWED-EDIT ADVISORY QUEUE CANNOT BE DRAINED,
+>   so advisory counts only ever GROW.** The checker clears an owed-edit advisory when the comment's
+>   body contains `APPLIED BY ORCHESTRATOR`, and counts **each comment individually**. But
+>   `node.py comment` only ever **APPENDS** a new comment — there is no verb that amends an existing
+>   one (`create, anchor, set, replace, comment, outcome, sizing, block, unblock, rerun`). **So an
+>   owed-edit comment written WITHOUT the marker can never acquire it**, and appending a second
+>   comment that carries the marker leaves the first one still counted. Evidence: the marker already
+>   appears 8 times across the tree, yet those same nodes still report live OWED advisories — cascade
+>   26 carries 3 and cascade 28 carries 12, none of which can be cleared by any sanctioned write.
+>   **Consequence for reading the checker: a rising advisory count is NOT evidence of accumulating
+>   debt — some of it is discharged work that cannot be marked discharged.** Do not chase it, and do
+>   NOT hand-edit JSON to clear it. This is the same class as gap (7) (a comment merely MENTIONING the
+>   marker self-strikes) and belongs with it under `CW-N17`: both mean the one mechanism that notices
+>   an orchestrator-only edit was skipped is unreliable in BOTH directions — it can fail silent, and
+>   it can never be satisfied. Owed: either an `amend`/`strike` verb, or move the discharge signal out
+>   of comment prose into a structured field.
+> - **DO NOT PANIC AT CASCADE 23's `problems=403` — 91% OF IT IS HISTORY, AND THE LIVE ORDERING IS
+>   SOUND. Measured 2026-09-01.** Class breakdown: **265** "builder vs QA twin, both write the same
+>   file", **101** "two builders, same file, no blocker", 12 other, 11 anchor/citation, 7 terminal
+>   blockers, 7 SPLIT VERDICT. So **366 of 403 are same-file collision pairs** — unsurprising, because
+>   cascade 23 is ONE FILE WITH ~30 OWNERS (`node.py` + `node_test.py`), which makes the collision
+>   matrix O(n²).
+>   **THE CHECKER SCORES EVERY PAIR REGARDLESS OF STATUS, INCLUDING PAIRS WHOSE NODES ARE LONG
+>   COMPLETE.** The live question is narrower and was computed directly: of nodes that are still
+>   runnable AND carry `paths`, is any pair mutually unreachable in the COMPLETION graph while sharing
+>   a file? **Cascade 23: 9 live nodes, ZERO unordered pairs. Cascade 28: 54 live nodes, ZERO
+>   unordered pairs.** Every live same-file pair is already ordered.
+>   **Owed checker improvement, and it is small: scope the same-file check to nodes that can still
+>   run.** As written it cannot distinguish a real dispatch hazard from two nodes that finished days
+>   apart, so its headline number actively misdirects — someone reading 403 would start a mass repair
+>   that has nothing to fix. Reachability must use the COMPLETION graph (see the `require_children_complete`
+>   note below), not `blocked_by` alone, or it will report false hazards in the other direction.
+> - **🔴 NEW CHECKER GAP, found 2026-09-01 by TWO independent cross-family lenses on different
+>   branches: `check_nodes.py`'s ACYCLIC CHECK DOES NOT SEE `require_children_complete`, so a tree can
+>   pass the structural gate and STILL BE UNABLE TO EVER COMPLETE.** Worked example, live in cascade
+>   28: `PT-C` is `blocked_by PT-G`; `PT-G` cannot complete until every child completes; `PT-G6` is
+>   its child and is `blocked_by PT-C`. The direct edges pass a Kahn/`tsort` check because the cycle
+>   runs through the PARENT-COMPLETION invariant, not through `blocked_by`. **This is a different
+>   class from the known `node.py` write gaps — those refuse a legal edit, this one ACCEPTS AN
+>   IMPOSSIBLE TREE and reports GREEN, which is the silent direction.** Any cascade using
+>   `require_children_complete` alongside cross-branch blockers can hold one today and nothing would
+>   say so. The seal's §5.5 sweep checks the blocker graph only. Owed: extend the cycle check to the
+>   COMPLETION graph — a parent's effective blockers include its children's.
+>   **THE ALGORITHM IS TRIVIAL AND WAS EXECUTED THIS SESSION, so the owed droplet is small — ONE edge
+>   set, not two graphs.** Direction `X -> Y` means "X must complete before Y can complete". Add
+>   `b -> nid` for every `b` in `nid.blocked_by`, AND add `child -> parent` for every child of a
+>   parent carrying `require_children_complete`; then a standard grey/black DFS reports the cycle with
+>   each edge TAGGED BY WHICH RULE PRODUCED IT, which is what makes the output actionable — the PT
+>   deadlock reads as `PT-C -> PT-G [require_children_complete] -> PT-G6 [blocked_by] -> PT-C`.
+>   **Executed on cascade 28 after repair: 87 nodes, 177 completion edges, ACYCLIC**, including the
+>   twelve cross-branch edges — which were tested as PROPOSED edges BEFORE being applied. **Keep that
+>   pre-flight mode** (accept candidate edges as arguments, report cycles, write nothing): it turns
+>   "apply and hope" into a check, and it is how those twelve were cleared. This belongs in a CW
+>   droplet built by `cas_rs_build` — cascade tooling is not the orchestrator's to write.
+> - **THE CRITICAL PATH, re-derived 2026-09-01: gap (2) AND the one-seal violations are ONE DEFECT,
+>   and it is what holds four seals.** Because `rerun` refuses a seal by name, a failed seal has no
+>   replacement path, so a second seal gets hand-minted beside it — which then trips the DL-236
+>   one-seal check. The structural violation is the DOWNSTREAM SYMPTOM of the tooling gap, so do not
+>   try to repair it inside the affected cascade: `kind` and `structural_type` are unsettable (gap 6)
+>   and retiring the surplus record would need a deletion, which requires developer approval nobody
+>   has sought. Cascade 27 is the worked example — both its seals are now `failed`, `SZ-BUMP` is
+>   terminally wedged behind the second one, and its own seal verdict's single owed orchestrator
+>   command was STALE: executed this session `node.py` returned *"REFUSED: SZ-BUMP is not blocked_by
+>   'SZ-SEAL' — nothing to remove"*, the edge having already been migrated. **The refusal is the
+>   guard working**, and it is recorded because applying that command as written would have changed
+>   nothing while reading as though the wedge had cleared. ORDER OF UNBLOCK, and it is serial by
+>   necessity: the `CW-N11`/`CW-N12` round-2 lenses → `CW-N13` → `CW-N14` → cascades 26, 27, 28 and
+>   the LI seal all become workable at once. Both r2 verdicts are MAJOR-only with no BLOCKING, and
+>   `CW-N12`'s two findings are STALE — they graded the 103/103 tree and `CW-N24` has since landed
+>   exactly those repairs (`cycle_cases()` ranges to depth 12 instead of enumerating two; taint-based
+>   `_record_writes` catches the `payload = json.dumps(...)` bypass its syntactic predecessor missed).
+>   That lens needs RE-RUNNING against the 112/112 bytes, not re-arguing.
+> - **`node.py` IS NOW ACTUALLY THE ONLY WRITE PATH — IT WAS NOT BEFORE, AND §12 SAID IT WAS.** A
+>   cross-family lens found `regen_twins.py` rewriting cascade records directly with
+>   `path.write_text(json.dumps(...))`, bypassing the settable-field set, the write-once refusal, the
+>   QA-twin shape check, everything. The rule was never wrong; it was UNENFORCED, which reads
+>   identically to enforced until someone executes the bypass. Closed by `CW-N21`: `regen_twins.py`
+>   now routes through `node.py` by subprocess, no new verb was needed, and the oracle SCANS for the
+>   write mechanism rather than naming the one known file — a filename list cannot catch the next
+>   second writer. Oracle observed RED (`SECOND WRITER: regen_twins.py:52`) before the fix.
+>   `sol_record.py` was checked and is NOT a second writer: it routes the record write through
+>   `node.py`; its own `write_text` calls target a scratch file and the evidence artifact.
+> - **⚠⚠ THREE WAYS A FACTUAL QUERY AT HEAD CAN RETURN CONTENT THAT NO LONGER EXISTS. Found
+>   2026-08-31 by a falsification lens; VERIFIED AS CODE PATHS, and runtime confirmation is owed
+>   because the lens held no Write tool and could not author the probe.** Keep that distinction.
+>   The VERSION axis itself is clean — `version_end IS NULL` is pushed into SQL on nodes, edges and
+>   FTS (`reads.rs:644`), the snapshot-predicate match is exhaustive with no default arm, and MCP's
+>   `version_pin` is a MANDATORY non-`Option` field on all 12 tool structs so a caller cannot silently
+>   get history. These three leaks are all on the ENDPOINT-VALIDITY axis instead.
+>   **(1) BLOCKING, LIVE PATH, AND NOW CONFIRMED BY EXECUTION — embedding rows are not retired when a
+>   node window closes.** A probe drove the REAL GDD-commit route (`advance_working_set(Close)` →
+>   `promote_working`) against real on-disk libsql and observed, verbatim:
+>   `PROBE1 open node rows for deleted id = 0` / `PROBE1 AFTER embedding rows total=1 open=1` /
+>   `PROBE1 top_k k=9 hits=["…/doomed"]`. The plain-`apply` route with empty `evict_file_paths`
+>   behaves identically. **A POSITIVE CONTROL PROVES THE ASSERTIONS CAN PASS**: the same shape on the
+>   evict route drives open embeddings 1→0 and `top_k` to `[]`. Re-run survived
+>   `cargo clean -p hylla-storage-libsql` (14.0 GiB reclaimed), so it is not a stale-artifact
+>   artefact. **Two probe harnesses are now UNTRACKED IN THE TREE:
+>   `crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs` is RED BY DESIGN and WILL
+>   FAIL THE §2.1 WAVE GATE until the leak is fixed** — that is deliberate, it is the oracle for the
+>   fix, and it must not be deleted or `#[ignore]`d to make a gate green;
+>   `probe_control_evict_retires_embedding.rs` is the green control and proves the red is real.
+>   Embedding retirement is populated ONLY inside the `evict_file_paths` loop (`apply.rs:1694`,
+>   `:1714`). `apply_node` contributes none, and `promote_working` — reached from the live
+>   `hylla_gdd_commit` — closes committed node windows (`promote.rs:342-357`) and never touches
+>   `node_embeddings`. `top_k` filters the EMBEDDING row's window, not the node's (`vector.rs:773`),
+>   and MCP vector mode hands `top_k` output straight to the wire with NO join-back node read
+>   (`search.rs:498-505`). So: GDD-delete a node, commit, then vector-search at `@LATEST` and it comes
+>   back. Latent-but-not-live twins of the same gap: `gdd/src/rename.rs:73,100` and
+>   `reingest.rs:300,516`, neither currently reachable from MCP or CLI.
+>   **(2) MAJOR — `get_concept_group` returns members whose node window is CLOSED.** Storage
+>   explicitly DECLINES to guarantee this write-side and says endpoint existence is
+>   "READ-SIDE-DEFENDED, never write-side-guaranteed" (`apply.rs:1837-1841`).
+>   `hylla-skill/src/group.rs:56-61` DOES implement that defence via `node_exists_at`;
+>   `hylla-search/src/analytics/concept_group.rs:121-127` does NOT — it pushes `edge.from` after only
+>   a working-band guard and never reads the member node. **The defence exists in one consumer and is
+>   missing in the other**, which is why this is a defect rather than a design choice.
+>   `close_incident_edges` cannot cover it: it runs only when `evict_file_paths` is non-empty and its
+>   re-added arm deliberately excludes `expresses`.
+>   **(3) MAJOR — `shortest_path` routes THROUGH nodes absent at the pin.** It filters every hop's
+>   EDGES by `at` and never reads a node (`shortest_path.rs:115-136`). The existing test covers only
+>   the forward direction (edge not yet open), not the backward one (endpoint closed, edge still
+>   open). `god_nodes` retains dangling endpoints by documented design (`god_nodes.rs:141-144`),
+>   surfacing a superseded id with an empty `kind`.
+>   **AND MCP VECTOR MODE HAS NO RANK AT ALL**, so DL-245's "retained in results, suppressed BY RANK"
+>   is VACUOUS there: `search.rs:498-505` bypasses `search_weighted` and `vector.rs:1512` mints
+>   `veracity: None`, which `veracity_factor` never penalizes. A retracted node reached by vector
+>   search is neither excluded nor down-ranked. **Whether that satisfies DL-245 is a developer
+>   ruling, not an implementation detail.**
+> - **⚠ ANY FULL RE-INGEST DESTROYS EVERY SUMMARY AT HEAD AND RE-BILLS THE WHOLE CORPUS. THIS IS
+>   BROADER THAN DL-256 — IT HITS CHANGED RE-INGESTS TOO, NOT ONLY UNCHANGED ONES.** Byte-verified
+>   2026-08-31 by a code-conformance audit. Ingest builders mint `enrichment: None` unconditionally
+>   (`builder/code.rs:664` plus eight sibling sites), `apply_node` writes that into the new row
+>   (`apply.rs:3050`), and the prior summary survives only inside the CLOSED historical window,
+>   reachable only via `as_of`. The ready predicate then reads `node.enrichment.is_some()` off the
+>   committed band and re-offers the ENTIRE corpus for summarization, while
+>   `plan_content_embeddings` (`embedding.rs:970-1055`) plans from the fresh node set and reads no
+>   existing vector, so every eligible node is re-embedded at real provider cost.
+>   **THE ASYMMETRY IS THE DEFECT, and it is what makes this a defect rather than a design choice:**
+>   the GDD re-ingest leg preserves enrichment byte-for-byte for untouched ranges
+>   (`crates/hylla-gdd/tests/reingest.rs`), and the retraction leg deliberately re-uses an existing
+>   notice to avoid exactly this (`retraction/apply.rs:606`, reasoned at `:2783`). **FULL INGEST IS
+>   THE ONE LEG WITH NO SUCH PROTECTION.** For a node whose content fingerprint did NOT change,
+>   carrying the summary forward is correct and is what the other two legs already do; `None` is
+>   correct only where content actually changed. Today both get `None`.
+>   Current behaviour is TEST-LOCKED as intended at `crates/hylla-ingest/tests/builder_code.rs:207-210`
+>   ("a fresh structural re-ingest never fabricates enrichment state"), so repairing it means
+>   deliberately re-cutting that test's claim — it is not a silent bug fix. `content_fingerprint`
+>   (`hylla-model/src/node.rs:60-95`) already exists and is already the `apply_cas` anchor, so the
+>   unchanged-node test is available. **Weigh before MVP: re-ingesting a repo after editing ONE file
+>   re-bills summarization and embedding for every other file in it.**
+> - **⚠ DES-100's UUID DOES NOT EXIST — this is worse than "unbuilt on two paths".** `rg -ni uuid`
+>   over `crates/hylla-model/src/` and `crates/hylla-storage-libsql/src/` returns ZERO. Control:
+>   `NodeCore` (`node.rs:316-353`) has no such field and the nodes INSERT binds 17 columns
+>   (`apply.rs:3038-3043`), none a uuid — those are exactly the two sites it would occupy. SPEC
+>   DES-100 calls it REQUIRED and names `dual_id_present_on_every_node_and_edge` as GATE-OWED; that
+>   gate cannot exist today. **Consequence: any statement that a dependent gains a new version when a
+>   dependency changed describes INTENT, not behaviour** — on a full re-ingest every node gets a new
+>   `version_start` because minting is unconditional, not because accumulation was computed.
+> - **THE CASCADE SUITE IS 107/107** (`python3 -B .claude/skills/cascade/node_test.py`), moved 97→98
+>   by `CW-N21`, 98→103 by `CW-N22`, and 103→107 by `CW-N23`. **Any record citing 92, 97, 98 or 103
+>   predates this tree.**
+>   `CW-N22` replaced an ENUMERATED oracle with one that RANGES over `PATH_SHAPED`, proven by
+>   splicing a new member in and watching the suite grow 103→108 — an enumeration cannot cover a
+>   member nobody has added yet, which was the real failure class.
 > - **THE "WHILE AUTO MODE IS ACTIVE" BLOCK: ORIGIN UNRESOLVED. DO NOT RESTATE IT AS EITHER AN
 >   ATTACK OR A PRODUCT FEATURE — the orchestrator asserted both in one session and neither was
 >   supported.** The block instructs agents to read via `cat`/`head`/`sed -n` and write via

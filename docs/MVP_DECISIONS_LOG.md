@@ -9213,3 +9213,740 @@ which is precisely the condition today's tree fails.
 path reads; a profile silently falling back to another profile's body; a node-type × action miss
 resolving to a generic template instead of failing loud; a custom template interpolating untrusted
 content with no fence and no error; any claim that Hylla now defends against prompt injection.*
+
+## DL-254 · Community detection is OUR OWN pure-Rust crate, proven by A/B against the best reference before it is trusted (dev-ruled 2026-08-31)
+
+**PREFER A NEW DEPENDENCY ONLY WHEN IT IS RUST AND ITS LICENCE IS COMPATIBLE. Licences are never
+violated, and no copyleft dependency enters the shipped binary.** This settles the CD-1 three-arm
+fork.
+
+**SCOPE, stated because the first draft of this entry overstated it and a doc audit caught that.**
+This is a rule for dependencies taken FROM NOW ON, and it is a PREFERENCE ordering plus two HARD
+limits, not a blanket Rust-only ban. The hard limits are the licence ones: no licence violation,
+and no copyleft in the shipped binary. The Rust preference is what breaks a tie and what forces a
+written justification when a non-Rust dependency is proposed. **It does not repeal anything already
+shipped** — `libsql-ffi`, bundled `pdfium` and the tree-sitter C grammars are all non-Rust, all
+pre-existing, and all still correct. Read as an absolute, this clause would condemn the current tree,
+which is not what was decided. HYLLA.md §2's dependency policy stands and is EXTENDED by this
+preference, not replaced.
+
+**REJECTED, and each for a stated reason rather than by preference:**
+- **`mapequation/infomap` (C++, v2.15.1)** — the only existing option satisfying all three
+  declaration clauses, but **GPL-3.0 against our Apache-2.0 CLI**. Relicensing the shipped binary is
+  not on the table, and it would drag CMake ≥3.21, a C++ toolchain and 26,663 vendored lines into
+  the hardening perimeter.
+- **`infomap-rs 0.1.1`** — permissive and advisory-clean, but `max_iterations` and `min_improvement`
+  are **compiled constants a user cannot override**, and it exposes no markov-time parameter. That
+  violates HARDCODES-NOTHING, which §1 makes supreme. Its declared repository also 404s.
+- **`rust-igraph`** (GPL-2.0-or-later) and **`scirs2-graph`** (silently symmetrizes, unseeded RNG on
+  the exported path) and **`graphina`** (no unyanked stable release).
+
+**THE RULING: build it as its OWN CRATE, pure Rust, ours.** It must be architected so that lifting
+it out into a standalone library later — the way `bage` is standalone — is easy and uneventful. That
+is an architectural requirement now, not a someday aspiration: no reaching back into Hylla types
+from inside it, a seam narrow enough to publish.
+
+**A/B VALIDATION IS PART OF THE RULING, NOT AN OPTIONAL EXTRA. "Ours" is not permission to ship
+something worse.** Correctness and quality must be demonstrated to be **as good as or better than**
+the best available implementation, by measurement rather than by argument. A reference
+implementation — including a Python one — MAY be stood up **on a branch, never in the shipped
+dependency graph**, purely as the comparison arm. Iterate through cascade rounds until ours matches
+or beats it on the agreed measures; a round that cannot show parity is not done.
+
+**WHY THIS IS NOT MERELY NOT-INVENTED-HERE.** Every off-the-shelf arm failed a clause we already
+ratified: one on licence, one on compiled constants the user cannot override. Writing it ourselves
+is what makes the resolution parameter, the seed, and the orientation *declarable*, which is the
+whole point of the invariant. The A/B arm exists so that this reasoning cannot become an excuse for
+a weaker algorithm.
+
+**The parameter is MARKOV TIME, not a Louvain-style γ** — `mapequation/infomap` v2.15.1
+`src/io/ParameterCatalog.cpp:631-638`: *"Scale link flow to change the cost of moving between
+modules. Higher values result in fewer modules."* Default `1`, min `0`. A declaration must use that
+key and must not invent a γ. Candidate evidence and the event-based re-evaluation trigger live in
+`docs/DEPENDENCIES.md`; **no pin was taken.**
+
+*Falsifiable: a copyleft dependency in the shipped graph; a compiled constant in our implementation
+that a user cannot override by declaration; the crate reaching back into Hylla-specific types such
+that extracting it needs a rewrite; shipping our implementation with no measured comparison against
+a reference; a comparison arm appearing in the shipped dependency graph.*
+
+## DL-255 · A fragment's origin reference names the origin version THIS INGEST PRODUCED, never the one it superseded (orchestrator ruling 2026-08-31, developer delegated)
+
+**RULING: when ingest splits a document at candidate snapshot N, each fragment's origin reference
+carries the DES-100 version-range uuid of the origin version OPEN AT N — the version whose bytes
+this ingest actually read to produce the fragment. NOT the prior version closed at N.**
+
+**PROVENANCE MEANS DERIVED-FROM, AND THAT IS THE WHOLE ARGUMENT.** SPEC.md DES-100 assigns the uuid
+the role of "VERSION-RANGE IDENTITY (what provenance, audit, and summary-staleness key on)". A
+fragment is made out of specific bytes. The version holding those bytes is the one this ingest wrote.
+Pointing at the superseded version would name an edition the fragment was NOT made from, which
+defeats the reason the uuid exists — the path id is already shared across versions, so a reference
+that names the wrong version carries no more information than the path id alone.
+
+**IT IS TOTAL; THE ALTERNATIVE IS NOT.** On a FIRST ingest there is no prior committed version, so
+the superseded-version reading is undefined exactly when a corpus is youngest and would need a
+special case. A rule with a special case at the most common entry point is where the defect will
+live. The chosen rule resolves identically on first ingest and on re-ingest.
+
+**WHY NOT CARRY BOTH.** A second column plus a second index buys the question "what did this replace",
+which the origin's OWN version chain already answers by walking its window — the fragment does not
+need to duplicate it. Two stored fields that can disagree is the duplication failure this project
+just spent eleven plan-QA rounds on (`docs/CASCADE_METHODOLOGY.md` §7.1). One home per fact.
+
+**THIS OVERRIDES THE BYTE-REFUTED RESCUE.** The earlier attempt keyed the reference on
+`(origin path id, the FRAGMENT's own version_start)`. That SELECTS NOTHING: the window predicate is
+`v >= version_start && end.is_none_or(|end| v < end)`, rows close with `version_end = close_at`
+where `close_at` IS the candidate, and fragments open AT the candidate — so `candidate < candidate`
+is false and the lookup yields no row or a successor row. Re-derive those two sites before building;
+they moved. A reference that silently resolves to nothing is worse than a missing one.
+
+**PROCESS NOTE, recorded because it bounds this ruling's authority:** the developer was asked, asked
+for a plain-language explanation, received it, and then declined to be asked again — delegating the
+call. This is an orchestrator ruling made under that delegation, not a developer ruling. It is
+grounded in DES-100's stated division of labour rather than in new intent, and **a developer ruling
+naming this entry supersedes it without argument.**
+
+*Falsifiable: a fragment whose origin uuid resolves to a version whose byte range it was not derived
+from; an origin reference that resolves to zero rows on a first ingest; a fragment carrying a second
+stored origin field that can disagree with the first; any reference keyed on a bound that cannot
+match by construction.*
+
+## DL-256 · An unchanged re-ingest CHANGES NOTHING and FAILS LOUD; identical bytes under a different artifact id are a distinct artifact and are NOT deduplicated (dev-ruled 2026-08-31)
+
+**IF NOTHING CHANGED, THE GRAPH DOES NOT CHANGE. No new snapshot, no new node or edge version, no
+rewritten rows.** Re-ingesting an artifact whose bytes are identical to what is already stored, under
+the same `(artifact_id, branch)`, is not a no-op that silently succeeds and it is not an append — it
+is an ERROR, reported loudly, naming that the content is already present. Fail-loud applies here
+exactly as everywhere else.
+
+**THE KEY IS `(artifact_id, branch)`, NEVER `artifact_id` ALONE.** `schema.rs:58` and `:67` are
+`PRIMARY KEY (artifact_id, branch)` and ingest keys on the full `ArtifactRef`. A freshly forked
+branch whose tree is identical to the branch it came from is the COMMON case, and its snapshot line
+must start at 1 — keying the refusal on `artifact_id` alone would make every undiverged branch
+permanently uningestable, while HYLLA forbids artifact-copy-per-branch. A first draft of this entry
+said "same artifact id" three times; that was wrong and a builder implementing it verbatim ships the
+bug.
+
+**THE RELEASE STAMP IS CARVED OUT OF "WRITES NOTHING", AND THIS IS NOT A DETAIL.** A git ordinal and
+its `snapshot_versions` row record RELEASE IDENTITY, not graph content, and they are the only way a
+commit hash later resolves. `git commit --allow-empty -m "v2.0.0" && git tag v2.0.0` is standard
+release practice; so is a revert-of-a-revert, and so is a merge whose tree equals its first parent.
+In every one of those the TREE is unchanged and the COMMIT is new. **Refusing those outright makes
+the new hash permanently unresolvable — `GitHashNotFound` with no remedy — and leaves a hole in the
+ordinal sequence.** So an unchanged-tree ingest carrying a NEW commit identity, or an explicit
+`--release-version`, still records its release stamp; what it must not do is mint a new graph
+version for content that did not change. An earlier falsifier here read "an unchanged re-ingest that
+allocates a git ordinal", which pre-decided the still-open comparison-basis question in the
+direction that breaks releases; it is withdrawn.
+
+**GRANULARITY IS LOAD-BEARING AND THE RULE IS FALSE IF STATED AT THE WRONG LEVEL.** "Nothing
+changed" means NO BYTES CHANGED ANYWHERE IN THE ARTIFACT. It does NOT mean "this node's own bytes
+did not change". SPEC.md DES-100 requires the opposite at node granularity, and that requirement
+STANDS: when a dependency changes, a dependent becomes a NEW version with a NEW uuid **even though
+its own source bytes are unchanged**, because its summary accumulates from its children and its
+dependencies. The two rules compose:
+- Artifact byte-identical → refuse the ingest; nothing advances.
+- Artifact changed at all → the snapshot advances, and within it a node gains a new version if its
+  own bytes changed **or** if something it accumulates from changed.
+Anyone who reads this ruling as "an unchanged node never gets a new version" has broken DES-100.
+
+**SAME BYTES, DIFFERENT ARTIFACT ID = A DISTINCT ARTIFACT — AT THE GRAPH LAYER ONLY. THE BLOB LAYER
+DOES DEDUPLICATE, AND THAT IS CORRECT.** The first draft of this clause said no surface may claim
+cross-artifact dedup exists; **that was WRONG and is withdrawn.** It contradicted `SPEC.md:271`
+INV-082, which is true and shipped: binary content lives in a content-addressed blob store and nodes
+reference `{hash, content-type, byte-length}` only, "so dedup is free by construction". Identical
+bytes DO share a blob, across artifacts, and nothing here changes that.
+
+**WHAT IS NOT DEDUPLICATED IS THE GRAPH, AND THAT IS THE DELIBERATE PART.** Two artifact ids holding
+identical content get two independent node and edge sets, two ingests, two sets of snapshots and
+versions, and — the cost that actually matters — **two embedding runs over the same content**. Hylla
+does not recognise the two as the same thing and will not be taught to; this is not solved at MVP and
+is NOT on the roadmap. The accepted cost is graph rows and embedding COMPUTE, not stored content
+bytes, and any statement of this decision must say which layer it is talking about.
+
+*Recorded so the absence is deliberate rather than an oversight a future reader tries to "fix" — and
+so nobody "fixes" it by weakening INV-082, which is a different mechanism solving a different
+problem.*
+
+**MVP DOES NOT CARE ABOUT RE-INGEST DETECTION AT ALL (dev-ruled 2026-08-31). MVP IS HAPPY PATH.**
+Nothing is built at MVP to detect, refuse, or mitigate an unchanged re-ingest, and **no MVP unit may
+be blocked, delayed, or re-scoped on account of it.** The cost below is recorded as a KNOWN,
+DOCUMENTED GAP — not as a defect to fix now, and explicitly not as protection against operator
+misuse, which MVP does not attempt anywhere. It is roadmap work (RM27), ideally with community help.
+**An agent that finds this gap and proposes fixing it before MVP feature-complete is wrong and should
+be pointed at this paragraph.**
+
+**THE GAP IS RECORDED HONESTLY SO NOBODY IS SURPRISED LATER, and the cost is real:**
+- **Every summary at HEAD is DESTROYED.** Ingest builders mint `enrichment: None` unconditionally
+  (`builder/code.rs:664` and eight sibling sites), `apply_node` writes that into the new row
+  (`apply.rs:3050`), and the old summary survives only inside the CLOSED historical window. It is
+  test-locked as intended at `crates/hylla-ingest/tests/builder_code.rs:207-210`.
+- **The entire eligible corpus is RE-EMBEDDED** — real provider spend. `plan_content_embeddings`
+  (`embedding.rs:970-1055`) plans from the freshly built node set and reads no existing vector.
+- **Then the whole corpus is re-offered for summarization**, because the ready predicate reads
+  `node.enrichment.is_some()` off the committed band.
+So an unchanged re-ingest costs the full embedding bill AND the full summarization bill again, and
+loses the summaries it had. **An ASSUMPTION is doing an INVARIANT's job.** That is recorded here as a
+known, priced risk rather than a discovered surprise — see RM27, which is promoted on this basis.
+
+**THE ONLY THING THAT FIRES TODAY IS ACCIDENTAL AND TOO LATE.** A clean-git re-ingest at the same
+commit trips `DuplicateGitHash` (`mapping.rs:142-151`) from `cmd/ingest.rs:294` — but that is AFTER
+the band is consumed, the rows are written, enrichment is dropped and the embeddings are paid for.
+It is git-hash injectivity, not a content check, and it does NOT fire on a non-git root, under
+`--allow-dirty`, or on a rerun carrying `--release-version`. Nothing may cite it as the refusal.
+
+**TWO SHIPPED TESTS ASSERT THE BEHAVIOUR THIS RULING DECLARES WRONG** and must be inverted when RM27
+lands, not discovered as a surprise red: `xfile_ingest.rs:452-488` ("forward re-ingest of unchanged
+corpus succeeds (idempotent)") and `pipeline.rs:2434-2473`.
+
+No document may describe unchanged-re-ingest refusal as shipped behaviour. **A doc claiming Hylla
+detects and refuses an unchanged re-ingest today is FALSE.**
+
+**WHAT THE ROADMAP ITEM MUST DO when it lands:** compare the incoming artifact against what is
+stored, and on byte-for-byte identity under the same artifact id, REFUSE with a typed error naming
+the artifact and the fact that its content is already present — before any snapshot is allocated and
+before any row is written. The comparison basis (content hash per file, tree hash, or git commit
+identity for a repo) is an open design question and is NOT ruled here.
+
+**ONE INTERACTION THE ROADMAP ITEM MUST CARRY, or crash recovery becomes unreachable.** `SPEC.md`
+INV-078 makes recovery WIPE-AND-REDO, and a redo re-ingests byte-identical input under the same
+artifact id. That is safe today only because the wipe precedes the redo. **A detect-and-refuse
+comparison MUST run against post-wipe stored state**, or the refusal will block the recovery path it
+was never meant to touch. Re-derive INV-078 before building.
+
+*Falsifiable: an unchanged re-ingest that allocates a snapshot, a version, or a git ordinal; an
+unchanged re-ingest that writes any row; an unchanged re-ingest reported as success; a node denied a
+new version when a thing it accumulates from changed; a claim that two identically-bytes artifacts
+share GRAPH structure; a claim that blobs do NOT deduplicate; a doc stating unchanged-re-ingest
+refusal ships at MVP; a detect-and-refuse implementation that fires against pre-wipe state and blocks
+crash recovery.*
+
+## DL-257 · Default = OPEN WINDOWS ONLY; refutation FLAGS and BUBBLES, never recomputes; veracity is a float and what SHIPS is already GRADED, not binary (dev-ruled 2026-08-31)
+
+**A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY THINGS WHOSE WINDOW IS OPEN.**
+That is the whole rule. There is NO separate "factual" query call, no new field, no new parameter, and
+none is wanted: absence of temporal information IS the request for latest. Every surface — MCP, CLI,
+fe-api, and anything built on top — **OWES** it.
+
+**OWES, NOT OBEYS, AND THE DIFFERENCE IS LOAD-BEARING.** An earlier revision of this line read
+*"Every surface obeys it"*, which was FALSE WHEN WRITTEN and was falsified by an executed probe
+recorded the same day. FOUR paths are known to break the rule and are BUGS AGAINST it, never
+exceptions to it: embedding rows are not retired when a node window closes, so vector search can
+return a deleted node; `get_concept_group` returns members whose node window is closed;
+`shortest_path` routes THROUGH nodes absent at the pin; and `god_nodes` retains dangling endpoints on
+its opt-in `include_all` path. Leak 1 is CONFIRMED BY EXECUTION with a positive control; the others
+are verified as code paths. They are owned by cascade `29-2026-09-01-endpoint-validity`, and the
+fourth is a DEV RULING FORK because fixing it deletes documented contract behaviour. **Anyone reading
+this ruling as a description of current behaviour will build on a false premise** — it is the
+contract every surface is held to, and the conformance state lives in `docs/HANDOFF.md`.
+
+**THIS IS A CLARIFICATION OF EXISTING BEHAVIOUR, NOT A CHANGE.** Verified 2026-08-31: the open-window
+predicate is pushed INTO SQL for nodes, edges and FTS; the snapshot-predicate match is exhaustive with
+no default arm, so a new comparator cannot silently fall through to HEAD; and MCP's `version_pin` is a
+MANDATORY non-`Option` field on all 12 tool structs, so omitting it is a schema rejection rather than a
+silent history read. **What is defective is not the rule but three paths that let a CLOSED thing read as
+open — see the endpoint-validity leaks in `docs/HANDOFF.md`.** Those are bugs against this ruling.
+
+**"OLD" AND "REFUTED" ARE DIFFERENT AXES AND MUST NEVER BE CONFLATED.** A refuted paper that still
+exists has an OPEN window — it is genuinely current, so it APPEARS, ranked down. An old superseded
+version has a CLOSED window and does not appear at all without an explicit temporal query. DL-245's
+"retained in results, suppressed by rank" governs the veracity axis ONLY and is CORRECT; it was never in
+conflict with the open-window rule. *An orchestrator conflated the two and asked the developer to
+resolve a contradiction that did not exist.*
+
+**REFUTATION FLAGS AND BUBBLES. IT NEVER FORCE-RECOMPUTES.** When information is refuted — a retracted
+paper, a corrected reference — the refuted node is marked, and so are its outgoing edges. The flag then
+PROPAGATES to everything that relies on it, so a dependant knows the ground under it moved. What a
+dependant receives is a REVIEW FLAG plus a credibility reduction, **never an automatic rewrite**. The
+decision to regenerate belongs to the enrichment pass, not to the writer that raised the flag. This is
+SPEC INV-217's mark-stale rule, now extended by ruling to cover the cross-artifact case and given the
+propagation it always needed.
+
+**THE PROPAGATION IS TRANSITIVE, ACROSS THE WHOLE DEPENDENCY CLOSURE — NOT ONE HOP.** The governing
+analogies, in the developer's terms: a function with a vulnerability compromises **every** code block
+that relies on it, directly or through intermediaries; a single unclosed block of memory in one C
+function compromises **the whole program**, and that fact should be known about the whole program until
+it is fixed. A paper citing a paper that cites retracted work is affected. So the flag travels FROM the
+refuted thing ALONG dependency edges TOWARD dependants, and keeps travelling. `a` cites `b` cites
+refuted `c` ⇒ `a` is flagged.
+
+**THE CODE ANALOGY ALSO BOUNDS IT, and the bound is what stops this becoming "flag everything".** If a
+codebase does not adopt a new version of a dependency, nothing about that codebase changed and none of
+its nodes are touched or marked. Bytes did not move, so no version is minted. **Flagging follows the
+DEPENDENCY CLOSURE, never topological proximity** — transitive dependency IS dependency, but a
+neighbour that does not depend on the refuted thing is not flagged at any distance.
+
+**THE REVIEW FLAG IS VISIBLE TO EVERYONE AND, AT MVP, PERMANENT (dev-ruled 2026-08-31).** Anyone
+looking at a flagged node or edge SEES the flag — human or LLM, on every surface. **The FE MUST render
+it**; a flag only a query can discover is not a warning. **MVP ships NO dismissal mechanism and the
+flag may NEVER be removed.** That is deliberate rather than unfinished: MVP's centre of gravity is code
+development, where the record that an old version or git hash carried a vulnerability is exactly the
+thing you want kept. A flag that can be cleared is a flag that gets cleared to make a dashboard green.
+
+**ROADMAP: MAKE THE MARK REVERSIBLE WITHOUT MAKING ITS HISTORY DISAPPEAR (RM29).** A refutation can
+itself be wrong — the developer's case: a bad-faith or crank "refutation" lands on a legitimate paper,
+is recognised as nonsense, and the MARK should come off. But the RECORD that it was ever applied,
+by what, and how it was overturned, must SURVIVE — as an audit trail and as a lesson for hardening the
+mechanism that let it through. **Removing the mark and erasing the marking are different operations,
+and only the first is ever permitted.** This is why RM29's legitimacy question and this reversibility
+question are one item: you cannot design "who may un-refute" without "who may refute".
+
+**WHO IS ALLOWED TO REFUTE — AND MVP CANNOT ANSWER THIS, WHICH IS EXACTLY WHY IT MUST BE SAID OUT LOUD.**
+A refutation must reflect the judgement of **the scientific community writ large**, not one user
+clicking once. MVP has **no mechanism for that** — the signal is binary and it bubbles, and that is the
+whole of it. **The legitimacy question, and the graded-confidence algorithm it needs, are ROADMAP and are
+an explicit invitation for outside contribution.**
+
+**NEVER MAKE A GRAND CLAIM ABOUT THIS. HYLLA MVP CANNOT DO IT.** Corpus-scale veracity determination over
+all scientific literature, and fast lookup across a corpus that size, are **NOT POSSIBLE AT MVP**, and no
+document, README, demo or release note may imply otherwise. This is HYLLA.md §1's paper posture applied
+to its sharpest case: state only what has been DONE, acknowledge the gap plainly, ask for help. **A
+single overstated sentence about detecting refuted science is worse than shipping nothing here**, because
+it invites trust the mechanism cannot carry.
+
+**WHAT BUBBLING MAY CHANGE.** If the only thing that moved is metadata — a refutation flag, a
+credibility score — then only metadata changes on the dependants. A dependant's SUMMARY is rewritten
+only when the change is MEANINGFUL, and an LLM makes that call rather than a mechanical rule. Do not
+mint a new version for a node whose accumulated meaning did not actually move.
+
+**VERACITY IS A FLOAT 0..1, ALREADY MODELLED, AND THE SHIPPED SIGNAL IS ALREADY GRADED — NOT BINARY.**
+`veracity: Option<f32>` exists on BOTH nodes (`hylla-model/src/node.rs:362`) and edges (`edge.rs:231`),
+range-validated fail-loud. **A first draft of this entry said the MVP signal is BINARY. That is
+byte-false**: `retraction/apply.rs:86-93` `veracity_for` maps FOUR retraction kinds to THREE values —
+`Retracted → 0.0`, `Concern → 0.5`, `Corrected → 0.5`, `Reinstated → None` — and it is production-wired
+through `hylla ingest retractions`. `None` is deliberate on reinstatement: it restores "no external fact
+asserted" rather than fabricating a `1.0` nobody measured, and `Corrected` reuses the concern midpoint
+rather than inventing a fourth constant.
+
+**WHAT IS ACTUALLY ROADMAP is the algorithm that GRADES BEYOND A FIXED MAP** — how strongly a refutation
+reduces credibility, whether it attenuates along the dependency closure, and how independent signals
+combine. Do not "simplify" the shipped three-value map to a boolean on the strength of this ruling; that
+would be a regression. **Also live and owed: the three constants are COMPILED with no declaration path,
+which HARDCODES-NOTHING forbids** — a user cannot today override what `Concern` is worth.
+
+**WHAT ALREADY EXISTS AND MUST NOT BE REBUILT FROM SCRATCH**, verified 2026-08-31: the veracity float on
+nodes and edges; a DOI-keyed retraction pipeline with Crossref, OpenAlex and Retraction Watch CSV
+readers (`crates/hylla-ingest/src/retraction/`); `Enrichment.review_due` as the review flag with its
+column and a fail-loud submit rejection; and `veracity_factor` feeding the rank blend. **WHAT DOES NOT
+EXIST: any production writer that sets `review_due`, any propagation, and any index over it.** The gap
+is the connective tissue, not the model.
+
+**ROADMAP, NAMED SO IT IS NOT MISTAKEN FOR MVP:** the graded confidence algorithm; flagging an artifact
+that depends on an outdated dependency with known vulnerabilities; and any propagation tuning beyond
+"mark what actually depends on it".
+
+*Falsifiable: a query with no temporal information returning a closed-window row; a refuted-but-current
+node EXCLUDED from a default query rather than ranked down; a refutation that force-recomputes a
+dependant's summary instead of flagging it; a dependant flagged that does not actually depend on what
+changed; a TRANSITIVE dependant left unflagged because propagation stopped at one hop; a node version
+minted because a neighbour's metadata moved without its own meaning moving; a compiled confidence
+constant a user cannot override; any outward claim that Hylla determines scientific veracity or searches
+the literature at corpus scale.*
+
+## DL-258 · GDD is for ANY development work, not code; MVP scope is code + Markdown (including a directory of many), and limits are stated rather than promised away (dev-ruled 2026-08-31)
+
+**GDD IS NOT A CODE FEATURE THAT TOLERATES DOCUMENTS. It was BUILT from the idea of developing code, and
+that idea generalises: it is for developing ANYTHING.** Prose, notes, papers, books, research —
+"development" here means iterating on a body of work, and creative work is explicitly in scope. Docs that
+read as though GDD is for programmers with documents as an afterthought are WRONG and are a defect in
+those docs.
+
+**MVP SCOPE, AND IT IS A FLOOR NOT A CEILING: CODE AND MARKDOWN.** Markdown includes **a directory of
+many Markdown files** as a first-class case, not a special one — the code path already handles a tree of
+files, so this falls out of what GDD does anyway. **MVP NEEDS both.** Anything beyond code and Markdown
+at MVP is whatever `bage` can genuinely already parse, and nothing more.
+
+**DO NOT PROMISE WHAT BAGE CANNOT DO, AND DO NOT PROMISE IT EVEN WHERE BAGE CAN.** Build only what bage
+actually supports today; for the formats it does support beyond code and Markdown, ship them WITHOUT a
+correctness promise. **Build it, test it, find the limits by execution, and then STATE THE LIMITS
+PLAINLY** in the docs and the roadmap. A limit discovered and written down is a feature of the
+documentation; a limit quietly implied to be absent is a defect.
+
+**FORMAT CONVERSION IS ROADMAP AND IS NOT MVP.** Going from the graph to a document type, and converting
+between richer types — docx, epub, PDF — happens AFTER. At MVP the graph reaches text and simple formats
+and stops there. **Markdown is the one rich-ish target MVP owes.**
+
+**BRANCHES ARE NOT A CODE CONCEPT HERE, AND THIS IS THE PART DOCS MOST OFTEN GET WRONG.** Someone writing
+a book runs two drafts of a chapter in parallel and uses a branch per idea to develop and test each one —
+same artifact, two live lines of work, both real, neither a mistake. `ArtifactRef{artifact_id, branch}`
+already makes branch mandatory, so the model supports it; the DOCUMENTATION is what must stop implying
+branches are for source control. **The same-thing test is the `(artifact_id, branch)` PAIR** — the same
+codebase on the same branch re-ingested is the same thing, while the same document on a different branch
+is a different line of development and must not collide with it.
+
+**THE STANDARD THIS SETS: Hylla and GDD should work as well for non-coding work as for code.** Where they
+do not yet, that is a gap to name in the roadmap, never a scope boundary to defend.
+
+*Falsifiable: a doc presenting GDD as code-only or documents-as-afterthought; an MVP GDD path that cannot
+edit a directory of Markdown; a shipped promise about a format bage cannot parse; a format limit found by
+testing and left out of the docs; a surface treating branch as source-control-only; a same-thing check
+keyed on artifact id without branch.*
+
+## DL-259 · A WORKSPACE-INTERNAL PATH DEPENDENCY IS NOT A DEPENDENCY-POLICY EVENT; a builder may add one (orchestrator ruling 2026-09-01, under the standing delegation)
+
+**THE QUESTION, raised as an explicit escalation by a planner rather than silently decided** — which
+is the behaviour this ruling exists to reward. HYLLA.md §2 ends its dependency policy with *"Orch may
+`cargo add`/`update`; agents NEVER (surface to orch)."* A plan needed `hylla-llm` declared in
+`crates/hylla-fe-api/Cargo.toml` and `app/src-tauri/Cargo.toml`. Read literally, no builder could
+write the line, so the requirement would have had no grading owner — the exact "required, unowned,
+applied by someone else" shape that a falsification lens had already refuted twice.
+
+**THE RULING: §2 governs ACQUIRING AN EXTERNAL DEPENDENCY, not wiring two crates that are already in
+this workspace.** Adding a `path = "../hylla-llm"` entry between existing workspace members is
+ORDINARY WIRING and a builder may do it, inside a droplet whose `paths` names the manifest.
+
+**WHY, and the test is mechanical rather than a matter of judgement: NONE OF §2's MACHINERY HAS
+ANYTHING TO GRIP ON.** Every clause of that policy is about registry resolution — latest stable, the
+>72h supply-chain window, licence and the copyleft rejection, RUSTSEC advisory and yank status, the
+exact recorded pin, the dated re-evaluation trigger, the `docs/DEPENDENCIES.md` ledger row. A
+workspace path dep has NO version, NO registry resolution, NO licence question (it is our own code
+under our own licence), NO advisory status and NO ledger row. A rule whose every obligation is
+inapplicable is not being narrowed here; it was never addressed to this case. Note also that
+hand-adding a path entry is not `cargo add` even on the most literal reading.
+
+**AND THE SUPPLY-CHAIN SURFACE PROVABLY DOES NOT MOVE, which is what makes this safe rather than
+merely reasonable.** In the case that raised it, the closure impact was MEASURED as nil:
+`hylla-fe-api` already reaches `hylla-llm` transitively through `hylla-concept`, and `app/src-tauri`
+reaches it through `hylla-fe-api`. `hylla-llm` and its external deps were ALREADY compiled into both
+graphs. Declaring the edge directly makes a reachable crate NAMEABLE; it admits no new external code
+into the binary.
+
+**THE BOUNDARY, so this is not read wider than it is.** This ruling covers ONLY a path dependency on
+a crate ALREADY A MEMBER OF THIS WORKSPACE. Any registry dependency — a new crate, a version bump, a
+`[patch]`, a git-rev — remains orchestrator-only under §2 with every clause of that policy in force,
+and adding a NEW member crate to the workspace is a design decision that is not covered here either.
+
+**A SCHEDULING CONSEQUENCE THAT IS EASY TO MISS AND IS NOT WAIVED.** A manifest edit is still a
+BUILD-ORDERING event even when the closure does not change, because another crate's build PARSES that
+manifest. Two droplets touching one manifest, or a droplet whose manifest edit another droplet's
+build reads, MUST carry a `blocked_by` edge between them exactly as any shared file would. The
+absence of a new dependency is not the absence of a serializer.
+
+*Falsifiers: a builder adding a REGISTRY dependency and citing this ruling; a path dep added to a
+crate that is not a workspace member; a manifest edit landed with no `blocked_by` against a droplet
+whose build parses it; a plan that keeps a required manifest edit outside every node's `paths` and
+defers it to "the orchestrator applies"; a claim that closure impact is nil that was asserted rather
+than derived from the actual dependency chain.*
+
+## DL-260 · `Extract`, `Refine` and `CrossJudge` are DEFERRED-BY-ROADMAP at MVP, and resolution REFUSES a deferred key rather than falling back (orchestrator ruling 2026-09-01, under the standing delegation)
+
+**THE ESCALATION, and it was raised correctly.** A planner decomposing the prompt-registry work found
+that `Extract`, `Refine` and `CrossJudge` are present in the registry but referenced ONLY by the
+registry and its own tests — no production path looks any of them up. HYLLA.md and DL-253 both say
+**REGISTRY PRESENCE IS NOT ACCEPTANCE**: every required prompt must be consumed by a production path.
+So the three were either owed a consumer or owed a deferral, and **no dated deferral id existed in
+`docs/DEFERRED.md` or in this log**. Rather than invent one, the planner instructed its builder to
+STOP `BLOCKED`. That is the correct behaviour and this ruling exists to answer it, not to reward
+routing around it.
+
+**THE RULING: all three are classified DEFERRED-BY-ROADMAP for MVP, recorded as `RM32`.** MVP is
+happy-path by standing developer ruling and does not acquire a production consumer merely because a
+template exists.
+
+**AND THE PART THAT MAKES THE DEFERRAL HONEST RATHER THAN A HOLE: RESOLUTION MUST FAIL LOUD.**
+Resolving a deferred key returns a TYPED ERROR naming the kind and `RM32`. It must NOT silently fall
+back to a builtin, a default profile, or any other template. **A prompt that resolves to something
+nobody declared is exactly the HARDCODES-NOTHING failure the injection fence exists to prevent**, and
+a quiet fallback would convert "we have not built this yet" into "we shipped something and cannot
+tell you what". A deferral is only defensible when the deferred path is unmistakable at runtime.
+
+**WHY NOT SIMPLY WIRE A CONSUMER NOW.** The only reason to do so today would be to make a
+registry-coverage check go green. That ships an unexercised production path in order to satisfy a
+test — the tail wagging the dog, and a worse outcome than an honest refusal. The roadmap work here is
+the CONSUMER, never the template; the templates already exist.
+
+**SCOPE, so this is not read as a general licence.** It defers exactly these three kinds. It does NOT
+defer `AnalogyJudge`, which HAS a production lookup and stays required. It does NOT weaken
+registry-presence-is-not-acceptance for any other prompt: a fourth kind added tomorrow is owed a
+consumer or its own dated deferral, and inherits nothing from this row. Post-MVP the three are
+unblocked INDEPENDENTLY — they share one roadmap row only because they share one cause.
+
+**A RELATED GAP FOUND WHILE RULING THIS, NOT FIXED HERE AND WORTH SOMEONE'S ATTENTION:**
+`PromptKind::ALL` in `crates/hylla-llm/src/prompts/mod.rs` only DEDUPES — a variant missing from
+`ALL` still passes it. So `ALL` cannot serve as a universality check over the kinds. The durable way
+to range over `PromptKind` is an EXHAUSTIVE `match`, where a new variant FAILS TO COMPILE; that is
+the mechanism the classification work should rest on, and a coverage test keyed on `ALL` would be the
+project's dominant defect — a universal claim checked against a finite list — wearing a different hat.
+
+*Falsifiers: a production path resolving a deferred kind to a builtin, a default, or any fallback
+instead of erroring; an error that does not name both the kind and the roadmap row; this ruling cited
+to defer a FOURTH prompt kind without its own dated entry; `AnalogyJudge` treated as deferred; a
+registry-coverage check keyed on `PromptKind::ALL` and described as exhaustive; an MVP unit blocked,
+delayed or re-scoped on account of this deferral.*
+
+## DL-261 · An UNINGESTED dependency is DATA ON THE NODE, never a graph node; edges exist only between things actually in the DB, and are materialised BY VERSION when the dependency's own artifact is ingested (dev-ruled 2026-09-01)
+
+**THIS SUPERSEDES THE FORK CD-8 PUT UP, RATHER THAN PICKING ONE OF ITS ARMS — and it dissolves it.**
+CD-8 measured an admit-or-exclude choice for the synthetic `code.ImportTarget` nodes minted for
+unresolved imports, and both arms were bad: ADMIT produced language buckets rather than architecture
+(top in-degree 220 against 72 for any real file; the two largest groups anchored on `react` and
+`super`), while EXCLUDE discarded 43.5% of those edges, including ALL 371 cross-crate ones, leaving
+543 of 917 files as singletons. **The developer rejected the framing: the loss is an artefact of
+modelling an absent thing as a node at all.**
+
+**THE RULING, in the developer's words:** *"if a dep library isn't ingested into the db, then it
+isn't in the db, but we do have the third party deps marked for the node including the version num so
+that an edge could be fast created later if the third party lib were ingested… and when we ingest a
+new artifact that maybe the lang itself or a third party lib, then, the edges SHOULD ONLY be by
+version. and if we ingest a version the external things that aren't used by any of the artifacts in
+hylla db, then it shouldn't connect the edges."*
+
+**WHAT THIS MEANS, MECHANICALLY.**
+1. **A dependency that is not ingested is NOT a node.** No synthetic stand-in, no placeholder, no
+   hub. It does not appear in any projection, any community, any traversal.
+2. **The declaration is retained AS DATA ON THE DEPENDING NODE** — package name, VERSION, and enough
+   ecosystem identity to match later. **Nothing is lost; it is simply NOT YET AN EDGE.**
+3. **Edges exist only between things actually in the DB.** A repo ingested alone has edges only
+   within itself.
+4. **Ingesting the dependency's own artifact — a third-party library, or THE LANGUAGE'S STANDARD
+   LIBRARY, which is explicitly in scope — MATERIALISES the edges, MATCHED BY VERSION.**
+5. **Ingesting a version nothing depends on connects NOTHING.** Materialisation is driven by existing
+   declarations, never by mere presence.
+
+**⚠ CORRECTION TO THIS RULING'S PREMISE, established by execution 2026-09-01 AFTER it was written —
+`docs/evidence/IMPORT_RESOLVER_GAP.md`. THE DECLARATION THIS RULING RELIES ON DOES NOT EXIST YET.**
+The ruling was stated as *"we DO have the third party deps marked for the node including the version
+num, so that an edge could be fast created later"*. That is a reasonable reading of the design and it
+is **PARTLY TRUE BUT NOT ON THE PATH THAT MATTERS**: lockfile `deps.Package` nodes DO carry versions,
+but **NOTHING JOINS THEM TO IMPORTS**, and the import path itself (`import_target_node`, around
+`crates/hylla-ingest/src/builder/code.rs:712-727`) retains **NO VERSION AT ALL**. Stdlib has no
+version anywhere. **So this ruling's own falsifier — "a declared dependency recorded without a
+version, leaving nothing to match on" — currently describes HEAD.** Two further preconditions are
+also absent: the `External` case is COLLAPSED INTO `Ambiguous` (around `code.rs:1615`), so the
+in-repo-versus-external split this ruling turns on is UNFALSIFIABLE FROM STORED DATA; and
+`resolve_rust` never receives `from_file`, probing only repo-root `src/<base>`, which makes every Rust
+`crate::`/`super::`/cross-crate import in a workspace structurally unresolvable (NOT an ordering
+artefact — a second pass would not fix it). **THE RULING STANDS; the WORK IT IMPLIES IS LARGER THAN IT
+APPEARED, and the retention of a matchable version is a PRECONDITION, not a detail.** Build the
+External/Ambiguous split FIRST — until stored data can distinguish the two classes, nobody can measure
+whether any of the rest is working.
+
+**AND MVP MUST PROVE THIS, NOT ASSUME IT** — the developer was explicit: *"we should KNOW (and prove
+and test and KNOW for mvp) that those edges would be created."* The owed test is the full round trip:
+ingest a repo alone and observe the declarations recorded with NO edges to the absent dependency;
+ingest the dependency at the MATCHING version and observe the edges appear; ingest at a
+NON-matching version and observe they do NOT.
+
+**THE SPLIT THIS FORCES, AND IT IS THE MOST USEFUL CONSEQUENCE.** The 543 singletons were ONE number
+hiding TWO unrelated problems, and the ruling separates them cleanly:
+- **IN-REPO unresolved imports — including all 371 cross-crate ones — ARE AN INGEST RESOLVER DEFECT.**
+  They point at files Hylla already holds and should resolve to real nodes. That is a BUG to fix, not
+  a projection trade-off, and it was invisible while the number was read as a modelling choice.
+- **EXTERNAL unresolved imports** (`react`, `super`) are correctly not edges at all, and become the
+  declared-dependency records above.
+
+**VERSION MATCHING IS EXACT — DEV-RULED 2026-09-01, and this is no longer an open question.** An edge
+materialises only when the declared version and the ingested artifact's version match EXACTLY. A
+range does NOT satisfy it.
+
+**WHY IT IS THE RIGHT ANSWER AND NOT MERELY THE CAUTIOUS ONE.** An exact match makes "these two things
+are genuinely connected" PROVABLE rather than inferred — the edge asserts that THIS code was built
+against THAT artifact, which is a fact about the world, not a compatibility guess. A range edge would
+assert something weaker while looking identical in the graph, and a reader could not tell the two
+apart. It also avoids importing per-ecosystem ordering semantics (semver, PEP 440, Cargo's caret
+rules, npm ranges) into the graph layer, where a mis-implemented comparator would silently mint wrong
+edges rather than fail loud. **A declaration whose version does not exactly match an ingested artifact
+simply STAYS a declaration — that is the correct outcome, not a missed edge.**
+
+**Range matching is not forbidden forever; it is DEFERRED and would need its own dated ruling** naming
+which ecosystem's ordering it adopts and how a range edge is distinguished from an exact one at read
+time. Until then, an agent implementing range or "compatible-with" matching is violating this entry.
+
+**THE DEVELOPER NAMED THIS AS AN UNDER-PLANNED EDGE CASE RATHER THAN A REVERSAL** — *"this thing that
+was clear and we had slightly considered this, but not this deeply and thus didn't plan well
+enough."* DL-149 (imports, WEIGHTED) and DES-140 are not reopened; this rules WHICH NODES EXIST, not
+how the surviving edges are weighted. **CD-8's weight and orientation forks REMAIN OPEN**, and note
+CD-8 measured that the orientation choice matters MORE under ADMIT (Rand 0.9329) than under EXCLUDE
+(0.9976) — so removing the synthetic class also shrinks that fork.
+
+*Falsifiers: a synthetic node minted for an uningested dependency; a declared dependency recorded
+without a version, leaving nothing to match on; an edge materialised on name alone across differing
+versions; ingesting an unused library creating edges; an in-repo unresolved import written off as
+"external" instead of being fixed in the resolver; MVP shipping without the executed three-part round
+trip; a range-matching rule hardened while the exact-versus-range question is still open.*
+
+## DL-262 · INV-078 DOES cover the settings/corpus residue — the bind-ordering exemption is WITHDRAWN; and the BUILTIN IS A LAYER available to every profile, not a property of `DEFAULT_PROFILE` (orchestrator ruling 2026-09-01, under the standing delegation)
+
+**PART 1 — A RULING I ACCEPTED EARLIER TODAY IS WITHDRAWN, AND THE CORRECTION IS THE IMPORTANT PART.**
+A repair to the profile-binding seam ruled bind-first with an accepted `artifact_profiles` residue,
+arguing SPEC **INV-078** does not cover the window because wipe-and-redo is the CORPUS run journal.
+**THREE independent cross-family lenses, on three different branches, refuted that exemption as
+BYTE-FALSE, and they are right.** INV-078's normative text is NOT database-qualified: *"Ingest is
+crash-recoverable"*, and *a partially published ingest is never left addressable*. A bind-first crash
+leaves an ingest declaration ADDRESSABLE by the next `resolve_ingest_binding` — which is exactly what
+the recovery droplets deliberately observe, so the residue demonstrably affects behaviour and the
+"nothing reads it" leg fails on its own terms. **That the corpus journal knows nothing of
+`settings.db` proves the row lies OUTSIDE the required recovery unit; it does not EXEMPT it.**
+
+**THEREFORE: NARROWING AN INVARIANT IN A NODE'S OBJECTIVE PROSE DOES NOT AMEND THE INVARIANT.** If
+INV-078 is genuinely wrong, it is amended in `SPEC.md` by a dated ruling — never reinterpreted inside
+the plan that needs the exemption. **The repair must EXTEND RECOVERY OR ADD COMPENSATION, not accept
+the residue.** A worked failure the lenses supplied: the pipeline handles an existing committed
+artifact head, so old corpus nodes SURVIVE a failed re-ingest — replace the binding first, let graph
+ingestion fail, and those surviving nodes are then enriched under a profile that was never
+successfully ingested. The ordinary keyed reader triggers it; no exotic reader is needed.
+
+**I ACCEPTED THAT EXEMPTION WITHOUT RE-DERIVING `SPEC.md`'s INV-078 TEXT.** It was argued well and it
+was wrong, and the falsification lenses caught what I did not. Recording that because the failure mode
+— accepting a well-argued narrowing of an invariant I did not go read — is more repeatable than the
+specific mistake.
+
+**PART 2 — THE RESOLUTION CONTRACT, ruled because FOUR nodes currently carry MUTUALLY UNIMPLEMENTABLE
+versions of it and no builder could satisfy them all.** The root acceptance says a profile with no row
+FAILS LOUD; one node says settings-ABSENT continues to config then builtin; another says builtins
+belong ONLY to `DEFAULT_PROFILE`; a fourth deletes a row under a NAMED profile and expects the
+builtin. **RULED: the BUILTIN IS A LAYER, available to EVERY profile, and is NOT a property of
+`DEFAULT_PROFILE`.**
+
+Resolution order is `settings(profile, node_type, action)` → config → `builtin(node_type, action)` →
+**FAIL LOUD only when ALL layers miss.** A profile OVERRIDES ONLY WHAT IT DEFINES.
+
+**⚠ CORRECTION TO THIS ORDER, made 2026-09-01 shortly after it was written: THE CONFIG LAYER DOES NOT
+EXIST, AND AT MVP THE ORDER IS `settings` → `builtin`.** Verified by execution: `crates/hylla-config`
+has **ZERO prompt surface** — no prompt module, no cascade key, no resolver, and a grep for `prompt`
+across its `src/` returns nothing. I wrote "settings → config → builtin" by adopting a plan node's
+phrasing WITHOUT CHECKING WHETHER THE MIDDLE LAYER WAS REAL — the same failure Part 1 of this very
+entry corrects in someone else, committed by me in the same ruling. **A cross-family lens caught it:
+"a host that always supplies `None` for the config value passes every acceptance while violating
+DL-262", which is only a violation if the layer is owed. It is not.**
+**AT MVP: `settings(profile, node_type, action)` → `builtin(node_type, action)` → FAIL LOUD when both
+miss.** Supplying no config value is CORRECT, not a defect, and **NO NODE MAY BE GRADED ON A CONFIG
+ARM.** A config declaration surface for prompt bodies remains a legitimate future layer — and if built
+it sits exactly where this order puts it, between settings and builtin, changing nothing else here —
+but it is ROADMAP, it is unowned, and inventing an owner for it was not this ruling's business.
+Everything else in Part 2 stands unchanged: the builtin is a LAYER available to every profile, a
+profile overrides only what it defines, deleting an override restores the builtin under a NAMED
+profile, and cross-LAYER continuation must be executably distinguishable from cross-PROFILE borrowing.
+
+**AND A DISTINCTION THAT THE CORRECTION FORCED, raised as an explicit judgement by the conforming
+planner rather than taken silently: TAXONOMY RESOLVES THE KEY; LAYERS RESOLVE THE BODY. THEY ARE
+ORTHOGONAL, AND THE TAXONOMY DECLARATION IS NOT A RESOLUTION LAYER.** With the config layer gone, a
+sweep proposed re-binding the vacated middle arm to the cascade's taxonomy declaration. **That is not
+what the vacancy was.** The taxonomy maps a RAW node kind plus an ACTION onto the registry KEY — it
+decides WHICH template is being asked for. The layers decide WHERE THAT TEMPLATE'S BODY COMES FROM.
+Substituting one for the other would produce a resolver in which failing to classify a node reads as
+"no override", which silently serves the WRONG prompt instead of failing loud on an unknown kind —
+precisely the confusion that produced the earlier three-layer error.
+**So: key resolution is `(raw kind, action) -> PromptKind`, and it FAILS LOUD on an uncovered kind or
+an unregistered pair. Body resolution is `settings(profile, key)` -> `builtin(key)`, and it FAILS LOUD
+only when both miss. Neither is a stage of the other, and a node modelling them as one pipeline of
+three arms is wrong however the arms are labelled.**
+
+**WHY.** DL-253 ruled prompts must be customizable *"as granular as their hearts desire"* — a profile
+is a CUSTOMIZATION LAYER, not a separate universe. Requiring a user to define all nineteen prompts
+before a new profile works at all would make profiles hostile to create, which is the opposite of that
+ruling. This also preserves DL-10/M0 exactly as written: a settings row SHADOWS the builtin, carries
+`source: Builtin|Settings`, and a miss in BOTH is fail-loud. **HYLLA.md §1's "no generic fallback"
+forbids ONE PROMPT SERVING ALL NODE TYPES — it does not forbid LAYERING, and conflating the two is
+what produced this contradiction.** Deleting an override therefore RESTORES the builtin, for a named
+profile exactly as for the default.
+
+**CHECKED AGAINST SPEC RATHER THAN ASSUMED, because Part 1 of this very ruling is about not doing
+that.** INV-101 says the template set *"is registered and enumerable so a missing type fails loud
+rather than silently falling back"* — that fail-loud is about a NODE TYPE having NO template ANYWHERE,
+not about a PROFILE lacking an override. The builtin layer is precisely the registered, enumerable set
+INV-101 requires, so a profile falling through to it is not a "silent fallback"; the fail-loud fires
+when every layer misses, which is the same condition INV-101 names. **INV-101 is therefore NOT amended
+by this ruling and needs no SPEC change.** INV-102 (every template interpolating corpus content fences
+it) is likewise untouched here — and note a plan node currently proposes a DECLARED-UNFENCED exception
+that DOES contradict INV-102's literal text; per Part 1 that exception must be amended INTO `SPEC.md`
+by its own dated ruling or dropped, never reinterpreted inside the node that wants it.
+
+**THE DISCRIMINATOR THAT WAS MISSING AND IS NOW REQUIRED:** cross-LAYER continuation (legitimate) must
+be distinguished executably from cross-PROFILE borrowing (forbidden). A named profile may fall through
+to the builtin; it may NEVER read ANOTHER named profile's stored bytes. The three-state
+FOUND/ABSENT/NOT-CONSULTED predicate must key on the FULL profile/node-type/action triple so an ABSENT
+carries no other profile's body.
+
+**ROOT ACCEPTANCE IS AMENDED BY THIS RULING** — it was recorded as an owed edit in a comment and never
+applied, which is the prose-for-acceptance substitution three rounds have now been refuted for.
+
+*Falsifiers: any node still requiring fail-loud on a settings miss where a builtin exists; a named
+profile resolving another named profile's stored body; a builtin reachable only under
+`DEFAULT_PROFILE`; an invariant narrowed in node prose rather than amended in SPEC.md; a bind-ordering
+plan that accepts a residue instead of compensating for it; deletion of an override failing to restore
+the builtin under a named profile.*
+
+## DL-263 · INV-102 gains a NARROW, DECLARED, VISIBLE carve-out: a user may replace or omit the fence, but NEVER SILENTLY and never by default (orchestrator ruling 2026-09-01, under the standing delegation — ⚠ SECURITY-ADJACENT, flagged for developer review)
+
+**WHY THIS EXISTS RATHER THAN BEING DECIDED IN A NODE.** A plan node proposed a DECLARED-UNFENCED
+prompt form. That contradicts INV-102's literal falsifier — *"a template interpolating corpus content
+without the fence and the clause"* — and DL-262 Part 1 rules that an invariant is amended in `SPEC.md`
+by a dated ruling, NEVER reinterpreted inside the node that wants the exception. So the node was held
+DO-NOT-DISPATCH and the question came here. **That is the process working; the alternative was a plan
+quietly redefining a security invariant to suit itself.**
+
+**THE INTENT IS ALREADY THE DEVELOPER'S, from DL-253 in their own words:** *"put it in the prompts and
+their template stuff with info on why we picked what we did and how it works… so that they can try
+their own methods, replace it with one that is better, or if they don't notice we were working toward
+preventing prompt injection, and they add their own in their prompts it won't have conflicting things
+confusing the agent."* A fence a user cannot replace is a compiled constant they cannot override,
+which is the HARDCODES-NOTHING violation Hylla exists to avoid.
+
+**THE RULING — the carve-out is permitted under FOUR conditions, ALL required, and it is void if any
+is missing.**
+1. **DECLARED.** The absence or replacement is an explicit declaration in the template body, in a
+   declared slot family. Never inferred, never a side effect of editing.
+2. **VISIBLE AT EVERY SURFACE.** Rendering REPORTS `UNFENCED`, and the editor shows it. This is the
+   condition that actually preserves the invariant: **what INV-102 protects is not the presence of
+   delimiters, it is that the instruction/data boundary is never lost SILENTLY.** A declared,
+   reported opt-out does not lose it silently; an omission does.
+3. **NEVER THE DEFAULT AND NEVER INHERITED.** Every builtin stays fenced. A new profile, a new node
+   type, a copied template and an unmigrated row all resolve to FENCED. The opt-out applies only to
+   the exact body that declares it.
+4. **BOTH FAMILIES PRESENT IS REFUSED.** A body carrying both the fence markers and the declared
+   no-fence marker is a contradiction and must be a typed refusal, not a precedence rule.
+
+**WHAT THIS DOES NOT WEAKEN.** The fence remains mandatory everywhere it is not explicitly declined,
+and the GATE-OWED `every_template_fences_interpolated_content` still applies to every non-declaring
+template. SPEC already states that prompt-injection resistance is **explicitly not defended and is not
+a ship blocker**, and that the fence *"reduces the surface; it does not close it"* — so this carve-out
+does not trade away a guarantee Hylla ever made. It narrows a MECHANISM, not a promise.
+
+**⚠ FLAGGED FOR THE DEVELOPER, and easy to overturn.** This is the one ruling this session that
+touches a security-shaped invariant, and it was made under delegation rather than asked. If the
+answer is "no, the fence is unconditional", the remedy is one line: delete the declared-unfenced node
+and revert the SPEC amendment; nothing else in the cascade depends on it.
+
+*Falsifiers: an unfenced render that does not REPORT unfenced; a builtin shipping unfenced; a new
+profile, node type or copied template inheriting an opt-out; a body carrying both marker families
+resolving by precedence instead of refusing; the opt-out reachable by omission rather than
+declaration; a template interpolating corpus content unfenced WITHOUT the declaration.*
+
+## DL-264 · The LAST `sizing_rederived` entry is AUTHORITATIVE; `sizing` is the planner's original estimate and is deliberately never corrected in place (orchestrator ruling 2026-09-01, under the standing delegation)
+
+**THE PROBLEM, established BY EXECUTION rather than by reading the source.** Two independent agents
+reported sizing findings they could not act on, and the refusal is exact:
+`node.py set --field sizing` returns *"REFUSED: field 'sizing' is not settable here (settable:
+['objective', 'parent', 'require_children_complete', 'risky', 'status', 'title'])"*, while the
+`sizing` VERB only ever APPENDS to a parallel `sizing_rederived` list. **So the original `sizing`
+object is permanently whatever the planner first wrote, and no sanctioned path can amend it.** Every
+"landed" sizing correction — including two the orchestrator believed it had applied to a
+tool-doc-parity cascade earlier today — actually appended a new measurement beside a stale one. The
+printed `DRIFT` line was the tool reporting exactly that, and it was misread as confirmation.
+
+**THE RULING: this is CORRECT BEHAVIOUR and needs no code change. WHERE `sizing_rederived` IS
+NON-EMPTY, ITS LAST ENTRY IS AUTHORITATIVE. `sizing` is the PLANNER'S ORIGINAL ESTIMATE and is read as
+history, never as current truth.**
+
+**WHY NOT ADD A WRITER.** Sizing is TELEMETRY and NEVER A VETO (DL-241/242) — nothing gates on it, so
+an in-place correction buys no enforcement. And the append-only shape carries information a mutable
+field would destroy: the DISTANCE between the planner's estimate and the measured value is the drift
+signal, and that signal is the whole point of re-deriving. Overwriting the estimate would delete the
+evidence that estimation is systematically off. **The `DRIFT` line the verb prints is the deliverable,
+not a warning to silence.**
+
+**WHAT THIS OBLIGES.** (1) Any reader of a node's size — a lens, a retro, a planner sanity-check —
+takes `sizing_rederived[-1]` when present and `sizing` otherwise, and must say WHICH it used. (2) A
+sizing finding is DISCHARGED by appending a complete four-field re-derived measurement with `--by`
+naming who measured it; it is NOT discharged by editing `sizing`, which is impossible, nor by a
+comment. (3) **`--by` must name the agent that actually MEASURED**, and a value landed second-hand
+says so in `--why` — an orchestrator relaying a planner's count must not sign it as its own. (4) No
+node may be BLOCKED on a sizing discrepancy: it is telemetry, and a lens reporting one is recording,
+not refusing.
+
+*Falsifiers: a reader treating `sizing` as current when `sizing_rederived` is non-empty; a sizing
+correction attempted via `set` or recorded only in a comment; an appended measurement with fewer than
+four fields or with `--by` naming someone who did not measure; a droplet blocked or re-scoped on a
+sizing discrepancy; a proposal to make `sizing` mutable that does not first explain how the
+estimate-versus-measured drift signal is preserved.*
