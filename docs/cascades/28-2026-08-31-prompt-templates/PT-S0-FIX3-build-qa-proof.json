@@ -1,0 +1,59 @@
+{
+  "id": "PT-S0-FIX3-build-qa-proof",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PT-S0-FIX3 build-QA proof: is the fourth invisible class closed without over-refusing",
+  "objective": "IS PT-S0-FIX3 SUPPORTED? It adds base-less COMBINING MARKS as the fourth invisible class - after whitespace, default-ignorable and C0/C1 controls - and upgrades the UCD provenance label. EACH OF THE PREVIOUS THREE CLASSES WAS FOUND BY A LENS AFTER A PROOF LENS PASSED THE PREDICATE, so the question is not whether the suite is green but whether the predicate and its docstring now agree. RE-DERIVE EVERY LINE NUMBER. THE CENTRAL HONESTY QUESTION: the builder reports that unicode-normalization is_combining_mark means General_Category=Mark - Mn UNION Mc UNION Me - and CANNOT separate Mc, so the refusal is DELIBERATELY OVER-BROAD: a name of nothing but SPACING matras is also refused. VERIFY THAT CLAIM AGAINST THE REGISTRY SOURCE YOURSELF, and verify the docstring states exactly that rather than implying a general visibility property.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX3"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "CLAUSE 1: names of only combining marks are REFUSED with the same typed error carrying the input - U+0301, U+0323, U+20DD, and a two-mark sequence. Confirm the error VARIANT is the shared one, not a new parallel error.",
+    "CLAUSE 2, THE ARM THAT STOPS IT BEING A BLACKLIST: a name with a visible base KEEPS its marks and round-trips BYTE-IDENTICALLY. Verify byte-identity rather than mere success - a constructor that STRIPPED marks would pass a weaker assertion while silently altering a declared name. Confirm the Devanagari case genuinely carries a SPACING Mc matra and is accepted WITH its base.",
+    "CLAUSE 3, THE OVER-BREADTH IS STATED, NOT IMPLIED AWAY: verify against the unicode-normalization registry source that is_combining_mark covers Mn, Mc and Me without separating them, and that canonical_combining_class genuinely cannot substitute - the builder reports it is 0 for Mc, 0 for the Me enclosing circle, and nonzero only for some Mn. Then confirm the docstring says exactly what is covered and what is not (GUARD)",
+    "CLAUSE 4, THE PROVENANCE LABEL CLAIMS EXACTLY WHAT WAS VERIFIED: scalar-set equality against independently fetched UCD 16.0 AND 17.0, 4174 code points, zero missing, zero extra, 17 ranges coalescing 27 UCD records without changing membership - followed by an explicit statement that this covers those two revisions AND NOTHING MORE. Confirm the stale counter-claim on the version pin was removed, since leaving it would contradict the upgraded label in the same file.",
+    "CLAUSE 5: all four earlier arms still hold - NFC identity, empty and whitespace refusal, zero-width refusal, control refusal, DEFAULT_PROFILE through the same constructor, the ASCII case pair and stra\u00dfe/strasse still DISTINCT, and ZERO case-folding routines on the construction path."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E test(profile_name)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "READ-ONLY. DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. You do not record your own outcome and you do not set your own status. Keep any scratch OUTSIDE the repository.",
+    "Another agent is active in crates/hylla-storage-libsql - not yours, do not touch or judge it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX3",
+  "qa_phase": "build",
+  "comments": [
+    {
+      "ts": "2026-09-01T09:00:00Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF: SUPPORTED, with one MAJOR and one MINOR, both OWNED by PT-S0-FIX4 rather than left as notes on a passing node. Read-only lens; no file written, no git mutation, no node.py, nothing under docs/. Executed: 135/135 crate, 12/12 on the filter, clippy clean.\n\nTHE HONESTY CLAIM WAS VERIFIED FROM A STRONGER SOURCE THAN THE ONE I NAMED, AND THAT IS THE BEST PART OF THIS VERDICT. I asked the lens to check the registry lookups file; it went further and read the TABLE GENERATOR, where the category map sends Mn, Mc and Me all to M, which establishes is_combining_mark equals General_Category=Mark by CONSTRUCTION rather than by reading a summary comment. It then RE-RAN the builder probe itself rather than trusting the reported numbers. When its python3 was refused by the allowlist gate it did NOT route around it - it substituted TWO independent byte-level sources instead, so no conclusion here rests on the builder word.\n\nTHE Mc CLAIM IS CORROBORATED INDEPENDENTLY: the Devanagari test case genuinely carries a SPACING mark, verified against the unicode-properties category tables where the relevant ranges are SpacingMark and the base is OtherLetter. So the acceptance arm really does exercise Mc-with-a-base, which is the case that would break if the fix were a blacklist.\n\nCLAUSE 2 WAS GRADED AS BYTE-IDENTITY AND NOT AS SUCCESS, which is what I asked: the assertion compares against the stored String byte-for-byte, so a constructor that STRIPPED marks would fail it rather than passing a weaker check.\n\nTHE PROVENANCE UPGRADE IS CLEAN AND THE CONTRADICTION IS GONE: the label claims scalar-set equality at UCD 16.0 AND 17.0 with the counts and the coalescing statement, followed by the explicit this-and-nothing-more disclaimer, and the stale counter-claim on the version pin was REMOVED - a search of the file finds no surviving unreachable-or-unverified claim about 17.0, so there is no contradicting pair left in the file.\n\nMAJOR 1, AND IT IS A COMPRESSION ERROR THAT BECAME A FALSE STATEMENT IN THE CODE. The docstring at crates/hylla-settings/src/profile_name.rs:108 says canonical_combining_class is 0 for Mc, for Me U+20DD AND FOR Mn MARKS ALIKE. The plain reading asserts ccc is 0 across Mn, and the lens executed probe refutes it for the very Mn scalars this file own tests use - the combining acute is 230, the dot below is 220, the Devanagari virama is 9. THE BUILDER REPORT SAID IT CORRECTLY, that ccc is nonzero only for SOME Mn; the DOCSTRING compressed that into a checkably false claim. The CONCLUSION it supports - that ccc cannot separate Mc and so cannot stand in for the category - REMAINS SOUND and is unaffected. Only the sentence is wrong.\n\nTHAT IS THE SECOND MAJOR OF EXACTLY THIS SHAPE TODAY, and the pattern is worth more than either instance: on cascade 29 a docstring claimed the verification read SHARES NO CORRELATION PREDICATE with the sweep, which was byte-false while its substance held; here a docstring compressed a true qualified statement into a false unqualified one. BOTH ARE TRUE CLAIMS COMPRESSED UNTIL THEY BECAME CHECKABLE AND WRONG, and in both cases the surrounding reasoning was correct. A docstring that says LESS and is TRUE is worth more than one that says MORE and is false - the standing lesson of this whole chain, now applying to the explanation as well as to the predicate.\n\nMINOR: a rewrap left a ragged line in the error docs. Cosmetic, and notably NO GATE CATCHES IT because rustfmt does not touch comments.\n\nSIZING DRIFT REPORTED IN TEXT AND NOT WRITTEN: recorded prod_loc 15 against 2 executable lines added plus about 36 rustdoc lines, and test_loc 40 against 33. The drift runs in BOTH directions depending on whether documentation counts as prod_loc, which is a definitional question this cascade has hit before rather than a scope problem. Telemetry under DL-241, never a veto.\n\nONE PROCESS NOTE THE LENS SURFACED HONESTLY: it ran clippy because this dispatch validation list named it explicitly, which overrides the persona default that clippy belongs to the orchestrator. It held the build lock for a fraction of a second on a cached run and no builder was mutating this crate at the time. Correct call, correctly disclosed.\n\nDL-213: the CROSS-FAMILY Sol falsification arm is still owed on this node, and this cascade has now had a lens refute the ProfileName predicate THREE TIMES after a proof lens passed it."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-01T09:00:00Z"
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-FIX4",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Correct a docstring sentence that compressed a true claim into a false one",
+  "objective": "A DOCUMENTATION-ONLY REPAIR OF A CHECKABLY FALSE SENTENCE, FOUND BY THE PT-S0-FIX3 PROOF LENS. RE-DERIVE: crates/hylla-settings/src/profile_name.rs:108 currently says canonical_combining_class is 0 for Mc, for Me U+20DD AND FOR Mn MARKS ALIKE. The plain reading asserts ccc is 0 across Mn, and that is FALSE for the very Mn scalars this file own tests use - the combining acute U+0301 is 230, the dot below U+0323 is 220, the Devanagari virama U+094D is 9, all confirmed by an executed probe the lens re-ran itself. THE CONCLUSION THE SENTENCE SUPPORTS IS SOUND AND MUST NOT CHANGE: canonical_combining_class cannot separate Mc and therefore cannot stand in for the category test, which is why is_combining_mark is used despite being deliberately over-broad. ONLY THE SENTENCE IS WRONG. The builder own report stated it correctly - nonzero only for SOME Mn - and the docstring compressed that qualification away. THIS IS THE SECOND FINDING OF THIS EXACT SHAPE TODAY: on the sibling cascade a docstring claimed a verification query SHARES NO CORRELATION PREDICATE with another, byte-false while its substance held. BOTH ARE TRUE CLAIMS COMPRESSED UNTIL THEY BECAME CHECKABLE AND WRONG. Prefer the qualified sentence even though it is longer; a docstring that says LESS and is TRUE is worth more than one that says MORE and is false. NO BEHAVIOUR CHANGES IN THIS DROPLET. The predicate, the tests and the provenance label are all correct and must be left exactly as they are - this is a comment repair and a reviewer should see no functional diff.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX3"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE SENTENCE AT crates/hylla-settings/src/profile_name.rs:108 IS TRUE AS WRITTEN. It must not assert that canonical_combining_class is 0 for Mn generally. State what holds: 0 for Mc, 0 for Me U+20DD, and 0 for many Mn as well - nonzero only for some - so it cannot stand in for the category. VERIFIABLE BY A READER against the values the file own tests already use.",
+    "THE CONCLUSION IS UNCHANGED: the docstring still explains WHY is_combining_mark is used and still names the over-breadth, that a name of only spacing matras is refused. Removing or weakening that explanation would trade one honesty defect for another.",
+    "NO FUNCTIONAL DIFF. The predicate, all twelve profile_name tests, the provenance label and the version pin are byte-unchanged apart from comment text. Confirm by diff that only comment lines moved (GUARD)",
+    "THE RAGGED REWRAP in the error documentation around :39 is tidied. Cosmetic, and worth naming only because NO GATE CATCHES IT - rustfmt does not reformat comments, so nothing but a reader will ever see it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E test(profile_name)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "THERE IS NO FALSIFIER FOR A COMMENT REPAIR AND INVENTING ONE WOULD BE THEATRE. This droplet is graded by READING THE SENTENCE AGAINST THE VALUES, and by a diff showing no functional change. Say so plainly rather than manufacturing a red - a mutation that reddens a test would prove the droplet did something it is not supposed to do.",
+    "Report the diff shape: which lines changed and that all of them are comment lines."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
