@@ -678,16 +678,26 @@ mod tests {
     /// `//!` line keeps its asterisk — there the marker already proves the
     /// asterisk is content, not structure.
     fn normalise<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+        join_words(lines.map(|line| {
+            let line = line.trim_end().trim_end_matches('\\');
+            if line.starts_with('/') {
+                line.trim_start_matches('/').trim_start_matches('!')
+            } else {
+                strip_gutter(line)
+            }
+        }))
+    }
+
+    /// `lines` as one lowercased whitespace-normalised run, every character
+    /// kept.
+    ///
+    /// A `doc` attribute body carries no comment marker and no gutter, so it
+    /// stops here rather than at [`normalise`]: the gutter rule would eat a
+    /// body opening on a bullet asterisk, and prose eaten is a claim that
+    /// stops being checked in BOTH halves, silently.
+    fn join_words<'a>(lines: impl Iterator<Item = &'a str>) -> String {
         lines
-            .flat_map(|line| {
-                let line = line.trim_end().trim_end_matches('\\');
-                if line.starts_with('/') {
-                    line.trim_start_matches('/').trim_start_matches('!')
-                } else {
-                    strip_gutter(line)
-                }
-                .split_whitespace()
-            })
+            .flat_map(|line| line.trim_end().trim_end_matches('\\').split_whitespace())
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase()
@@ -764,31 +774,179 @@ mod tests {
         (spans, balanced)
     }
 
-    /// The string body of a `doc` attribute line, else `None`.
+    /// Lexer states the attribute scan walks. Telling a `doc` attribute from a
+    /// string literal that spells one means knowing which of the two the
+    /// scanner is standing in; nothing about a line's own text can.
+    enum Lex {
+        Code,
+        Block(usize),
+        Str,
+        Raw(usize),
+        Char,
+    }
+
+    /// Whether `line` opens a `doc` attribute whose value is a string.
     ///
     /// `#![doc = "…"]` IS module documentation to rustdoc, so a rule reading
     /// only `//` markers would red on a file whose documentation is intact.
-    fn doc_attribute_text(line: &str) -> Option<&str> {
-        if !(line.starts_with("#[doc") || line.starts_with("#![doc")) {
-            return None;
+    fn doc_attribute_head(line: &str) -> bool {
+        line.strip_prefix("#![doc")
+            .or_else(|| line.strip_prefix("#[doc"))
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    }
+
+    /// Opening length and hash count of a raw string literal at the head of
+    /// `rest`, else `None`. `b` prefixes count: a byte string ends the same way
+    /// and a scanner that missed one would read its body as code.
+    fn raw_string_open(rest: &str) -> Option<(usize, usize)> {
+        let (prefix, body) = rest
+            .strip_prefix("br")
+            .map(|body| (2, body))
+            .or_else(|| rest.strip_prefix('r').map(|body| (1, body)))?;
+        let hashes = body.len() - body.trim_start_matches('#').len();
+        body[hashes..]
+            .starts_with('"')
+            .then_some((prefix + hashes + 1, hashes))
+    }
+
+    /// Every `doc` attribute body in `source`, in source order.
+    ///
+    /// Attributes are recognised at CODE positions ONLY. A raw line-prefix
+    /// scan also reads a string literal whose body spells an attribute, so a
+    /// fixture could make the lock accuse its own file of a claim the file
+    /// does not make — locked by
+    /// [`a_doc_attribute_spelled_inside_a_string_literal_does_not_poison_the_lock`].
+    ///
+    /// The body comes from the scanner rather than from the line, so an
+    /// attribute whose string spans two source lines is one body instead of a
+    /// dropped one.
+    fn doc_attribute_bodies(source: &str) -> Vec<&str> {
+        let bytes = source.as_bytes();
+        let mut bodies = Vec::new();
+        let mut state = Lex::Code;
+        let mut pending = false;
+        let mut body_start = 0usize;
+        let mut at_line_head = true;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let next = bytes.get(i + 1).copied();
+            match state {
+                Lex::Code => {
+                    if at_line_head {
+                        at_line_head = false;
+                        let line = source[i..].lines().next().unwrap_or_default();
+                        pending = doc_attribute_head(line.trim_start());
+                    }
+                    if bytes[i] == b'\n' {
+                        at_line_head = true;
+                        i += 1;
+                    } else if bytes[i] == b'/' && next == Some(b'/') {
+                        i += source[i..].find('\n').unwrap_or(bytes.len() - i);
+                    } else if bytes[i] == b'/' && next == Some(b'*') {
+                        state = Lex::Block(1);
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        state = Lex::Str;
+                        i += 1;
+                        body_start = i;
+                    } else if bytes[i] == b'r' || bytes[i] == b'b' {
+                        // Both are ASCII, so the slice below cannot split a
+                        // character; every other byte is stepped over blind.
+                        match raw_string_open(&source[i..]) {
+                            Some((open, hashes)) => {
+                                state = Lex::Raw(hashes);
+                                i += open;
+                                body_start = i;
+                            }
+                            None => i += 1,
+                        }
+                    } else if bytes[i] == b'\'' {
+                        // `'a` is a lifetime and closes nothing; only `'x'` and
+                        // `'\x'` are literals.
+                        if next == Some(b'\\') || bytes.get(i + 2) == Some(&b'\'') {
+                            state = Lex::Char;
+                        }
+                        i += 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Lex::Block(depth) => {
+                    if bytes[i] == b'/' && next == Some(b'*') {
+                        state = Lex::Block(depth + 1);
+                        i += 2;
+                    } else if bytes[i] == b'*' && next == Some(b'/') {
+                        state = if depth == 1 {
+                            Lex::Code
+                        } else {
+                            Lex::Block(depth - 1)
+                        };
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Lex::Str => {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        if pending {
+                            bodies.push(&source[body_start..i]);
+                            pending = false;
+                        }
+                        state = Lex::Code;
+                        i += 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Lex::Raw(hashes) => {
+                    let rest = &bytes[i + 1..];
+                    if bytes[i] == b'"'
+                        && rest.len() >= hashes
+                        && rest[..hashes].iter().all(|byte| *byte == b'#')
+                    {
+                        if pending {
+                            bodies.push(&source[body_start..i]);
+                            pending = false;
+                        }
+                        state = Lex::Code;
+                        i += 1 + hashes;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Lex::Char => {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else {
+                        if bytes[i] == b'\'' {
+                            state = Lex::Code;
+                        }
+                        i += 1;
+                    }
+                }
+            }
         }
-        let start = line.find('"')? + 1;
-        let end = line.rfind('"')?;
-        line.get(start..end)
+        bodies
     }
 
     /// THE ONE PROSE SOURCE BOTH HALVES READ: every comment, line and block
     /// form alike, plus every `doc` attribute body, normalised into one run.
     ///
-    /// Sole entry point BY DESIGN. Every miss this lock has ever shipped was
-    /// the two halves disagreeing about what counts as prose, so a false claim
-    /// written in a form only the affirmative half read escaped the denial
-    /// half. With one source a form feeds BOTH halves or neither, and the
-    /// asymmetry cannot be reintroduced without deleting this function.
+    /// Sole entry point BY CONVENTION — and convention is all it is. The two
+    /// halves disagreeing about what counts as prose is how a false claim
+    /// escapes: a form only the affirmative half reads is a form the denial
+    /// half cannot deny. One source makes a form feed BOTH halves or neither,
+    /// and [`both_halves_read_every_form_the_other_reads`] holds that parity
+    /// form by form. Nothing STRUCTURAL enforces it — [`comment_spans`] and
+    /// [`doc_attribute_bodies`] stay callable, so a future half can narrow
+    /// itself with this function untouched.
     ///
-    /// Comments and `doc` attributes only: the lock reads its own file, so
-    /// admitting code would match the literals above and be unsatisfiable.
-    /// Asserts NO position — see the lock's own statement of its bound.
+    /// Comments plus `doc` attribute bodies at CODE positions, nothing else:
+    /// the lock reads its own file, so admitting code would match the literals
+    /// above and be unsatisfiable. Asserts NO position — see the lock's own
+    /// statement of its bound.
     fn documentation_prose(source: &str) -> String {
         let comments = normalise(
             comment_spans(source)
@@ -796,11 +954,10 @@ mod tests {
                 .flat_map(str::lines)
                 .map(str::trim_start),
         );
-        let attributes = normalise(
-            source
-                .lines()
-                .map(str::trim_start)
-                .filter_map(doc_attribute_text),
+        let attributes = join_words(
+            doc_attribute_bodies(source)
+                .into_iter()
+                .flat_map(str::lines),
         );
         format!("{comments} {attributes}")
     }
@@ -1159,6 +1316,107 @@ mod tests {
             guarantee_absent("synthetic", &synthetic_site("/*! Caps only. */", "// note"))
                 .is_some(),
             "the same source with the sentence removed must fail"
+        );
+    }
+
+    /// A `doc` attribute spelled inside a string literal, at a line head,
+    /// exactly as a fixture would spell one. Code, not documentation.
+    const ATTRIBUTE_SHAPED_LITERAL: &str = r#"
+#![doc = "The gate runs before pdfium binds."]
+"#;
+
+    #[test]
+    fn a_doc_attribute_spelled_inside_a_string_literal_does_not_poison_the_lock() {
+        let (path, source) = GATE_DOC_SITES[0];
+        assert!(
+            source.contains(ATTRIBUTE_SHAPED_LITERAL),
+            "{path}: the fixture this test decides over is gone"
+        );
+        assert_eq!(
+            false_claim_present(source),
+            None,
+            "{path}: a denied phrase inside a string literal is not a claim the \
+             file makes; a scan that reads it makes the lock accuse itself"
+        );
+    }
+
+    #[test]
+    fn a_doc_attribute_body_that_begins_with_an_asterisk_keeps_it() {
+        let source = synthetic_site("#![doc = \"* a bullet\"]", "// note");
+        assert!(
+            documentation_prose(&source).contains("* a bullet"),
+            "an attribute body carries no comment marker, so the gutter rule \
+             must not reach it: prose eaten stops being checked in both halves"
+        );
+    }
+
+    #[test]
+    fn denial_half_reaches_a_claim_in_a_doc_attribute_across_two_source_lines() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        let (head, tail) = claim.split_at(claim.find(' ').expect("claim is several words"));
+        let module_doc = format!("#![doc = \"The gate runs {head}\n{tail}.\"]");
+        assert_eq!(
+            false_claim_present(&synthetic_site(&module_doc, "// note")),
+            Some(claim),
+            "a string literal may span source lines, so a line-oriented read \
+             drops the whole attribute and the claim ships green"
+        );
+    }
+
+    /// Renders a doc body into one of the source spellings a documentation
+    /// site may legitimately use. Named so the form table reads as intent
+    /// rather than as a signature.
+    type DocFormRenderer = fn(&str) -> String;
+
+    /// The convention [`documentation_prose`] rests on, held per form instead
+    /// of asserted in prose. A half that narrowed itself onto a smaller helper
+    /// would pass every other test here.
+    #[test]
+    fn both_halves_read_every_form_the_other_reads() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        let forms: [(&str, DocFormRenderer); 5] = [
+            ("line comment", |body| format!("//! {body}")),
+            ("block comment", |body| format!("/*! {body} */")),
+            ("guttered block comment", |body| {
+                let (head, tail) = body.split_at(body.find(' ').expect("body is several words"));
+                format!("/* {head}\n     *{tail} */")
+            }),
+            ("doc attribute", |body| format!("#![doc = \"{body}\"]")),
+            ("doc attribute across two lines", |body| {
+                let (head, tail) = body.split_at(body.find(' ').expect("body is several words"));
+                format!("#![doc = \"{head}\n{tail}\"]")
+            }),
+        ];
+        for (name, form) in forms {
+            let denial = synthetic_site(&form(&format!("The gate runs {claim}.")), "// note");
+            assert_eq!(
+                false_claim_present(&denial),
+                Some(claim),
+                "the denial half does not reach the {name} form"
+            );
+            let affirmative = synthetic_site(&form(&stated_sentence()), "// note");
+            assert_eq!(
+                guarantee_absent("synthetic", &affirmative),
+                None,
+                "the affirmative half does not reach the {name} form"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gutter_asterisk_with_no_following_space_keeps_it_and_the_phrase_misses() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        let (head, tail) = claim.split_at(claim.find(' ').expect("claim is several words"));
+        let source = synthetic_site(
+            &format!("//! {}", stated_sentence()),
+            &format!("/* The gate runs {head}\n     *{} */", tail.trim_start()),
+        );
+        assert_eq!(
+            false_claim_present(&source),
+            None,
+            "the gutter is recognised only in its own shape, so this wrapped \
+             claim is missed — the accepted cost of never eating an emphasis \
+             asterisk that is prose"
         );
     }
 }
