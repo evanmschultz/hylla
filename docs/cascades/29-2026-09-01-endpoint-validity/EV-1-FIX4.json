@@ -1,0 +1,52 @@
+{
+  "id": "EV-1-FIX4",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Restore fail-loud on a corrupt node close endpoint the sweep now silently skips",
+  "objective": "EV-1-FIX3 TRADED A FAIL-LOUD ARM FOR A SILENT EXCLUSION, AND THIS DROPLET BUYS IT BACK. Found by the EV-1-FIX3 build-QA proof lens and dispositioned here under section 5.3b so it is owned rather than noted. THE MECHANISM, RE-DERIVE IT: the orphan query in crates/hylla-storage-libsql/src/vector.rs now filters uncommitted endpoints IN SQL, excluding a node_close that is NEGATIVE or in the GDD working band from the orphan SET. The predicate translation is byte-correct against is_embedding_committed_snapshot and is_gdd_working_band; the DEFECT IS THE CONSEQUENCE, not the translation. An orphan whose node close is negative is now dropped from the set, the sweep returns Ok(0), and THE VERIFICATION READ REUSES THE SAME QUERY - so the any-orphan-surviving guard is STRUCTURALLY BLIND to the class it just skipped. It cannot see what the query never returned. WORSE, TWO TESTS THAT PREVIOUSLY ASSERTED A TYPED CasDrift ON EXACTLY THIS INPUT WERE REWRITTEN TO ASSERT THE SILENT SKIP - a_negative_node_close_endpoint_never_becomes_a_version_end and a_working_band_node_close_endpoint_never_becomes_a_version_end now expect Ok and a swept count of zero. THE TWO HALVES ARE NOT THE SAME AND MUST NOT BE FIXED THE SAME WAY. The GDD WORKING-BAND half is DEFENSIBLE and stays: a promote or reconcile lifecycle legitimately owns durable vector state for those rows, it is documented in the crate, and its residual is EV-2 probe which is still RED by design. THE NEGATIVE half is NOT defensible: this crate own documentation calls a negative endpoint CORRUPTION, and HYLLA.md section 1 and section 3 require fail-loud on corruption - surfacing the real error UP - never a filter that converts it into a no-op with no report. A checker that skips what it cannot resolve is not evidence. THIS DROPLET THEREFORE SEPARATES THE TWO CLASSES rather than reverting the filter wholesale, because reverting it would re-break the working-band case the filter was added to handle.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1-FIX3",
+    "EV-1-FIX3-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "A committed node whose close endpoint is NEGATIVE, carrying an open embedding row in scope, causes the sweep to FAIL LOUD with the typed CasDrift naming that node id and the offending endpoint - it is NOT skipped, and the call does NOT return Ok. This is an ORACLE: an inert change leaves the current silent Ok(0) in place and fails this clause.",
+    "THE REWRITTEN TEST IS RESTORED TO ITS FAIL-LOUD FORM: a_negative_node_close_endpoint_never_becomes_a_version_end asserts the typed error rather than Ok plus a zero swept count. Its NAME already promises the endpoint never becomes a version_end, which a refusal satisfies and a silent skip also satisfies - so the assertion must distinguish them explicitly rather than relying on the name.",
+    "THE GDD WORKING-BAND CASE IS UNCHANGED AND STILL SKIPS SILENTLY, DELIBERATELY: a_working_band_node_close_endpoint_never_becomes_a_version_end keeps asserting Ok with zero swept. The two classes are separated in the production predicate so that one raises and the other does not, and the reason each behaves as it does is stated where the code cannot carry it (GUARD)",
+    "THE VERIFICATION READ NO LONGER SHARES THE SWEEP OWN BLIND SPOT for the negative class: after the change, an orphan excluded by corruption is reported rather than invisible. State honestly what the verification read still cannot see - this is a GUARD and it can only say NO.",
+    "NO REGRESSION: the full -p hylla-storage-libsql suite runs with the ONLY failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k, EV-2 scope and RED BY DESIGN. All four multi-close tests stay GREEN, the reopened-identity over-sweep test stays GREEN, and both probe blobs stay at their anchored ids.",
+    "THE SINGLE-POINT-OF-FAILURE QUESTION IS ANSWERED, NOT INHERITED. The over-sweep guard entire evidentiary weight currently rests on ONE test - a_reopened_identity_keeps_its_open_embedding_window - and the pre-existing controls demonstrably cannot observe that property. Either add a second independent observer of the over-sweep property, or record in the node why one is sufficient and what deleting that single test would silently restore. Do NOT leave this unstated: a property observable by exactly one assertion is one deletion away from the unfalsifiable-by-construction failure mode this cascade has already met twice."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "FALSIFIER 1, with its four-part 6.4b record. MUTATION: restore the negative endpoint to the silent-skip path - let the SQL filter exclude it again rather than raising. STATE IT LEAVES: a corrupt negative endpoint yields Ok(0) with no report. OBSERVED BY: the restored fail-loud assertion, which goes RED by receiving Ok instead of the typed error. REACHED because the fixture seeds the negative endpoint by direct SQL and calls the sweep directly, with nothing conditional in between. STAYS GREEN: the working-band test, because its class is deliberately still skipped, and all four multi-close tests, because none seeds a negative endpoint - that surviving green is the evidence the two classes are genuinely separated rather than one predicate doing both jobs. COMPILE-ABSORPTION CHECK: the mutation edits a SQL predicate inside a string literal or a comparison expression of unchanged type, so it cannot be absorbed by a compile error.",
+    "FALSIFIER 2, aimed at the separation itself. MUTATION: widen the restored refusal to ALSO raise on the GDD working band. STATE IT LEAVES: a legitimate working-band close now fail-louds. OBSERVED BY: the working-band test, which goes RED by receiving an error instead of Ok. REACHED for the same reason. STAYS GREEN: the negative-endpoint test, which still raises as intended. THIS FALSIFIER IS THE ONE THAT PROVES THE DROPLET DID NOT SIMPLY REVERT THE FILTER - if it does not go red, the two classes were not separated and the working-band case was broken.",
+    "Every falsifier MUST MUTATE PRODUCTION SOURCE and NEVER loosen a test assertion. Restore every mutation and show GREEN, reporting run/pass/fail before and after.",
+    "Confirm with read-only git ls-files -s that the two probe blobs still read f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3 and REPORT the ids observed. Those two files are OFF LIMITS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
