@@ -1,0 +1,36 @@
+{
+  "id": "DD-DOC-FIX2-build-qa-falsification-r2",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of DD-DOC-FIX2",
+  "objective": "Grade DD-DOC-FIX2, which DELETED the affirmative half's negation machinery and reduced it to PRESENCE of the canonical guarantee sentence in API-surface rustdoc. THIS IS ROUND FIVE, and the four earlier rounds each refined a word list and each were refuted by a sentence the previous round did not anticipate. The ruling was that deciding whether prose AFFIRMS a claim is not a substring problem, so the lock now detects DELETION and explicitly does NOT decide meaning. DO NOT GRADE IT AS THOUGH IT STILL CLAIMED TO. The interesting question is no longer whether a cleverly-worded denial slips past - the record concedes that it does, deliberately, and states the bound. Grade instead: whether the stated bound is HONEST and actually written where a reader will meet it; whether presence-only really does catch the deletion case it claims, in all three files; whether the DENIAL half survived the surgery UNCHANGED and still reds on a false ordering claim in an ordinary comment inside the test module; and whether the withdrawn machinery is genuinely GONE rather than dead-but-present, since the record claims a self-scan asserts four identifiers absent. THAT SELF-SCAN IS WORTH ATTACKING: the builder reports it needed its needles spelled as concat halves so the assertion would not match its own literal. Check that the split actually prevents self-match and that the scan would notice a re-introduction under a different name. THE API-SURFACE PREDICATE WAS DELIBERATELY LEFT LEXICAL and the reasoning is in the code: over-acceptance still requires a DELETION to red, and under-acceptance can only produce a FALSE RED rather than a silent pass. Judge whether that argument holds - a false red is not harmless if it fires on a legitimate documentation form someone would reasonably use. Also judge the truncation precondition assertion, which a prior lens found substantive. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Say UNVERIFIED where you cannot settle something. EXECUTE, do not derive: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects. Report both verbatim; the checker is RED for cascade-structural reasons that predate this droplet, so say what is attributable to THIS change. YOUR LENS IS FALSIFICATION: can it be FALSE? Consider, none pre-confirmed: a deletion the presence rule would MISS; a legitimate rustdoc form that now false-reds; a denial-half regression smuggled in with the deletion; a self-scan that cannot see a renamed re-introduction; a stated bound that is written in the record but not where a code reader meets it. VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks - this is a local-first developer tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX2",
+    "DD-DOC-FIX2-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

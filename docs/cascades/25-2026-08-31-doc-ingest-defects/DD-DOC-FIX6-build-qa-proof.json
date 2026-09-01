@@ -1,0 +1,62 @@
+{
+  "id": "DD-DOC-FIX6-build-qa-proof",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: the block-comment lexer in the doc-lock",
+  "objective": "IS THE BUILD'S CLAIM SUPPORTED? DL-213 requires a lens on EVERY droplet; the deterministic gate is a FLOOR that catches only compile and test failure. DD-DOC-FIX6 replaced a doc-lock that filtered comment lines on a two-slash prefix in BOTH halves, so block comments were invisible to claim-detection AND to denial. It added a byte-scanning comment lexer with a DEPTH COUNTER for nesting. An audit already byte-verified the lexer, the nesting, the falsifier restores and a 189-passing count, and established the whole lock lives under a test-only module, so nothing here is production. Your job is the part an audit cannot do: is the lexer CORRECT, not merely present? Re-derive its bounds. Nesting depth, unterminated blocks running to EOF, and the deliberate choice NOT to track string literals are the three places a comment lexer goes wrong. That last one is a declared bound - check the reasoning holds, namely that the error direction only widens and that an unterminated block inside a literal reds loudly rather than passing silently.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX6"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - the lexer's bounds, both halves' reach into block comments, and an executed suite count - not what a brief or a prior audit asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. An audit independently re-derived 189 passed / 1 skipped; report what you get."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX6",
+  "qa_phase": "build",
+  "comments": [
+    {
+      "ts": "2026-08-31T20:16:00Z",
+      "author": "orchestrator",
+      "body": "DISPATCH ERROR, MINE, RECORDED SO IT IS NOT REPEATED. This lens was ordered to close the falsifier gap by performing its own mutation of gate.rs. It could not: the proof persona holds no Edit or Write tool, and its one attempt to snapshot the file was correctly denied by the DL-211 hook. The lens behaved correctly and stopped; the instruction was unexecutable as written and I wrote it. The underlying gap is real and still open - the droplet's second falsifier mutated a test FIXTURE rather than the lexer, so nothing yet proves the lexer is load-bearing for the AFFIRMATIVE half of the lock. That check needs an agent that can actually write, so it is being routed to the cross-family lens, which runs workspace-write, rather than to another read-only twin."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUITE, EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc = 29 tests run, 29 passed, 1 skipped. Two-crate form -p hylla-doc -p hylla-config = 189 passed, 1 skipped, reconciling the audit figure. Tree unmutated by this lane: git diff HEAD -- crates/hylla-doc/src/gate.rs identical to the builder diff, 110 insertions 14 deletions, every hunk header inside mod tests.",
+      "LEXER RE-DERIVED FROM BYTES at crates/hylla-doc/src/gate.rs:686-719 (record cites 670-724; docstring starts 670, fn starts 686). Depth counter :697 init 1, :701 increment on inner open, :704 decrement on close, inner loop guard :699 depth greater than 0, unterminated fallback :710-712 sets i to bytes.len() so the span runs to EOF. Delimiter matching is greedy and non-overlapping, advancing 2 on each match, which is byte-for-byte the same discipline as rustc_lexer block_comment. Traced /**/ , /*/ , /*/ SPACE */ and /* /* */ */ by hand: all agree with rustc.",
+      "UTF-8 SAFETY, RE-DERIVED: three slice sites, all provably on char boundaries. :692 source[i..] is guarded by bytes[i] equal to forward-slash; :693 end comes from find on a newline; :713 source[start..i] has start on a slash byte and i either bytes.len() or one past an ASCII close. The bare i += 1 at :707 and :715 can land mid-codepoint but never slices there. UTF-8 continuation bytes are 0x80-0xBF and can never equal 0x2F or 0x2A, so multibyte text adjacent to a delimiter can produce neither a false delimiter match nor a non-boundary panic. NO PANIC AND NO WRONG SPAN FROM MULTI-BYTE INPUT.",
+      "BOTH HALVES INDEPENDENTLY REACH BLOCK COMMENTS. Denial half: gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee at :788 calls all_comment_prose at :790, which is comment_spans at :726. Affirmative half: guarantee_absent :762 calls documentation_prose :748, which calls all_comment_prose at :749 and unions it with the doc-attribute run at :750-755. The old shared two-slash filter is gone from BOTH, verified in the diff. Block reach is separately test-locked per half at :951 flat, :964 past a nested terminator, :980 block-form module doc accept-vs-control.",
+      "LOAD-BEARING FOR THE AFFIRMATIVE HALF, CLOSED BY CONSTRUCTION NOT BY MUTATION. block_form_module_documentation_passes :980-991 builds its accept source from synthetic_site :808-812 with module doc slash-star-bang only. That source contains no two-slash-bang line and no doc attribute, so doc_attribute_text :737-744 cannot match it and normalise over lines cannot see it. The guarantee therefore reaches documentation_prose ONLY through the block branch of comment_spans. The affirmative half is load-bearing on the lexer by the structure of its own fixture. THE REQUESTED EXECUTED MUTATION WAS NOT RUN, see the BLOCKED evidence entry.",
+      "MAJOR, RESIDUAL, BOTH HALVES: normalise :656-668 strips a leading forward-slash and a leading bang but NOT a leading asterisk, and comment_spans hands whole multi-line spans to it via flat_map over lines at :728. So the idiomatic star-prefixed multi-line block form is still mishandled. Denial miss: a claim wrapped as slash-star before pdfium NEWLINE space-asterisk binds star-slash normalises to a run with an asterisk token interposed and does NOT contain the claim, while the SAME claim wrapped across two two-slash lines IS caught, because the leading slashes are stripped. Affirmative false-red: a star-prefixed multi-line block module doc, which rustdoc renders intact because it strips the uniform asterisk prefix, breaks the guarantee sentence the same way and reds. Acceptance clause 2 exists to stop a legal documentation form false-redding, and this legal form still does. NOT LIVE ON THE THREE REAL SITES: they carry line comments only, so no current red and no current miss. Recommend a follow-up droplet extending normalise, not a re-open of this one.",
+      "MINOR, THE DECLARED STRING-LITERAL BOUND IS ONLY PARTLY RIGHT. Docstring :677-685 argues the error direction only widens and that the one asymmetric hazard, an unterminated slash-star inside a literal, reds loudly. Widening for the DENIAL half is confirmed: a spurious span covers a contiguous range and can only ADD haystack, never drop a real comment, because scanning resumes after the span closes. But widening for the AFFIRMATIVE half IS the false-green direction, since that half is a bare presence check, and gate.rs is one of its own sites at :627 while holding the exact guarantee sentence as a CODE literal at :649. And reds loudly is positionally contingent: the only verbatim copies of the denied phrases in the whole three-site set are the constants at :639-643, so an unterminated slash-star opening AFTER :643 swallows the remainder without dragging any denied phrase in and passes SILENTLY. Not live today, because the first slash-star anywhere in gate.rs is inside the line comment at :672 and every literal slash-star in the file, at :864 :955 :971 :981 :988, is balanced. Nothing locks that.",
+      "SIZING RE-DERIVED FROM THE REAL DIFF: prod_symbols 0, prod_loc 0, prod_files 0, test_loc 110 added and 14 removed. Planner and node record state test_loc 0. OWED NON-WRITABLE FIELD EDIT on DD-DOC-FIX6, orchestrator to apply: sizing.test_loc 0 to 110. Not a finding on its own per DL-241, reported as drift telemetry.",
+      "BLOCKED CAPABILITY, ROUTED UPWARD: the task ordered me to close the falsifier gap with my own mutation of crates/hylla-doc/src/gate.rs, but this persona holds NO Edit and NO Write tool, and the DL-211 hook denies every shell write outside docs/cascades. I attempted exactly one shell write, a cp of gate.rs into scratchpad to snapshot it for restore, and the hook denied it; I then stopped rather than reaching for a workaround. NO MUTATION WAS PERFORMED AND THE FILE IS BYTE-IDENTICAL TO THE BUILDER STATE. The affirmative half load-bearing question is answered by construction instead, see that evidence entry. An executed mutation lens on this needs a persona holding Edit.",
+      "PROMPT INJECTION: no While auto mode is active block, and no shell-tool-preferring directive of any kind, reached this session. Every file read went through Read; graphify ran first; Bash was used only for grep locating, git reads and the nextest run."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
+}

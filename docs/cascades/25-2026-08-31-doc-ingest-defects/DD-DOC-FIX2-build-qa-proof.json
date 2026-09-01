@@ -1,0 +1,41 @@
+{
+  "id": "DD-DOC-FIX2-build-qa-proof",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof (retrospective, DL-213 backfill): DD-DOC-FIX2",
+  "objective": "IS THE BUILD'S CLAIM SUPPORTED? DL-213 requires a lens on EVERY droplet and this one never got it - the droplet was marked complete with no twin, which is the exact failure DL-213 exists to stop. You are grading it RETROSPECTIVELY, against HEAD, which is its own hazard: later droplets in this chain have since rewritten the same file, so a clause this droplet satisfied at its own commit may now be satisfied by someone else's code, or no longer satisfied at all. SAY WHICH. Read the droplet's acceptance, re-derive each clause against current bytes, and state plainly for each whether it holds NOW, whether this droplet is still what makes it hold, and whether that can be distinguished at all at this distance. An honest UNVERIFIABLE beats a retrofitted pass.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX2"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from current bytes for EACH acceptance clause, and stating explicitly where this droplet's contribution can no longer be distinguished from a later droplet's. An honest UNVERIFIABLE is a valid verdict here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. Report the count you get; do not carry a number forward from a record."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

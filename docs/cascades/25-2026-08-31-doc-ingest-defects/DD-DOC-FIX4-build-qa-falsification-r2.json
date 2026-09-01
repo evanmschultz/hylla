@@ -1,0 +1,36 @@
+{
+  "id": "DD-DOC-FIX4-build-qa-falsification-r2",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of DD-DOC-FIX4",
+  "objective": "Grade DD-DOC-FIX4, round SEVEN of a doc-lock whose affirmative half has been refuted six times. It closed two defects the previous lens found BY EXECUTION - it compiled real Rust and ran rustdoc rather than arguing. ONE: the block reader skipped only EMPTY lines, so a shebang, an inner attribute or an ordinary comment before the doc run produced an empty block and a hard failure on files whose module docs exist and render fine - adding a crate-level allow attribute to any of the three files would have broken the build. TWO: the block was flattened before searching, so the guarantee could be assembled across a heading and a separate paragraph that a reader sees as unrelated. THE FIX SKIPS A PREAMBLE AND MATCHES WITHIN ONE PARAGRAPH. WHAT TO ATTACK, and the history says attack the SCOPE rather than the semantics. This rule is deliberately POSITIONAL and must stay so: rounds one through four died judging what prose MEANS, and a withdrawn-spellings guard exists to stop that returning - confirm it still does. So hunt for POSITION errors. Is the preamble definition complete - is there a legal thing that can precede a module doc which is still not skipped, or something skipped that should have STOPPED the scan and now silently does not? That second direction is the more dangerous one and the previous rounds never had it: a too-greedy preamble skip could walk PAST real content into a later doc comment and revive cross-item assembly by another route. Is the paragraph boundary right - can the guarantee still be assembled within what the rule calls one paragraph but a reader calls two, or does a legitimate multi-line sentence now get split and false-red? THE FAILURE MESSAGES ARE PART OF THE CONTRACT this round: they must distinguish no-doc-run-after-preamble from doc-run-lacks-the-sentence, and a test asserts on the text. Judge whether the distinction is real and whether either message could mislead. VERIFY THE DENIAL HALF SURVIVED UNCHANGED - it is unrefuted across six rounds and narrowing the affirmative half must never narrow it. THE MUTATION REDS ARE RETAINED at docs/evidence/DD_DOC_FIX4_FALSIFIER.txt - read it and say whether it evidences what it claims. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Say UNVERIFIED where you cannot settle something. EXECUTE, do not derive: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects. Report both verbatim; the checker is RED for cascade-structural reasons predating this droplet, so say what is attributable to THIS change. YOUR LENS IS FALSIFICATION: can it be FALSE? VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks - this is a local-first developer tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX4",
+    "DD-DOC-FIX4-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

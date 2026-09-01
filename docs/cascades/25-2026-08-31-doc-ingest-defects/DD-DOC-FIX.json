@@ -9,7 +9,11 @@
   "objective": "THREE VERIFIED HOLES IN THE AFFIRMATIVE HALF OF THE DOC-LOCK, each closed by a STRUCTURAL rule rather than by a better guess at natural language. Round three refuted the previous narrowing, and the orchestrator re-derived every hole against real bytes before writing this. HOLE ONE, THE TEST MODULE. The extractor is line-based and has no notion of items, so a rustdoc line inside the test module satisfies a requirement that is supposed to be about the documentation an API READER sees. Close it by truncating the source at the test-module boundary before the affirmative half reads it. THIS IS DECIDABLE AND THE ORCHESTRATOR CONFIRMED THE PRECONDITION: each of the three files contains EXACTLY ONE line beginning at column zero with the test attribute, and in each it opens the file's LAST item. Re-derive that yourself; if a second one has appeared, the truncation rule is wrong and that is the finding. HOLE TWO, THE FOUR-SLASH COMMENT. The rustdoc predicate tests a three-slash prefix, and a four-slash line satisfies that prefix while being an ORDINARY comment in Rust, not rustdoc. Close it by excluding the four-slash form explicitly. HOLE THREE, THE TRAILING NEGATION. The negation scan reads only the text BEFORE the phrase, so a sentence that names the guarantee and then denies it - the claim that rejected bytes are never parsed IS FALSE - passes today. Close it by reading the WHOLE sentence the phrase sits in, back to the previous sentence end AND forward to the next one. WHAT MUST NOT CHANGE, and a fix that quietly widens either is refused: the DENIAL half keeps its WIDE scope, because a false claim is wrong wherever it sits, including in a test comment; and the negator list stays a bounded word heuristic. THE BOUND IS NOW STATED RATHER THAN IMPLIED - this lock catches an unnegated claim and a sentence-local denial, and it does NOT decide arbitrary natural language. Say so in the test's own why-comment, because a lock that reads as stronger than it is invites the next reader to trust it further than it goes. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "DD-DOC",
+    "DD-DOC-build-qa-proof",
+    "DD-DOC-build-qa-falsification-r4"
+  ],
   "paths": [
     "crates/hylla-doc/src/gate.rs"
   ],

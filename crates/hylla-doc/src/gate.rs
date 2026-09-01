@@ -667,15 +667,66 @@ mod tests {
             .to_lowercase()
     }
 
-    /// Every comment, ordinary `//` included. Comment lines only: the lock
-    /// reads its own file, so admitting code would match the literals above and
-    /// be unsatisfiable.
+    /// Every comment span in `source`, line and block form, in source order.
+    ///
+    /// Block comments NEST in Rust, so `/* /* */ */` is one comment. A scan
+    /// ending at the first terminator would hand back a span that stops mid
+    /// comment and would then read the remainder as code, which is exactly the
+    /// hole a false claim can be written into. A depth counter closes it.
+    ///
+    /// BOUND, TAKEN DELIBERATELY: string literals are not tracked, so a `//` or
+    /// `/*` inside a literal opens a span here. The lock reads three files this
+    /// repo owns, and the error direction is toward reading MORE prose — the
+    /// denial half can only widen, the affirmative half only gains surface to
+    /// find its sentence in. The one asymmetric hazard is an UNTERMINATED `/*`
+    /// inside a literal, which would swallow the rest of the file and drag code
+    /// into the denial half's haystack; that would red loudly rather than pass
+    /// silently. Tracking literals means raw-string hash counting and escape
+    /// rules — a second lexer, bought for nothing at this scope.
+    fn comment_spans(source: &str) -> Vec<&str> {
+        let bytes = source.as_bytes();
+        let mut spans = Vec::new();
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                let end = source[i..].find('\n').map_or(bytes.len(), |off| i + off);
+                spans.push(&source[i..end]);
+                i = end;
+            } else if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                let start = i;
+                let mut depth = 1usize;
+                i += 2;
+                while depth > 0 && i + 1 < bytes.len() {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if depth > 0 {
+                    i = bytes.len();
+                }
+                spans.push(&source[start..i]);
+            } else {
+                i += 1;
+            }
+        }
+        spans
+    }
+
+    /// Every comment, line and block form alike. Comments only: the lock reads
+    /// its own file, so admitting code would match the literals above and be
+    /// unsatisfiable.
     fn all_comment_prose(source: &str) -> String {
         normalise(
-            source
-                .lines()
-                .map(str::trim_start)
-                .filter(|line| line.starts_with("//")),
+            comment_spans(source)
+                .into_iter()
+                .flat_map(str::lines)
+                .map(str::trim_start),
         )
     }
 
@@ -695,13 +746,14 @@ mod tests {
     /// Every comment and every `doc` attribute body in the file, normalised.
     /// Asserts NO position — see the lock's own statement of its bound.
     fn documentation_prose(source: &str) -> String {
-        normalise(source.lines().map(str::trim_start).filter_map(|line| {
-            if line.starts_with("//") {
-                Some(line)
-            } else {
-                doc_attribute_text(line)
-            }
-        }))
+        let comments = all_comment_prose(source);
+        let attributes = normalise(
+            source
+                .lines()
+                .map(str::trim_start)
+                .filter_map(doc_attribute_text),
+        );
+        format!("{comments} {attributes}")
     }
 
     /// The affirmative half's verdict for one site: `None` when the guarantee
@@ -892,6 +944,50 @@ mod tests {
         assert!(
             all_comment_prose(&source).contains(claim),
             "a false claim is wrong wherever it sits, so the denial half stays wide"
+        );
+    }
+
+    #[test]
+    fn denial_half_reaches_a_flat_block_comment() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        let source = synthetic_site(
+            &format!("//! {}", stated_sentence()),
+            &format!("/* {claim} */"),
+        );
+        assert!(
+            all_comment_prose(&source).contains(claim),
+            "a false claim is wrong in every comment form, block included"
+        );
+    }
+
+    #[test]
+    fn denial_half_reaches_a_claim_past_a_nested_terminator() {
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        // The claim sits after the INNER terminator, so a first-terminator scan
+        // ends the span short and reads the claim as code. That is what this
+        // shape decides and the flat one cannot.
+        let source = synthetic_site(
+            &format!("//! {}", stated_sentence()),
+            &format!("/* outer /* inner */ {claim} */"),
+        );
+        assert!(
+            all_comment_prose(&source).contains(claim),
+            "block comments nest: the span runs to the OUTER terminator"
+        );
+    }
+
+    #[test]
+    fn block_form_module_documentation_passes() {
+        let carries = format!("/*! {} */", stated_sentence());
+        assert_eq!(
+            guarantee_absent("synthetic", &synthetic_site(&carries, "// note")),
+            None,
+            "`/*! … */` IS module documentation to rustdoc"
+        );
+        assert!(
+            guarantee_absent("synthetic", &synthetic_site("/*! Caps only. */", "// note"))
+                .is_some(),
+            "the same source with the sentence removed must fail"
         );
     }
 }

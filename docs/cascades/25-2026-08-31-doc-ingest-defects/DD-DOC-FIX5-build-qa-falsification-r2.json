@@ -1,0 +1,36 @@
+{
+  "id": "DD-DOC-FIX5-build-qa-falsification-r2",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of DD-DOC-FIX5",
+  "objective": "Grade DD-DOC-FIX5, which RETIRED the doc-lock's positional affirmative half after seven refutations and replaced it with a whole-file PRESENCE check carrying no positional claim. THIS DROPLET REMOVES A CHECK ON PURPOSE, so grade it as a REMOVAL and not as a weaker attempt at the old goal. Do NOT report that the new rule fails to establish where the sentence sits - it does not claim to, and saying so is the point of the change. THE RULING BEING TESTED: seven rounds each re-implemented rustdoc's own notion of the module documentation in a line scanner, and each fell to a different LEGAL Rust doc form. The decisive argument was not the misses but the FALSE REDS - the retired rule broke the build on legal Rust, because a crate-level attribute, a block comment ahead of the docs, or an attribute-form module doc each failed on files whose documentation was fine. A check that punishes correct work is worse than a weaker one that never lies. WHAT TO SETTLE. Does the new rule actually accept ALL FOUR shapes the old one rejected - a crate-level attribute, a block comment before the docs, an attribute-form module doc, and a Markdown hard line break - and does it still RED when the sentence is removed from each? Is the positional machinery genuinely DELETED rather than dead-but-present, and does the withdrawn-spellings guard now cover the newly removed names so it cannot creep back? Is the STATED BOUND honest and written where a code reader meets it, including the one line recording that rustdoc's JSON output would decide this and is nightly-only - that line exists to stop a future reader rebuilding the last three rounds, so judge whether it would actually do that. THE SUITE TOTAL FELL from 188 to 186 and that is EXPECTED, not a regression - confirm the drop is exactly the retired positional cases and that no unrelated coverage went with them. That is the single most likely place for a real defect to hide in a removal. VERIFY THE DENIAL HALF IS UNTOUCHED: it is unrefuted across seven rounds, stays wide over every comment including the test module, and guards the defect that actually happened. THE ARTIFACT NOW RETAINS MUTATION DIFFS as well as output, which a previous lens asked for - read docs/evidence/DD_DOC_FIX5_FALSIFIER.txt and say whether it evidences that only the source under test, never an assertion, was mutated. RE-DERIVE every path, symbol and line. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Say UNVERIFIED where you cannot settle something. EXECUTE, do not derive: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/25-2026-08-31-doc-ingest-defects. Report both verbatim; the checker is RED for cascade-structural reasons predating this droplet. YOUR LENS IS FALSIFICATION: can it be FALSE? VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks - this is a local-first developer tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX5",
+    "DD-DOC-FIX5-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

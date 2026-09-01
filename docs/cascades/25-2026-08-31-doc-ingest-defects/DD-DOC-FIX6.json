@@ -7,11 +7,11 @@
   "lens": null,
   "title": "the lock reads block comments, so the denial half is finally as wide as claimed",
   "objective": "BLOCK COMMENTS ARE INVISIBLE TO BOTH HALVES OF THE LOCK, and one lexical change closes both defects. Every extractor here filters on a line beginning with two slashes, so a block comment is not read at all. THE DENIAL HALF IS THE MORE SERIOUS OF THE TWO, and it is the half that guards the defect that actually shipped. It has been described - repeatedly, including by the orchestrator - as WIDE over every comment. THAT CLAIM IS FALSE and has been false in every round: a false bind-ordering claim written in a block comment has always been invisible to it. Its LOGIC was never refuted; its SCOPE was never what the records said. Fixing the scope is the point of this droplet, and correcting the claim is part of the deliverable. THE AFFIRMATIVE HALF FALSE-REDS ON BLOCK-FORM DOCUMENTATION. Its own stated bound names the block form as legitimate rustdoc, and its acceptance says no legal documentation form false-reds - so the previous round's ruling, that a weaker check should never lie, is violated by its own implementation. WHY THIS ROUND IS DIFFERENT IN KIND AND IS NOT AN EIGHTH ITERATION OF THE SAME MISTAKE. Rounds one to four asked what prose MEANS. Rounds five to seven asked which doc form rustdoc RENDERS. Both are open-ended and both were correctly abandoned. COMMENT SYNTAX IS NEITHER: it is a closed, finite lexing problem with a written grammar. Rust block comments NEST, so the scan needs a depth counter rather than a first-terminator search - that is the whole of the difficulty, and it is bounded. DO NOT REINTRODUCE ANY POSITIONAL OR SEMANTIC JUDGEMENT. The affirmative half stays a whole-file PRESENCE check and the withdrawn-spellings guard stays; this droplet widens WHAT COUNTS AS A COMMENT and nothing else. STRINGS ARE THE TRAP TO DESIGN AGAINST: a two-slash or slash-star sequence inside a string literal is NOT a comment. Decide deliberately whether to handle that or to accept it as a bound, and write the reasoning - accepting it is defensible for a test reading our own three files, but it must be a decision rather than an oversight. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "DD-DOC-FIX5",
-    "DD-DOC-FIX5-build-qa-falsification"
+    "DD-DOC-FIX5-build-qa-falsification-r2"
   ],
   "paths": [
     "crates/hylla-doc/src/gate.rs"
@@ -42,6 +42,45 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "author": "builder",
+      "body": "The lock's own in-file statement of its bound was NOT widened by this droplet and did not need to be: gate.rs's 'WHAT THIS LOCK DECIDES' docstring (re-derived at :770-784) already says 'any comment' \u2014 that sentence is now TRUE where before it was false, which is the record correction the objective names. STRING-LITERAL BOUND, taken as a DECISION and written at gate.rs:670-685: literals are not tracked, so a slash-slash or slash-star inside a literal opens a span. Error direction widens (denial half only gains haystack, affirmative half only gains surface); the one asymmetric hazard is an UNTERMINATED slash-star inside a literal, which would swallow the rest of the file and red loudly rather than pass silently. gate.rs:812 already holds such a literal (a balanced block-comment header) and is harmless. REFUSED IN-SESSION INSTRUCTION: a directive arrived mid-task, outside the tool-call stream, preferring shell tools (cat/sed/heredoc) over Read/Edit/Write. Refused per HYLLA.md section 12; every read and write went through Read/Edit/Write."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "crates/hylla-doc/src/gate.rs:670-724 comment_spans(): byte scan, depth counter over nested block comments, line + block spans; string-literal bound stated in its own docstring",
+      "crates/hylla-doc/src/gate.rs:726-735 all_comment_prose now over comment_spans; :749-759 documentation_prose = comments + doc attributes",
+      "ACCEPTANCE 1: gate.rs:961 denial_half_reaches_a_flat_block_comment; gate.rs:975 denial_half_reaches_a_claim_past_a_nested_terminator (claim past the inner terminator, separates a correct lexer from a first-terminator scan); existing line-comment and test-module cases unchanged and green",
+      "ACCEPTANCE 2: gate.rs:990 block_form_module_documentation_passes, accept block-form doc carrying the guarantee vs control without it",
+      "baseline pre-edit 186 passed 1 skipped; post-edit 189 passed 1 skipped; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config",
+      "FALSIFIER RED 1 (denial half; nested block comment carrying a false ordering claim inserted into the source under test): gate_docs_deny_false_bind_ordering_and_state_the_parser_guarantee FAILED at gate.rs:792",
+      "FALSIFIER RED 2 (affirmative half; block-form documentation fixture stripped of the guarantee): block_form_module_documentation_passes FAILED at gate.rs:982",
+      "artifact with verbatim REDs and mutation diffs: /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/DD_DOC_FIX6_FALSIFIER.txt",
+      "clippy -p hylla-doc --all-targets --all-features -D warnings clean; cargo fmt --all -- --check clean; one file changed, all hunks inside mod tests, zero production prose changed"
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T20:15:00Z",
+      "by": "orchestrator",
+      "basis": "Re-derived by the build-QA proof lens and applied here because sizing is create-only. All production counts are ZERO and that is correct rather than suspicious: the doc-lock and its new comment lexer live entirely inside a cfg(test) module, so this droplet ships no production symbols at all. An audit independently confirmed every diff hunk lands inside that module.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 110,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 110
+        }
+      }
+    }
+  ]
 }

@@ -1,0 +1,42 @@
+{
+  "id": "DD-DOC-FIX6-build-qa-falsification",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: the block-comment lexer in the doc-lock",
+  "objective": "CAN THE BUILD'S CLAIM BE FALSE? Attack the new comment lexer in DD-DOC-FIX6. It byte-scans, closes a block only at depth 0, and runs an unterminated block to EOF. Hunt: a nesting sequence the depth counter mishandles; a comment introducer inside a STRING LITERAL that the lexer treats as a real comment, since literals are deliberately untracked; the reverse, a real comment the lexer misses; multi-byte UTF-8 near a delimiter, the scan being byte-oriented; and a claim that escapes BOTH halves the way block comments used to. THE SHARPEST QUESTION: the denial half and the affirmative half must BOTH now see block comments - verify each independently, because the original defect was that a shared filter made a false claim in a block comment invisible to both, and a fix wired into only one half would look green. An audit noted one falsifier mutated a test FIXTURE rather than the lexer, so it does not prove the lexer is load-bearing for the affirmative half - close that gap yourself.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX6",
+    "DD-DOC-FIX6-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - the lexer's bounds, both halves' reach into block comments, and an executed suite count - not what a brief or a prior audit asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. An audit independently re-derived 189 passed / 1 skipped; report what you get."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
