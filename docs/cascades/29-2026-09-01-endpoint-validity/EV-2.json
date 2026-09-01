@@ -13,7 +13,9 @@
     "EV-1",
     "EV-1-FIX",
     "EV-1-FIX2",
-    "EV-1-FIX2-build-qa-falsification"
+    "EV-1-FIX3",
+    "EV-1-FIX3-build-qa-falsification",
+    "EV-1-FIX3-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/promote.rs",

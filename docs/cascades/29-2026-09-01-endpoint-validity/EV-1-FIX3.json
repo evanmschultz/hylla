@@ -1,0 +1,57 @@
+{
+  "id": "EV-1-FIX3",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Retire each orphan embedding at its own node close, not a batch scalar",
+  "objective": "THIRD REFUTATION OF ONE INVARIANT, AND THE THIRD IS THE SAME CLASS AS THE SECOND, SO THIS DROPLET DESIGNS THE CLASS OUT RATHER THAN PATCHING ANOTHER CALL SITE. The history is recorded here as settled context, not as a question for the builder: EV-1 was refuted on CALL-SITE coverage (apply_cas never called the sweep); EV-1-FIX was refuted on INPUT-FORM coverage (the gate keyed on the batch MAXIMUM version_start); EV-1-FIX2 moved the GATE to committed node windows actually closed and has now been refuted because the ENDPOINT is still a batch scalar. RE-DERIVED FROM REAL BYTES THIS SESSION, NOT SUMMARISED: crates/hylla-storage-libsql/src/apply.rs:562 reduces write_outcome.committed_node_closes with .max() and hands ONE snapshot to the sweep; crates/hylla-storage-libsql/src/apply.rs:1510 hands the plain apply route its own batch_version, itself a .max() over input version_starts at crates/hylla-storage-libsql/src/apply.rs:1453; and crates/hylla-storage-libsql/src/vector.rs:855 binds close_value ONCE and writes it to EVERY orphan at the UPDATE at crates/hylla-storage-libsql/src/vector.rs:884. Executed evidence: a batch closing node A at committed(1) and node B at committed(2) left A embedding valid through the gap - left [(7, Some(2000000))] against right [(7, Some(1000000))]. THE DEFECT IS NOT THE GATE AND IS NOT THE CALL SITE. It is that a SCALAR endpoint cannot express a PER-NODE property, which is the identical shape as the second refutation one layer down. THE FIX IS SETTLED AND IS NOT THE BUILDER TO CHOOSE: each orphan retires at ITS OWN node close endpoint, read in the same query that finds it, so no caller supplies an endpoint at all. crates/hylla-storage-libsql/src/vector.rs:747 already returns per-orphan rows and crates/hylla-storage-libsql/src/vector.rs:771 already carries the NOT EXISTS open-node guard - extend that query to carry each orphan node own close endpoint and use it per row. AFTER THIS DROPLET NO CALLER PASSES A SNAPSHOT THAT BECOMES A version_end, so the aggregate has nowhere left to live. WHAT MUST NOT REGRESS: the over-sweep guard at crates/hylla-storage-libsql/src/vector.rs:771 was CONFIRMED holding by the round-3 lens - removing it made a live identity retire - and the fail-loud CasDrift arm must survive, now compared per node rather than against a batch scalar. batch_version keeps its SEPARATE job of rejecting an eviction with no version at crates/hylla-storage-libsql/src/apply.rs:1460; only its use as the retirement endpoint goes. THE PROBE FILES ARE THIS CASCADE ORACLE AND ARE OFF LIMITS: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. probe_gdd_commit_route_deleted_node_still_returned_by_top_k stays RED - it is EV-2 scope, not a regression.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1-FIX2",
+    "EV-1-FIX2-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/tests/apply_cas_multi_close.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE MULTI-CLOSE ORACLE, and it is the exact construction that refuted EV-1-FIX2. New test file this droplet owns, crates/hylla-storage-libsql/tests/apply_cas_multi_close.rs: one Structural CAS batch closes TWO committed nodes at DIFFERENT snapshots - node A at committed(1), node B at committed(2). AFTER the apply, A open embedding row is retired at EXACTLY committed(1) and B at EXACTLY committed(2). Asserting the two endpoints SEPARATELY is the whole point: an implementation that writes one shared endpoint passes any assertion that only checks both rows are closed, which is how this survived two repairs. Include the working sibling in the batch in BOTH orderings so the input-form dimension is exercised rather than assumed.",
+    "THE ENDPOINT IS PER NODE BY CONSTRUCTION: sweep_orphan_embedding_windows derives each orphan version_end from THAT orphan node own close endpoint, read in the same query that identifies it, and NOT from any value the caller supplied. RECOGNISER a reviewer can run rather than a claim about intent: no caller of the sweep passes a snapshot that reaches a version_end write. SCOPE STATED HONESTLY - this is an ORACLE for the multi-close case above and a GUARD for the general no-aggregate claim; the guard cannot prove a future writer will not reintroduce a scalar, and it does not pretend to.",
+    "BOTH WRITE ROUTES STOP SUPPLYING AN ENDPOINT SCALAR: the apply_cas path at crates/hylla-storage-libsql/src/apply.rs:562 no longer reduces committed_node_closes with .max() for this purpose, and the plain apply path at :1510 no longer forwards batch_version as the retirement endpoint. batch_version MAY survive for its OTHER job - rejecting an eviction with no version at :1460 - and that separation must be stated, not silently conflated (GUARD)",
+    "THE OVER-SWEEP GUARD IS PRESERVED, NOT TRADED AWAY. The NOT EXISTS open-node predicate at crates/hylla-storage-libsql/src/vector.rs:771 remains, and an embedding whose identity still has an OPEN nodes row is NEVER retired. The round-3 lens confirmed this holds today by removing the guard and observing a live identity retire; buying the per-node endpoint by sweeping more broadly would be a WORSE defect than the leak being fixed (GUARD)",
+    "THE FAIL-LOUD ARM SURVIVES AND BECOMES PER NODE: an orphan whose version_start is AFTER its own node close endpoint still raises the typed CasDrift rather than writing a backwards or zero-width window, and the same-start case still deletes the row rather than minting a zero-width one. Compared per node now, never against a batch scalar (GUARD)",
+    "NO REGRESSION: the full -p hylla-storage-libsql suite runs and the ONLY failure is probe_gdd_commit_route_deleted_node_still_returned_by_top_k, which is EV-2 scope and RED BY DESIGN. Both probe files are BYTE-UNCHANGED at their anchored blob ids. The crate still contains exactly ONE production sweep definition, not two."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 130,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(apply_cas_multi_close)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "FALSIFIER 1, THE ONE THAT GRADES THIS DROPLET REASON FOR EXISTING, carrying its four-part 6.4b record because the previous round was refuted for omitting exactly this. MUTATION: in crates/hylla-storage-libsql/src/vector.rs restore a single shared endpoint - bind one close value for the whole sweep and write it to every orphan, as the pre-fix code did. STATE IT LEAVES: both orphans in a multi-close batch carry the LATER close endpoint, so the earlier-closed node embedding stays valid across the gap between the two closes. WHICH ASSERTION OBSERVES IT AND WHY IT IS REACHED: the multi-close test in binary(apply_cas_multi_close) asserting node A endpoint equals committed(1) goes RED, and it IS reached because the test drives apply_cas directly with a two-close batch - no feature gate, no branch, no conditional between the call and the assertion. WHICH ASSERTIONS STAY GREEN AND WHY: every single-close test stays GREEN because one shared endpoint and a per-node endpoint are the SAME VALUE when only one node closes, which is precisely why two repairs and two proof lenses missed this; the working-only guard test stays GREEN because it closes no committed node and the sweep does not run; the over-sweep control stays GREEN because the NOT EXISTS guard is untouched by this mutation. COMPILE-ABSORPTION CHECK: the mutation swaps one i64 endpoint expression for another at the same point with no signature change, so it CANNOT be absorbed by a compile error - a build failure means the mutation was mis-applied and is not a RED to report.",
+    "FALSIFIER 2, aimed at the over-sweep GUARD, with its 6.4b record. MUTATION: delete the NOT EXISTS open-node predicate at crates/hylla-storage-libsql/src/vector.rs:771 so the orphan query ranges over every open embedding row in the scope. STATE IT LEAVES: an embedding whose identity still has an OPEN nodes row is retired. WHICH ASSERTION OBSERVES IT AND WHY REACHED: the over-sweep control asserting a live sibling embedding is still open goes RED; reached because that control seeds a live node and embedding in the same scope as the close and then applies, with nothing conditional in between. WHICH ASSERTIONS STAY GREEN AND WHY: the multi-close test stays GREEN because both of its swept rows are genuine orphans whose nodes are closed, so widening the predicate does not change their outcome - that surviving green is the evidence the two clauses are INDEPENDENT rather than one assertion doing both jobs. COMPILE-ABSORPTION CHECK: deleting a SQL predicate inside a string literal cannot fail to compile, so a green here would be a real finding about the fixture, not a build artifact.",
+    "FALSIFIER 3, aimed at the per-node FAIL-LOUD arm, with its 6.4b record. MUTATION: remove the per-node comparison that raises CasDrift when an orphan version_start is after its own node close endpoint. STATE IT LEAVES: a backwards or zero-width embedding window can be written instead of a typed refusal. OBSERVED BY: the drift test asserting the typed CasDrift, which goes RED by receiving Ok. REACHED because the fixture seeds an orphan whose start is deliberately after its node close and calls the sweep directly. STAYS GREEN: the multi-close and over-sweep assertions, because neither seeds a future-start orphan. IF THIS ARM CANNOT BE MADE OBSERVABLE, REPORT IT rather than dropping the clause - an unfalsifiable-by-construction property is a 6.4b failure mode, not a pass.",
+    "Every falsifier MUST MUTATE PRODUCTION SOURCE and NEVER loosen a test assertion. Restore every mutation and show GREEN, reporting run/pass/fail counts before and after so restoration is evidenced rather than asserted.",
+    "Confirm with read-only git ls-files -s that the two probe blobs still read f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3, and REPORT the ids observed.",
+    "If a suite result surprises you in EITHER direction, cargo clean -p hylla-storage-libsql and re-run before believing it - the standing gate dir has served a stale artifact that cargo reported fresh."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

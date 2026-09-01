@@ -1,0 +1,54 @@
+{
+  "id": "EV-1-FIX3-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-1-FIX3 build-QA falsification: find the fourth form that still leaks",
+  "objective": "CAN EV-1-FIX3 CLAIM BE FALSE? YOU ARE THE FOURTH FALSIFICATION ATTEMPT ON ONE INVARIANT AND THE PREVIOUS THREE ALL SUCCEEDED, each after a proof lens had already passed the node. The three refutations, because they set your bar and each found a DIFFERENT dimension: (1) CALL-SITE coverage - apply_cas never called the sweep; (2) INPUT-FORM coverage - the gate keyed on the batch MAXIMUM version_start, so a working sibling hid a committed close; (3) ENDPOINT coverage - the gate was right but the endpoint was still a batch scalar, so a batch closing two committed nodes at different snapshots wrote the LATER endpoint to both, leaving the earlier node embedding valid across the gap. THE STANDING LESSON: a route-agnostic helper called from one route is a helper and not an invariant, and NO AGGREGATE OVER A BATCH CAN EXPRESS A PER-NODE PROPERTY. EV-1-FIX3 claims to design that class out by reading each orphan endpoint from its OWN node close in the same query. FIND THE FOURTH DIMENSION. RE-DERIVE EVERY LINE NUMBER - crates/hylla-storage-libsql/src/vector.rs around :747, :771, :855, :884 and crates/hylla-storage-libsql/src/apply.rs:562, :1453, :1510 - as hints only. THE PROBE FILES ARE THIS CASCADE ORACLE AND ARE OFF LIMITS: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Confirm with git ls-files -s and REPORT BOTH IDS; if either differs, STOP and say so first.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX3",
+    "EV-1-FIX3-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE NEW SEAM THIS REPAIR CREATES: each orphan endpoint now comes from ITS OWN node close, read in the orphan query. WHICH close, when a node identity has SEVERAL closed windows in the scope? Construct a node closed, re-added and closed AGAIN at a later snapshot, with an embedding minted in one of those generations. If the query picks the wrong generation - the newest close rather than the one bounding that embedding, or vice versa - the endpoint is wrong in a way no single-close test can see. THIS IS THE MOST LIKELY FOURTH DEFECT; spend your effort here first.",
+    "ATTACK 2, THE MULTI-CLOSE CASE THAT REFUTED THE LAST REPAIR, re-run independently rather than trusted: two committed nodes closed at DIFFERENT snapshots in one batch, in both orderings, with and without a working sibling, and with the closing nodes neither first nor last. Verify each endpoint EXACTLY, not merely that both rows are closed.",
+    "ATTACK 3, HUNT ANY SURVIVING AGGREGATE ANYWHERE ON EITHER ROUTE: a maximum, minimum, first/last element, count, or single scope triple lifted from one row standing in for a per-node property. This exact substitution has now caused two of the three refutations. Include the plain apply route and batch_version at crates/hylla-storage-libsql/src/apply.rs:1453.",
+    "ATTACK 4, OVER-SWEEP FROM THE OTHER SIDE: construct a case where the repair retires an embedding whose node window is still OPEN. The round-3 lens confirmed the NOT EXISTS guard held BEFORE this change; verify the change did not weaken it. Retiring a live identity is WORSE than the leak being fixed.",
+    "ATTACK 5, THE FAIL-LOUD ARM: can a backwards or zero-width embedding window now be written instead of a typed CasDrift? The comparison moved from a batch scalar to a per-node value, which is exactly where an off-by-one or a wrong-generation comparison hides.",
+    "ATTACK 6, GRADE THE 6.4b RECORDS. EV-1-FIX3 carries a four-part reachability argument for each of its three falsifiers - the mutation, the state it leaves, which assertion observes it and why it is REACHED, and which stay GREEN and why. The PREVIOUS round was refuted precisely for omitting these, so check each against ACTUAL control flow. A PLAUSIBLE-SOUNDING REACHABILITY ARGUMENT THAT IS WRONG IS A BLOCKING FINDING. Press falsifier 3 hardest: if the fail-loud arm cannot be made observable, the property is unfalsifiable by construction.",
+    "CONFIRM THE STANDING INVARIANTS: full suite runs with the ONLY failure being probe_gdd_commit_route_deleted_node_still_returned_by_top_k (EV-2 scope, RED by design); probe_plain_apply_empty_evict, the evict control, apply_cas_sweep and sweep_cardinality all pass; exactly ONE production sweep definition; both probe blobs at their anchored ids."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "A FALSIFIER MUST MUTATE PRODUCTION SOURCE. NEVER loosen, edit or delete a test assertion to produce a red - a red obtained that way proves nothing and destroys the oracle.",
+    "RESTORE EVERY MUTATION AND DELETE EVERY TEMPORARY FILE. A stray file under tests/ is compiled by the merge gate and a rustfmt-dirty stray BLOCKS ALL COMMITS repo-wide. Finish with read-only git status --porcelain and state whether the tree is byte-clean, naming anything you did not create.",
+    "DO NOT RUN ANY GIT COMMAND THAT WRITES, and DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/. Your verdict is TEXT, landed by a separate deterministic step; a lens on this cascade once wrote its own outcome and froze the node in a state no sanctioned write can repair.",
+    "Always pass CARGO_TARGET_DIR=/private/tmp/hylla-gate; never create a new target directory. If a result surprises you in EITHER direction, cargo clean -p hylla-storage-libsql and re-run before believing it.",
+    "Begin the final message with exactly VERDICT: REFUTED or VERDICT: SUPPORTED on its own first line, then BLOCKING, MAJOR and MINOR as SEPARATE LABELLED SECTIONS, NUMBERED within each, writing None. for an empty section. State CONFIRMED or REFUTED per attack with the EXECUTED output that decides it, cite file:line, and end with the byte-cleanliness statement and the two observed blob ids."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

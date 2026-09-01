@@ -1,0 +1,52 @@
+{
+  "id": "EV-1-FIX3-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-1-FIX3 build-QA proof: is the per-node endpoint claim supported by executed evidence",
+  "objective": "IS EV-1-FIX3 SUPPORTED? It is the THIRD repair of one invariant, and the two previous repairs were each passed by a proof lens and then refuted by the falsification twin. DO NOT TREAT A GREEN SUITE AS THE ANSWER - both earlier repairs had green suites. The question is whether each orphan embedding retires at ITS OWN node close endpoint rather than at a value derived from the batch. RE-DERIVE EVERY LINE NUMBER: the claim concerns crates/hylla-storage-libsql/src/vector.rs around the orphan query at :747, the open-node guard at :771 and the UPDATE at :884, plus the two write routes at crates/hylla-storage-libsql/src/apply.rs:562 and :1510. THE DISCRIMINATING CONSTRUCTION, and a verdict that does not execute it is not evidence: a batch closing TWO committed nodes at DIFFERENT snapshots must retire each at its own endpoint. A single-close test CANNOT distinguish the fix from the bug, because one shared endpoint and a per-node endpoint are the SAME VALUE when only one node closes - that is exactly why this survived two repairs. THE PROBE FILES ARE OFF LIMITS and must be BYTE-UNCHANGED at f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3; verify with git ls-files -s and REPORT THE IDS YOU OBSERVE. probe_gdd_commit_route_deleted_node_still_returned_by_top_k stays RED - EV-2 scope, not a regression.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX3"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "CLAUSE 1: the multi-close test exists, runs, and asserts the TWO endpoints SEPARATELY - node A at exactly committed(1), node B at exactly committed(2). Confirm by reading the assertions that it would FAIL against a shared endpoint; an assertion checking only that both rows are closed is satisfied by the bug and does not discharge this clause.",
+    "CLAUSE 2: no caller of the sweep supplies a snapshot that becomes a version_end. Run that as a RECOGNISER over the call sites and report what you actually find, naming what the recogniser would miss.",
+    "CLAUSE 3, THE TWO GUARDS THAT MUST NOT HAVE BEEN TRADED AWAY: the NOT EXISTS open-node predicate still stands and a live identity is never retired; the CasDrift fail-loud arm and the same-start delete still work, now compared per node. Grade these AS GUARDS - inert-satisfied, able only to say NO - and say what they miss.",
+    "CLAUSE 4: batch_version retains its SEPARATE job of rejecting an eviction with no version. Confirm the two uses were separated rather than the whole value removed, which would be a different defect.",
+    "CLAUSE 5, NO REGRESSION: full -p hylla-storage-libsql suite run, the ONLY failure being EV-2 probe. Report run/pass/fail as measured and account for any test whose status changed in EITHER direction. Both probe blobs unchanged. Exactly ONE production sweep definition in the crate.",
+    "CLAUSE 6: re-derive sizing through node.py sizing, not in prose, and report DRIFT against the planner figures."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(apply_cas_multi_close)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "READ-ONLY on git and on code. You verify; you do not repair. A failing clause is reported as REFUTED with its executed output, never fixed - a proof lens that edits what it grades has destroyed its own evidence.",
+    "DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/. Your verdict is TEXT and is landed by a separate deterministic step.",
+    "If a result surprises you in EITHER direction, cargo clean -p hylla-storage-libsql and re-run before believing it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
