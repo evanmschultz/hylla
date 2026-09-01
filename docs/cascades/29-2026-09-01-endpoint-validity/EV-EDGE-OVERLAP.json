@@ -1,0 +1,45 @@
+{
+  "id": "EV-EDGE-OVERLAP",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Refuse an apply overlapping a closed EDGE window",
+  "objective": "close_open_edge_window has the IDENTICAL blind spot that EV-1-FIX6 closed on the node band: it queries only rows with version_end IS NULL, so a CLOSED prior window is invisible and the caller performs an unconditional insert. EV-1-FIX6 deliberately scoped itself to NODE windows because its oracle was a node construction, and widening would have been a second seam. This node is that second seam. THE REACHABILITY IS NOT YET ESTABLISHED BY CONSTRUCTION - it is a read of the source, and the same read was WRONG TWICE on the node band, in both directions. Construct it through a public route before building anything.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1-FIX6-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "FIRST, ESTABLISH REACHABILITY BY EXECUTION: commit an overlapping EDGE window for one identity through a PUBLIC route and read the committed rows back. If it CANNOT be constructed, report BLOCKED with the routes you drove and the states they produced - do NOT build a guard against a state you could not reach, and do NOT reason from the writers, which is the error that cost this cascade two rounds.",
+    "GIVEN REACHABILITY, a committed apply placing an edge window that overlaps an EXISTING CLOSED window for that identity is REFUSED with a typed error naming the identity and BOTH windows, and nothing is committed. ORACLE - an inert change leaves the silent overlap in place.",
+    "THE LEGITIMATE FORWARD CASES ARE UNTOUCHED: strictly after, abutting exactly at the end (touching is not overlapping, windows are half-open), and the ordinary close-then-open re-stamp all still succeed. GUARD."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

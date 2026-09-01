@@ -1,0 +1,44 @@
+{
+  "id": "PT-S0-FIX5-DOC",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Repoint the ignorable-table docstring at the test that still exists",
+  "objective": "The DEFAULT_IGNORABLE docstring directs a reader to ignorable_table_is_pinned_to_the_reviewed_unicode_version as the only detector of table drift. That test was RENAMED to transcribed_tables_are_pinned_to_the_reviewed_unicode_version when the pin was widened to cover both transcribed tables, and the rename updated the NEWER table docstring while missing the OLDER one. A grep for the old name returns exactly one hit: that docstring line. This is the same rot shape the pin exists to prevent, expressed in prose - the older table pointing at a detector that no longer answers to that name.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX5-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE DOCSTRING NAMES A TEST THAT EXISTS. A grep for ignorable_table_is_pinned across crates/ returns NOTHING, and the symbol the docstring now names resolves to a real test function in the same file. RECOGNISER a reviewer can run and that an inert change fails: grep the cited symbol, then grep for its definition.",
+    "NO BEHAVIOUR CHANGE: only a comment line moves. Confirm by git diff that no executable line changed, and that -p hylla-settings reports the SAME 137 passed before and after, re-derived by running it both times."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 1,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
