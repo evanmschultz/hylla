@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "A declared env var NAME can reach the secret resolver",
-  "objective": "BLOCKER FOUND IN PLANNING, in a crate no prior plan touched. resolve_secret_from_env takes an EnvVarName, whose tuple field is PRIVATE and whose only constructor is a private validator. Existing callers receive one from a cascade-produced provider config, so a NAME read out of settings.db CANNOT become an EnvVarName - and xtask env-guard forbids the std::env::var workaround because hylla-config is the sole permitted env reader. Without this, FORK-3's injection cannot be written at all.",
+  "objective": "THE BLOCKER THIS NODE WAS CREATED FOR DOES NOT EXIST, AND THE WORK IT ASKS FOR IS ALREADY SHIPPED. Verified against real bytes by the orchestrator: crates/hylla-config/src/providers.rs declares `pub fn parse(declared_by: &str, name: String) -> Result<Self, ConfigError>` on EnvVarName - a PUBLIC fallible constructor. There is no private validator and there never was, so the premise that a NAME read out of settings.db cannot become an EnvVarName is FALSE.\n\nThe existing constructor is not merely usable, it was built for exactly this: its own docstring states it validates a NAME declared OUTSIDE the config cascade - naming settings.db harness profiles - so that spawn-time injection reaches resolve_secret_from_env WITHOUT MINTING A SECOND ENV READER. That is the xtask env-guard concern this node raised, already answered at the source.\n\nWHAT REMAINS TRUE AND WORTH KEEPING: hylla-config is the sole permitted env reader and env-guard forbids a std::env::var workaround. Any consumer must route through the existing parse plus resolve_secret_from_env rather than reading the environment itself.\n\nSTATUS: this node is retained rather than deleted because a failed or superseded node stays visible in position. It shipped no code and owes none. A consumer that needs to turn a settings.db NAME into an EnvVarName calls the existing constructor.\n\nRESIDUAL, recorded because the constructor's own docstring records it and it must not be read as closed: no rule separates every credential from every name. A short token inside the argument's character domain still passes. The bar is the obvious paste, not a guarantee.\n\nEVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
   "status": "complete",
   "risky": false,
   "blocked_by": [
@@ -19,7 +19,7 @@
     "hylla-config"
   ],
   "acceptance": [
-    "A public fallible constructor turns a declared NAME string into an EnvVarName, applying the SAME validation the private path applies. Do not weaken or duplicate that validation - reuse it.",
+    "SUPERSEDED BY REALITY, NOT BY A DECISION: the public fallible constructor this clause demanded already exists as EnvVarName::parse in crates/hylla-config/src/providers.rs, and it applies the validation this clause asked to be reused rather than duplicated. The clause is retained so the record shows what was asked and why it needed nothing built. Any future consumer REUSES that constructor; minting a second validator or a second env reader is the defect this clause exists to prevent.",
     "An invalid name is REFUSED with a typed error naming the DECLARATION that supplied it - never the rejected string itself, which may be a pasted secret VALUE, never coerced.",
     "hylla-config remains the sole reader of std::env - this adds a constructor, not a second reader. cargo xtask env-guard must stay green.",
     "No VALUE is accepted, stored, logged or rendered anywhere on this path."

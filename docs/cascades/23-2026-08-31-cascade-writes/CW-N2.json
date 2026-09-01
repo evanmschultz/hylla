@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "_parse_blocks accepts the whole FORMAT context_block field set",
-  "objective": "_parse_blocks at node.py:124-150 allows exactly the keys in the CB_KEYS allowlist at node.py:112 and die()s on anything else at the unknown-key refusal, node.py:141-143. But FORMAT.md:92-94 puts importance in the context_block field set, and FORMAT.md:310-346 makes anchor_text a first-class checked field that check_nodes.py compares against real bytes at check_nodes.py:892-965. Before this droplet CB_KEYS held only ref, anchor_state, kind and label, so the only sanctioned write path COULD NOT express importance or anchor_text at all, and a record carrying either was hand-written. This is load-bearing for the next droplet: once replace can rewrite context_blocks whole, a rewrite through a parser that rejects anchor_text would silently strip the strongest anchor a block can carry, which is the same silent-drop defect anchor_state was widened to prevent. Widen CB_KEYS to ref, anchor_state, kind, label, importance, anchor_text and no further - an unknown key must still be REFUSED, because an open key set turns a typo into a field. Do NOT reimplement check_nodes.py's anchor_text semantics here (whole-file refs, and 'new' plus anchor_text, are rejected there at check_nodes.py:935-938 and :984-988) - node.py stores, the checker judges. EVERY node.py coordinate above was RE-DERIVED from real bytes on 2026-08-31 WHILE droplet CW-N2-FIX was editing that file, and the file DID move under this repair once: see the comments for the observed shift and for the coordinates outcome.evidence can no longer carry. Every number here is a hint to RE-DERIVE, never a fact - the context_blocks now carry anchor_text so the next shift FAILS LOUD instead of certifying green.",
+  "objective": "_parse_blocks at node.py:124-150 allows exactly the keys in the CB_KEYS allowlist at node.py:112 and die()s on anything else at the unknown-key refusal, node.py:141-143. But FORMAT.md:92-94 puts importance in the context_block field set, and FORMAT.md:310-346 makes anchor_text a first-class checked field that check_nodes.py compares against real bytes at check_nodes.py:892-965. Before this droplet no CB_KEYS constant existed and the accepted set was an inline literal holding only ref, anchor_state, kind and label, so the only sanctioned write path COULD NOT express importance or anchor_text at all, and a record carrying either was hand-written. This is load-bearing for the next droplet: once replace can rewrite context_blocks whole, a rewrite through a parser that rejects anchor_text is REFUSED by name with the record unchanged - executed under a four-key allowlist, exit 2 naming anchor_text and importance - so nothing is stripped quietly and what is lost is the write path itself: the block the checker can actually verify is the one block the sanctioned writer cannot write, and a rewrite of a set containing one is unperformable rather than lossy. Widen CB_KEYS to ref, anchor_state, kind, label, importance, anchor_text and no further - an unknown key must still be REFUSED, because an open key set turns a typo into a field. Do NOT reimplement check_nodes.py's anchor_text semantics here (whole-file refs, and 'new' plus anchor_text, are rejected there at check_nodes.py:935-938 and :984-988) - node.py stores, the checker judges. EVERY node.py coordinate above was RE-DERIVED from real bytes on 2026-08-31 WHILE droplet CW-N2-FIX was editing that file, and the file DID move under this repair once: see the comments for the observed shift and for the coordinates outcome.evidence can no longer carry. Every number here is a hint to RE-DERIVE, never a fact - the context_blocks now carry anchor_text so the next shift FAILS LOUD instead of certifying green.",
   "status": "complete",
   "risky": false,
   "blocked_by": [
@@ -28,7 +28,8 @@
       "ref": ".claude/skills/cascade/check_nodes.py:892-965",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the checker that already reads anchor_text against real bytes"
+      "label": "the checker that already reads anchor_text against real bytes",
+      "anchor_text": "def _anchor_text_unusable("
     },
     {
       "ref": "docs/cascades/FORMAT.md:80-82",
@@ -43,42 +44,42 @@
       "label": "the context_blocks field set and the only place importance appears in FORMAT.md"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:112",
+      "ref": ".claude/skills/cascade/node.py:113",
       "anchor_state": "existing",
       "kind": "code",
       "label": "CB_KEYS - the key set CLOSED at exactly FORMAT.md's context_block field set",
       "anchor_text": "CB_KEYS = {"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:124",
+      "ref": ".claude/skills/cascade/node.py:125",
       "anchor_state": "existing",
       "kind": "code",
       "label": "the definition line of _parse_blocks - the one place a block's shape is defined",
       "anchor_text": "def _parse_blocks("
     },
     {
-      "ref": ".claude/skills/cascade/node.py:129-136",
+      "ref": ".claude/skills/cascade/node.py:130-134",
       "anchor_state": "existing",
       "kind": "code",
       "label": "a label is prose and prose contains commas - the continuation branch",
-      "anchor_text": "continuation of the previous value"
+      "anchor_text": "if \"=\" not in part:"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:133-134",
+      "ref": ".claude/skills/cascade/node.py:135",
       "anchor_state": "existing",
       "kind": "code",
       "label": "the leading not-key-equals-value refusal",
       "anchor_text": "is not key=value in"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:141-143",
+      "ref": ".claude/skills/cascade/node.py:141-144",
       "anchor_state": "existing",
       "kind": "code",
       "label": "the unknown-key refusal that keeps the allowlist closed",
       "anchor_text": "unknown = set(block) - CB_KEYS"
     },
     {
-      "ref": ".claude/skills/cascade/node.py:146-148",
+      "ref": ".claude/skills/cascade/node.py:147-149",
       "anchor_state": "existing",
       "kind": "code",
       "label": "the anchor_state refusal - existing MUST resolve against real bytes",

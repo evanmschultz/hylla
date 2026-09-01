@@ -65,6 +65,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T12:05:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT, for the orchestrator. unknowns is CREATE-ONLY and this node was created without one, so the field cannot be reached through node.py. EXACT REPLACEMENT, unknowns must be the single entry: WHETHER A VALUE IDENTIFIER INSIDE A BODYLESS SIGNATURE PRODUCES A REFERENCE EDGE AT ALL IS UNMEASURED. bage emits an occurrence only for a node of kind identifier, at one emission site in the pinned checkout, and the hylla references pass consumes only Resolution::ImportedName occurrences - so the Rust array-length-const and TypeScript type-query positions this acceptance rests on are a HYPOTHESIS, not a finding. LI-P4 measures them and this node is ordered behind it; if neither position produces an edge, this acceptance is BLOCKED and the oracle moves to LI-B4b."
+    }
+  ],
   "outcome": null
 }

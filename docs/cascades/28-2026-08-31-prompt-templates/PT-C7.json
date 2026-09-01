@@ -1,0 +1,111 @@
+{
+  "id": "PT-C7",
+  "cascade": "prompt-templates",
+  "parent": "PT-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a registered prompt with no production consumer cannot resolve as if it had one",
+  "objective": "THE THREE REGISTRY ENTRIES THAT HAVE NO PRODUCTION SEAM IN MVP, HANDLED IN CODE RATHER THAN IN PROSE. Re-derived against real bytes this session: PromptKind::Concept(Extract), Concept(Refine) and Concept(CrossJudge) are declared at crates/hylla-llm/src/prompts/mod.rs:115, :117 and :120, listed in ALL at :158 to :160 and given template bodies at :244, :247 and :250, and rg over crates and app/src-tauri/src finds ConceptPhase and PromptKind referenced ONLY in the registry itself, in crates/hylla-concept/src/analogy/verdict.rs, and in the hylla-llm re-export at crates/hylla-llm/src/lib.rs:31. There is no agent-facing concept-extract context surface for them to ride: hylla_concept_extract_ready returns ConceptExtractReadyOutput (crates/hylla-mcp/src/tools/concepts.rs:509), which carries ready, summary_frontier_remaining and already_marked and NO context and NO prompt. Building one is PR1c and E7c work, strictly larger than this cascade. HYLLA.md section 3 and DL-253 both say registry presence is NOT acceptance, so the honest move is neither to pretend they are consumed nor to leave a prose note: MAKE THE STATUS LOAD-BEARING. SHAPE: a new crates/hylla-llm/src/prompts/consumption.rs exposing Consumption, either Production naming the production file that consumes the key or DeferredRoadmap naming a dated ruling id, returned by ONE function over an EXHAUSTIVE match on PromptKind. THE EXHAUSTIVE MATCH IS THE RANGING MECHANISM AND THE ANSWER TO WHAT HAPPENS WHEN A FIFTH PROMPT KIND IS ADDED TOMORROW: it does not compile until that kind is classified. That property does NOT rest on PromptKind::ALL, and deliberately so - re-derived at crates/hylla-llm/src/prompts/mod.rs:283, all_enumerates_each_variant_exactly_once only DEDUPES, so a variant missing from ALL passes it today; that gap is REPORTED to orch and is not repaired here because this droplet does not own that test. RESOLUTION THEN REFUSES A DeferredRoadmap KEY with a typed error naming the kind and its ruling, so a body nothing consumes can never be served as if it were live. BLAST RADIUS, MEASURED: zero production callers resolve those three keys, so nothing breaks - but crates/hylla-llm/src/prompts/mod.rs:272 every_registered_type_resolves_to_a_template asserts EVERY key in ALL resolves and MUST be updated in the same edit, or this droplet lands red. RULING ID IS OWED BY ORCH AND THE BUILDER MUST NOT INVENT ONE: no record in docs/DEFERRED.md or docs/MVP_DECISIONS_LOG.md defers these three prompts today - re-derived by search this session. If orch has not supplied a dated ruling id at dispatch, STOP and report BLOCKED rather than writing a plausible-looking string. AnalogyJudge and EmbedInput are classified Production and that classification is TRUE only because PT-C4, PT-C5 and PT-C6 landed first, which is what the blocked_by edges are for. THE SINGLE ORACLE IS THE RETURN OF RESOLUTION FOR A DEFERRED KEY VERSUS A PRODUCTION KEY.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-G2",
+    "PT-C6",
+    "PT-G5",
+    "PT-T3",
+    "PT-W1"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/consumption.rs",
+    "crates/hylla-llm/src/prompts/mod.rs",
+    "crates/hylla-llm/tests/gate_consumption.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE, AND DL-260 IS ENCODED HERE RATHER THAN IN PROSE. For EVERY key the classifier maps to DeferredRoadmap - iterated from the classification itself at run time, not listed in the test - resolution returns the typed refusal whose message contains BOTH the kind AND the LITERAL string RM32, returns NO template body, and performs NO fallback: not to the builtin body, not to the default profile, not to any other template, observed as the refusal carrying no body and a recording resolver seeing zero template reads for that key. And the DeferredRoadmap set is EXACTLY Concept(Extract), Concept(Refine) and Concept(CrossJudge) - all three, no more - per DL-260 scope at docs/MVP_DECISIONS_LOG.md:9658, so classifying AnalogyJudge or EmbedInput deferred FAILS, and leaving Refine or CrossJudge classified Production FAILS. Control arm: PromptKind::AnalogyJudge, classified Production, resolves to its template unchanged. ONE accept-versus-control over the classification, so an implementation serving every registered body fails the first arm, one refusing everything fails the control, an error naming DL-260 instead of RM32 fails the literal, and a refusal that quietly hands back a builtin fails the no-fallback observation.",
+    "ORACLE, ON THE WILDCARD - the arm that stops the deferral leaking to a kind nobody ruled on. The classification match names EVERY ConceptPhase variant explicitly and contains NO wildcard arm: no bare underscore and no PromptKind::Concept(underscore). A fourth ConceptPhase variant added to crates/hylla-llm/src/prompts/mod.rs:113 therefore FAILS TO COMPILE with E0004 until it is classified on its own merits, rather than silently inheriting the three-key deferral - demonstrated as an executed accept-versus-control: add a fourth phase and show cargo check -p hylla-llm FAILING, classify it and show it GREEN, then remove it. Same for a fifth top-level PromptKind variant. DL-260 at docs/MVP_DECISIONS_LOG.md:9658 grants nothing wider than the three named kinds, and a wildcard would grant it.",
+    "GUARD, labelled and inert-satisfied today because there are currently zero DeferredRoadmap entries: every ruling row a DeferredRoadmap arm names is the literal RM32 and resolves to a line present in docs/DEFERRED.md, and every file a Production arm names exists on disk. It can only say NO to a fabricated row or a dangling site; it can NEVER prove a key is consumed - the consumption proofs are the PT-C4, PT-C5 and PT-C6 oracles."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:115",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "ConceptPhase Extract at :115, Refine :117, CrossJudge :120; listed in ALL at :158 to :160; bodies at :244, :247, :250 - re-derived"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:272",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "critical",
+      "label": "every_registered_type_resolves_to_a_template asserts EVERY key in ALL resolves - it MUST be updated in this same edit or the droplet lands red"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:283",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "all_enumerates_each_variant_exactly_once only DEDUPES - a variant missing from ALL passes it, which is why the exhaustive match and not ALL is this droplet ranging mechanism"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs:509",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "ConceptExtractReadyOutput - ready, summary_frontier_remaining, already_marked; NO context and NO prompt, which is why Extract and Refine have no MVP seam"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/consumption.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the new classifier module"
+    },
+    {
+      "ref": "crates/hylla-llm/tests/gate_consumption.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "importance": "critical",
+      "label": "the new gate file"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "critical",
+      "label": "section 3 G12 bar - every required code, document, paper, book, ebook AND CONCEPT prompt consumed by a production call path; registry presence is not acceptance"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 75,
+    "test_loc": 110,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -E test(prompt_consumption)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -E test(every_registered_type_resolves_to_a_template) - this pre-existing test at crates/hylla-llm/src/prompts/mod.rs:272 asserts EVERY key in ALL resolves and MUST be updated in this same edit; run it and report it GREEN, not merely the new filter.",
+    "Re-derive both baselines BEFORE editing and report the numbers. NARROWEST-COMMAND DISJOINTNESS: -p hylla-llm is the busiest lane in this cascade - PT-R1, PT-R2, PT-R3, PT-T3, PT-G7, PT-G1, PT-G5, PT-G3, PT-G2 and PT-R4 all run it - so this droplet is blocked_by PT-G2, the tail of the PT-G segment, and by PT-C6; it runs after all of them and before PT-N and PT-G6, so no agent holds hylla-llm or hylla-mcp while it runs.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet adds an error variant on a type re-exported at crates/hylla-llm/src/lib.rs:31.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating THIS nodes production files: classify Concept(Extract) as Production naming any file - the first arm must go RED because the key then resolves to a body; separately classify AnalogyJudge as DeferredRoadmap - the control arm must go RED, which discriminates a real classification read from a blanket refusal. Restore both and show GREEN.",
+    "FALSIFIER TWO, THE DL-260 LITERAL ONE, must be RUN and go RED: make the refusal name DL-260 instead of RM32 - the literal arm must go RED; separately make the refusal fall back to the builtin body after naming the kind - the no-fallback arm must go RED while the naming arm stays green, which proves the two are graded separately. Restore both and show GREEN.",
+    "FALSIFIER THREE, THE WILDCARD ONE, must be RUN and go RED: collapse the three ConceptPhase arms into a single Concept wildcard arm, then add a fourth ConceptPhase variant at crates/hylla-llm/src/prompts/mod.rs:113 - cargo check -p hylla-llm must SUCCEED and the new phase must be silently deferred, which is the leak clause two exists to refuse; restore the explicit arms and show the same addition now FAILING to compile with E0004. Remove the probe variant and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T01:45:00Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING ON THE DEFERRAL ID THIS NODE ESCALATED, 2026-09-01. The planner found that nothing in docs/DEFERRED.md or docs/MVP_DECISIONS_LOG.md deferred Extract, Refine or CrossJudge, and correctly instructed this droplet's builder to STOP BLOCKED rather than invent a ruling id. That was the right call and it is why this ruling exists.\n\nTHE ID IS DL-260, AND THE ROADMAP ROW IS RM32. All three kinds are DEFERRED-BY-ROADMAP for MVP. The builder is unblocked and may proceed.\n\nTWO CONSTRAINTS THAT COME WITH IT, and the second is what makes the deferral honest rather than a hole:\n\n(1) RESOLUTION MUST FAIL LOUD ON A DEFERRED KEY. A typed error naming BOTH the kind AND RM32. It must NOT fall back to a builtin, to a default profile, or to any other template. A prompt that resolves to something nobody declared is exactly the HARDCODES-NOTHING failure the injection fence exists to prevent, and a quiet fallback converts \"not built yet\" into \"shipped something and cannot say what\". An error that names the kind but not the roadmap row is a named falsifier of DL-260.\n\n(2) THE DEFERRAL COVERS EXACTLY THESE THREE KINDS AND GRANTS NOTHING WIDER. AnalogyJudge has a production lookup and REMAINS REQUIRED - it is not deferred and must not be swept in. A fourth prompt kind added tomorrow inherits NOTHING from this row: it is owed a production consumer or its own dated deferral. Registry-presence-is-not-acceptance is untouched for every other prompt.\n\nON THIS NODE'S UNIVERSALITY MECHANISM, WHICH IS THE PART I WANT PRESERVED THROUGH ANY LATER EDIT: resting exhaustiveness on an EXHAUSTIVE match over PromptKind is CORRECT, because a fifth variant added tomorrow FAILS TO COMPILE - the compiler is the range check, and that is a genuine universal rather than a sampled one. Do NOT let a later simplification re-key this on PromptKind::ALL. The planner reports ALL only DEDUPES, so a variant missing from ALL still passes it; a coverage check keyed on ALL while described as exhaustive would be this project's dominant defect - a universal claim verified against a finite list - wearing a different hat. That gap is recorded in DL-260 and is not fixed by this droplet.\n\nNOTHING HERE CHANGES THIS NODE'S ACCEPTANCE. The ruling supplies the missing deferral id the acceptance already refers to."
+    }
+  ],
+  "outcome": null
+}

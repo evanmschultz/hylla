@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "SplitDeferred retires: a provider-isolated over-cap slot no longer discards its siblings' vectors",
-  "objective": "ONE SEAM: THE BATCH-DISCARD BRANCH. crates/hylla-ingest/src/embedding.rs returns EmbeddingLowerError::SplitDeferred (variant declared :748) at :848 when the declared policy is Split and ANY slot came back over-cap, DISCARDING the vectors of siblings that embedded fine. Once the pre-digest split lands (ES-WIRE-PROSE, ES-WIRE-CODE), the only slots that can still arrive over-cap are PROVIDER-ISOLATED TooLong with tokens None (crates/hylla-llm/src/guard.rs, RE-DERIVE) - offenders a stale or mismatched local counter wrongly passed, which by construction could not be pre-split. DL-161 and SPEC.md:297 permit exactly one fate for those: a PERSISTED, REPORTED rejection (NodeCore::embedding_rejected, crates/hylla-model/src/node.rs:371) plus the FallbackEvent (crates/hylla-llm/src/fallback.rs:192) - never a discarded batch and never a silent pass. THE SIBLING-DISCARD FIX IS NOT OPTIONAL AND IS NOT DEFERRED. THIS DROPLET RETIRES ONE PRE-EXISTING HEAD LOCK: split_over_cap_defers_all_siblings_without_a_rejected_write (crates/hylla-ingest/src/embedding.rs:2261, RE-DERIVE). NOT HERE: whether the run REPORT can truthfully record that residual is ES-WIRE-REPORTTRUTH - a distinct observable with a distinct production edit in crates/hylla-ingest/src/report.rs, and this droplet does not touch that file. RISKY.",
+  "objective": "ONE SEAM: THE BATCH-DISCARD BRANCH. RE-DERIVED AT HEAD. crates/hylla-ingest/src/embedding.rs:848 returns EmbeddingLowerError::SplitDeferred (variant declared :748) whenever the declared policy is split and ANY slot came back over-cap, DISCARDING the vectors of every sibling in that batch that embedded fine. Once the split runs before the digest, the only slots that can still arrive over-cap are PROVIDER-ISOLATED - guard.rs TooLong with tokens None, an offender a stale or mismatched local counter wrongly passed, which by construction could not have been pre-split. HYLLA.md EMBEDDINGS ALWAYS and SPEC.md:297 permit exactly one fate for such an offender: a PERSISTED REPORTED rejection - NodeCore embedding_rejected at crates/hylla-model/src/node.rs:371, written by UPDATE nodes SET embedding_rejected = 1 at crates/hylla-storage-libsql/src/vector.rs:1233 - together with its FallbackEvent (crates/hylla-llm/src/fallback.rs:192, which carries policy and outcome as distinct fields). Never a discarded batch and never a silent pass. THE SIBLING DISCARD IS THE DEFECT AND IT IS NOT DEFERRED: a batch of clean vectors thrown away because one unrelated slot was oversized is a silent cap on every one of those siblings. THIS DROPLET RETIRES ONE PRE-EXISTING HEAD LOCK: split_over_cap_defers_all_siblings_without_a_rejected_write at crates/hylla-ingest/src/embedding.rs:2261, which asserts FallbackAction::Split at :2289 and the deferral at :2293. WHETHER THE RUN REPORT CAN TRUTHFULLY RECORD THAT RESIDUAL IS A DIFFERENT OBSERVABLE WITH A DIFFERENT PRODUCTION EDIT IN A FILE ABSENT FROM THIS DROPLET SCOPE. RE-DERIVE EVERY LINE BEFORE BUILDING. RISKY - production ingest path.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,40 +16,38 @@
     "crates/hylla-ingest/src/embedding.rs"
   ],
   "crates": [
-    "hylla-ingest",
-    "hylla-llm"
+    "hylla-ingest"
   ],
   "acceptance": [
-    "ES-WIRE SUBTREE ORACLE C as the binding clause. When a PROVIDER-ISOLATED over-cap slot arrives under fallback_policy = split - crates/hylla-llm/src/guard.rs TooLong with tokens None, unreachable by pre-flight, RE-DERIVE - the batch is NOT DISCARDED: EVERY sibling that embedded keeps its vector AND is written, and the offender exits with a persisted embedding_rejected plus its reported FallbackEvent. ONE OBSERVABLE SERVES THE WHOLE CLAUSE: one lowering over a batch carrying at least two clean siblings and one provider-isolated offender, asserting the sibling writes are present AND the offender's rejection is present. AN INERT CHANGE FAILS THIS: at HEAD crates/hylla-ingest/src/embedding.rs:848 discards the whole batch by returning EmbeddingLowerError::SplitDeferred (variant :748). WITNESS REQUIREMENT: the run MUST report this test SELECTED and the batch MUST carry AT LEAST TWO clean siblings and AT LEAST ONE offender; a batch with zero clean siblings cannot observe a discard and is a FAILED run.",
-    "GUARD, can only say NO: the offender exits with a PERSISTED reported rejection and a FallbackEvent, never a silent pass. REFUTING: a provider-isolated over-cap slot exiting with neither a vector nor a persisted reported rejection - a DL-161 EMBEDDINGS-REQUIRED breach.",
-    "GUARD, can only say NO: a SUCCESSFUL split never enters this channel at all - it carries NO FallbackEvent and is counted by ES-WIRE-SPLITCOUNT instead (RULING R9(c)). REFUTING: a successful split minting a FallbackEvent or counted in rejected_over_cap.",
-    "GUARD, can only say NO: this droplet does NOT edit crates/hylla-ingest/src/report.rs. Whether the run report can TRUTHFULLY record the residual's policy is ES-WIRE-REPORTTRUTH's oracle and shipping it here makes that child's oracle inert-satisfied. REFUTING: an edit to report.rs in this diff.",
-    "GUARD, can only say NO: the ES-WIRE-PROSE, ES-WIRE-CODE and ES-WIRE-FOLD assertions MUST STAY GREEN throughout this droplet, including under its required red. REFUTING: any of them red at the end of this droplet."
+    "ORACLE. One lowering over a batch that carries clean siblings and at least one PROVIDER-ISOLATED over-cap offender - guard.rs TooLong with tokens None, unreachable by pre-flight - under a declared split fallback. THE CHECK RANGES OVER THE WHOLE BATCH AND DOES NOT SAMPLE IT: iterating EVERY slot the batch carried, each slot that came back clean has its vector present in the write set, and each slot that came back provider-isolated over-cap has a persisted embedding_rejected TRUE plus a reported FallbackEvent. NO SLOT IN EITHER CLASS MAY BE MISSING FROM THE WRITE SET AND NO OFFENDER MAY EXIT WITH NEITHER. ONE OBSERVABLE SERVES THE WHOLE CLAUSE - the write set of a single lowering, ranged over. AN INERT CHANGE FAILS THIS: at HEAD crates/hylla-ingest/src/embedding.rs:848 returns the batch-wide deferral, so the write set does not exist at all and every clean sibling loses its vector. REFUTING OBSERVATIONS: any clean sibling absent from the write set; any provider-isolated offender exiting with neither a vector nor a persisted reported rejection; or a check that asserts a COUNT of siblings rather than ranging over the batch. WITNESS REQUIREMENT: the run reports this test SELECTED and the batch carries AT LEAST TWO clean siblings alongside the offender - a batch with fewer than two clean siblings cannot observe a discard and is a FAILED run.",
+    "GUARD, can only say NO: the offender exits with a PERSISTED reported rejection, never a silent pass. REFUTING: a provider-isolated over-cap slot exiting with neither a vector nor a persisted reported rejection - a breach of the EMBEDDINGS ALWAYS invariant (HYLLA.md section 1, DL-161).",
+    "GUARD, can only say NO: a SUCCESSFUL split does not enter this channel - it mints no FallbackEvent and is never counted in rejected_over_cap. REFUTING: a run in which a node that produced fragments carries a FallbackEvent or increments rejected_over_cap.",
+    "GUARD, can only say NO: the assertion is on the WRITE SET of the lowering and on the RAW PERSISTED flag read back through row_to_node (crates/hylla-storage-libsql/src/reads.rs:890), never on the mere absence of an error. REFUTING: a test whose only assertion is that the lowering returned Ok."
   ],
   "context_blocks": [
     {
       "ref": "crates/hylla-ingest/src/embedding.rs:717-858",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "EmbeddingLowerError::SplitDeferred at :748, lower_content_outcomes at :773, the batch discard at :848"
+      "label": "EmbeddingLowerError SplitDeferred at :748 lower_content_outcomes at :773 and the batch discard at :848"
     },
     {
       "ref": "crates/hylla-ingest/src/embedding.rs:2261",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "split_over_cap_defers_all_siblings_without_a_rejected_write - the ONE pre-existing lock this droplet retires"
+      "label": "split_over_cap_defers_all_siblings_without_a_rejected_write - the pre-existing lock retired here"
     },
     {
       "ref": "crates/hylla-llm/src/guard.rs:248-262",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "provider-isolated TooLong with tokens None - the residual this droplet is scoped to"
+      "label": "provider-isolated TooLong with tokens None - the residual population this droplet is scoped to"
     },
     {
       "ref": "crates/hylla-llm/src/fallback.rs:191-220",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "FallbackEvent, struct at :192, carries policy and outcome as distinct fields"
+      "label": "FallbackEvent at :192 carries policy and outcome as distinct fields"
     },
     {
       "ref": "crates/hylla-model/src/node.rs:371",
@@ -58,10 +56,22 @@
       "label": "NodeCore embedding_rejected - the persisted reported rejection the offender must carry"
     },
     {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs:1196-1236",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the RejectedOverCap arm at :1196 with the persisting write at :1233"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:890",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "row_to_node - how the raw persisted flag is read back"
+    },
+    {
       "ref": "SPEC.md:297",
       "anchor_state": "existing",
       "kind": "spec",
-      "label": "DES-120 falsifiers - an over-cap node exits with a vector or a reported rejection"
+      "label": "an eligible over-cap node exiting ingest with neither a vector nor a reported rejection is a falsifier"
     }
   ],
   "sizing": {
@@ -71,12 +81,12 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(embedding)' --no-fail-fast. Report SELECTED test names; a zero-selection run is a FAILED run. NOT DISJOINT from the other five ES-WIRE children - they all run -p hylla-ingest, so they are SERIAL, ordered by blocked_by. This droplet writes crates/hylla-ingest/src/embedding.rs, which ES-WIRE-PROSE and ES-WIRE-CODE also write and which it is blocked_by. NEVER mktemp -d (DL-167).",
-    "PRE-EXISTING HEAD LOCK RETIRED BY THIS DROPLET, RE-DERIVE BEFORE BUILDING: split_over_cap_defers_all_siblings_without_a_rejected_write (crates/hylla-ingest/src/embedding.rs:2261) asserts outcome FallbackAction::Split and SplitDeferred. It encodes the defect and MUST be retired or inverted here. A builder hitting an unannounced red pre-existing lock is the DL-242 BLOCKED condition. The other three pre-existing locks belong to ES-WIRE-PROSE and ES-WIRE-REPORTTRUTH and this droplet must NOT touch them.",
-    "FALSIFIER C1 - A REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: make lower_content_outcomes (crates/hylla-ingest/src/embedding.rs:773) abort the whole batch whenever any fallback event is present - return the error early rather than reintroducing the removed variant, so the mutation type-checks against whatever error shape this droplet leaves in place. The siblings-keep-their-vectors assertion MUST go RED. Restore and re-run green.",
-    "FALSIFIER C2 - A SECOND REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: keep the siblings' writes but drop the offender's RejectedOverCap outcome, so the batch is no longer discarded and the offender exits silently. The offender's persisted-rejection assertion MUST go RED WHILE the sibling-writes assertion stays GREEN. That surviving green is REQUIRED evidence: it proves the rejection half is graded rather than riding on the discard half - two failure modes, and FALSIFIER C1 cannot reach this one. Restore and re-run green.",
-    "THE TWO FALSIFIERS ABOVE ARE THE ONLY REQUIRED REDS AND BOTH MUST BE RUN. NO FALSIFIER IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). BOTH REDS ARE PRODUCTION MUTATIONS WITH THE ASSERTION LEFT UNTOUCHED AND MUST TYPE-CHECK: a mutation that fails to compile can never go red. An entry that edits a FIXTURE, moves fixture placement, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a red. Run them ONE AT A TIME.",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings, then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features - REMOVING the EmbeddingLowerError::SplitDeferred variant (crates/hylla-ingest/src/embedding.rs:748) lands E0004 on every exhaustive match OUTSIDE this crate and the workspace gate is blind to a per-crate command (HYLLA.md 2.1). RE-DERIVE the full consumer set with rg SplitDeferred before removing it. Run ALONE (DL-241)."
+    "LANE COMMAND, NARROWEST THAT COVERS THIS CHANGE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast. The whole-crate form is required rather than a name filter because removing or reshaping the deferral variant reddens assertions in crates/hylla-ingest/tests/embedding_pipeline.rs as well as the co-located module this droplet edits, and a filter over one of them would not observe the other. Report SELECTED test names; a zero-selection run is a FAILED run. Real embedded libsql, real bage, real-data fixtures (HYLLA.md section 3). Pin CARGO_TARGET_DIR to /private/tmp/hylla-gate; NEVER mktemp -d (DL-167). The lane must be GREEN at the end of this droplet, including every assertion that was green when it started.",
+    "PRE-EXISTING HEAD LOCK RETIRED HERE, RE-DERIVE BEFORE BUILDING: split_over_cap_defers_all_siblings_without_a_rejected_write at crates/hylla-ingest/src/embedding.rs:2261 (the attribute is :2260), asserting outcome FallbackAction::Split at :2289 and the batch-wide deferral at :2293. It encodes the defect this droplet removes and MUST be retired or inverted. A builder meeting an unannounced red pre-existing lock is the DL-242 BLOCKED condition, so the completeness of this entry is load-bearing.",
+    "FALSIFIER 1, A REQUIRED RED THAT MUST BE RUN AND GO RED. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE: make lower_content_outcomes (crates/hylla-ingest/src/embedding.rs:773) abort the whole batch whenever any fallback event is present - return the error early against whatever error shape this droplet leaves in place, rather than reintroducing a removed variant, so the mutation type-checks. The ranged siblings-keep-their-vectors clause MUST go RED. Restore and re-run green.",
+    "FALSIFIER 2, A SECOND REQUIRED RED THAT MUST BE RUN AND GO RED, AND IT EXISTS BECAUSE FALSIFIER 1 CANNOT REACH THE OFFENDER HALF. ONE PRODUCTION MUTATION, ASSERTION FIXED, COMPILE-STABLE, WITH A REQUIRED SURVIVING GREEN: keep the clean siblings writes and DROP the offender RejectedOverCap outcome, so the batch is no longer discarded and the offender exits silently. Suppressing an outcome push is compile-stable. The offender persisted-rejection clause MUST go RED WHILE the sibling-writes clause stays GREEN. That surviving green is REQUIRED evidence: it proves the rejection half is graded independently of the discard half. Restore and re-run green.",
+    "THE TWO FALSIFIERS ABOVE ARE THE ONLY REQUIRED REDS AND BOTH MUST BE RUN, ONE AT A TIME, restoring and re-running green after each. NO FALSIFIER IS OWED for any GUARD in acceptance - a guard is inert-satisfied by construction and can only say NO (DL-241). BOTH REDS MUTATE PRODUCTION AND LEAVE THE ASSERTION UNTOUCHED, AND BOTH MUST TYPE-CHECK: a mutation that fails to compile can never go red, and a change that loosens an assertion makes a bad implementation go GREEN rather than red. An entry that edits a FIXTURE, moves fixture placement, zeroes a DECLARATION or rewrites an assertion is a CONTROL, not a falsifier.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-ingest --all-targets -- -D warnings; then CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. THE WORKSPACE FORM IS REQUIRED AND NOT A PRECAUTION: removing the EmbeddingLowerError::SplitDeferred variant at crates/hylla-ingest/src/embedding.rs:748 lands E0004 on every exhaustive match outside this crate, and crates/hylla-fe-api/Cargo.toml:47-49 gates the devserver bin behind required-features so a per-crate command compiles CLEAN without it and skips 18 of that crate own tests. RE-DERIVE the full consumer set with rg SplitDeferred over crates/ and app/src-tauri/src before removing it. Run this step ALONE (DL-241)."
   ],
   "unknowns": [],
   "seams": [],

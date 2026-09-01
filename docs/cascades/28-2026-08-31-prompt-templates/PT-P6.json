@@ -1,0 +1,155 @@
+{
+  "id": "PT-P6",
+  "cascade": "prompt-templates",
+  "parent": "PT-P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the binding row IS the run journal: promote what the corpus earned, wipe what it did not",
+  "objective": "THIS NODE EXISTS BECAUSE DL-262 (docs/MVP_DECISIONS_LOG.md:9757 - re-derived, the former 9739 citation was stale) WITHDREW THE BIND-ORDERING EXEMPTION AND RULED THAT THE REPAIR MUST EXTEND RECOVERY OR ADD COMPENSATION. Accepting an artifact_profiles residue is no longer available. PT-S3 makes the binding row two-phase and PT-P3 writes only the PENDING half before the graph write, which already satisfies the ADDRESSABILITY half of SPEC INV-078 at SPEC.md:218 - a partially published ingest is never left addressable, because the committed read cannot see a pending declaration. THIS DROPLET OWNS THE OTHER HALF OF INV-078, RECOVERY, and without it the row would accumulate unearned declarations forever.\n\nSHAPE, in the file PT-P3 creates: commit_ingest_binding, called by each ingest surface AFTER the corpus apply commits, which promotes the pending declaration for that key to the committed half and clears the pending half; and reconcile_ingest_binding, called by each ingest surface BEFORE it decides anything, which resolves a LEFTOVER pending declaration against DURABLE CORPUS FACTS supplied as plain VALUES - the artifact COMMITTED HEAD as an i64, and the candidate snapshot of any ACTIVE corpus ingest checkpoint - so hylla-settings gains no corpus dependency and no hylla-storage edge.\n\nTHE RULE IS THREE-WAY, NOT TWO-WAY, AND THE THIRD ARM IS THE ROUND-4 REPAIR. A pending declaration whose candidate snapshot is STILL HELD BY AN ACTIVE CORPUS CHECKPOINT is LEFT ALONE: the run journal expects that exact candidate to finish and an exact retry will finalize it, so neither promoting nor wiping is correct. crates/hylla-storage-libsql/src/ingest_checkpoint.rs durably records an Applied checkpoint whose structural and embedding effects are committed while the artifact head REMAINS AT BASE, and crates/hylla-ingest/src/pipeline.rs:814-829 - re-derive - refuses a different candidate while that checkpoint is Applied and admits an exact same-candidate retry as finalized_recovery. A head-only rule wipes that declaration and the retry then finalizes under the DEFAULT profile rather than the one the user declared. Otherwise: a pending declaration whose snapshot the corpus ACTUALLY REACHED is ROLLED FORWARD, because the ingest that declared it did publish; a pending declaration the corpus did NOT reach is WIPED, leaving the previously committed binding byte-unchanged. That is wipe-and-redo in INV-078 own vocabulary, extended to the second database rather than argued around.\n\nWHY THE HEAD COMPARISON IS SOUND, AND WHY THE ROUND-4 CONTRADICTION WITH PT-P7 AND PT-P8 DISSOLVES. A lens found the two rules mutually impossible: production defines non-forward as candidate at or below the head (crates/hylla-ingest/src/pipeline.rs:826-836), so a declaration from a failed non-forward ingest would necessarily satisfy head at or above N and be rolled forward. THE PREMISE IS UNREACHABLE ON EITHER REAL SURFACE. Both derive the candidate as head plus one and say so: crates/hylla-cli/src/cmd/ingest.rs:417-425 states the result is strictly forward of latest_version, and crates/hylla-mcp/src/tools/ingest.rs:673-678 is the same derivation. Re-derive both. So at the moment a declaration is written, N is STRICTLY GREATER than the head then observed; a later head at or above N can therefore only mean the corpus ADVANCED to at least N, which is exactly the fact the rule keys on. PT-P7 and PT-P8 are repaired in the same round to stop using a non-forward refusal as their fault, because no ordinary single call can reach it.\n\nWHY BOTH DIRECTIONS ARE REQUIRED AND NEITHER IS OPTIONAL. Wipe alone loses a legitimate binding when the process dies AFTER the corpus commit and BEFORE the promote - a window that exists in every two-database design and that a compensating undo cannot close, because there is nobody left running to undo anything. Roll-forward alone would promote a declaration whose ingest failed, which is the defect the lenses found. Keying on durable corpus state is what makes the recovery deterministic from disk alone, with no in-memory knowledge of what the crashed run intended.\n\nTHE RESIDUAL THIS DROPLET DOES NOT CLOSE, NAMED RATHER THAN CLAIMED AWAY, AND ESCALATED TO ORCH. Reconciliation runs at the NEXT INGEST of that key and nowhere else. In the window between a corpus finalize and a promote that never ran, the committed read returns the PREVIOUS binding over a corpus that has already advanced - STALE, but never a profile no ingest earned, and fully recoverable at the next ingest. Closing it needs a reconcile at process startup or on the resolution read path, which needs a corpus head read at a settings-only seam; that is a design fork with real cost and NO node owns it. It is reported to the orchestrator, not decided here.\n\nSCOPE FENCE: no new table, no new column, no new declaration - PT-S3 owns the schema and PT-P3 owns the three ingest-time cases. This droplet adds only the two recovery entry points and the three-way decision between them. SERIALISATION, NAMED: it extends crates/hylla-settings/src/profile_bind.rs which PT-P3 creates, and runs under -p hylla-settings, the same crate as PT-S0, PT-S1, PT-S1B, PT-S2, PT-S3, PT-T2 and PT-P3 - it is blocked_by PT-P3 and may never be co-scheduled with any of them.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-P3"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_bind.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ONE RECONCILE FUNCTION, ONE REAL ON-DISK settings.db, AND THE ANSWER TURNS ONLY ON THE DURABLE CORPUS FACTS SUPPLIED AS PLAIN VALUES. Starting from a key whose committed half names an OLD profile and whose pending half names a NEW profile at candidate snapshot N, the same call is made four times with inputs that differ ONLY in those supplied facts. (a) An ACTIVE corpus checkpoint whose candidate snapshot EQUALS N is supplied: the call WRITES NOTHING - both halves byte-unchanged, the pending declaration still present - and the outcome says LEFT PENDING, because the corpus run journal still expects that exact candidate to finish and an exact retry will finalize it. THIS ARM IS THE ROUND-4 REPAIR AND IT IS NOT OPTIONAL: crates/hylla-storage-libsql/src/ingest_checkpoint.rs durably records an Applied checkpoint whose effects are committed while the artifact head remains at base, so a head-only rule wipes the declaration of an ingest that is still expected to complete and the retry then finalizes under the default instead of the profile the user declared. (b) NO active checkpoint at N and a committed head of N or greater: the call ROLLS FORWARD - the committed read returns the NEW profile, the pending half is empty, the outcome says rolled-forward. (c) NO active checkpoint at N and a committed head BELOW N, or no head at all: the call WIPES - the committed read returns the OLD profile with its stored bytes byte-unchanged, the pending half is empty, the outcome says wiped. (d) No pending half at all: it writes nothing and reports so. Accept-versus-control on ONE function across four inputs, so an implementation that always promotes fails (c) by returning a profile no ingest earned, one that always wipes fails (b) by discarding a binding the corpus did earn and fails (a) by destroying a live declaration, one that ignores the checkpoint entirely fails (a) only, and one that clears the committed half while wiping fails (c) on the byte-unchanged read.",
+    "GUARD, and it can only say NO - RANGED OVER THE WHOLE TABLE RATHER THAN OVER ONE CHOSEN BYSTANDER, which is the round-4 repair per CASCADE_METHODOLOGY section 2.9: commit_ingest_binding promotes exactly the key it is given, verified by reading ALL of artifact_profiles into a collection BEFORE and AFTER the call and asserting the two collections are equal EXCEPT at the target key. The old wording said every OTHER row while checking one second key, so a faulty update excluding only that chosen bystander, or a third row added tomorrow, triggered nothing; whole-table set comparison covers every row the database actually holds and catches insertions as well as overwrites. STATED BOUNDARY: it ranges over the rows PRESENT when the call runs and proves nothing about a concurrent writer in another connection. It catches an UPDATE written without its WHERE clause; it is not evidence that the recovery rule is right."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/profile_bind.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the file PT-P3 creates and this droplet extends with the two recovery entry points"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-S3 two-phase repo - promote and clear are its operations"
+    },
+    {
+      "ref": "SPEC.md:218",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-078 verbatim - crash-recoverable by atomic apply plus a run journal; recovery is wipe-and-redo"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 re-derived from 9739 - the exemption is withdrawn and the repair must extend recovery or compensate"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:781",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the committed artifact head read - one of the two durable corpus facts this reconcile is keyed on"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the corpus run journal - an Applied checkpoint commits effects while the head stays at base, which is why the LEFT-ALONE arm exists and why a head-only rule is wrong"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:814",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the Applied-checkpoint refusal and the exact-candidate finalized_recovery admission - re-derive; this is the state the LEFT-ALONE arm must not destroy"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:417",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "next_committed_snapshot - its docstring states the result is STRICTLY FORWARD of latest_version, which is what makes the head comparison sound and dissolves the round-4 contradiction"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:673",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the MCP copy of the same strictly-forward derivation"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:130",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "medium",
+      "label": "the corpus atomic apply this recovery mirrors in a second database rather than argues around"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 80,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings -E test(binding_recovery)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is deliberately NOT test(profile_bind), which would also match the PT-P3 decision tests in this same file - the two commands must stay disjoint even though the crate suite already serialises them. The crate suite is shared with PT-S0, PT-S1, PT-S1B, PT-S2, PT-S3, PT-P3 and PT-T2 and no two of those may ever be concurrent.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating THIS node production file: delete the head comparison and always promote a pending declaration. Arm (b) stays GREEN while arm (c) goes RED by returning the NEW profile over corpus nodes that never ingested under it - which is the exact defect DL-262 names. Direction matters, so run the OPPOSITE mutation too - always wipe - and show arm (b) reddens and arm (c) does not. Restore and show GREEN.",
+    "FALSIFIER TWO, and it grades the round-4 arm: delete the active-checkpoint input from the decision so the function sees only the head. Arms (b), (c) and (d) stay GREEN and arm (a) goes RED by wiping a declaration whose candidate the corpus run journal still holds Applied - the two-database crash state a head-only rule cannot see. Restore and show GREEN.",
+    "FALSIFIER THREE, for the whole-table guard: write the promote UPDATE without its WHERE clause. The set comparison over all of artifact_profiles must go RED at a row no clause names. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T21:21:00Z",
+      "author": "planner-round-5",
+      "body": "ROUND-4 P-BRANCH DISPOSITIONS ON THIS NODE. (1) BLOCKING 1, PT-P6 and PT-P7/PT-P8 mutually impossible: REPAIRED HERE AND IN PT-P7/PT-P8, and the repair is a FACT rather than a re-wording. The lens premise was that a failed non-forward ingest necessarily satisfies head at or above N. RE-DERIVED FROM REAL BYTES: crates/hylla-cli/src/cmd/ingest.rs:417-425 documents next_committed_snapshot as STRICTLY FORWARD of latest_version, and crates/hylla-mcp/src/tools/ingest.rs:673-678 is the same derivation - so neither surface can declare a candidate at or below the head in an ordinary single call, the non-forward refusal at pipeline.rs:826-836 is UNREACHABLE from either, and the contradiction has no reachable instance. PT-P7 and PT-P8 no longer use it as their fault. (2) BLOCKING 2 first half, the corpus journal crash states: REPAIRED HERE. reconcile now takes the ACTIVE CHECKPOINT CANDIDATE as a second plain value and has a THIRD arm - LEFT PENDING - because crates/hylla-storage-libsql/src/ingest_checkpoint.rs commits candidate effects while the head remains at base and pipeline.rs:814-829 admits an exact same-candidate retry as finalized_recovery. A head-only rule wiped the declaration of a run the corpus still expected to finish, and the retry then finalized under DEFAULT_PROFILE. Falsifier two grades exactly that arm. (3) BLOCKING 2 second half, the finalize-then-die window: STILL OPEN, NAMED, ESCALATED - NOT SILENTLY PICKED. Reconciliation runs at the next ingest of that key and nowhere else, so between a corpus finalize and a promote that never ran the committed read returns the PREVIOUS binding over an advanced corpus. That is STALE but never unearned, and it is recoverable. Closing it requires a reconcile at process startup or on the resolution read path, which needs a corpus head read at a settings-only seam; that is a genuine design fork with real cost and NO node owns it. ORCH DECIDES: accept the bounded staleness with the residual stated (the option this node currently records), or mint a startup-reconcile droplet per surface. (4) MAJOR 2, oracle/guard labels: acceptance[1] no longer calls itself inert-satisfied and states its boundary. (5) MAJOR 3, universal over ONE bystander row: REPAIRED HERE by ranging over the WHOLE artifact_profiles table with a pre-versus-post set comparison, per CASCADE_METHODOLOGY section 2.9 - never by adding a second bystander. (6) MINOR anchor: DL-262 re-anchored 9739 to 9757 in both objective and context_blocks. PROCESS: graphify first; reads via Read and Grep; writes via node.py only. No instruction preferring shell reads or heredoc writes reached me."
+    },
+    {
+      "ts": "2026-09-01T05:00:00Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING ON THE ESCALATION THIS NODE RAISED, 2026-09-01: ACCEPT THE BOUNDED STALENESS, STATE THE RESIDUAL, ROADMAP THE STARTUP RECONCILE. The planner surfaced the finalize-then-die window rather than silently choosing, which is why this ruling exists.\n\nTHE WINDOW: reconcile runs at NEXT INGEST only, so a process that finalizes the corpus apply and then dies before promoting leaves a pending declaration lingering until the next ingest of that artifact touches it. The fork was: accept bounded staleness with the residual stated, or mint per-surface startup-reconcile droplets now.\n\nRULED: ACCEPT, and the reason is that INV-078 IS ALREADY SATISFIED BY THE SHAPE RATHER THAN BY THE TIMING. DL-262 requires that a partially published ingest is never left ADDRESSABLE. The pending half is unaddressable BY CONSTRUCTION - the committed read returns the committed half only - so a lingering pending row is not a partially published ingest that anything can reach. It is unreclaimed space with no reader, and INV-078 does not require prompt reclamation, it requires unaddressability. Had the pending half been readable, no amount of startup reconciliation would have fixed it; the two-phase shape is what closes the invariant.\n\nAND MVP IS HAPPY-PATH BY STANDING DEVELOPER RULING - MVP does not protect against operator misuse or rare crash interleavings, it notes them. Minting per-surface startup-reconcile droplets now would add a startup code path to two surfaces to reclaim a row nobody can read, before the feature it belongs to has shipped once.\n\nTHE RESIDUAL, STATED RATHER THAN IMPLIED, and it must remain stated in this node's objective: between a finalize-then-die and the next ingest of that artifact, a pending declaration exists and is reclaimed only by that next ingest. Consequences bounded: it is invisible to every committed reader; it does NOT block a later ingest, because reconcile resolves it forward or wipes it; and it does not accumulate per artifact, because the next ingest of the same artifact clears it. If ANY of those three is false the ruling does not hold and this node must re-escalate rather than absorb it.\n\nROADMAP, NOT MVP: startup reconciliation per surface, recorded as RM33. An agent proposing to build it before MVP feature-complete should be pointed here.\n\nSEPARATE, AND ALSO ACCEPTED: the PT-S1 one-seam justification. ALTER TABLE ADD COLUMN can add the profile column in place, so the copy exists SOLELY to widen the primary key - which makes cardinality preservation and key widening two observations of ONE migration rather than two seams. That reasoning is accepted BECAUSE IT IS WRITTEN ON THE NODE with the fallback split spelled out; a future lens re-raising it will find the argument rather than silence. Had it been justified only in a report, the answer would have been to split."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T21:20:00Z",
+      "by": "planner-round-5",
+      "basis": "PLAN-TIME re-derivation after the round-4 repair added a third decision arm; build-QA still owes the from-diff measurement. prod_symbols 4 = commit_ingest_binding, reconcile_ingest_binding, the typed reconcile OUTCOME enum now carrying LEFT PENDING beside rolled-forward and wiped, and the plain-value corpus-facts input it takes. prod_loc 100 rather than 80 because the decision is three-way rather than two-way. test_loc 140 rather than 110 because acceptance[0] now has four arms and acceptance[1] compares the whole table rather than one bystander row. prod_files 1 unchanged and matches paths.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 100,
+        "test_loc": 140,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 80,
+          "measured": 100
+        },
+        "test_loc": {
+          "recorded": 110,
+          "measured": 140
+        }
+      }
+    }
+  ]
+}

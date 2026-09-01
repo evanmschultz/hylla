@@ -1,0 +1,41 @@
+{
+  "id": "CW-N21-build-qa-falsification",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N21 (retrospective DL-213 backfill)",
+  "objective": "FALSIFICATION LENS on CW-N21, minted RETROSPECTIVELY \u2014 the droplet completed without its DL-213 twin. ATTACK TO REFUTE, but grade what the droplet actually claimed rather than what later droplets changed underneath it.\n\nTHE HIGHEST-VALUE FIND IN THIS CASCADE, four times over: a check that claims a UNIVERSAL property while testing a finite sample of it, and a docstring claiming coverage its code does not deliver. For every universal word in this node's acceptance \u2014 every, any, all, no \u2014 ask what the check does when a NEW instance appears tomorrow. If the answer is nothing, it enumerates.\n\nAlso judge ORACLE vs GUARD honestly: an ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Both are legitimate \u2014 mislabelling is not, and a guard wearing an oracle's label has already been found here.\n\nHYLLA.md section 8 requires a comment's justification to be TRUE; several false ones have been found in these files. Check every comment this node added or touched.\n\nMutate ONLY copies under a uniquely-named subdirectory of /private/tmp/hylla-gate. Run the oracle and REPORT THE COUNT YOU OBSERVE.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N21"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N21",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CW_N21_BACKFILL_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/bf_CW-N21-build-qa-falsification.jsonl",
+      "VERDICT: REFUTED\n\n1. **BLOCKING \u2014 The claimed oracle is a guard and does not establish the universal property.** [node_test.py](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:891) still calls the only-writer check \u201cTHE ORACLE,\u201d although an inert tree satisfies it. Worse, a new production module reaching records through a class attribute changed a real record\u2019s hash and objective while the copied suite remained **112/112 green**. This reproduces the still-open CW-N23 finding; CW-N24 owns the pending repair. N21\u2019s original `_json_writes` implementation was even narrower and was subsequently proven to miss a local-variable serialization bypass. This is **HOLDS-BUT-NOT-THIS-DROPLET** for the production route, but refuted for N21\u2019s oracle claim.\n\n2. **MAJOR \u2014 N21 left \u00a78 violations in comments/docstrings it touched or added.** The touched module docstring retains decision history\u2014\u201cSol measured this: after two rounds\u2026\u201d\u2014at [regen_twins.py](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/regen_twins.py:3). The newly added `write` docstring at [regen_twins.py](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/regen_twins.py:42) narrates mechanics (\u201cOne node.py call, argv list, no shell\u201d) before giving justification. Both violate HYLLA \u00a78\u2019s no-history/no-how rule.\n\n3. **MINOR \u2014 The proof record\u2019s current-byte citations and telemetry have drifted.** [CW-N21.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/23-2026-08-31-cascade-writes/CW-N21.json:52) cites `_json_writes`, which no longer exists, and its `node_test.py:890\u2013993` anchors now point into unrelated code; the relevant parent cases are currently around lines 1302\u20131355. Its 98/98 count is superseded by the independently observed **112/112**.\n\nAll mutations were confined to `/private/tmp/hylla-gate/CW-N21-lens-20260831-9f4c2a`. Restoring the direct `regen_twins.py` overwrite produced **106/107 red** in the earlier copied suite; the class-attribute second writer genuinely changed `T.json` while the later copied suite stayed **112/112 green**. Repository bytes were not mutated. The actual production route through `node.py` remains functional: the scratch parity probe refreshed one twin, preserved two clauses including a backtick-bearing clause, and refreshed zero on rerun."
+    ],
+    "ts": "2026-09-01T05:30:41Z"
+  }
+}

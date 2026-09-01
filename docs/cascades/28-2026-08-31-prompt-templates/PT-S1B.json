@@ -1,0 +1,66 @@
+{
+  "id": "PT-S1B",
+  "cascade": "prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the V12 rebuild carries the measured crash guard, and the guard is GRADED",
+  "objective": "PT-S1 objective REQUIRES the DL-179 F3/F5 crash model for the V12 rebuild - one BEGIN IMMEDIATE transaction plus a replay probe that tests the SURVIVING artifact rather than the vanished one, BUSY fail-loud with no retry - but PT-S1 acceptance observes only an ordinary migration and a widened key, so an implementation that ships V12 with a naive column_exists probe passes every PT-S1 arm. A requirement that lives in prose and in no oracle is not sealed, and this exact class already lost a table FOREVER: a column_exists probe over a dropped-but-unrenamed database reported already-migrated (measured, docs/evidence/D2B_V11_PROBE.txt LEG E; the contract is recorded at crates/hylla-settings/src/migrate.rs:596-613). THIS DROPLET IS THAT ORACLE AND NOTHING ELSE. It adds no new schema step: it makes the V12 step recover from the half-applied shape by probing the SURVIVING artifact, and it grades that with a database deliberately positioned in that shape - the rebuild table present, the original prompt_templates already dropped, the rename not yet applied. The existing V11 replay test at crates/hylla-settings/src/migrate.rs:2268 exercises V11 only and cannot redden on a V12 defect, which is why a new probe is owed rather than a widened filter. SCOPE FENCE: the DDL const, the SCHEMA_VERSION bump and the copy-across belong to PT-S1 and are NOT re-decided here; this droplet touches only the step probe and its test, in the same file, which is why it is blocked_by PT-S1 and why PT-S2 is blocked_by this node - all three run cargo nextest run -p hylla-settings and no two of them may ever be concurrent.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S1"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A settings.db positioned in the half-applied V12 shape - the rebuild table present holding the copied rows, the original prompt_templates already dropped, the rename not applied - is re-opened and migrates to a readable schema 12, and the row count read back after recovery EQUALS the count recorded on the rebuild table BEFORE the recovery call, rather than the migration reporting already-migrated and leaving no prompt_templates table at all. The population is the SAME generated over-1500-row fixture PT-S1 uses, so the recovery path is graded over ROW COUNT and not over an enumerated handful; a recovery that renames a truncated survivor fails the count equality just as PT-S1 forward path does. One on-disk database, one migration call, one end state, and the state the measured defect produced is the input, so a probe that asks whether the profile column exists fails by skipping the step.",
+    "GUARD, inert-satisfied and LABELLED one per DL-241: a BUSY database returns the typed fail-loud error with no retry and no partial write, per the posture recorded at crates/hylla-settings/src/migrate.rs:607-613. It can only say NO - it catches a retry loop being added to a rebuild step, and it is not evidence that the rebuild is correct."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:596",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the DL-179 F3/F5 crash contract recorded for the V11 rebuild - the model this droplet grades for V12"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:2268",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "the V11 replay test - exercises V11 only and can never redden on a V12 defect"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "SCHEMA_VERSION - bumped by PT-S1 not here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings",
+    "Re-derive the WHOLE-CRATE baseline BEFORE editing and report both numbers. Deliberately not a test(migrate) filter: every hylla-settings test migrates on open, so a schema regression this droplet must not introduce surfaces in prompt.rs tests that the filter would not match.",
+    "FALSIFIER, must be RUN and go RED: replace the surviving-artifact probe with a column_exists probe on the pre-drop table - the half-applied-shape oracle must go RED by reporting already-migrated and leaving the database with no prompt_templates. Restore it and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

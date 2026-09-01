@@ -1,0 +1,121 @@
+{
+  "id": "PT-C1",
+  "cascade": "prompt-templates",
+  "parent": "PT-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the effective prompt becomes a field of hylla_enrichment_context output",
+  "objective": "SEAM ONE OF THREE ON THE MCP SUMMARY PATH, and the one that creates it. Re-derived this session: EnrichmentContextOutput (crates/hylla-mcp/src/tools/enrich.rs:263) carries node_id, content, eligible, ineligible_reason and children and NO PROMPT of any kind, and the handler-side EnrichmentContext (crates/hylla-enrich/src/handlers/context.rs:332) is equally promptless. Per DL-193 no summary is generated through ChatModel, so MCP IS the production call path for every summary prompt and this output is the only place a summary prompt can reach the agent that writes the summary. ADD ONE FIELD carrying the RESOLVED PROMPT OBJECT PT-R3 returns - body, layer badge, body_hash and version - resolved for the node semantic kind through the PT-T3 bridge, the summarize action, and the profile bound to the artifact by PT-S3, with the stored body fetched from the PT-S2 repo through the handle the server already holds at crates/hylla-mcp/src/lib.rs:310 and the taxonomy override rows from PT-T2. PROFILE NAMES ARE NEVER RAW STRINGS: take PT-S0 ProfileName and cite PT-S0 DEFAULT_PROFILE as a symbol, never a literal, because two spellings of the reserved name make every migrated legacy template unreachable. SCOPE FENCE, ENFORCED BY THE SIBLINGS: this droplet does NOT decide the None-settings branch (PT-C2 owns it) and does NOT run the checked render or refuse an unfenced body (PT-C3 owns it); it hands back the resolved object as PT-R3 produced it. SEAM CARRIED DOWN, folded here because node.py has no writer for the seams array: the effective-prompt field on EnrichmentContextOutput is THIS droplet seam and no sibling may add a second prompt-bearing field to that struct. THE RETURN-SIDE OBSERVABLE that this really reaches the agent is the algo_version an agent submits back through SummarySubmissionParam (crates/hylla-mcp/src/tools/enrich.rs:289, the field at :300); it is evidence for the loop, NOT a substitute for the accept-versus-control below. THE SINGLE ORACLE IS THE BYTES OF THAT ONE FIELD ACROSS A SETTINGS ROW PRESENT VERSUS ABSENT.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R3",
+    "PT-T3",
+    "PT-S3",
+    "PT-T2",
+    "PT-P2",
+    "PT-G2",
+    "PT-P5",
+    "PT-P8"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE ON THE RETURNED PROMPT FIELD, ranged over the LAYER, KEY and PROFILE axes on ONE observable. For one node whose raw kind resolves through the PT-T3 production bridge, calling hylla_enrichment_context with a settings-db prompt row present for that (semantic kind, summarize action, profile) under a profile PT-S3 binds to the artifact that is NOT PT-S0 DEFAULT_PROFILE returns a prompt field whose body bytes ARE the stored row body, whose layer badge reads the settings layer, and whose body_hash is the hash of exactly those bytes; deleting ONLY that row and repeating the byte-identical call returns the built-in body bytes with the default layer badge; and rows stored under the SAME profile for a DIFFERENT (semantic kind, action) pair, and under a DIFFERENT profile for the SAME pair, are returned by NEITHER call. Layer and body_hash are READ OFF the returned object rather than inferred, so an implementation that always emits the built-in fails the first arm, one that badges a constant layer fails the second, one that resolves under a hardcoded DEFAULT_PROFILE fails the first because the bound profile is not the reserved one, one that resolves the wrong key fails the third, and one that borrows another profile stored bytes fails the fourth - the cross-PROFILE borrowing DL-262 forbids, against the cross-LAYER continuation it requires. THE ORDER GRADED IS settings THEN builtin AND THERE IS NO CONFIG ARM: the DL-262 correction at docs/MVP_DECISIONS_LOG.md:9793 records that crates/hylla-config has ZERO prompt surface, so supplying no config value is CORRECT. WHAT THIS CLAUSE DOES NOT RANGE, LABELLED SO IT IS NOT READ WIDER THAN IT IS: it does not range over SEMANTIC KINDS, because DL-195 (docs/MVP_DECISIONS_LOG.md:5001) makes the raw universe user-declared and open - that axis is PT-G2, which reads the declared required set at run time; and it does not range over prompt-bearing SURFACES, because no production registry of surfaces exists to iterate, so a NEW MCP tool returning a prompt without resolving it reddens NOTHING in this branch. That residual is named rather than disclaimed away; the nearest reachable mechanism is PT-N, which enumerates from the generated tool registry, and widening onto it is flagged to orch as owed."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/enrich.rs:263",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "EnrichmentContextOutput - the struct that carries no prompt today; this droplet adds the field"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/enrich.rs:289",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "SummarySubmissionParam with algo_version at :300 - the return-side observable that the prompt was really consumed"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/handlers/context.rs:332",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "EnrichmentContext in the handler crate - equally promptless; re-derived this session"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:310",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "settings as an Option on the server; the fail-loud accessor is at :583 and PT-C2 owns the None branch"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R3.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "the resolution object this field carries - body, layer, body_hash, version; do not mint a rival shape"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "critical",
+      "label": "section 3 G12 bar - consumed by a production call path; registry presence is NOT acceptance"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9793",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 correction - settings then builtin, NO config arm, and cross-PROFILE borrowing forbidden while cross-LAYER continuation is required"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 90,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(enrichment_context_effective_prompt)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. NARROWEST-COMMAND DISJOINTNESS: PT-C2 and PT-C3 edit the SAME file and run the SAME -p hylla-mcp suite, so both are blocked_by this droplet and none of the three ever runs concurrently with it; PT-P2 test(ingest_profile) and PT-N test(gate_no_agent_prompt_mutation) also run -p hylla-mcp, and this droplet is blocked_by PT-P2 while PT-N is ordered after the whole PT-C branch.",
+    "IT IS ALSO blocked_by PT-G2 AND THAT EDGE REPLACED A DEADLOCKING ONE. The old edge was blocked_by PT-G, the PARENT, whose require_children_complete could not be met because its child PT-G6 waited on PT-C - a cycle the stored blocked_by graph could not show. The real constraint is narrower and is what PT-G2 encodes: PT-G7, PT-G1, PT-G5 and PT-G3 MUTATE crates/hylla-llm/src/prompts/mod.rs and modules beside it, this droplet runs -p hylla-mcp which builds hylla-llm from source, and a mid-edit hylla-llm reads as a product failure here. PT-G2 is the tail of that chain, so one edge orders the whole segment.",
+    "THE BOUND PROFILE IN THIS TEST MUST NOT BE PT-S0 DEFAULT_PROFILE, and three extra rows must be stored - a same-profile row for a different (semantic kind, action) pair and a different-profile row for the same pair - or the key and profile arms are vacuous and a hardcoded resolver passes.",
+    "FALSIFIER, must be RUN and go RED, mutating PRODUCTION this node owns: make the resolution ignore the stored body and always return the built-in - the settings arm must go RED on the body bytes AND on the layer badge; separately badge a constant layer while leaving the bytes correct - the control arm must go RED on the layer alone, which discriminates a real badge from a hardcoded string; separately resolve under DEFAULT_PROFILE instead of the artifact-bound profile - the settings arm must go RED; separately resolve a different (semantic kind, action) pair - the key arm must go RED by returning the other stored row; separately widen the lookup to match on (key, action) alone so any profile row can answer - the cross-PROFILE arm must go RED, which is the borrowing DL-262 forbids. Restore all five and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T14:05:00Z",
+      "by": "planner",
+      "basis": "production unchanged; the acceptance gained the key and cross-profile arms and two extra falsifier directions, so only test_loc moves 120 to 165",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 90,
+        "test_loc": 165,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 120,
+          "measured": 165
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "id": "PT-G4",
+  "cascade": "prompt-templates",
+  "parent": "PT-G",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the register-lint inventory is DECLARED, never compiled",
+  "objective": "THE FIRST OF THREE NODES MINTED TO OWN THE ENFORCEMENT HALF OF INV-100, because round two refuted this branch for leaving stored_summaries_pass_register_lint GATE-OWED with no build node behind it and an owed gate with no owner is the exact thing the seal exists to catch. REFUSING A STORED SUMMARY IS HYLLA ENFORCING A DECLARATION, NEVER A COMPILED POLICY (HYLLA.md section 1 first rule), so the banned-form inventory and the sentence bounds are a DECLARATION resolved through hylla-config before any predicate exists. SHAPE, copied in form from resolve_file_root_kinds (crates/hylla-config/src/ingest.rs:34) and INGEST_DEFAULTS_TOML (crates/hylla-config/src/ingest.rs:18): a new crates/hylla-config/src/register_lint.rs shipping a defaults TOML a user can pick up and edit, a dotted key, a resolve function returning the declared inventory as Resolved with its Provenance, ConfigError MissingKey when the key is absent and ConfigError EmptyInventory when it is explicitly empty. THE DECLARATION CARRIES TWO SENTENCE BOUNDS, NOT ONE: the template instruction half and a stored summary are different shapes, and one number serving both would be a compiled compromise no user could unpick. THE DEFAULT FORMS ARE SEEDED FROM WHAT HYLLA.md SECTION 8 ALREADY FORBIDS IN PROSE - filler and hedging openers, and the correction-narrative forms (a date, a round number, a DL number used as narrative, a description of a prior version) - so the shipped declaration is our own written rule made machine-readable rather than a new invention. WHY NOT PT-M resolve_layered: that mechanism exists for a PROFILE-QUALIFIED prompt key that must also read settings.db, while a register declaration is operator-level and complete inside the config cascade; reaching for the three-layer mechanism would owe a settings layer nobody in this cascade wires, and an unowned seam is what round two refuted. SCOPE FENCE: this droplet DECLARES, it does not lint. The predicate is PT-G5 and the write-path enforcement is PT-G6. WHAT HAPPENS WHEN A NEW BANNED FORM APPEARS TOMORROW: it is added to the declaration and every consumer picks it up with no code change, because nothing downstream enumerates forms - PT-G5 ranges over the resolved inventory and PT-G6 ranges over it again on the write path. THE SINGLE ORACLE IS THE RETURN OF THE RESOLVE FUNCTION across its four arms.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-T",
+    "PT-T3"
+  ],
+  "paths": [
+    "crates/hylla-config/src/register_lint.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE, ON THE LAYER. A banned form declared ONLY in the shipped defaults resolves into the inventory with Provenance Default, and the SAME dotted key redeclared in a TOML layer resolves to the TOML forms with Provenance File - accept-versus-control on one resolve function with the layer read OFF the Resolved rather than inferred, so a resolver that always returns the shipped defaults fails the second arm. THIS IS AN OPERATOR-LEVEL DECLARATION AND NOT THE PROMPT-BODY CASCADE: the DL-262 correction at docs/MVP_DECISIONS_LOG.md:9793 voids a prompt-body config arm because hylla-config has ZERO prompt surface, and this key space is real because this droplet mints both sides of it in crates/hylla-config/src/register_lint.rs.",
+    "ORACLE, ON WHAT THE SHIPPED DECLARATION MUST ACTUALLY CONTAIN - the clause that makes one arbitrary banned form insufficient. Every form in the declaration carries a declared CATEGORY tag, and the resolved DEFAULT inventory covers each of the register violations HYLLA.md section 8 names: a filler opener, a hedging opener, a date used as narrative, a round or version number used as narrative, a DL number used as narrative, and a description of a prior version of the thing. The gate ranges over the CATEGORY SET read off the resolved value - never a list written in the test - and goes RED naming any category with no form behind it, so a category added to the declaration tomorrow is graded with no test edit.",
+    "GUARD, labelled and inert-satisfied, and deliberately SPLIT OUT of the clause above because a cardinality pin described under an ORACLE label is the mislabelling this cascade has been refuted for: the category set is asserted non-empty and its cardinality pinned. It can only say NO to a category silently dropped from the shipped declaration; it proves no coverage of its own, which is clause two ranging read. WHAT NEITHER COVERS, NAMED: a narrative category nobody has declared is invisible here, and the six categories are exactly those HYLLA.md section 8 already writes down - this declaration makes an existing written rule machine-readable and claims nothing wider.",
+    "ORACLE, ON FAIL-LOUD AND ON THE BOUNDS. An explicitly empty inventory returns EmptyInventory and an absent key returns MissingKey, both naming the exact dotted key; and BOTH sentence bounds - the template-instruction bound and the stored-summary bound - come back as DECLARED values, are distinct keys, and their shipped defaults are pinned literals read off the resolved value. An empty inventory that silently matches nothing is a lint that can only ever say YES, a compiled bound is a policy no user can unpick, and one bound serving both shapes is a compiled compromise."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "resolve_file_root_kinds - the declared-inventory idiom to copy in shape, MissingKey at :28 and EmptyInventory at :29"
+    },
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:18",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "INGEST_DEFAULTS_TOML - defaults shipped as an editable declaration, not compiled behaviour"
+    },
+    {
+      "ref": "SPEC.md:345",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-100 gate line, re-derived - the statement is at :344 and the F and G line at :345, one BELOW what PT-G and PT-G3 currently cite"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "high",
+      "label": "section 8 prose rules the default banned forms are seeded from, and section 1 first rule that makes this a declaration rather than a constant"
+    },
+    {
+      "ref": "crates/hylla-config/src/register_lint.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the new declaration module"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9793",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 correction - the voided config arm is the PROMPT-BODY one; this operator-level declaration is real because this droplet mints both sides of it"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 90,
+    "test_loc": 95,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-config -E 'test(register_lint)'",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is disjoint from PT-M test(layered) and PT-T test(prompts), and this droplet is blocked_by PT-T so no two hylla-config droplets hold the crate at once.",
+    "IT IS ALSO blocked_by PT-T3, AND THAT EDGE IS A COMPILE COLLISION RATHER THAN A SHARED FILE. PT-T3 adds hylla-config as a NORMAL dependency of hylla-llm and then runs the -p hylla-llm suite, which compiles hylla-config from source; this droplet EDITS crates/hylla-config/src/lib.rs and adds a module to it. A file-overlap check sees nothing here, which is exactly why the edge is written down: PT-T3 must be complete before this droplet holds the crate. PT-G5 and PT-G3 later hold crates/hylla-config/src/register_lint.rs for their falsifiers and are both ordered strictly after this droplet.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating THIS nodes production file: make resolve ignore the TOML layer and always return the shipped defaults - the Provenance File arm must go RED on BOTH the layer and the returned forms. Restore and show GREEN.",
+    "FALSIFIER TWO, THE CATEGORY-COVERAGE ONE, must be RUN and go RED: delete every form carrying ONE category tag from the shipped defaults TOML - the category arm of clause two must go RED NAMING that empty category, which is what proves the clause is not satisfied by one arbitrary form; separately drop the category tag field entirely - that arm must go RED rather than degrade to counting forms; separately delete an entire category from the declaration - the clause-three cardinality GUARD must go RED, which is the only thing that guard can detect and is why it is labelled one. Restore all three and show GREEN.",
+    "FALSIFIER THREE, must be RUN and go RED: delete the empty-inventory check - the EmptyInventory arm must go RED; separately hardcode one sentence bound instead of reading it from the declaration - the declared-bound arm must go RED; separately make both bounds read the SAME key - the distinct-keys arm must go RED. Restore all three and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

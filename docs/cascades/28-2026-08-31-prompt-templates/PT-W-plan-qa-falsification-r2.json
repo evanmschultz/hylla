@@ -1,0 +1,45 @@
+{
+  "id": "PT-W-plan-qa-falsification-r2",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: SUB-PLAN: the editing surfaces become profile-aware",
+  "objective": "CAN THE CLAIM BE FALSE? Attack it to REFUTE. A refuted verdict with a concrete reproducible defect is a SUCCESS; a manufactured finding is worse than none. TARGET PT-W. Read PT-W.json in full - it is the authority and this brief is orientation only. Read DL-253, DL-114, DL-195, DL-10 and HYLLA.md section 1's prompt bullet; this cascade IMPLEMENTS those rulings and must not re-litigate them.\n\nWHERE TO SPEND YOUR ATTENTION: whether the FE can still write a row no resolver reads, which is exactly today's defect. Also check the negative: a gated agent MCP must NOT be able to mutate prompts.\n\nSTANDING CHECKS: every acceptance clause is either an ORACLE an inert change FAILS or a GUARD that is inert-satisfied and LABELLED one (DL-241); every anchor_state 'existing' resolves against real bytes; no two droplets able to run concurrently share a file, a suite or a migration without a blocked_by; and no seam is named but unowned.\n\nTWO FACTS THAT CONSTRAIN EVERY BRANCH, verified this session: a settings-db prompt row is read by NO model path today, and hylla-config has no prompt key at all - so any claim that a declaration reaches a model is a claim about NEW wiring, not existing wiring. And there is no canonical node-type enumeration: NodeCore.kind is a free-form string, measured at 92 distinct kinds of which the registry recognises 3.\n\nRECORD YOUR OWN OUTCOME through node.py; set status in_progress first, since outcome refuses pending-to-complete. --value refuses text containing a backtick pair - use --value-file, ONE FILE PER ELEMENT. Never write to another node.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - which anchors resolved, which acceptance clauses are oracles versus guards, and which seams have owners - not what the record asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings. Report the counts you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-W",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/PT_W_R2_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/PT-W-plan-qa-falsification-r2.jsonl",
+      "VERDICT: REFUTED\n\n1. **BLOCKING \u2014 PT-W can close without doing anything.** [PT-W.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-W.json:28) has `acceptance: []`, has no direct children, and relies on `require_children_complete` at line 136. The repository explicitly states that this flag is unenforced and vacuous over no children ([CASCADE_METHODOLOGY.md](/Users/evanschultz/Developer/hylla/hylla/main/docs/CASCADE_METHODOLOGY.md:410)). Thus a no-op sub-planner can mark PT-W complete after its blockers clear. The intended profile, source-badge, fence-refusal, and reset duties are ORACLES because current inert bytes fail them; the no-orch-MCP clause is an accurately labelled GUARD, with the broader negative owned by PT-N. None has a concrete PT-W child, grading owner, or formal acceptance observable yet.\n\n2. **BLOCKING \u2014 round 1\u2019s missing-dependency finding was not repaired.** [PT-W.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-W.json:9) requires direct `hylla-llm` dependencies for `hylla-fe-api` and `app/src-tauri`, while explicitly forbidding builders from adding them. Neither manifest currently contains that dependency ([hylla-fe-api/Cargo.toml](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-fe-api/Cargo.toml:20), [app/src-tauri/Cargo.toml](/Users/evanschultz/Developer/hylla/hylla/main/app/src-tauri/Cargo.toml:67)), neither manifest is in PT-W\u2019s paths, and no droplet owns those edits or grades them. PT-T3 owns only the different `hylla-llm \u2192 hylla-config` edge. \u201cOrchestrator applies it\u201d is not a node, acceptance owner, or observable.\n\n3. **BLOCKING \u2014 the Tauri effective-resolution seam lacks required state and write scope.** `prompt_list_impl` currently receives only `&SettingsDb` ([settings_cmds.rs](/Users/evanschultz/Developer/hylla/hylla/main/app/src-tauri/src/settings_cmds.rs:265)). `HyllaState` retains the API, settings handle, and donor\u2014but not the startup `Cascade` or model/provider resolution inputs ([hylla.rs](/Users/evanschultz/Developer/hylla/hylla/main/app/src-tauri/src/hylla.rs:34)). PT-R3\u2019s planned `EffectivePrompt` requires config-layer input plus model/provider provenance, yet PT-W excludes `hylla.rs` from its edit scope. Therefore its Tauri child cannot honestly implement the promised three-layer effective list through declared paths.\n\n4. **BLOCKING \u2014 delete/reset semantics contradict the named-profile miss contract.** PT-W says deleting an override leaves the row visible as `Builtin`. PT-S2 requires a missing row for a named profile to return `PromptNotFound` and never read `DEFAULT_PROFILE` ([PT-S2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-S2.json:9)); PT-R3 likewise requires `PROFILE MISS` to fail rather than degrade to builtin ([PT-R3.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-R3.json:25)). Deleting a `chem-epub` override cannot both display a builtin and fail loudly. Reset must distinguish the default profile from named profiles and receive separate observables.\n\n5. **MAJOR \u2014 touched comments violate HYLLA.md \u00a78 and become false.** The badge comment narrates behavior, cites a DL ruling, and says the source is \u201calways Settings\u201d ([PromptTemplatesSection.tsx](/Users/evanschultz/Developer/hylla/hylla/main/app/src/settings/sections/PromptTemplatesSection.tsx:230)); the adjacent Playwright comment repeats the ruling history ([settings-prompts.spec.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/tests/e2e/settings-prompts.spec.ts:212)). PT-W explicitly changes both locations but requires only the \u00a79 FE bar. Section 8 bans narration and DL/history references and requires touched prose to remain true ([HYLLA.md](/Users/evanschultz/Developer/hylla/hylla/main/HYLLA.md:665)). The plan must require these comments\u2019 removal or replacement with a genuinely necessary, truthful WHY.\n\n6. **MINOR \u2014 the FE validation command lacks its required working directory.** PT-W records `pnpm test:e2e`, but the repository root has no `package.json`; the script exists under `app/package.json`. The command must specify `pnpm --dir app test:e2e` or an `app/` working directory, along with the real-devserver bootstrap it assumes.\n\nAll eleven `existing` context anchors resolve at their exact current lines; both `new` Rust files are absent as declared. The only PT-W file overlap is with PT-S2 on `devserver.rs` and `settings_cmds.rs`, and the direct `PT-W blocked_by PT-S2` edge orders it correctly. The required baseline passed: 336 tests run, 336 passed, 2 skipped.\n\nNo repository or Git mutation was made. The only mutation was Cargo scratch output under `/private/tmp/hylla-gate/PT-W-r2.Ekb6P4`."
+    ],
+    "ts": "2026-09-01T04:03:03Z"
+  }
+}

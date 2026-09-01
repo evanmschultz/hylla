@@ -1,0 +1,137 @@
+{
+  "id": "PT-R5",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the DECLARED no-fence form: the only way to have no fence, and it must be written",
+  "objective": "DL-253 RULING 4 (docs/MVP_DECISIONS_LOG.md:9190) ends with the clause this cascade kept promising and never owned: a user who deliberately wants no fence MUST SAY SO AS A DECLARATION, not achieve it by omission. THIS DROPLET IS THAT OWNER, and it is the smallest form consistent with RULING 3: the declaration lives IN THE BODY, where the person editing the prompt meets it, never in a config flag they would never see.\\n\\nTHE ROUND-3 BLOCK IS LIFTED - THE SPEC AMENDMENT NOW EXISTS AND THIS DROPLET IS DISPATCHABLE. DL-263 (docs/MVP_DECISIONS_LOG.md:9845) ruled the carve-out and it is written into SPEC INV-102 at SPEC.md:363, with the falsifier line rewritten at SPEC.md:364 so that the violation is an unfenced render WITHOUT the declaration and the GATE-OWED every_template_fences_interpolated_content applies to every template that does NOT declare the exception. The former DO-NOT-DISPATCH text and its claim that INV-102 is unconditional are WITHDRAWN as stale. DL-263 is flagged SECURITY-ADJACENT and easy to overturn: if the developer refuses the carve-out, this droplet is DELETED and the PT-R2 unconditional refusal stands as the whole contract - that remains a clean outcome and must not be worked around by softening the gate instead.\\n\\nALL FOUR DL-263 CONDITIONS ARE REQUIRED, ALL FOUR ARE SEPARATELY FALSIFIABLE HERE, AND THE CARVE-OUT IS VOID IF ANY IS MISSING. (1) DECLARED: the absence of the fence is an explicit declaration in the body, in a declared slot family, never inferred and never a side effect of editing. (2) VISIBLE: the render REPORTS UNFENCED as an explicit discriminant on the outcome, so a host can log or refuse it and nothing about it is silent. (3) NEVER THE DEFAULT AND NEVER INHERITED: every shipped builtin stays FENCED, and a new profile, a new node type, a copied template and an unmigrated row all resolve to FENCED - the opt-out attaches to the EXACT BODY BYTES that declare it and to nothing else, so it may not be cached on a renderer, carried across calls, attached to a profile or a registry entry, or survive the removal of the declaration from a copied body. Condition 3 is the one round 4 found ungraded and the acceptance below now ranges it over the whole shipped registry rather than sampling one body. (4) BOTH FAMILIES PRESENT IS REFUSED: a body carrying the fence markers AND the declared no-fence marker is a contradiction and is a typed refusal, never a precedence rule.\\n\\nTHE SYNTAX IS SETTLED HERE, AT PLAN TIME, AND IT IS ASSERTED IN THE ACCEPTANCE RATHER THAN ONLY DESCRIBED, because round 3 found the form invented downstream with no bytes behind it and round 4 found the spelling reachable only from prose: the closed slot vocabulary PT-R1 declares gains a FOURTH family, a single constant declared beside HYLLA_DATA_OPEN at crates/hylla-llm/src/fence.rs:17 and HYLLA_DATA_CLOSE at :20, in the SAME double-angle-bracket token family and spelled HYLLA_UNFENCED_CONTENT inside those brackets, exported as UNFENCED_CONTENT_SLOT and carrying its own short WHY exactly as the fence markers do. It is a SLOT, not a pair: there is nothing to enclose. A body using it is DECLARING that this template deliberately interpolates content outside a fence. No part of the form is open and none of it may be re-chosen downstream.\\n\\nBEHAVIOUR: the checked render from PT-R2 branches - content plus a declared untrusted slot renders fenced and reports FENCED; content plus a declared UNFENCED slot renders unfenced AND THE OUTCOME SAYS SO; content with NEITHER declared stays the PT-R2 refusal; both declared is refused.\\n\\nTHIS IS ENFORCE-THE-DECLARATION, HYLLA.md FIRST RULE, NOT A LOOPHOLE: Hylla does not decide whether a template is fenced, it refuses to let the answer be decided by an accidental deletion, and it reports what the declaration actually was. HONESTY, DL-253 RULING 5: nothing in this droplet may be described as defending against prompt injection, and the unfenced form is exactly the case where no defence is claimed at all.\\n\\nWHAT THIS DROPLET DOES NOT OWN, STATED SO NOBODY READS IT AS COVERED: EDITOR visibility of the unfenced state is a surface obligation of the PT-W branch (PT-W7 owns showing what the backend returned) and is OWED THERE, not here; this droplet owns the report at the render seam only. The MCP wire report is PT-C3. UNKNOWNS AND SEAMS FOLDED INTO THIS PROSE because node.py has no writer for those arrays: the declared no-fence FORM is THIS droplet seam and no sibling may re-choose it.\\n\\nCROSS-BRANCH REPORT, NOT AN EDIT: PT-G1 plans to discharge the INV-102 marker by sampling ONE stored custom body. A concurrent agent owns PT-G1. Whatever it asserts must be written against the DECLARATION per SPEC.md:364 and must range over bodies rather than sample one.\\n\\nSERIALISATION: it edits crates/hylla-llm/src/fence.rs, which PT-R1 owns, and crates/hylla-llm/src/prompts/render.rs, which PT-R2 owns, so it is blocked_by both; it is additionally blocked_by PT-T3 because PT-T3 runs under -p hylla-llm and this branch is one strict chain.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R2",
+    "PT-T3"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/fence.rs",
+    "crates/hylla-llm/src/prompts/render.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "DL-263 CONDITIONS 1 AND 2 ON ONE FUNCTION. One body and one content argument, rendered twice through the checked render, differing ONLY in whether the declared unfenced-content marker is present: with the declaration the render succeeds, the content appears verbatim with no fence markers around it, and the returned outcome REPORTS UNFENCED as an explicit discriminant read off the outcome rather than inferred from the absent markers; without it the identical call is refused by the PT-R2 named error. THE FORM IS ASSERTED IN BYTES, NOT ONLY DESCRIBED: the declaring body is built from the exported constant UNFENCED_CONTENT_SLOT, and the test asserts that constant bytes are the double-angle-bracket token spelling HYLLA_UNFENCED_CONTENT, so a builder choosing a different marker fails rather than passing on a marker of its own invention. Accept-versus-control on one function, so an inert change fails the accept arm because no such declaration exists today, and a render that quietly drops the unfenced report fails it too.",
+    "DL-263 CONDITION 3, RANGED OVER THE SHIPPED POPULATION RATHER THAN SAMPLED: NEITHER DEFAULT NOR INHERITED. Iterating EVERY shipped builtin body in the registry - enumerated by an exhaustive match over PromptKind so a kind added tomorrow fails to compile until it is covered, with the iterated count asserted non-zero and equal to the registry cardinality - every builtin renders FENCED and NONE reports UNFENCED. And the opt-out attaches to the exact body bytes that declare it and to nothing else: in the SAME process and through the SAME renderer, immediately after a declaring body has rendered UNFENCED, a body whose bytes are that declaring body with the declaration REMOVED - the copied-template and unmigrated-row case - is refused by the PT-R2 named error rather than rendering unfenced, and a DIFFERENT registered key rendered next still reports FENCED. So an implementation that caches the unfenced state on the renderer, attaches it to a profile or a registry entry, ships one unfenced builtin, or lets it survive removal of the declaration FAILS, while a strictly per-body decision passes.",
+    "GUARD, inert-satisfied and LABELLED one per DL-241, DL-263 CONDITION 4: a body declaring BOTH an untrusted slot and an unfenced slot is refused by that same named error rather than resolved by precedence. It can only say NO - it stops an ambiguous declaration being silently resolved in one direction, and it is not evidence that either branch works."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9190",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULING 4 verbatim - a user who deliberately wants no fence must say so as a declaration"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9845",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 - the carve-out and its FOUR required conditions; this droplet grades all four"
+    },
+    {
+      "ref": "SPEC.md:350",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 statement - EVERY template interpolating corpus content fences it; the carve-out that follows is what makes this droplet dispatchable"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 ONE CARVE-OUT as amended by DL-263 - declared visible never-default never-inherited and dual-family refusal"
+    },
+    {
+      "ref": "SPEC.md:364",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 falsifier line as amended - the violation is an unfenced render WITHOUT the declaration and the GATE-OWED every_template_fences_interpolated_content applies to every non-declaring template"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:17",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 - the token family and declaration site the fourth family joins"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R2 checked render - the function this declaration branches inside"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "high",
+      "label": "DL-262 - an invariant is amended in SPEC.md by a dated ruling never reinterpreted in the node that needs the exception; DL-263 is that amendment"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 60,
+    "test_loc": 80,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E test(no_fence_declaration)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. Re-derive that the substring matches nothing pre-existing before adopting it; if it does, narrow it and record the observed collision.",
+    "cargo check -p hylla-llm -p hylla-harness -p hylla-concept --all-targets - the measured blast radius: this droplet adds a const beside the fence markers and a variant-bearing outcome, and the only production consumers outside hylla-llm are crates/hylla-harness/src/workflow.rs:504 and crates/hylla-concept/src/analogy/verdict.rs:199.",
+    "FALSIFIER FOR CONDITIONS 1 AND 2, must be RUN and go RED, mutating THIS node production files: make the checked render treat ANY body with no untrusted slot as unfenced, without requiring the declaration - the control arm must go RED by rendering where a refusal was owed, which is precisely the loseable-by-omission case DL-253 forbids; separately drop the unfenced discriminant from the outcome so the caller cannot tell - the accept arm must go RED; separately change the constant bytes to a marker of the builder own choosing - the form assertion must go RED. Restore all three and show GREEN.",
+    "FALSIFIER FOR CONDITION 3, and it is the one round 4 found missing - it must go RED on the RANGED clause while the conditions 1 and 2 clause stays GREEN, so the two are shown to discriminate: cache the unfenced decision on the renderer after the first declaring body, so a subsequent body with the declaration removed still renders unfenced - the inheritance half must go RED; separately add the declared unfenced slot to ONE shipped builtin body - the registry half must go RED naming that kind; separately replace the exhaustive PromptKind enumeration with a hardcoded sample of one - the cardinality assertion must go RED. Restore all three and show GREEN.",
+    "FALSIFIER FOR CONDITION 4: make a body carrying both marker families resolve by precedence to the fenced branch instead of refusing - the guard must go RED. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-conformance-sweep",
+      "body": "VERDICT: UNBLOCKED AND STRENGTHENED. The stale DO-NOT-DISPATCH text is gone: the amendment it waited for EXISTS, re-derived at SPEC.md:363 (the DL-263 carve-out) and SPEC.md:364 (the falsifier line, now naming an unfenced render WITHOUT the declaration and scoping the owed gate to non-declaring templates). Every cited coordinate in this node was re-derived this session: the old SPEC.md:362 citation is the delimiter-choice sentence, not the falsifier, and the old DL-262 coordinate 9739 is unrelated version-range text - DL-262 begins at 9757 and its correction block at 9793. ALL FOUR DL-263 CONDITIONS ARE NOW SEPARATELY FALSIFIABLE: acceptance[0] declaration plus UNFENCED report plus the marker BYTES (round 4 found the spelling reachable only from objective prose, so UNFENCED_CONTENT_SLOT and the HYLLA_UNFENCED_CONTENT token are now asserted in the clause); acceptance[1] condition 3, RANGED over the whole shipped builtin registry by exhaustive PromptKind match with a non-zero cardinality assertion, plus the copied-body and same-renderer inheritance witnesses - this is the gap the lens found, where a new profile, builtin, copied template or unmigrated row inheriting UNFENCED reddened nothing; acceptance[2] condition 4 as a labelled guard. test_loc re-derived 80 to 165. SCHEDULING DEFECT FOUND AND HALF-FIXED IN MY OWN SCOPE: PT-R5 mutates crates/hylla-llm/src/fence.rs and prompts/render.rs while PT-R3, PT-R4, PT-G7, PT-G1, PT-G5, PT-G3 and PT-G2 all RUN -p hylla-llm, and PT-R5 carried no edge to any of them - a builder mutating a crate co-scheduled with agents running that crate suite. I added blocked_by PT-R4 and PT-G7 to my own node. OWED NON-WRITABLE EDIT, ORCHESTRATOR: the G-branch gates must land AFTER the declared form, both because of the shared suite and because SPEC.md:364 now writes the INV-102 gate against the DECLARATION - run: python3 -B .claude/skills/cascade/node.py block docs/cascades/28-2026-08-31-prompt-templates --id PT-G1 --on PT-R6 (PT-R6 rather than PT-R5, because PT-R6 also runs -p hylla-llm immediately after and would otherwise stay concurrent with G1). OWED, PT-W BRANCH, OUTSIDE MY SCOPE AND NOT EDITED: PT-W3 and PT-W5 grade only that an undeclared body is refused at the write surfaces, so a builder that refuses EVERY non-fenced body - including a DECLARED-unfenced one - stays green and silently voids DL-263 condition 1 at the two write paths; and PT-W7 shows the refusal but nothing grades DL-263 condition 2 at the EDITOR, which the ruling requires (the editor shows it). Both need a declared-unfenced arm and an edge to PT-R5."
+    },
+    {
+      "ts": "2026-09-01T00:01:00Z",
+      "author": "planner-conformance-sweep",
+      "body": "CORRECTION TO MY PREVIOUS COMMENT ON THIS NODE, MEASURED RATHER THAN ARGUED: I DID add blocked_by PT-R4 and PT-G7 and then REMOVED BOTH, because check_nodes reported CYCLE - only 57 of 93 nodes topologically ordered - with the R4 edge present. blocked_by on PT-R5 is therefore back to PT-R2 and PT-T3 exactly as before. THE CYCLE IS REAL AND THE DIRECTION IS THE PROBLEM: PT-C3 now waits on PT-R5, PT-C5 and PT-C6 wait on PT-C3, PT-G6 waits on PT-C6, and PT-R4 waits on PT-G2 - so ordering PT-R5 AFTER PT-R4 closes a loop through the G branch. THE ORDER THAT ACTUALLY WORKS IS THE OPPOSITE ONE AND IT MUST BE WRITTEN ON NODES I MAY NOT TOUCH: PT-R5 belongs EARLY in the -p hylla-llm chain, immediately after PT-R2 and PT-T3, with the later hylla-llm holders waiting on it. OWED, ORCHESTRATOR, and each must be re-run through check_nodes because I could not test them: python3 -B .claude/skills/cascade/node.py block docs/cascades/28-2026-08-31-prompt-templates --id PT-R3 --on PT-R5 ; then --id PT-G7 --on PT-R5 ; then --id PT-R6 --on PT-R3 if PT-R6 would otherwise sit concurrent with the R3-R4 pair. THE HAZARD IF NOTHING IS DONE: PT-R5 MUTATES crates/hylla-llm/src/fence.rs and prompts/render.rs while PT-R3, PT-R4, PT-G7, PT-G1, PT-G5, PT-G3 and PT-G2 all RUN -p hylla-llm, which is the co-scheduling HYLLA.md section 5 forbids, and PT-G1 additionally cannot grade the INV-102 gate against the DECLARATION (SPEC.md:364) until PT-R5 has landed."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "by": "planner-conformance-sweep",
+      "basis": "test_loc raised from 80: the DL-263 condition-3 clause now ranges over the ENTIRE shipped builtin registry by exhaustive PromptKind match with a cardinality assertion, plus the same-renderer inheritance witness and the dual-family guard. Production is unchanged - the added assertions are all test-side.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 60,
+        "test_loc": 165,
+        "prod_files": 2
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 80,
+          "measured": 165
+        }
+      }
+    }
+  ]
+}

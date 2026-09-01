@@ -1,0 +1,94 @@
+{
+  "id": "EV-2",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "GDD commit retires embeddings for nodes it closes (promote_working leg)",
+  "objective": "THE LIVE GDD-COMMIT ROUTE IS THE ONE ACTUALLY REACHABLE FROM MCP, AND IT IS THE SECOND WIRING OF THE EV-1 INVARIANT. hylla_gdd_commit reaches promote_working, which promotes open working rows forward (crates/hylla-storage-libsql/src/promote.rs:300-315), re-stamps pre-session committed closes to committed(N+1) (:342-357) and deletes closed working residue (:363-371), committing at :482. A node the session DELETED therefore ends with no open nodes row, and promote.rs holds ZERO production references to node_embeddings, so its vector stays open and top_k returns it at HEAD. An executed probe observed exactly that: open node rows for the deleted id = 0, embedding rows total=1 open=1, top_k hits containing the deleted id. CALL THE HELPER EV-1 MINTS. Do not write a second sweep, do not inline the SQL, do not add a promote-specific retirement list - the invariant belongs to the transaction boundary and this is its second call site. It must run INSIDE the same promotion transaction, after the node legs, at the committed(N+1) snapshot the promotion closes at, so the retirement is atomic with the promotion and rolls back with it. WHY THE CLOSE SNAPSHOT MATTERS: the re-stamp moves pre-session closes forward to next_scale (:342-357), so a retirement computed at the working-band snapshot would carry a GDD working value, which the EV-1 helper rejects loudly by design. Use the committed promotion snapshot. THE SCOPE ARGUMENT IS NOW GRADED, AND THAT IS WHY THIS DROPLET GREW. A cross-family lens exhibited a counterimplementation in which EV-1 is correct but promote_working calls the helper with the WRONG SCOPE TRIPLE: every structural guard in the old acceptance array - atomic placement, committed snapshot, one helper, no duplicate SQL - still passed, so route 2 stayed correct while route 1 was vacuous. The helper takes scope_kind, artifact_id and branch as three separate parameters (crates/hylla-storage-libsql/src/vector.rs:623-629), which is exactly how a wrong triple gets passed silently. The new test file this droplet owns, crates/hylla-storage-libsql/tests/promote_sweep_scope.rs, grades the argument in BOTH directions from ONE fixture: a second live scope that must remain untouched catches an over-broad predicate, and the promoted scope catches a wrong or stale one. THE ROUTE-1 ORACLE ALREADY EXISTS: probe_gdd_commit_route_deleted_node_still_returned_by_top_k in crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs, untracked and red by design. Do not edit, ignore, delete or duplicate it; its SHA-256 is recorded on EV-INTEGRITY and re-derived after this droplet. After this droplet BOTH tests in that file are green, which is why its validation runs the whole binary rather than one filter. WHAT THIS DROPLET DOES NOT CLAIM: that a FUTURE writer cannot close a node window without calling the sweep. This crate has 24 tx.commit sites and no single chokepoint, so that universal is owned by EV-2b and is not asserted here.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-1"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/promote.rs",
+    "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "After advance_working_set(Close) on a committed node followed by promote_working, the deleted identity has ZERO open node_embeddings rows and top_k at HEAD does not return it - observed by the pre-existing test probe_gdd_commit_route_deleted_node_still_returned_by_top_k passing UNMODIFIED",
+    "THE SCOPE TRIPLE PASSED TO THE SWEEP IS GRADED, NOT ASSUMED - this closes the wrong-scope counterimplementation in which route 2 stays correct while route 1 is vacuous. New test file this droplet owns, crates/hylla-storage-libsql/tests/promote_sweep_scope.rs, ONE fixture with TWO scopes: scope S1 = (artifact A, branch main) runs the GDD close plus promote_working; scope S2 = (artifact B, branch main) holds a LIVE node whose node row and embedding row are both OPEN. After the promotion, BOTH halves are asserted: S1 has zero open embedding rows for the deleted identity, AND S2 embedding row is STILL OPEN and unchanged. A promotion that passes a WRONG triple (another scope, a stale one, or the working band) fails the first half; a promotion that passes an OVER-BROAD or scope-free predicate fails the second. One observable of one seam - the scope argument at the call site - which the previous acceptance array never graded at all",
+    "The retirement is ATOMIC with the promotion: it runs inside the same libsql transaction as the node re-stamp and residue delete, so a failure anywhere in the promotion leaves both the node rows and the embedding rows untouched (GUARD)",
+    "The close snapshot handed to the sweep is the COMMITTED promotion snapshot, never a GDD working-band value - a working-band value is rejected by the helper own fail-loud arm, so a wrong wiring surfaces as a typed CasDrift rather than a silent skip (GUARD)",
+    "promote.rs contains NO second implementation of the sweep and no promote-specific retirement list: it calls the single helper EV-1 owns, so a future third route needs no third copy (GUARD - and the RANGING half of this claim, that a future writer cannot exist WITHOUT calling it, is NOT this droplet: it is EV-2b, which owns the source-scanning coverage test)"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/promote.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "code",
+      "label": "promote_working - node open re-stamp :300-315, pre-session close re-stamp :342-357, working residue DELETE :363-371, edge leg :379+; zero node_embeddings references in the file"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "test",
+      "label": "THE ORACLE - probe_gdd_commit_route_deleted_node_still_returned_by_top_k drives advance_working_set(Close) then promote_working; MUST NOT be edited"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the invariant sweep helper EV-1 mints beside close_retired_embedding_windows:623 - CALL it here, do not reimplement"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(probe_deleted_node_vector_leak)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(promote_sweep_scope)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(probe_control_evict_retires_embedding)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E test(promote)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "FALSIFIER 1, MUST BE RUN AND MUST GO RED (production mutation, never a test edit): in crates/hylla-storage-libsql/src/promote.rs delete the sweep call from the promotion transaction. RED EXPECTED: test(=probe_gdd_commit_route_deleted_node_still_returned_by_top_k). GREEN EXPECTED IN THE SAME RUN: test(=probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k), which EV-1 already fixed - that split result is what proves this droplet owns the promote leg specifically. Restore before reporting.",
+    "FALSIFIER 2, THE SCOPE FALSIFIER, MUST BE RUN AND MUST GO RED, TWICE, IN BOTH DIRECTIONS - this is the gap the REFUTED round left open. (a) Pass a WRONG scope triple at the promote call site (swap artifact_id for a literal that is not the promotion artifact): binary(promote_sweep_scope) must go RED on the S1 half. (b) Pass an OVER-BROAD predicate that ignores the scope triple entirely: the same binary must go RED on the S2 half, proving the fixture discriminates in both directions rather than merely being responsive. Restore before reporting.",
+    "FALSIFIER 3, MUST GO RED, aimed at the atomicity clause: move the sweep call to AFTER the promotion transaction commits, then inject a deliberate error between commit and sweep. The retirement must roll back with the promotion; if the builder cannot make that observable, REPORT it rather than dropping the clause."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T03:05:00Z",
+      "by": "planner",
+      "basis": "new owned test promote_sweep_scope.rs grades the scope triple in both directions; prod unchanged",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 30,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 110
+        }
+      }
+    }
+  ]
+}

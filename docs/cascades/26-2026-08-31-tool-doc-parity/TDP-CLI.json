@@ -86,5 +86,24 @@
       "body": "DISPOSITION OF THE OWED sizing EDIT: NOT APPLIED, AND DELIBERATELY NOT BY HAND. The repairing planner is correct that the sizing FIELD has no writer - the sizing verb only APPENDS to sizing_rederived - and its suggested remedy was a hand edit of the JSON. I am refusing that REMEDY, not the finding. Cascade records are writable ONLY through node.py; hand-editing one would put the tree in a state no tool produced and no tool can reproduce, which is worse than a field reading zero.\n\nTHE MEASURED VALUES ARE NOT LOST. This node's re-derived counts live in the append path and in the planner's comment above. A reader should treat sizing_rederived as current and the zeroed sizing field as an artefact of create time.\n\nTHIS IS THE FOURTH node.py WRITE GAP FOUND THIS SESSION, alongside the split-verdict deadlock, the un-rerunnable failed seal, and write-once outcome. It belongs to the cascade-writes cascade with the others. A field the FORMAT requires, that QA is asked to re-derive, and that no verb can correct after create, will keep producing exactly this comment."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T00:45:00Z",
+      "by": "cas_rs_plan (TDP root repair), landed by orchestrator",
+      "basis": "ORCHESTRATOR LANDING AN OWED NON-WRITABLE FIELD EDIT REGISTERED BY THE TDP ROOT REPAIR, 2026-09-01. Correction is to prod_files ONLY: 1 -> 0. The other three fields are carried forward UNCHANGED from the prior measurement because the sizing verb only accepts a COMPLETE four-field record; that is deliberate, since making the fields optional would let a partial measurement masquerade as a full one. Do not read the three unchanged numbers as freshly re-derived.\n\nBASIS: TDP-CLI writes into crates/hylla-cli/src/cmd/ingest.rs, which is a production FILE, but the droplet's change within it is test-only, so the count of production files it MODIFIES is zero. prod_files counts files whose PRODUCTION content changes, not files touched.\n\nPROVENANCE LIMIT, STATED RATHER THAN IMPLIED: this figure was derived by the planner agent that repaired the TDP root acceptance this session, and the orchestrator LANDED it without independently re-deriving the count. It is recorded here as second-hand for that reason. Per DL-241/242 sizing is TELEMETRY and never a veto, so nothing gates on this number; a later lens that re-derives it and disagrees should simply append its own measurement rather than treat this one as authoritative.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 45,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    }
+  ]
 }

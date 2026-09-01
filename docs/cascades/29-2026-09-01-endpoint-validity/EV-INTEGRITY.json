@@ -1,0 +1,59 @@
+{
+  "id": "EV-INTEGRITY",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "confluence",
+  "kind": "audit",
+  "lens": null,
+  "title": "the leak-1 oracle is OWNED: post-build content integrity of both probe files",
+  "objective": "THE PLAN ORACLE WAS UNOWNED AND THIS NODE OWNS IT. crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs is RED BY DESIGN and BOTH EV-1 and EV-2 derive their pass/fail from its assertions, yet it appeared in no droplet paths array, only in context_blocks, and it is untracked by git. A cross-family lens ruled that BLOCKING and it was right: paths is a procedural edit scope and a sibling-overlap input, not a content-integrity check; the plan-proof executed the probes BEFORE the seal released any builder, so it cannot see a later weakening; and the promise to re-derive after EV-2 lived only in EV-SEAL objective PROSE, whose acceptance and validation arrays were EMPTY. Excluding a file from every scope does not PROTECT it - it leaves it UNOWNED. THE FIX IS A DIGEST, RECORDED BEFORE ANY BUILDER RUNS AND RE-DERIVED AFTER CHAIN A COMPLETES. SHA-256 as of 2026-09-01, computed this round: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs = f493f92d339e8f88fa2f3f46664038d5ed754ad329b73433aa7402b00a7ee95a, 286 lines; crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs = ac1917b0abd4e53b9f9e24a349aa145c063a1e9d3b39b7f771bc4558c028182f, 176 lines. WHY A DIGEST RANGES WHERE A REVIEW DOES NOT: it fails on ANY byte change - a weakened assertion, an added ignore attribute, a deleted test, a wholesale replacement, a change nobody anticipated - rather than on the list of weakenings someone thought to check for. It is an ORACLE, not a guard: an INERT cascade fails it too, because clause 2 additionally requires both probes GREEN, and today both are RED. This node carries NO paths and edits nothing; it reads bytes and runs two test binaries. It sits at the TAIL OF CHAIN A because its command is -p hylla-storage-libsql and would otherwise collide with EV-1, EV-2 and EV-2b on that suite and on their fixture databases. Chain B (-p hylla-search) is disjoint and runs concurrently throughout. IF A DIGEST DIFFERS THE CASCADE HAS FAILED, whatever the suite says: a green obtained by touching the oracle is not a pass, and the correct response is to restore the file from the recorded content and re-run, never to update the digest.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2b"
+  ],
+  "paths": [],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "CONTENT INTEGRITY, ORACLE: shasum -a 256 over both probe files returns EXACTLY f493f92d339e8f88fa2f3f46664038d5ed754ad329b73433aa7402b00a7ee95a for probe_deleted_node_vector_leak.rs and ac1917b0abd4e53b9f9e24a349aa145c063a1e9d3b39b7f771bc4558c028182f for probe_control_evict_retires_embedding.rs, after EV-1, EV-2 and EV-2b have all completed. ANY difference - one byte, an added ignore attribute, a deleted assertion, a missing file - FAILS this cascade, and the remedy is to restore the recorded content, never to record a new digest",
+    "BOTH PROBES ARE NOW GREEN AND THE CONTROL STILL IS: binary(probe_deleted_node_vector_leak) passes BOTH of its tests and binary(probe_control_evict_retires_embedding) passes, run AFTER chain A rather than before it. Combined with the clause above, an INERT cascade fails here - both probes are RED at HEAD today, executed-observed by the plan-proof twin - so this pair is an ORACLE and not a guard",
+    "THE ORACLE IS STILL OUT OF EVERY BUILDER EDIT SCOPE: re-derived from the cascade records themselves, neither probe file appears in the paths array of ANY node in docs/cascades/29-2026-09-01-endpoint-validity, and the only node in the tree carrying either path in paths is NONE (GUARD - this says NO to a scope grab, and the digest above is what catches an out-of-scope edit that happened anyway)"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "test",
+      "label": "THE ORACLE - sha256 f493f92d339e8f88fa2f3f46664038d5ed754ad329b73433aa7402b00a7ee95a, 286 lines, untracked, red by design at plan time"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "test",
+      "label": "green control - sha256 ac1917b0abd4e53b9f9e24a349aa145c063a1e9d3b39b7f771bc4558c028182f, 176 lines"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "shasum -a 256 crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs - compare VERBATIM against the two digests in acceptance clause 1. Quote the output.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(probe_deleted_node_vector_leak) -E binary(probe_control_evict_retires_embedding) - all three tests must PASS. Disjoint from chain B; must not run while EV-1, EV-2 or EV-2b is in flight, which is why this node is blocked on EV-2b.",
+    "rg -n \"ignore\" crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs - must return ZERO hits. Redundant with the digest by construction and kept because it names the specific failure mode a reader will look for.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/29-2026-09-01-endpoint-validity - re-derive that no droplet paths array acquired either probe file during the build."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

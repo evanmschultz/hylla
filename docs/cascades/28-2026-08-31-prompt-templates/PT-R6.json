@@ -1,0 +1,115 @@
+{
+  "id": "PT-R6",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one render entry point survives, and the seal RANGES over callers rather than listing them",
+  "objective": "A CHECK NOTHING IS FORCED TO GO THROUGH IS DECORATION. PT-R2 builds the enclosure predicate; this droplet makes it UNAVOIDABLE, and it is a separate droplet because it grades a different thing - the topology of the entry points - with its own mutation, which is what DL-241 splits on. ROUTE IS DELEGATION, NOT DELETION: pub Template::render at crates/hylla-llm/src/prompts/mod.rs:183 keeps its name and DELEGATES to the checked render, so the one production caller outside this crate needs one line rather than a rewrite. SIGNATURE CONSEQUENCE, RE-DERIVED AND OWNED HERE RATHER THAN DISCOVERED BY A BUILDER: render returns String today and a checked render must be able to REFUSE, so the return type becomes a Result and crates/hylla-concept/src/analogy/verdict.rs:199, which today writes the call inside an Ok, must propagate instead. That file is in THIS droplet paths for that MINIMAL fixup only; PT-C owns everything else in it and is blocked_by PT-R3 which is blocked_by this node, so the two are never concurrent. THE UNIVERSAL IS MADE TO RANGE, BECAUSE A LIST OF TODAY CALLERS CANNOT ANSWER WHAT HAPPENS TOMORROW. Two mechanisms, and the record states exactly how far each reaches. (1) MODULE PRIVACY PLUS A compile_fail DOCTEST: the unchecked formatting primitive is private to the render module and a doctest proves an EXTERNAL crate cannot reach it. Doctests compile as external crates, which is why they are the right instrument and why nextest never runs them - the doctest step is named in the validation plan for that reason. This ranges over every future caller outside hylla-llm, including ones nobody has written. (2) A PUBLIC-SURFACE CARDINALITY PIN over the prompts module: the set of public items that return rendered prompt text is pinned, so a NEW public render entry added inside hylla-llm tomorrow reddens rather than passing silently. STATED LIMIT, not papered over: neither mechanism stops a crate-internal private path being added and then used internally; what they guarantee is that no such path becomes reachable from outside the module without failing a check. SCOPE FENCE: crates/hylla-harness/src/workflow.rs:497 compose_prompt fences workflow inputs with no template and is deliberately outside this seal, exactly as PT-R2 records.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R5"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/mod.rs",
+    "crates/hylla-llm/src/prompts/render.rs",
+    "crates/hylla-concept/src/analogy/verdict.rs"
+  ],
+  "crates": [
+    "hylla-llm",
+    "hylla-concept"
+  ],
+  "acceptance": [
+    "An unfenced custom body is refused with the PT-R2 named error when it is rendered through the SAME public entry point production uses, Template::render, and not merely through the checked render directly - the one production caller at crates/hylla-concept/src/analogy/verdict.rs:199 goes through that entry point unchanged in name. Accept-versus-control on the public entry point, so an implementation that leaves the old unchecked body in place beside the checked one fails, and an inert change fails because the unfenced body renders today.",
+    "GUARD, and it can only say NO, in TWO HALVES OF DIFFERENT STRENGTH WITH THE DIFFERENCE STATED - the phrase inert-satisfied is struck, because the delegation and the privacy declaration this clause reads are both new production. HALF ONE GENUINELY RANGES: a compile_fail doctest proves an EXTERNAL crate cannot call the unchecked formatting primitive, and it holds for every caller outside this crate present or future, because the seal is the PRIVACY OF THE ITEM and not a list of callers. Doctests compile as external crates, which is why this instrument and not a unit test, and why cargo test --doc is named in the validation plan. OWNERSHIP, AND THIS IS THE ROUND-4 REPAIR: the visibility declaration on that primitive lives in crates/hylla-llm/src/prompts/render.rs, so that file is now in THIS node paths FOR THAT DECLARATION ONLY - PT-R2 owns the enclosure predicate in it and PT-R5 owns the declared-unfenced form, and both land before this node on the R1, R2, R5, R6, R3 chain, so no two are ever concurrent. Without that ownership this node falsifier mutated a sibling production file, which a lens correctly refused. HALF TWO DOES NOT RANGE AND IS NO LONGER DESCRIBED AS IF IT DID: Rust offers no runtime or compile-time enumeration of public items returning rendered text, this cascade builds no source parser or rustdoc inventory, and a hand-maintained cardinality pin over the prompts module public surface is another handwritten list that a new public function in another module simply bypasses. The pin is RETAINED as what it is - a tripwire on ONE named module that reddens when someone adds a public render entry there, forcing a decision - and it is NOT evidence that no unchecked public path exists anywhere. The residual is stated, not claimed away: a NEW public render entry in a DIFFERENT module, and any private internal path, are uncovered, and the cascade closes them nowhere. Flagged to orch as unowned work rather than asserted here."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:183",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "pub Template::render - the entry point that delegates and whose return type becomes a Result"
+    },
+    {
+      "ref": "crates/hylla-concept/src/analogy/verdict.rs:199",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "Ok(template.render(&content)) - the one production call, above the cfg(test) boundary at :225; the minimal propagation fixup this droplet owns"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R2 checked render - the delegate, and the module whose private primitive the doctest seals"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:497",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "compose_prompt - a templateless production fence path DELIBERATELY outside this seal"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E test(prompts::mod) + test(single_render_entry)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is disjoint from PT-R2 test(prompts::render) + test(checked_render) and from PT-R5, and this node is last of the three on the R1, R2, R5, R6, R3 chain, so no two are concurrent even though all three now touch crates/hylla-llm/src/prompts/render.rs.",
+    "cargo test --doc -p hylla-llm - MANDATORY and non-negotiable: nextest DOES NOT RUN DOCTESTS, so the compile_fail seal that is half this droplet guard never executes in any nextest command (HYLLA.md section 2.1).",
+    "cargo check -p hylla-llm -p hylla-concept -p hylla-harness --all-targets - the measured blast radius of the return-type change: the only production caller of Template::render outside this crate is crates/hylla-concept/src/analogy/verdict.rs:199, and fence_untrusted is additionally consumed by crates/hylla-harness/src/workflow.rs:504.",
+    "FALSIFIER, must be RUN and go RED, AND EVERY MUTATION NOW MUTATES A FILE THIS NODE OWNS - that is the round-4 repair, since the second mutation previously reached into a sibling production file. ONE: restore an unchecked render body on Template::render in crates/hylla-llm/src/prompts/mod.rs alongside the checked one - the entry-point oracle must go RED by rendering the unfenced body. TWO: change the visibility of the unchecked formatting primitive in crates/hylla-llm/src/prompts/render.rs from private to pub - that declaration is in THIS node paths - and the compile_fail doctest must go RED by COMPILING, under cargo test --doc and not under nextest. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T21:51:00Z",
+      "author": "planner-round-5",
+      "body": "ROUND-4 R-MAJOR 1, the privacy falsifier grading a sibling code: REPAIRED HERE, and repaired by moving OWNERSHIP rather than by weakening the falsifier. The mutation make the unchecked primitive pub necessarily edits crates/hylla-llm/src/prompts/render.rs, which this node did not own. That file is now in paths, SCOPE-FENCED IN THE ACCEPTANCE TEXT to the visibility declaration on the unchecked primitive and nothing else - PT-R2 owns the enclosure predicate in it and PT-R5 owns the declared-unfenced form. ORDERING VERIFIED BY READING blocked_by, not inferred: PT-R2.blocked_by is [PT-R1], PT-R5.blocked_by is [PT-R2, PT-T3], PT-R6.blocked_by is [PT-R5], PT-R3.blocked_by includes PT-R6 - a total order R1, R2, R5, R6, R3 over that file, so the three owners are never concurrent, and the nextest filters are disjoint on top of that. sizing re-derived with prod_files 3 to match. THE ALTERNATIVE WAS REJECTED DELIBERATELY: narrowing the guard to drop the privacy half would have discarded the only mechanism in this branch that GENUINELY RANGES over future callers, leaving a hand-maintained pin as the whole seal - a strictly worse record. GUARD LABEL also corrected: inert-satisfied is struck because the delegation and the privacy declaration are both new production. The half that does not range still says so, with its residual named. PROCESS: graphify first; reads via Read and Grep; writes via node.py only. No instruction preferring shell reads or heredoc writes reached me."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T21:50:00Z",
+      "by": "planner-round-5",
+      "basis": "PLAN-TIME re-derivation after paths grew to three files in the round-4 ownership repair; build-QA still owes the from-diff measurement. prod_files 3 matches paths exactly: prompts/mod.rs for the delegating entry point, prompts/render.rs for the VISIBILITY DECLARATION on the unchecked primitive only, and analogy/verdict.rs for the one-line propagation fixup. prod_symbols 3 = the delegating Template::render with its Result return, the private visibility declaration on the unchecked primitive, and the propagation at the one production caller. prod_loc 50 rather than 45 for the visibility declaration and its doc line. test_loc 75 rather than 70 for the compile_fail doctest that must live beside the sealed item.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 50,
+        "test_loc": 75,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 45,
+          "measured": 50
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 75
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 3
+        }
+      }
+    }
+  ]
+}

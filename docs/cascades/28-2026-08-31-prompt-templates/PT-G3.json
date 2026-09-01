@@ -6,52 +6,79 @@
   "kind": "build",
   "lens": null,
   "title": "gate templates_pass_register_lint",
-  "objective": "Write the INV-100 gate as a test function named templates_pass_register_lint in a new crates/hylla-llm/tests/gate_register_lint.rs. THE SPEC EDIT IS NARROWER THAN IT LOOKS AND MUST NOT OVERSTATE. Re-derived, SPEC.md:344 reads: a shipped template OR STORED SUMMARY written in narrative register, and its gate line says templates_pass_register_lint catches either. A lint that reads only shipped template bodies discharges HALF of that invariant, and no summary-register check exists anywhere in the workspace. So this droplet does BOTH halves honestly: the gate predicate is exercised over template bodies AND over a stored-summary string, proving the predicate catches narrative register in either shape; and the SPEC edit points :344 at this gate for the TEMPLATE arm while leaving a NEW GATE-OWED marker named stored_summaries_pass_register_lint for the at-write-time arm, because nothing on the hylla_submit_summary path lints a submitted summary today and this cascade does not build that. Flipping :344 wholesale would report a half-covered invariant as discharged. THE HARD PART IS MAKING NARRATIVE REGISTER MECHANICALLY CHECKABLE, and the builder must not hand-wave it: the lint is a DETERMINISTIC predicate - a declared inventory of banned filler and hedging openers, a bound on sentence count for the instruction half, and a ban on the correction-narrative forms HYLLA.md section 8 already forbids in prose (a date, a round number, a DL number used as narrative, a description of a prior version). TWO PREDICATES ARE SETTLED HERE RATHER THAN LEFT TO THE BUILDER, because plan-QA found them undefined: the INSTRUCTION HALF is the body text preceding the clause marker PT-R1 declares, and the sentence bound is TWELVE sentences over that half. THE INVENTORY MUST NOT BE SELF-CERTIFYING: it is seeded from the banned forms HYLLA.md section 8 names verbatim, and the gate asserts the inventory is non-empty and that every seeded form is actually detected by a positive control, so an inventory holding one token no body could contain cannot pass. The inventory is DECLARED in the test rather than compiled into the product, because this is a lint on OUR shipped defaults, not a restriction on what a user may write - a user own prompt is theirs and this gate must never refuse one. State that scope in the gate docstring so nobody later widens it into a user-facing validator.",
+  "objective": "Write the INV-100 TEMPLATE-ARM gate as a test function named templates_pass_register_lint in a new crates/hylla-llm/tests/gate_register_lint.rs. THE SPEC EDIT IS NARROWER THAN IT LOOKS AND MUST NOT OVERSTATE. Re-derived, the INV-100 statement is at SPEC.md:344 and its F and G line at SPEC.md:345, one BELOW what this record used to cite; the falsifier there names a shipped template OR A STORED SUMMARY, and a lint reading only shipped bodies discharges HALF of it. So the edit points SPEC.md:345 at this gate for the TEMPLATE arm and leaves a stored_summaries_pass_register_lint marker for the at-write-time arm - AND THAT MARKER NOW HAS AN OWNER, which is the round-two repair: PT-G6 builds the refusal on the real hylla_submit_summary path (crates/hylla-mcp/src/tools/enrich.rs:622) and flips it in the same line. An owed gate with no owner was the defect; a deferral note would have repeated it. THE PREDICATE IS NOT DECLARED IN THIS TEST ANY MORE, AND THAT IS THE SECOND ROUND-TWO REPAIR: the banned-form inventory and the sentence bounds are the PT-G4 hylla-config DECLARATION, and the matching is the PT-G5 PRODUCTION RegisterLint. A gate that carries its own copy of the rule certifies itself, and a rule that lives in a test can never refuse a stored summary - both are why the predicate moved into production. This gate therefore does exactly one thing: it asserts THROUGH that production predicate over the SHIPPED registry. IT PINS ITS OWN ITERATION SET, which round two found missing here: PromptKind::ALL, declared at crates/hylla-llm/src/prompts/mod.rs:143 through :163, is asserted non-empty and its cardinality pinned, or an empty registry leaves the pass arm vacuously green - the exact shape all_enumerates_each_variant_exactly_once at crates/hylla-llm/src/prompts/mod.rs:283 already exhibits. WHAT HAPPENS WHEN A NEW PROMPT KIND APPEARS TOMORROW: it enters ALL and is linted with no test edit, while the cardinality pin goes RED until someone re-pins it deliberately - the gate ranges over the registry itself rather than over a list of keys it holds. THE SCOPE IS OUR SHIPPED DEFAULTS AND IS STATED IN THE GATE DOCSTRING so nobody later widens it into a user-facing validator: a user own prompt body is theirs, and refusing one is not this gate business. THE SINGLE ORACLE IS THE PREDICATE RETURN OVER EVERY SHIPPED BODY.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PT-G1"
+    "PT-G1",
+    "PT-G5",
+    "PT-G4"
   ],
   "paths": [
     "crates/hylla-llm/tests/gate_register_lint.rs",
     "crates/hylla-llm/src/prompts/mod.rs",
+    "crates/hylla-llm/src/prompts/register.rs",
+    "crates/hylla-config/src/register_lint.rs",
     "SPEC.md"
   ],
   "crates": [
-    "hylla-llm"
+    "hylla-llm",
+    "hylla-config"
   ],
   "acceptance": [
-    "The named gate passes over every shipped builtin body including PT-R1 fence WHY text, FAILS over a body seeded with a banned filler opener, AND FAILS over a stored summary string written in narrative register - three arms in the same file, because SPEC.md:344 falsifier names a shipped template OR a stored summary and a gate covering only templates discharges half the invariant.",
-    "Every entry in the declared banned inventory is proven detectable by its own positive control and the inventory is asserted non-empty - the same gate file, so an inventory holding only tokens no shipped body could ever contain cannot make the pass arm meaningless."
+    "ORACLE. For EVERY body reached through the PT-G7 GENERATED PromptKind::ALL - generated from the same declaration as the enum, so a kind added tomorrow is linted with no test edit and a kind outside ALL is unconstructible - including the PT-R1 fence WHY text, the PT-G5 production RegisterLint built over the PT-G4 RESOLVED default inventory returns acceptance; the gate goes RED naming BOTH the offending body and the offending form when one does not. ONE observable, the production predicate return per body, and an inert tree fails it because neither the gate nor the predicate exists.",
+    "ORACLE, THE DISCRIMINATING ONE. The gate declares no banned form and no sentence bound of its own: seeding one shipped body with a form drawn from the RESOLVED inventory at run time turns the same gate RED naming that body and that form, and REMOVING that form from the PT-G4 declaration turns it GREEN again with no test edit - the same observable driven from the declaration side, so a gate carrying a locally written inventory passes clause one and fails here. The declaration file crates/hylla-config/src/register_lint.rs is held in this node paths precisely so that removal is a PRODUCTION mutation this node owns rather than an edit to a sibling record.",
+    "GUARD, labelled and inert-satisfied: the iteration set is asserted non-empty and its cardinality pinned at 19, and the resolved inventory is asserted non-empty. Both can only say NO to a silently emptied set; neither proves coverage, which rests on the PT-G7 single declaration site and on the PT-G4 declaration read. WHAT THIS NODE DOES NOT COVER, NAMED RATHER THAN DISCLAIMED: a narrative CATEGORY nobody has declared is invisible to every arm here, because the predicate ranges the declared inventory and cannot invent a form - closing that would require a generative register model and is not this cascade business; PT-G4 acceptance grades only that each category HYLLA.md section 8 already names has a form behind it. And the scope is OUR SHIPPED DEFAULTS: a user own prompt body is theirs and is not linted here, which is stated in the gate docstring so nobody later widens it into a user-facing validator."
   ],
   "context_blocks": [
-    {
-      "ref": "SPEC.md:343",
-      "anchor_state": "existing",
-      "kind": "spec",
-      "importance": "critical",
-      "label": "INV-100 statement"
-    },
     {
       "ref": "SPEC.md:344",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "the GATE-OWED line, whose falsifier names a shipped template OR STORED SUMMARY - the half this droplet must not silently discharge"
+      "label": "INV-100 statement, re-derived"
     },
     {
-      "ref": "HYLLA.md",
+      "ref": "SPEC.md:345",
       "anchor_state": "existing",
-      "kind": "authority",
-      "importance": "high",
-      "label": "section 8 comment and prose rules the banned forms are seeded from"
+      "kind": "spec",
+      "importance": "critical",
+      "label": "the F and G line - its falsifier names a shipped template OR A STORED SUMMARY, the half this droplet must not silently discharge"
     },
     {
-      "ref": "crates/hylla-mcp/src/tools/enrich.rs:289",
+      "ref": "crates/hylla-config/src/register_lint.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-G4 declaration - the ONLY source of banned forms, categories and sentence bounds this gate uses"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/register.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-G5 production predicate - the gate asserts THROUGH it and re-implements no matching; held in paths so falsifier two mutates production"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:143",
       "anchor_state": "existing",
       "kind": "code",
+      "importance": "critical",
+      "label": "ALL at :143-:163, 19 keys - HANDWRITTEN today and separate from the enum at :127; PT-G7 makes it generated from the same declaration, which is what makes this gate range rather than sample"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:283",
+      "anchor_state": "existing",
+      "kind": "test",
       "importance": "medium",
-      "label": "SummarySubmissionParam - the at-write-time summary path this cascade does NOT lint, hence the second GATE-OWED marker"
+      "label": "all_enumerates_each_variant_exactly_once - only DEDUPES, green on an empty ALL and on a variant omitted from it"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/handlers/submit.rs:117",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "submit_summary - the at-write-time arm this gate does NOT cover, owned by PT-G6 which flips the second marker on the enrichment write-authority seam rather than on the MCP handler"
     },
     {
       "ref": "crates/hylla-llm/tests/gate_register_lint.rs",
@@ -69,8 +96,11 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm -E 'test(templates_pass_register_lint)'",
-    "Re-derive that filter baseline BEFORE editing and report both numbers.",
-    "FALSIFIER, must be RUN and go RED: prepend a banned filler opener to one shipped builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that body and the offending phrase; separately empty the banned inventory - the non-empty and positive-control arms must go RED. Restore both and show GREEN. crates/hylla-llm/src/prompts/mod.rs is IN this droplet paths so the mutation is in scope."
+    "Re-derive that filter baseline BEFORE editing and report both numbers. This droplet sits between PT-G5 and PT-G2 on the single hylla-llm chain and no agent may run the hylla-llm suite while it holds the crate.",
+    "IT HOLDS TWO FILES IT DOES NOT AUTHOR, PURELY SO ITS FALSIFIERS MUTATE PRODUCTION RATHER THAN TEST CODE OR A SIBLING RECORD: crates/hylla-llm/src/prompts/register.rs, which PT-G5 authors, and crates/hylla-config/src/register_lint.rs, which PT-G4 authors. It is blocked_by BOTH - PT-G5 directly and PT-G4 both directly and through PT-G5 - so neither file is ever held by two agents; every mutation is restored and the landed edit changes neither file. NARROWEST-COMMAND NOTE: mutating the hylla-config declaration mid-run means no -p hylla-config suite may run concurrently, which the PT-G4 edge already guarantees since PT-G4 is the last hylla-config holder in this branch.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating PRODUCTION this node holds in paths: prepend a form drawn from the resolved inventory to one shipped builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that body and that form rather than reporting a bare count. Restore and show GREEN.",
+    "FALSIFIER TWO, THE DISCRIMINATING ONE, must be RUN and go RED, mutating PRODUCTION this node holds in paths: in crates/hylla-llm/src/prompts/register.rs make RegisterLint ignore the inventory it is constructed with and match against a list compiled into that module instead, then remove one form from the shipped declaration in crates/hylla-config/src/register_lint.rs - clause two GREEN-again arm must go RED, because the gate now flags a form the declaration no longer bans. Restore BOTH files and show GREEN. This falsifier never edits the gate file, because a red produced by rewriting the assertion proves nothing.",
+    "FALSIFIER THREE, must be RUN and go RED, mutating PRODUCTION this node holds in paths: remove one entry from the PT-G7 generated declaration in crates/hylla-llm/src/prompts/mod.rs - the cardinality guard must go RED rather than the gate quietly linting one body fewer. Restore and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -78,5 +108,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T06:35:00Z",
+      "by": "plan-repair",
+      "basis": "the inventory and the matching moved to PT-G4 and PT-G5 and the stored-summary arm moved to PT-G6, so this gate is now one ranging loop over PromptKind::ALL through the production predicate plus its cardinality pin",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 85,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 115,
+          "measured": 85
+        }
+      }
+    }
+  ]
 }

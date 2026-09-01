@@ -6,11 +6,13 @@
   "kind": "build",
   "lens": null,
   "title": "the prompt repo is profile-keyed and a miss names the profile it missed in",
-  "objective": "Make crates/hylla-settings/src/prompt.rs profile-aware over the PT-S1 schema: PromptTemplate gains a profile field typed as PT-S0 ProfileName, prompt_upsert / prompt_get / prompt_delete take a profile, prompt_list orders by (profile, node_type, action), and SettingsError::PromptNotFound (crates/hylla-settings/src/error.rs:18) gains a profile field so the fail-loud miss names the exact three-part key. THE POINT OF THE DROPLET, and the falsifier DL-253 names: a profile that has no row for a (node_type, action) MUST return PromptNotFound naming that profile - it may never read another profile row, and it may never read the DEFAULT_PROFILE row. There is no cross-profile fallback anywhere in this repo, ever. NOTE FOR THE BUILDER: adding a field to SettingsError touches TWO devserver sites, not one. The exhaustive match at crates/hylla-fe-api/src/bin/devserver.rs:653 is already pattern-tolerant, but the test at :1324-1327 CONSTRUCTS PromptNotFound with exhaustive field init and will fail E0063; fix that construction in this droplet. The workspace all-features check in the validation plan is MANDATORY, not optional - see HYLLA.md section 2.1 on the devserver blindness. CALL-SITE OWNERSHIP, RESOLVED SO THIS DROPLET CAN GO GREEN ALONE: the arity change breaks crates/hylla-fe-api/src/bin/devserver.rs:1003, :1034 and :1055 and app/src-tauri/src/settings_cmds.rs:290, :316, :340 and :757 onward. Those two files are in THIS droplet paths and this droplet makes the MINIMAL fixup - every existing caller passes DEFAULT_PROFILE, behaviour unchanged, no wire or UI shape altered. LIFTING the profile onto the HTTP body, the Tauri command signature and the editor is PT-W, which is blocked_by this droplet and therefore never concurrent with it. app/src-tauri IS WORKSPACE-EXCLUDED, so the all-features check is BLIND to the Tauri half and the manifest-path run in the validation plan is equally mandatory.",
+  "objective": "Make crates/hylla-settings/src/prompt.rs profile-aware over the PT-S1 schema: PromptTemplate gains a profile field typed as PT-S0 ProfileName, prompt_upsert, prompt_get and prompt_delete take a profile, and prompt_list orders by (profile, node_type, action). THE MISS SEMANTICS ARE THE REPAIR, AND THEY ARE THREE-STATE AT THE SEAM, NOT TWO. Today prompt_get (crates/hylla-settings/src/prompt.rs:64) turns an absent row into SettingsError::PromptNotFound at :82. If EVERY absent row stays an error, a named profile with no override can never fall through to the config or builtin layer, so DELETING an override could not restore the builtin - which PT root acceptance requires and DL-10/M0 shadowing has always required. So this droplet adds prompt_lookup, the RESOLUTION-FACING read, returning FOUND with the row or ABSENT carrying the exact three-part key it looked for. ABSENT IS NOT AN ERROR AND NOT A FALLBACK: it is the answer this settings layer gives, and PT-R3 then continues through config and builtin for that SAME fully qualified key. CROSS-PROFILE BORROWING STAYS STRUCTURALLY IMPOSSIBLE because the WHERE clause is the full three-part key - an absent row can never return another profile row, which is the property DL-253 forbids losing, and it is what the oracle observes. ONE PREDICATE, NOT TWO: prompt_get KEEPS its fail-loud contract for the editor and delete surfaces by DELEGATING to prompt_lookup and mapping ABSENT onto PromptNotFound, so no second SQL predicate exists to drift. SettingsError::PromptNotFound (crates/hylla-settings/src/error.rs:18) gains a profile field so that fail-loud miss names the exact three-part key. NOTE FOR THE BUILDER: adding a field to SettingsError touches TWO devserver sites, not one. The exhaustive match at crates/hylla-fe-api/src/bin/devserver.rs:653 is already pattern-tolerant, but the test at :1324-1327 CONSTRUCTS PromptNotFound with exhaustive field init and will fail E0063; fix that construction in this droplet. The workspace all-features check in the validation plan is MANDATORY, not optional - see HYLLA.md section 2.1 on the devserver blindness - and PT-M is in blocked_by for exactly that reason: PT-M runs the same workspace check and the same workspace-EXCLUDED Tauri suite, so the two may never be concurrent. CALL-SITE OWNERSHIP, RESOLVED SO THIS DROPLET CAN GO GREEN ALONE: the arity change breaks crates/hylla-fe-api/src/bin/devserver.rs:1003, :1034 and :1055 and app/src-tauri/src/settings_cmds.rs:290, :316, :340 and :757 onward. Those two files are in THIS droplet paths and this droplet makes the MINIMAL fixup - every existing caller passes DEFAULT_PROFILE, behaviour unchanged, no wire or UI shape altered. LIFTING the profile onto the HTTP body, the Tauri command signature and the editor is PT-W, which is blocked_by this droplet and therefore never concurrent with it. app/src-tauri IS WORKSPACE-EXCLUDED, so the all-features check is BLIND to the Tauri half and the manifest-path run in the validation plan is equally mandatory.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-S1"
+    "PT-S1",
+    "PT-M",
+    "PT-S1B"
   ],
   "paths": [
     "crates/hylla-settings/src/prompt.rs",
@@ -23,7 +25,8 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "Two rows sharing (node_type, action) but differing in profile round-trip to their OWN distinct template bytes through a real libsql settings.db, and a get for a third profile with no such row returns PromptNotFound naming that third profile - one database, one observable, covering both the isolation clause and the fail-loud clause."
+    "THE FULL TRIPLE IS THE KEY AND AN ABSENT CARRIES NO OTHER PROFILE BYTES - THIS IS THE CROSS-PROFILE HALF OF THE DL-262 DISCRIMINATOR. Two rows sharing (node_type, action) but differing in profile round-trip through prompt_lookup to their OWN distinct template bytes against a real libsql settings.db; the SAME lookup for a THIRD profile that has no such row returns ABSENT carrying that third profile and that same (node_type, action) and NO bytes at all; and - the arm that matters most, because it is the borrow a resolver is most likely to write by accident - that third profile still returns ABSENT WITH NO BYTES when one of the rows present is under DEFAULT_PROFILE, so the reserved default is not a donor either. The profile is a VALUE in the SQL predicate and not an enumerated vocabulary, so a fourth profile name invented tomorrow is answered by the same predicate rather than being uncovered. One database, one lookup return observed across four keys: an implementation that drops the profile predicate fails by returning another profile bytes, one that special-cases DEFAULT_PROFILE as a fallback row fails on the third arm, and one that treats absence as a hit fails by returning bytes at all.",
+    "GUARD, and it can only say NO - the phrase inert-satisfied is struck because it was factually wrong here: prompt_lookup is NEW, so an INERT tree fails this clause by not compiling rather than passing it. prompt_get still returns SettingsError::PromptNotFound naming the full three-part key for the same absent row, by delegating to prompt_lookup and mapping ABSENT. It guards the editor and delete surfaces against a silent empty read and guards against a SECOND SQL predicate being written beside the first; it is not evidence that resolution works. NOTE FOR THE READER OF THIS NODE: PromptNotFound here is the EDITOR-facing miss and is NOT the resolution contract. Under DL-262 the RESOLUTION path never sees this error - prompt_lookup answers ABSENT and PT-R3 continues to the BUILTIN layer for a NAMED profile exactly as for DEFAULT_PROFILE, and fail-loud arrives only when BOTH layers miss. THERE IS NO CONFIG LAYER: the DL-262 correction at docs/MVP_DECISIONS_LOG.md:9793-9805 records by execution that crates/hylla-config has ZERO prompt surface, the MVP order is settings then builtin, and NO NODE MAY BE GRADED ON A CONFIG ARM. The earlier wording here named config as a middle layer and is withdrawn."
   ],
   "context_blocks": [
     {
@@ -81,6 +84,13 @@
       "kind": "code",
       "importance": "critical",
       "label": "PT-S0 ProfileName and DEFAULT_PROFILE - the key type and the value every existing caller now passes"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:82",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the PromptNotFound construction on an absent row - the two-state miss this droplet replaces with a three-state lookup"
     }
   ],
   "sizing": {
@@ -91,16 +101,58 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-settings",
-    "cargo check --workspace --all-targets --all-features - MANDATORY because this droplet changes a SettingsError variant shape AND three repo signatures whose only callers are the devserver bin, which a per-crate command cannot see.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY because this droplet changes a SettingsError variant shape AND three repo signatures whose only callers are the devserver bin, which a per-crate command cannot see. It compiles every workspace crate, so this droplet may not be co-scheduled with any builder mutating one; PT-M is in blocked_by for that reason.",
     "cargo nextest run -p hylla-fe-api --all-features - MANDATORY, the plain per-crate command SKIPS all 18 devserver tests (HYLLA.md section 2.1).",
-    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri - MANDATORY, app/src-tauri is workspace-EXCLUDED so the all-features check is blind to settings_cmds.rs.",
-    "FALSIFIER, must be RUN and go RED: drop the profile predicate from prompt_get WHERE clause so it matches any profile - the two-profile isolation assertion must go RED by returning the other profile body; restore it and show GREEN."
+    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri - MANDATORY, app/src-tauri is workspace-EXCLUDED so the all-features check is blind to settings_cmds.rs. PT-M runs this identical suite against the identical target dir and is in blocked_by so the two never collide on it.",
+    "FALSIFIER, must be RUN and go RED: drop the profile predicate from the prompt_lookup WHERE clause so it matches any profile - the single acceptance oracle must go RED three times over, returning the other profile bytes for the isolation arm, bytes instead of ABSENT for the third-profile arm, and the DEFAULT_PROFILE row for the borrow arm. SECOND MUTATION, and it is the one that discriminates cross-PROFILE borrowing from cross-LAYER continuation per DL-262: leave the predicate intact but make an ABSENT fall back to the DEFAULT_PROFILE row for the same (node_type, action) - the isolation and third-profile arms stay GREEN while the borrow arm goes RED, which is the executable difference between a legitimate layer fallthrough (PT-R3, and not this crate business) and the forbidden cross-profile read. Restore both and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-31T19:20:00Z",
+      "author": "orchestrator",
+      "body": "SIZING IS INTERNALLY INCONSISTENT WITH THIS NODE'S OWN paths AND THE ORCHESTRATOR WILL NOT INVENT THE MISSING HALF. The repair grew paths to four files (prompt.rs, error.rs, devserver.rs, settings_cmds.rs) while the recorded sizing still states prod_files 2, with prod_loc unchanged despite the droplet now making caller fixups in two additional files. Per DL-241 a count is never a veto and no split is being asked for; the defect is the disagreement between paths and telemetry. The sizing verb appends a COMPLETE re-derived measurement rather than patching one field, and prod_symbols, prod_loc and test_loc were not measured by the lens that found this. Guessing them would put a fabricated measurement into the permanent record. OWED: build-QA re-derives all five fields and appends them through node.py sizing, prod_files being 4 and prod_loc re-measured."
+    },
+    {
+      "ts": "2026-09-01T21:13:00Z",
+      "author": "planner-round-5",
+      "body": "ROUND-4 DISPOSITIONS. (1) MAJOR 4 sizing: REPAIRED HERE, prod_files 4 matching paths, all four fields appended through node.py sizing with the derivation named field by field. It is a PLAN-TIME measurement and says so; build-QA still owes the from-diff re-derivation. (2) DL-262 CORRECTION APPLIED: acceptance[1] named config as a resolution layer between settings and builtin. The correction at docs/MVP_DECISIONS_LOG.md:9793-9805 records by execution that crates/hylla-config has ZERO prompt surface, that the MVP order is settings then builtin, and that no node may be graded on a config arm. The clause now says both layers and states the withdrawal. (3) GUARD LABEL: the phrase inert-satisfied is struck from acceptance[1] - prompt_lookup is new, so an inert tree fails the clause by not compiling. GUARD is still the right word: the clause can only say NO. THE SINGLE ORACLE, named because the appended sizing carries three SIZE-SMELL lines: ONE lookup return read off ONE real libsql settings.db across FOUR keys. The devserver and settings_cmds edits are arity fixups that change no behaviour - every existing caller passes DEFAULT_PROFILE - and they exist only so this droplet can go GREEN alone under clippy -D warnings, which is exactly what DL-241 rule 3 requires. Lifting profile onto the HTTP body, the Tauri command and the editor is PT-W. PROCESS: graphify first; reads via Read and Grep; writes via node.py only. No instruction preferring shell reads or heredoc writes reached me."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T21:12:00Z",
+      "by": "planner-round-5",
+      "basis": "PLAN-TIME re-derivation over the CURRENT paths, not a from-diff measurement - build-QA still owes that. Basis, named so it can be attacked: prod_files 4 comes straight from paths (prompt.rs, error.rs, devserver.rs, settings_cmds.rs) and closes the paths-versus-telemetry disagreement. prod_symbols 7 = prompt_lookup (new), the PromptTemplate profile field, prompt_upsert, prompt_get, prompt_delete and prompt_list re-signed, and the SettingsError::PromptNotFound profile field. prod_loc 105 = prompt.rs about 70 for the three-state lookup plus the four re-signed functions, error.rs about 5, devserver.rs about 12 for the three call sites at :1003, :1034, :1055 plus the exhaustive-field-init construction at :1324, settings_cmds.rs about 18 for the four call sites from :290. All those coordinates are HINTS to re-derive. test_loc 110 rather than 95 because the four-key oracle now includes the DEFAULT_PROFILE non-donor arm.",
+      "derived": {
+        "prod_symbols": 7,
+        "prod_loc": 105,
+        "test_loc": 110,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 6,
+          "measured": 7
+        },
+        "prod_loc": {
+          "recorded": 70,
+          "measured": 105
+        },
+        "test_loc": {
+          "recorded": 95,
+          "measured": 110
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 4
+        }
+      }
+    }
+  ]
 }

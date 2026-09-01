@@ -1,0 +1,82 @@
+{
+  "id": "PT-N",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no gated agent surface can mutate a prompt template or a profile binding",
+  "objective": "THE NEGATIVE PLAN-QA FOUND UNOWNED. Today the refusal holds by STRUCTURAL ABSENCE - no hylla_prompt tool exists, and hylla_ingest is presence = drop in both packaging/lagom/researcher.toml:69 and packaging/lagom/gdd-editor.toml:58 - so nothing in the tree can be broken by an agent. THIS CASCADE CHANGES THAT SITUATION IN TWO PLACES: PT-P2 puts a settings.db WRITE behind hylla_ingest, and PT-C makes the effective prompt part of hylla_enrichment_context output, a tool that IS kept for gated agents. HYLLA.md section 1 rules that deny-by-name is NOT a capability boundary and that the boundary is the lagom seal plus pinned arguments, so an absence argument that rested on the old tool set is no longer evidence. This droplet turns the negative into a standing check. SHAPE: a test over the GENERATED tool inventory and the shipped lagom profiles asserting that no tool reachable by a gated agent profile can write a prompt_templates row, an artifact_profiles row or a node_type_map row - enumerated from the generated registry, not from a hand-written list, because a hand-written list is the failure mode this check exists to catch. IT MUST ALSO PROVE THE ENUMERATION IS REAL: assert the inventory is non-empty and that a deliberately seeded mutating tool IS caught, so a check ranging over an empty or wrongly-filtered set cannot pass. SCOPE FENCE: this proves the CURRENT declaration refuses those writes. It is not a sandbox proof and it is not the WF5C denial-plus-canary evidence; it does not claim an agent cannot reach settings.db by some other route.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-C",
+    "PT-P2",
+    "PT-P5",
+    "PT-P8"
+  ],
+  "paths": [
+    "crates/hylla-mcp/tests/gate_no_agent_prompt_mutation.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Enumerated from the generated tool registry, no tool retained by any shipped lagom agent profile writes a prompt_templates, artifact_profiles or node_type_map row; the check FAILS when a deliberately seeded mutating tool is added to a retained set, naming that tool; and it FAILS if the enumerated inventory is empty - three arms in the same file, so a check that ranges over a hand-written list or over nothing at all is refuted."
+  ],
+  "context_blocks": [
+    {
+      "ref": "packaging/lagom/researcher.toml:69",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "hylla_ingest presence = drop today - the structural absence this check replaces with a standing assertion"
+    },
+    {
+      "ref": "packaging/lagom/gdd-editor.toml:58",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the second profile dropping hylla_ingest"
+    },
+    {
+      "ref": "packaging/lagom/enrichment.toml",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the profile that KEEPS the enrichment trio, which PT-C is about to give an effective-prompt field"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "critical",
+      "label": "section 1 - deny-by-name is NOT a capability boundary; the seal plus pinned arguments is"
+    },
+    {
+      "ref": "crates/hylla-mcp/tests/gate_no_agent_prompt_mutation.rs",
+      "anchor_state": "new",
+      "kind": "test",
+      "importance": "critical",
+      "label": "the new negative check"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 110,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(gate_no_agent_prompt_mutation)'",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. Runs -p hylla-mcp, the same crate as PT-P2 and PT-C children, which is why it is blocked_by both and must observe the POST-change inventory.",
+    "FALSIFIER, must be RUN and go RED: add a prompt-mutating tool to a retained lagom profile set - the seeded arm must go RED naming it; separately replace the generated-registry enumeration with a hand-written empty list - the non-empty arm must go RED. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -6,12 +6,13 @@
   "kind": "probe",
   "lens": null,
   "title": "EXECUTED PROBE: a declared row changes the bytes a production path sends",
-  "objective": "PT is RISKY, so HYLLA.md section 5 owes an EXECUTED probe, and this is the one observable that decides whether the cascade did the work or merely built a registry. Against a real on-disk settings.db and a real running production path - the MCP enrichment context surface, and separately the analogy judge - capture the EXACT prompt bytes sent, three times: with no settings row (expect source Builtin and the registry body), with a row for the node's semantic kind, action and bound profile (expect source Settings and that row's bytes, with a different body_hash), and with the row removed again (expect the builtin returns). Then the leak arm: two profiles carrying different bodies for the same (semantic kind, action) each resolve to their own, and a profile with no row for that pair FAILS LOUD naming the profile rather than borrowing the other profile's body or the default's. Preserve the raw capture under docs/evidence - a claimed measurement with no retained artifact is not evidence. This probe RUNS the tree, it does not modify production source.",
+  "objective": "PT is RISKY, so HYLLA.md section 5 owes an EXECUTED probe, and this is the observable that decides whether the cascade did the work or merely built a registry. Against a real on-disk settings.db and a real running production path - the MCP enrichment context surface, and separately the analogy judge reached through hylla_link_corpus - capture the EXACT prompt bytes sent, three times: with no settings row (expect the builtin layer and the registry body), with a row for the node semantic kind, action and bound profile (expect the settings layer and that row bytes, with a different body_hash), and with the row removed again (expect the builtin returns). THE PROMPT PATH HAS TWO LAYERS AT MVP AND THE PROBE MAY NOT LOOK FOR A THIRD: crates/hylla-config has ZERO prompt surface, so the order is settings then builtin then fail loud when BOTH miss, and a capture showing no config value on the prompt path is CORRECT rather than a defect (DL-262 correction, docs/MVP_DECISIONS_LOG.md:9793). THE LEAK ARM, CONFORMED TO DL-262: two profiles carrying different bodies for the same (semantic kind, action) each resolve to their own; a NAMED profile with no row for that pair FALLS THROUGH TO THE BUILTIN and the capture shows the registry bytes badged with the default layer - never the other profile bytes - and the FAIL-LOUD capture is the one where the key is absent from the settings layer AND unregistered in the builtin, where the refusal names the profile, the node type and the action. A capture showing a named-profile miss fail-louding while a builtin exists is a FAILURE of this probe, not a pass: that was the pre-DL-262 contract. THEN THE SECOND CONSUMER, because the dev ruling makes ONE MECHANISM USED TWICE the load-bearing property: capture the node-type taxonomy resolving the same raw kind from the shipped defaults, from its TOML declaration layer - which is the ONE declaration layer this cascade actually builds, crates/hylla-config/src/prompts.rs owned by PT-T, and it belongs to the TAXONOMY key space rather than to prompt bodies - and from its settings.db override row, and show it badges the SAME layer vocabulary with the SAME precedence as the prompt path. If the two consumers disagree about precedence or about the name of a layer, the mechanism was built twice and the ruling was not honoured. Preserve every raw capture under docs/evidence - a claimed measurement with no retained artifact is not evidence. This probe RUNS the tree; it does not modify production source.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
     "PT-C",
-    "PT-SEAL"
+    "PT-SEAL",
+    "PT-G6"
   ],
   "paths": [
     "docs/evidence"
@@ -21,7 +22,8 @@
     "hylla-concept"
   ],
   "acceptance": [
-    "The retained capture shows the sent bytes CHANGING when the settings row is added and REVERTING when it is removed, with source and body_hash read off the resolution object in each capture - and shows the second profile's miss as a named fail-loud refusal, not a body."
+    "The retained capture shows the sent bytes CHANGING when the settings row is added and REVERTING to the registry bytes when it is removed, with the resolved LAYER and body_hash read off the resolution object in each capture; it shows a SECOND NAMED PROFILE with no row for that pair resolving to the REGISTRY bytes badged default rather than to the first profile bytes, which is DL-262 cross-layer continuation without cross-profile borrowing; and it shows the fail-loud refusal, naming profile plus node type plus action, only for a key that misses in the settings layer AND is unregistered in the builtin. A capture in which a named-profile settings miss refuses while a builtin exists FAILS this clause.",
+    "The same capture shows the node-type taxonomy resolving through the SAME layered mechanism and badging the SAME layer vocabulary: one raw kind answered from the shipped defaults, the same raw kind answered from the TOML declaration layer PT-T builds in crates/hylla-config/src/prompts.rs, and the same raw kind answered from its settings.db override row - three captures, one mechanism, so a bespoke second resolution path would show up here as a different source vocabulary or a different precedence. This declaration layer is the TAXONOMY key space and is NOT a prompt-body config layer; no capture on the prompt path may be graded on one, since none exists at MVP."
   ],
   "context_blocks": [
     {
@@ -32,11 +34,32 @@
       "label": "DL-253 falsifier list - exactly what this probe attempts"
     },
     {
+      "ref": "crates/hylla-config/src/layered.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-M resolve_layered - the ONE mechanism whose two consumers this probe compares"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs:782",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the production analogy-judge construction the second capture runs through"
+    },
+    {
       "ref": "HYLLA.md",
       "anchor_state": "existing",
       "kind": "authority",
       "importance": "critical",
       "label": "section 5 - RISKY units require an executed probe and a cross-family lens"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 - the builtin is a LAYER every profile reaches and the correction at :9793 removes the config layer from the prompt path"
     }
   ],
   "sizing": {
@@ -46,13 +69,19 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Probe only, no suite: run the captures against a real settings.db and retain raw stdout under docs/evidence. Report the three body_hash values verbatim."
+    "Probe only, no suite: run the captures against a real settings.db and retain raw stdout under docs/evidence. Report the three body_hash values verbatim, and report the layer name each capture badged on BOTH the prompt path and the taxonomy path."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-conformance-sweep",
+      "body": "VERDICT: CONFORMED on two axes. (1) DL-262: the probe objective and acceptance[0] required a named-profile miss to FAIL LOUD naming the profile rather than borrowing - under DL-262 that profile falls through to the BUILTIN, so the capture now expects the registry bytes badged default, and a capture showing a named-profile settings miss refusing while a builtin exists is an explicit FAILURE of this probe. Fail-loud is captured only for a key that misses in settings AND is unregistered. (2) DL-262 correction: the PROMPT path has two layers, a capture showing no config value there is CORRECT, and acceptance[1] now labels the declaration layer it does capture as the TAXONOMY key space PT-T mints in crates/hylla-config/src/prompts.rs, not a prompt-body config layer. DL-262 anchor added at docs/MVP_DECISIONS_LOG.md:9757."
+    }
+  ],
   "outcome": null
 }

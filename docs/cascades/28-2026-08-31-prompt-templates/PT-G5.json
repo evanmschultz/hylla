@@ -1,0 +1,94 @@
+{
+  "id": "PT-G5",
+  "cascade": "prompt-templates",
+  "parent": "PT-G",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the register-lint predicate, in PRODUCTION, used by both the template gate and the write path",
+  "objective": "THE SECOND OF THE THREE ENFORCEMENT NODES. Round one refuted a gate that carried its own copy of the thing it checks, and PT-G3 as repaired still declared its banned inventory INSIDE the test - which is the same self-certifying shape one node over, and is also unusable by the write path, since a predicate living in a test can never refuse a stored summary. So the predicate becomes PRODUCTION: a new crates/hylla-llm/src/prompts/register.rs exposing a RegisterLint value constructed from the inventory and the sentence bounds PT-G4 resolves, and one check function taking text plus which bound applies and returning either acceptance or a typed violation NAMING the offending form and where it was found, or naming the bound and the measured sentence count. NOTHING IS COMPILED IN: RegisterLint holds no forms of its own, so a caller that does not supply a declaration cannot construct one, and the shipped defaults reach it only by being the DEFAULT LAYER of PT-G4 declaration. hylla-llm is the home because both consumers can reach it - PT-G3 gate is in this crate and hylla-mcp already depends on hylla-llm (crates/hylla-mcp/Cargo.toml:26), so PT-G6 needs no new dependency edge. THE SENTENCE BOUND IS APPLIED TO THE INSTRUCTION HALF for a template body, which PT-R1 clause marker delimits, and to the WHOLE TEXT for a stored summary; the two bounds are separate declared values, which is why PT-G4 carries two. WHAT HAPPENS WHEN A NEW BANNED FORM APPEARS TOMORROW: check ranges over the inventory it was handed, so a form added to the declaration is enforced with no code change here; and the test ranges over the RESOLVED inventory rather than a list of its own, so the new form is graded automatically while a form silently dropped from the shipped declaration reddens the cardinality pin and must be re-pinned deliberately. SCOPE STATED IN THE MODULE DOCSTRING so nobody later widens it: this predicate refuses OUR shipped defaults and any summary written into OUR graph under the operator declaration; it is not a validator of what a user may write in their own prompt body. THE SINGLE ORACLE IS THE RETURN OF THE CHECK FUNCTION.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-G1",
+    "PT-G4"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/register.rs",
+    "crates/hylla-llm/src/prompts/mod.rs",
+    "crates/hylla-config/src/register_lint.rs"
+  ],
+  "crates": [
+    "hylla-llm",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE. A concise body PASSES check, a body seeded with a form drawn from the resolved inventory is REFUSED with the typed violation naming that exact form, and a body over the declared sentence bound is REFUSED naming the bound and the measured count - accept-versus-control on the return of ONE production function, so a predicate that can only return Ok fails the second and third arms and an inert module fails all three.",
+    "ORACLE, ON THE RANGE. The refusal arm ranges over EVERY form in the inventory PT-G4 resolves rather than a list written in the test - each resolved form drives a positive control built FROM that form, so a form added to the declaration tomorrow is graded with no test edit and a predicate that recognises only some of the declared forms goes RED naming the ones it missed.",
+    "GUARD, labelled and inert-satisfied, SPLIT OUT of the clause above because a cardinality pin carried inside an oracle clause is the mislabelling this cascade has been refuted for: the resolved default inventory is asserted non-empty and its cardinality equals a pinned literal. It can only say NO to a form silently dropped from the shipped declaration, and it must then be re-pinned deliberately; it proves no coverage, which is clause two ranging read over the resolved value. WHAT IT DOES NOT COVER, NAMED: a narrative form nobody has declared is invisible to this predicate by construction, and that is the intended scope - this predicate refuses OUR shipped defaults and any summary written into OUR graph under the operator declaration, never a user own prompt body, which is stated in the module docstring so nobody later widens it."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/register_lint.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-G4 declaration - the ONLY source of forms and bounds; this module compiles none of its own"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:27",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "PromptError - the typed-error family this violation joins, Unregistered at :40"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:283",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "medium",
+      "label": "all_enumerates_each_variant_exactly_once - passes on an empty ALL, the vacuity shape the cardinality pin exists to refuse"
+    },
+    {
+      "ref": "crates/hylla-mcp/Cargo.toml:26",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "hylla-mcp already deps hylla-llm, so PT-G6 consumes this predicate with no new dependency edge"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "high",
+      "label": "section 8 prose rules and section 1 first rule - why the forms are declared and not compiled"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/register.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the new production predicate module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 90,
+    "test_loc": 105,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(register_lint_predicate)'",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The test names carry the register_lint_predicate prefix deliberately: re-derived, the bare substring register already matches every_registered_type_resolves_to_a_template at crates/hylla-llm/src/prompts/mod.rs:272 and would also match the PT-G3 gate templates_pass_register_lint, so neither is droplet-narrow. This droplet sits between PT-G1 and PT-G3 on the single hylla-llm chain and no agent may run the hylla-llm suite while it holds the crate.",
+    "It holds crates/hylla-config/src/register_lint.rs, the PT-G4 declaration, PURELY so its discriminating falsifier mutates PRODUCTION rather than a sibling node it does not own; PT-G4 is complete before it starts, no other droplet holds hylla-config while it runs, and every mutation is restored. It changes no declared form in the landed edit.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating THIS nodes production file: make check return Ok unconditionally - the banned-form arm and the sentence-bound arm must both go RED naming what was not caught. Restore and show GREEN.",
+    "FALSIFIER TWO, THE DISCRIMINATING ONE, must be RUN and go RED, mutating PRODUCTION this node holds in paths: in crates/hylla-llm/src/prompts/register.rs replace the resolved-inventory read with a list compiled into that module, then DELETE one form from crates/hylla-config/src/register_lint.rs shipped declaration - the ranging arm STAYS GREEN, which is the self-certifying shape this clause exists to refuse; restore the resolved read and confirm the same deletion now reddens BOTH the ranging arm and the cardinality pin. Restore the declaration and show GREEN. No falsifier here edits the test."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

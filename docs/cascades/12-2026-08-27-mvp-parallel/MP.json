@@ -5,7 +5,7 @@
   "structural_type": "cascade",
   "kind": "plan",
   "lens": null,
-  "title": "Five disjoint MVP streams, built concurrently",
+  "title": "Thirteen MVP stream droplets, built concurrently where the files allow",
   "objective": "Byte-verified product gaps from the MVP inventory, run as parallel streams. THE STREAMS ARE NOT FILE-DISJOINT AND THIS OBJECTIVE NO LONGER CLAIMS THEY ARE: three pairs share a file - MP-SEARCH and MP-RANK on crates/hylla-fe-api/src/api.rs, MP-ENRICH and MP-SCC on crates/hylla-enrich/src/ready.rs, MP-READ and MP-READ-FIX on crates/hylla-mcp/src/tools/gdd.rs - and each pair is SERIALIZED by a blocked_by edge. Concurrency here is bounded by that ordering, not by an absence of overlap. Community detection is MVP per developer ruling 2026-08-27 but is sequenced LAST, as a caller-selected query option with a comparison against our embeddings-plus-verdict grouping.",
   "status": "in_progress",
   "risky": false,
@@ -13,10 +13,56 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "EVERY PAIR OF STREAMS SHARING A FILE IS SERIALIZED BY A blocked_by EDGE. The former clause asserted the streams touch no file in common, and the commits falsify that three times: MP-SEARCH and MP-RANK both write crates/hylla-fe-api/src/api.rs, MP-ENRICH and MP-SCC both write crates/hylla-enrich/src/ready.rs, and MP-READ and MP-READ-FIX both write crates/hylla-mcp/src/tools/gdd.rs. Disjointness is not the property this cascade has; ordering is, and each of those three pairs carries an edge in one direction.",
-    "THE STREAMS THAT LANDED WITH A STANDING TWO-LENS PROOF ARE MP-SCC AND MP-FEBUG, AND ONLY THOSE. Every other stream is named here rather than counted as proven. MP-E2E is complete and its own outcome records that its Playwright tier STILL EXITS 1, with both build-QA lenses refuting it. MP-SEARCH, MP-RANK, MP-ENRICH and MP-READ are complete with a REFUTING current build-QA falsification and a regenerated proof twin still pending. MP-READ-FIX IS A LANDED CHANGE WITHOUT AN EXECUTED PROOF: commit 6fa9a97b is an ancestor of HEAD and both required tests, tools_gdd_read_rejects_a_rival_session_identity and tools_gdd_read_whole_file_refuses_without_a_usable_trusted_root, are present in crates/hylla-mcp/src/tools/gdd.rs, yet the record sat pending with both twins unrun - calling it 'not landed' was false in the other direction. MP-ENV is failed/blocked: FORK-3 is a MISSING-CALLER defect, re-homed by DL-206 and DL-229. MP-RANK-2 and MP-SEAL are pending. This cascade's outcome is PARTIAL."
+    "ORACLE - PRODUCT, RANK PARITY ACROSS THE TWO PRODUCTION SEARCH SURFACES. Both surfaces reach the graph through ONE weighted read: crates/hylla-fe-api/src/api.rs:478 calls hylla_search::search_weighted on host-injectable BlendWeights (crates/hylla-fe-api/src/api.rs:307 and crates/hylla-fe-api/src/api.rs:330), the same blend the MCP leg ranks through, so a retracted node ranks ZERO and is STILL RETURNED - suppression by rank, never by deletion (SPEC INV-006 plus NO SILENT CAPS) - and an upper-bounded historical query decays activation from its OWN bound rather than live HEAD, so advancing HEAD cannot reorder a fixed historical query. Locked by search_suppresses_a_retracted_node_by_rank_without_removing_it (crates/hylla-fe-api/src/api.rs:1135) with its unweighted-divergence control, upper_bounded_search_decays_from_the_query_bound_not_live_head (crates/hylla-fe-api/src/api.rs:1240), every_upper_bounded_arm_decays_from_its_own_query_bound (crates/hylla-fe-api/src/api.rs:1351) and search_honours_host_injected_blend_weights (crates/hylla-fe-api/src/api.rs:1466). THE INERT CHANGE THAT FAILS THIS CLAUSE: revert crates/hylla-fe-api/src/api.rs:478 to the plain unweighted hylla_search::search - it compiles, it lints clean, it claims nothing, and every named test above goes RED. Command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features.",
+    "ORACLE - PRODUCT, THE GDD READ LEG CLOSES THE EDIT LOOP UNDER WRITE AUTHORITY. An agent reads a REGION and a WHOLE FILE through Hylla instead of a builtin file tool, and that read carries the SAME authority the write legs carry, so read reach never exceeds write reach. The wire name hylla_gdd_read is routed (crates/hylla-mcp/src/registry.rs:404 and crates/hylla-mcp/src/registry.rs:668); the handler calls enforce_write_session and settles the transient pin false before serving band bytes (crates/hylla-mcp/src/tools/gdd.rs:2315-2318) and calls artifact_trust_gate before serving the locator-less whole-file arm (crates/hylla-mcp/src/tools/gdd.rs:2329). Locked by tools_gdd_read_rejects_a_rival_session_identity (crates/hylla-mcp/src/tools/gdd.rs:7368) and tools_gdd_read_whole_file_refuses_without_a_usable_trusted_root (crates/hylla-mcp/src/tools/gdd.rs:7462). THE INERT CHANGE THAT FAILS THIS CLAUSE WAS EXECUTED, NOT REASONED: deleting the one call at crates/hylla-mcp/src/tools/gdd.rs:2315 hands a rival bound identity another live in-flight band, and deleting crates/hylla-mcp/src/tools/gdd.rs:2329 serves full HEAD content from an untrusted server - both REDs are SEMANTIC rather than compile failures, retained with the restore and the 478/478 green at docs/evidence/MP_READ_FIX_RED_GREEN.txt. Command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp.",
+    "ORACLE - PRODUCT, ENRICHMENT DOES NOT RE-SPEND TOKENS AFTER A RESTART. A restart re-offers ONLY unsummarized nodes, proven across a real process boundary rather than asserted: crates/hylla-enrich/src/ready.rs:204 mod durable_completion_survives_restart runs against real on-disk libsql with the connection DROPPED AND REOPENED (crates/hylla-enrich/src/ready.rs:340 and crates/hylla-enrich/src/ready.rs:394), and restart_re_emits_only_the_unsummarized_node (crates/hylla-enrich/src/ready.rs:297) carries an in-test control at the same pin BEFORE the durable write, so the post-restart assertion of exactly one node differs from the control by one write plus the reopen. Completion is a PERSISTED NODE FIELD read back off the committed band, never a side store, and no vocabulary grep is an oracle for it. Readiness stays a per-unit dependency predicate and enrichment LEVEL is never consulted - that negative constraint is CODE-VERIFIED ONLY and has no test that can fail it. THE INERT CHANGE THAT FAILS THIS CLAUSE: make the ready predicate ignore the persisted enrichment field, or cache the readiness state across calls - the fixture then re-emits the completed node and full-corpus re-spend returns. Command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-enrich.",
+    "GUARD - RECORD BOOKKEEPING, INERT-SATISFIED, CAN ONLY SAY NO. NOT THE CASCADE OUTCOME. EVERY PAIR OF STREAMS SHARING A FILE IS SERIALIZED BY A blocked_by EDGE. The former clause asserted the streams touch no file in common, and the commits falsify that three times: MP-SEARCH and MP-RANK both write crates/hylla-fe-api/src/api.rs, MP-ENRICH and MP-SCC both write crates/hylla-enrich/src/ready.rs, and MP-READ and MP-READ-FIX both write crates/hylla-mcp/src/tools/gdd.rs. Disjointness is not the property this cascade has; ordering is, and each of those three pairs carries an edge in one direction.",
+    "GUARD - RECORD BOOKKEEPING, INERT-SATISFIED, CAN ONLY SAY NO. NOT THE CASCADE OUTCOME. THE STREAMS THAT LANDED WITH A STANDING TWO-LENS PROOF ARE MP-SCC AND MP-FEBUG, AND ONLY THOSE. Every other stream is named here rather than counted as proven. MP-E2E is complete and its own outcome records that its Playwright tier STILL EXITS 1, with both build-QA lenses refuting it - THE TIER IS DELIBERATELY NAMED IN NO ORACLE ABOVE, because a root oracle resting on it would be false today. MP-SEARCH, MP-RANK, MP-ENRICH and MP-READ are complete with a REFUTING current build-QA falsification and a regenerated proof twin still pending. MP-READ-FIX IS A LANDED CHANGE THAT NOW CARRIES AN EXECUTED PROOF AND A REFUTING FALSIFICATION: commit 6fa9a97b is an ancestor of HEAD, and both required tests, tools_gdd_read_rejects_a_rival_session_identity and tools_gdd_read_whole_file_refuses_without_a_usable_trusted_root, are present in crates/hylla-mcp/src/tools/gdd.rs. MP-READ-FIX-build-qa-proof-r2 ran and returned supported; MP-READ-FIX-build-qa-falsification refuted - so it is a SPLIT VERDICT, not an unrun record. MP-SESSRACE and MP-TRUSTDOC are pending and are re-homed follow-ons from MP-READ-FIX own falsification. MP-ENV is failed/blocked: FORK-3 is a MISSING-CALLER defect, re-homed by DL-206 and DL-229. MP-RANK-2 and MP-SEAL are pending. THE PRODUCT OUTCOME IS THE THREE ORACLES ABOVE; THE CASCADE RECORD STATE IS PARTIAL."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:470-480",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "FE leg ranks through the shared weighted read"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:1134-1140",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "retracted node ranks zero and is still returned"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:2310-2330",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "gdd read passes the write-session and trust gates before serving content"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs:400-410",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "hylla_gdd_read is wire-routed"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/ready.rs:199-210",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "restart re-emits only unsummarized nodes against real on-disk libsql"
+    },
+    {
+      "ref": "docs/evidence/MP_READ_FIX_RED_GREEN.txt",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "doc",
+      "label": "executed double-RED for the two gdd read oracles"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -29,6 +75,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T23:20:00Z",
+      "author": "cascade-planner",
+      "body": "VERDICT: ROOT ACCEPTANCE REPAIRED - THREE ORACLES ADDED, THE TWO EXISTING CLAUSES KEPT AND RELABELLED AS GUARDS. The BLOCKING STRUCTURAL finding in MP-plan-qa-proof-r2 outcome.evidence entry 4 is confirmed against current bytes: the former clauses 0 and 1 were record bookkeeping (ordering edges, twin statuses), both inert-satisfied, so the cascade had NO composition target for its leaf work. WHAT THE ORACLES REST ON, every anchor re-derived this session: crates/hylla-fe-api/src/api.rs:478 search_weighted call with host-injectable BlendWeights at :307/:330, locked by :1135, :1240, :1351, :1466 and :1508; crates/hylla-mcp/src/registry.rs:404 and :668 wire name hylla_gdd_read, handler gates at crates/hylla-mcp/src/tools/gdd.rs:2315-2318 enforce_write_session settle(false) and :2329 artifact_trust_gate, locked by gdd.rs:7368 and :7462 with the EXECUTED double-RED retained at docs/evidence/MP_READ_FIX_RED_GREEN.txt; crates/hylla-enrich/src/ready.rs:204 mod durable_completion_survives_restart, reopen at :340 and :394, control-carrying test at :297. THE PLAYWRIGHT TIER IS IN NO ORACLE, deliberately - MP-E2E is complete and its own outcome records the tier still exits 1, so a root oracle depending on it would be false today; that fact is now stated inside guard clause 5. MP-READ-FIX is carried as a SPLIT VERDICT, not an unrun record. FOLDED RATHER THAN FILED: unknowns and seams have no writer, so the e2e caveat and the enrichment never-consult-LEVEL constraint being CODE-VERIFIED ONLY with no failing oracle are stated inside the acceptance clauses themselves. CONTEXT BLOCKS: five added, all anchor_state=existing, each anchor_text re-derived by Read/rg against real bytes. NOT TOUCHED, per section 4.6: no QA twin record, no lens status, no lens outcome, no sibling field, no production source, no git mutation. NO instruction preferring shell reads or sed/heredoc writes was received."
+    },
+    {
+      "ts": "2026-08-31T23:35:00Z",
+      "author": "cascade-planner",
+      "body": "CHECKER AFTER THE REPAIR: nodes=49 qa_nodes=35 problems=23 advisories=1, RESULT: RED, exit 1. ZERO problems name MP itself - the repair introduced none and left none. The 23 are all orchestrator-owned and pre-existing in shape: seven builders COMPLETE behind a pending MP-SEAL (DL-212 barrier), MP-SEAL blocked on TWO terminal failed plan-QA records (MP-plan-qa-falsification-r2 and MP-plan-qa-proof-r2) so the seal can never start and must be re-pointed at replacement reruns, eight unordered writer pairs involving build-QA twins that MUTATE production, five SPLIT VERDICTs, and one MP-TRUSTDOC advisory for a validation_plan naming no falsifier. DELTA VS THE COUNT QUOTED IN MP-plan-qa-proof-r2 evidence (22): plus one, and it is NOT mine - MP-plan-qa-proof-r2 was itself set failed after that capture, so MP-SEAL now carries two terminal blockers instead of one. AN INTERMEDIATE STATE WAS RED ON MP AND IS RECORDED RATHER THAN HIDDEN: the first write cited bare api.rs and ready.rs line numbers, which the checker refused as AMBIGUOUS since two files of each name exist (crates/hylla-ingest/tests/fixtures/xfile/rust/api.rs and crates/hylla-enrich/src/handlers/ready.rs), and the first context blocks carried anchor_text on whole-file refs, which is never compared. Both were repaired by fully qualifying every cite and by giving each context block a line-ranged ref."
+    }
+  ],
   "outcome": null
 }

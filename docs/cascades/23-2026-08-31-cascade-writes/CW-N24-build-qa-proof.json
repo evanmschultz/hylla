@@ -1,0 +1,33 @@
+{
+  "id": "CW-N24-build-qa-proof",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "qa-proof lens on CW-N24 honest scope + generated cycle depth",
+  "objective": "PROOF LENS on CW-N24, the fourth and intended-final round of a repair chain. Establish by RE-RUNNING, not reading, that the three fixable defects are fixed and that the honesty repair is honest.\n\nBuilder claims to verify: a hop cap at 7 gives 107/112 with depths 8-12 red, and a cap at 10 - ABOVE the old 7-id fixture - gives 110/112 with depths 11 and 12 red, which is the whole point since the old family could not see past its fixture. A mutation writing a field BEFORE refusing a cycle now reddens every cycle case on a per-record sha256. A reader using an explicit read mode is unflagged while a writer using a write mode on the SAME path is flagged. Suite 112/112, up from 107.\n\nTHE HIGHEST-VALUE CHECK IS THE SCOPE STATEMENT. The guard's docstring now lists what the analysis FOLLOWS and what it does NOT follow. The builder says it executed all eleven clauses against the real detector and found one false, then closed that hole rather than softening the text. VERIFY THAT INDEPENDENTLY - pick clauses from both lists and test them. A docstring claiming coverage the code does not deliver is the exact defect this whole chain existed to close, and it would be the worst possible thing to leave behind.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N24"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N24",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

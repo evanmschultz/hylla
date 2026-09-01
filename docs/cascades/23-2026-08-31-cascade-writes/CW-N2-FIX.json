@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "CW-N2"
+    "CW-N2",
+    "CW-N11"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",

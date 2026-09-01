@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification of CW-N3",
   "objective": "Grade CW-N3, which made context_blocks replaceable whole through node.py. THE POINT OF THE DROPLET is that cmd_anchor replaces by REF EQUALITY and can never DROP a block, so a lens that refutes a whole context set had no way to retract it, and every anchored record rots the moment a line is inserted above it in node.py. THE REPRESENTATION WAS DECIDED AND IS NOT REOPENABLE: an element is one --value carrying the same key=value spec string --context-block already takes, parsed by _parse_blocks, so the parser stays the single place a block's shape is defined and anchor_state is preserved BY CONSTRUCTION. A JSON-blob-per-value form was considered and rejected. RE-DERIVE EVERY PATH, SYMBOL AND LINE; the builder itself reported that its own edit shifted every node.py line at or below the insertion point, so any number you were given is a hint. EXECUTE, do not derive: python3 -B .claude/skills/cascade/node_test.py, expecting 67/67, and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Report both verbatim. Counts are telemetry, never grounds to fail. YOUR LENS IS FALSIFICATION: can it be FALSE? Highest yield, ranked: a path through the new branch that stores something _parse_blocks never saw; an element accepted with no anchor_state or with one outside existing|new; a rewrite that silently drops a block rather than refusing; the emptying refusal reachable around; a new case that passes against the UNMUTATED code and so proves nothing. VERIFY THAT PROPERTIES STILL HOLD rather than enumerating attacks on our own tooling - this is internal build-process tooling, not a security product.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N3",
@@ -42,5 +42,13 @@
   "target_id": "CW-N3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CW_N3_R4_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/CW-N3_par.jsonl",
+      "VERDICT: REFUTED\n\n1. BLOCKING \u2014 The live suite passes 97/97 but does not enforce acceptance clause 2. Production-only `/tmp` mutants changing refusal exit 2\u21921 and corrupting another record field before refusal both still passed 97/97. `case()` treats every nonzero exit alike (`node_test.py:100-103`), while the missing-`anchor_state` case checks only surviving refs (`:843-850`), not byte identity. Clause 1 and clause 2 are ORACLES; clause 3 is a GUARD. The record does not mislabel them, but clause 2\u2019s oracle is incomplete.\n\n2. MAJOR \u2014 Current CW-N3 citations are stale. Five of six context blocks fail their `anchor_text`: recorded `node.py:335,204,284,138,321`; actual locations are `:344-345,213,293,147-148,330-331`. The objective also misplaces `cmd_anchor` at `:176`, the parser refusal at `:109-111`, and the backtick guard at `:229-232`. The live validator reports all five context-block mismatches. Calling coordinates \u201chints\u201d does not make false semantic anchors valid.\n\n3. MAJOR \u2014 Added comments/docstrings violate HYLLA \u00a78. `node.py:308-311` narrates the visible parser routing already expressed at `:344-345`. Worse, `node_test.py:196-198` says both replacement refs undergo byte resolution, but `CB_NEW` is `anchor_state=new` and is explicitly skipped by `check_nodes.py:913-914`; `node_test.py:860-861` similarly claims cited-byte judgment although neither replacement block carries `anchor_text`. Thus the justification is false as well as narrating implementation.\n\nThe required production-logic falsifiers were genuine: bypassing `_parse_blocks` produced 93/97, and removing `context_blocks` from `AMENDABLE` produced 91/97. Current production behavior itself passed the exact rewrite, exit-2/byte-identity, value-file, and scratch-validator probes. Every mutation was confined to `/tmp/cw-n3-audit.HlQfzo`; no repository file was modified."
+    ],
+    "ts": "2026-09-01T03:51:11Z"
+  }
 }

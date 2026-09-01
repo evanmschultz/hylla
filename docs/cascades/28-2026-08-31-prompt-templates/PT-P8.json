@@ -1,0 +1,107 @@
+{
+  "id": "PT-P8",
+  "cascade": "prompt-templates",
+  "parent": "PT-P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a FAILED MCP re-ingest leaves the surviving nodes under the profile they were ingested under",
+  "objective": "THE SAME DL-262 END-TO-END GRADING AS PT-P7, ON THE OTHER SURFACE, AND IT MUST BE GRADED SEPARATELY BECAUSE THE SURFACES ARE SEPARATE CODE. An MCP handler that calls commit_ingest_binding unconditionally rather than only on a successful pipeline result passes PT-P2, passes PT-P5 and passes every PT-P3 and PT-P6 unit test, while a failed re-ingest promotes a profile that never successfully ingested over corpus nodes that survived - reachable by the ordinary keyed reader that PT-C1 and PT-C5 use.\n\nWHAT IT ADDS IN PRODUCTION: nothing new is decided. The handler gains reconcile_ingest_binding before the decision and commit_ingest_binding after the graph write at crates/hylla-mcp/src/tools/ingest.rs:649 returns Ok - re-derive that line. Any pipeline error surfaces on the wire as a typed IngestToolError; this droplet adds no variant, because PT-P2 owns that enum and a failed ingest already has one.\n\nTHE FAULT IS CHANGED IN ROUND 4 BECAUSE THE OLD ONE WAS UNREACHABLE. The previous revision used the forward-only refusal at crates/hylla-ingest/src/pipeline.rs:826-836 and called it deterministic. It is not reachable from this surface either: crates/hylla-mcp/src/tools/ingest.rs:673-678 derives the candidate as head plus one exactly as crates/hylla-cli/src/cmd/ingest.rs:417-425 does, so an ordinary single MCP call cannot present a non-forward candidate. A lens found this and also derived an apparent contradiction with PT-P6 roll-forward rule, which dissolves once the premise is seen to be unreachable. THE REPLACEMENT FAULT IS THE DIRTY GIT WORK TREE DEFAULT-REJECT: IngestError::DirtyTree at crates/hylla-ingest/src/pipeline.rs:333, raised at :757 BEFORE any walk, build or apply - re-derive both, they are hints. It is deterministic, needs no injection, is raised inside the pipeline AFTER the handler has written its pending declaration, and leaves the artifact previously committed nodes untouched. A builder may substitute a different fault ONLY if it verifiably satisfies those same three conditions.\n\nSCOPE FENCE: no new declaration, no new rule. The two-phase journal is PT-S3 plus PT-P3 plus PT-P6; the omitted-profile refusal on this surface is PT-P5. SERIALISATION, NAMED: it edits crates/hylla-mcp/src/tools/ingest.rs which PT-P2 and PT-P5 own, and its filter test(ingest_profile_residue) is a SUPERSTRING of PT-P2 test(ingest_profile) under the same crate, so those commands are NOT disjoint - it is blocked_by PT-P5, which is blocked_by PT-P2, and by PT-P6 for the functions it calls. It is NOT ordered against PT-P7: that droplet runs -p hylla-cli and this one runs -p hylla-mcp, disjoint commands over disjoint files.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-P5",
+    "PT-P6"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE ARTIFACT, TWO CALLS, ONE END STATE ON ONE PAIR OF REAL ON-DISK DATABASES. Start from an artifact with COMMITTED corpus nodes and a COMMITTED binding to an OLD profile. Make an MCP ingest call supplying a DIFFERENT profile whose graph write then FAILS DETERMINISTICALLY on a fault this surface can actually produce in one ordinary call - the dirty git work tree default-reject, IngestError::DirtyTree, raised inside the pipeline before any walk, build or apply and therefore after the handler has written its pending declaration. Re-derive that refusal; the coordinates crates/hylla-ingest/src/pipeline.rs:333 and :757 are HINTS. THE FAULT MUST NOT BE THE NON-FORWARD REFUSAL, and that is the round-4 repair: crates/hylla-mcp/src/tools/ingest.rs:673-678 derives the candidate as head plus one exactly as the CLI does, so an ordinary MCP call CANNOT reach the non-forward arm and an acceptance graded on it is unsatisfiable. Any substitute fault must satisfy three conditions the builder verifies rather than assumes: raised INSIDE the pipeline, raised AFTER the pending declaration is written, and leaving the artifact previously committed nodes intact. THE END STATE: the call returns the typed ingest failure rather than success; the committed binding read for that (artifact_id, branch) still returns the OLD profile with its stored bytes byte-unchanged; and the surviving corpus nodes for that key are unchanged in COUNT and in identity, so the ordinary keyed reader resolves every one of them to the profile they were actually ingested under. A SECOND call for the same artifact, clean and forward, supplying that same OLD profile then succeeds, the binding still reads the OLD profile, and the abandoned declaration was reconciled away rather than rolled forward - the PT-P6 WIPE arm, because the corpus never reached that candidate and holds no active checkpoint for it. A handler that promotes before the graph write fails the first half by returning the NEW profile over nodes that never ingested under it; one that promotes regardless of the pipeline result fails it the same way; one that never reconciles fails the second half; and an inert tree fails because neither call exists."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:649",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "pipeline.ingest - the graph write the promote must follow and the declaration must precede"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:757",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the dirty-tree default-reject - the deterministic post-declaration ingest failure this scenario uses as its fault; re-derive"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:333",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "IngestError::DirtyTree - the typed refusal the failed call must surface"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:673",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the MCP head-plus-one derivation - why the non-forward refusal is UNREACHABLE from this surface and may not be the fault"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:781",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the existing committed head read - why old corpus nodes survive a failed re-ingest at all"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile_bind.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-P3 and PT-P6 - the decision, the promote and the three-way reconcile this handler wires"
+    },
+    {
+      "ref": "SPEC.md:218",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-078 - a partially published ingest is never left addressable"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 re-derived from 9739 - the withdrawn exemption and the ordinary-keyed-reader failure this droplet is graded on"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E test(ingest_profile_residue)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is a SUPERSTRING of PT-P2 test(ingest_profile) under the same crate, so those commands are NOT disjoint - that is why this droplet is blocked_by PT-P5 and may never be co-scheduled with PT-P2 or PT-P5. A whole-crate run is deliberately avoided: hylla-mcp is large and PT-C children run filters in it.",
+    "FALSIFIER, must be RUN and go RED, and it mutates THIS node production file: move commit_ingest_binding to BEFORE the graph write at crates/hylla-mcp/src/tools/ingest.rs:649 - re-derive that line - so the declaration is promoted whatever the pipeline returns. The first half must go RED by reporting the NEW profile against the surviving old nodes. SECOND MUTATION separately: delete the reconcile_ingest_binding call at the head of the handler - the second half must go RED because the next call rolls the abandoned declaration forward instead of wiping it. Each mutation must redden only its own half. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T21:31:00Z",
+      "author": "planner-round-5",
+      "body": "ROUND-4 BLOCKING 1, MCP HALF: REPAIRED HERE on the same byte fact as PT-P7. crates/hylla-mcp/src/tools/ingest.rs:633 calls next_committed_snapshot and :673-678 is the same head-plus-one derivation the CLI documents as STRICTLY FORWARD, so the forward-only refusal at crates/hylla-ingest/src/pipeline.rs:826-836 is UNREACHABLE from an ordinary MCP call and this node acceptance was unsatisfiable as written. The fault is replaced with the dirty git work tree default-reject, IngestError::DirtyTree at crates/hylla-ingest/src/pipeline.rs:333 raised at :757 before any walk, build or apply, and the acceptance states the three conditions any substitute fault must verifiably meet. The second call is now clean and forward so the abandoned declaration lands in PT-P6 WIPE arm, consistent with that node three-way rule. context_blocks re-anchored, including DL-262 from 9739 to 9757. PROCESS: graphify first; reads via Read and Grep; writes via node.py only. No instruction preferring shell reads or heredoc writes reached me."
+    }
+  ],
+  "outcome": null
+}

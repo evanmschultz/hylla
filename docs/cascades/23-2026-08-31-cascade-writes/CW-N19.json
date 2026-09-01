@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "CW-N18"
+    "CW-N18",
+    "CW-SEAL"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",

@@ -1,0 +1,41 @@
+{
+  "id": "CW-N2-FIX2-build-qa-falsification",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N2-FIX2 (retrospective DL-213 backfill)",
+  "objective": "FALSIFICATION LENS on CW-N2-FIX2, minted RETROSPECTIVELY \u2014 the droplet completed without its DL-213 twin. ATTACK TO REFUTE, but grade what the droplet actually claimed rather than what later droplets changed underneath it.\n\nTHE HIGHEST-VALUE FIND IN THIS CASCADE, four times over: a check that claims a UNIVERSAL property while testing a finite sample of it, and a docstring claiming coverage its code does not deliver. For every universal word in this node's acceptance \u2014 every, any, all, no \u2014 ask what the check does when a NEW instance appears tomorrow. If the answer is nothing, it enumerates.\n\nAlso judge ORACLE vs GUARD honestly: an ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Both are legitimate \u2014 mislabelling is not, and a guard wearing an oracle's label has already been found here.\n\nHYLLA.md section 8 requires a comment's justification to be TRUE; several false ones have been found in these files. Check every comment this node added or touched.\n\nMutate ONLY copies under a uniquely-named subdirectory of /private/tmp/hylla-gate. Run the oracle and REPORT THE COUNT YOU OBSERVE.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N2-FIX2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N2-FIX2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CW_N2_FIX2_BACKFILL_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/bf_CW-N2-FIX2-build-qa-falsification.jsonl",
+      "VERDICT: REFUTED\n\n1. **BLOCKING** \u2014 The claimed universal derivation oracle still has a green production-logic bypass. The check uses substring membership (`f\"{k}=\" in got`) and one fixed probe at [node_test.py:484](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:484). In a current-byte copy, I added accepted key `text` while omitting it from generated help; `text=` was falsely matched inside `anchor_text=`, and the suite remained **112/112 green** although help contained no standalone `[,text=]`. A separately hand-written implementation recognizing only the known fixed probe also stayed green. This refutes the objective and outcome claim that the splice proves help is generally produced from `CB_KEYS`.\n\n2. **MAJOR** \u2014 The comments/docstring touched by this droplet violate HYLLA.md \u00a78\u2019s truth requirement. [node_test.py:486](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:486) says only computed help can carry the probe, while the green handwritten-probe mutant disproves it. The docstring at [node_test.py:490](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:490) likewise claims the splice \u201csettles\u201d derivation and handwritten help cannot pass. Acceptance clause 1 is a genuine oracle and its narrow required mutation works; clause 2 is honestly labelled a guard, but that guard fails because these assertions are false.\n\n3. **MAJOR** \u2014 The proof coordinates no longer resolve. [CW-N2-FIX2.json:55](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/23-2026-08-31-cascade-writes/CW-N2-FIX2.json:55) cites the oracle at `node_test.py:364`; it is now at line 490. The cited docstring at `365-372` is now at 491\u2013498, and `node.py:112` is comment text while `CB_KEYS` is at [node.py:113](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node.py:113). This coordinate drift is attributable to later CW-N21\u2013N23 edits: **REFUTED-AT-HEAD, no repair owed to CW-N2-FIX2 for this finding**.\n\n4. **MINOR** \u2014 The recorded `test_loc: 0` at [CW-N2-FIX2.json:28](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/23-2026-08-31-cascade-writes/CW-N2-FIX2.json:28) contradicts its own outcome, which records adding the probe constant and splice logic. Later interleaved edits prevent an honest exact historical LOC attribution, but zero is not supportable.\n\nCurrent oracle: **112/112 passed**. Required production-only mutants both went red: handwritten six-key help **111/112**, seventh accepted key **111/112**. Mutations were made only in `/private/tmp/hylla-gate/cw-n2-fix2-falsification-zNcJY5` and the final current-byte copy `/private/tmp/hylla-gate/cw-n2-fix2-falsification-current-BnS996`; the repository was not modified."
+    ],
+    "ts": "2026-09-01T05:30:41Z"
+  }
+}

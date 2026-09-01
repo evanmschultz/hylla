@@ -1,0 +1,48 @@
+{
+  "id": "CW-N23-build-qa-proof",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "qa-proof lens on CW-N23 ranging oracles",
+  "objective": "PROOF LENS on CW-N23. Establish that the two repaired oracles do what the node claims, by RE-RUNNING the evidence rather than reading it. The builder reports: both bypasses green at 103/103 BEFORE the fix, then red after \u2014 writeralias at 106/107 naming the second writer, and depthcap at 103/107 red on exactly the 4-, 5-, 6- and 7-node cycles while 2 and 3 stay green because that is what a three-hop cap admits. It also reports two bypasses it did NOT anticipate, both caught: an open-plus-json.dump spelling, and the same write in a file named sneaky_test.py after the test-file exclusion was removed. Re-derive the suite count yourself and report what YOU observe; the builder says 107/107 and says explicitly not to carry 103 forward. Verify production was NOT edited \u2014 the builder claims node.py and regen_twins.py are byte-identical to its baseline and that this was a test-only repair.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "CW-N23"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N23",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUITE COUNT RE-DERIVED BY ME, EXECUTED: python3 -B .claude/skills/cascade/node_test.py -> '107/107 passed', last line 'ok [REFUSE] node.py is the only module under the cascade skill that writes a record'. Builder's 107/107 CONFIRMED; 103 is stale and is NOT carried forward.",
+      "PRODUCTION UNTOUCHED \u2014 VERIFIED BY HASH AGAINST A PRE-N23 TREE, not by the builder's word. sha256 .claude/skills/cascade/node.py = c2704316a44c87cf04d58b3fc2291583b710df7f121a63a72bf7c688da912475, IDENTICAL to the CW-N12-R2 Sol lens copies /private/tmp/hylla-gate/CW-N12-r2.yySUAt/{writer,writeralias}/.claude/skills/cascade/node.py (copied before CW-N23 ran). regen_twins.py = d11b19606d0f3707f39e74979f00282d032166b98b641f0563dee44d7a57f389, identical to every lens copy. 'git diff --stat -- .claude/skills/cascade' = node.py 32, node_test.py 473, regen_twins.py 37 changed lines vs HEAD \u2014 the node.py/regen_twins.py deltas are CW-N11/N22's uncommitted work, not N23's. node_test.py 1045 -> 1292 lines.",
+      "COULD NOT RE-EXECUTE THE BYPASSES \u2014 STATED PLAINLY RATHER THAN ASSERTED. .claude/hooks/subagent_gate.py refuses 'cd' and refuses python3 on any path but the pinned repo scripts ('a copy is not exempt'), so a mutated copy under /private/tmp/hylla-gate cannot be run from this lane. The pre-fix green and post-fix red COUNTS are therefore NOT executed by me. They are (a) executed by the cross-family Sol lens, docs/evidence/CW_N12_R2_SOL_FALSIFICATION.txt:3,5 (103/103 green under both bypasses), and (b) confirmed by me against real bytes plus arithmetic, below.",
+      "PRE-FIX ORACLE WOULD HAVE MISSED BOTH \u2014 VERIFIED FROM PRE-N23 BYTES at /private/tmp/hylla-gate/CW-N12-r2.yySUAt/cycle/.claude/skills/cascade/node_test.py (sha 1783bdf519eefe94b33d75ebf9fe16a5716c7577bdd2a7f731c1eda6e6dc2664). WRITERALIAS: _json_writes:554-557 required the json.dumps Call to sit INSIDE the write Call's own AST subtree (ast.walk(n)), so 'payload = json.dumps(r); path.write_text(payload)' is structurally invisible; :576 additionally excluded every *_test.py. DEPTHCAP: exactly two hardcoded cycle cases existed, :1001 TWO-NODE and :1006 THREE-NODE, so a three-hop cap has nothing to fail.",
+      "POST-FIX RED COUNTS ARE ARITHMETICALLY EXACT, NOT APPROXIMATE. node_test.py:199-215 cycle_cases() emits one case per depth in range(2, len(ids)+1) over FIXTURE's 7 ids (:43-64) = 6 cases at depths 2..7. node.py:245-255 walks one hop per chain link, so a three-hop cap still refuses depths 2 and 3 and admits 4,5,6,7 \u2014 4 reds = 103/107, and those two greens are CORRECT, not a miss. writeralias trips ONE oracle = 106/107. Splice claim 107 -> 108 follows from range(2, len(ids)+1) by construction.",
+      "JUDGEMENT, CYCLE FAMILY: GENUINELY RANGING. The depths are generated from the fixture's own id list, not remembered, so a new member adds its depth with no edit. ADVISORY: the bound is total for the FIXTURE's record set (a cycle cannot exceed it), NOT for production's domain \u2014 a production cap larger than len(FIXTURE)=7 would evade. The docstring's 'covers the whole domain' (node_test.py:189-190) reads wider than the bytes support; scope is fixture-sized.",
+      "JUDGEMENT, WRITER CHECK: GENUINELY A MECHANISM, NOT A RE-SHAPED ENUMERATION. _record_writes (node_test.py:776-807) never inspects the payload; it taints destinations (seeded by DIR_ENUM enumeration or sys.argv, :697-715), propagates through path-preserving ops with scope/shadow handling and one-level argument crossing (:718-755), subtracts module-minted tempdirs (:770), and then flags EVERY verb on a tainted path absent from the RECORD_READS allowlist (:797-798) plus open(..., non-read mode) (:799-802) plus destination-by-argument verbs (:803-806). The enumerated set is on the SAFE side \u2014 unknown verb = REPORTED \u2014 which is the correct polarity and the inverse of the pre-fix pattern list. All three claimed spellings are caught by construction: local-variable write_text (:797), open+json.dump (:799), and sneaky_test.py because the *_test.py exclusion is gone (:832 excludes node.py only).",
+      "ADVISORY (residual bypass, does NOT refute the claim): the taint seed set is argv-mention or DIR_ENUM on a live/module-level receiver (_enumerates :697-715). A second writer that HARDCODES the destination \u2014 e.g. REPO / 'docs' / 'cascades' / X / f'{nid}.json' built from pathlib.Path(__file__) as node_test.py:15-16 itself does \u2014 seeds nothing and evades. The oracle docstring :825-828 enumerates what it cannot see (shell redirect, writer outside the directory, cascade dir arriving only as a callback argument) and OMITS this spelling, so the stated scope is narrower than the real gap. Not executed \u2014 derived from bytes; SUSPECTED, not VERIFIED.",
+      "DEFECT THREE VERIFIED INDEPENDENTLY. node.py:89-95 _pieces docstring is a true WHY ('a flattened list and a list one eaten value short are indistinguishable on their own') and was left alone \u2014 provable, since node.py is byte-identical to the pre-N23 baseline. The genuine mechanics narration WAS removed: pre-fix node_test.py:763-764 read 'the element count cannot see it, and the split drops it'; current node_test.py:1019-1020 reads 'invisible at element granularity because the element it sits in is non-blank' \u2014 the split-drops-it clause is gone, the invisibility WHY kept.",
+      "PROCESS: graphify first (graph_stats 17529 nodes / 45845 edges; query_graph 'cascade node.py regen_twins node_test oracle'; get_neighbors regen_twins.py \u2014 the skill's python is near-absent from the graph, so verification rests on real bytes). Read-only on git and on all production source; every mutation-free. No instruction preferring shell reads or sed/heredoc writes reached me."
+    ],
+    "ts": "2026-08-31T23:20:00Z"
+  }
+}

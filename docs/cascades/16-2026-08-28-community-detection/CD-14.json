@@ -1,0 +1,77 @@
+{
+  "id": "CD-14",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Markov time and orientation are load-bearing in the objective, provably",
+  "objective": "DL-254 clause: seed, markov time and orientation must all be CALLER-DECLARED, and being able to declare them is the ENTIRE REASON we write this ourselves rather than taking infomap-rs, whose compiled max_iterations and min_improvement failed HARDCODES-NOTHING and which exposes no markov-time parameter at all - CD-1 outcome evidence records those two constants living in a private optimize module the caller cannot reach. A parameter that is accepted and IGNORED is worse than a compiled constant, because the declaration then lies. SEAM: the effect of the declared markov time and the declared orientation on the codelength CD-12 computes. ONE OBSERVABLE serves every clause here - the codelength value returned for a graph, partition, markov time and orientation tuple, compared ACROSS tuples. ORACLE, not a guard: an implementation that accepts the parameters and ignores them returns the same number for every tuple and FAILS. Markov time semantics are fixed by the reference implementation at mapequation/infomap v2.15.1, quoted verbatim in CD-1 outcome evidence from its parameter catalog - Scale link flow to change the cost of moving between modules, higher values result in fewer modules, default 1, min 0 - so higher markov time must make the COARSER partition score relatively better. Orientation semantics: a Hylla Edge is DIRECTED - crates/hylla-model/src/edge.rs:192 declares a directed provenance-carrying relationship and the struct carries from and to, re-derive it - the graphify reference SYMMETRIZES, recorded with its own file and line in docs/evidence/CD_PARITY_BASELINE.txt section 1 and section 4, and SPEC DES-140 at SPEC.md:443-449 is SILENT on orientation, so preserving directed flow and applying a defined symmetrization are DIFFERENT objectives over the same graph. WHICH orientation Hylla ships is NOT decided here - that is a developer ruling on CD-8 evidence. What is decided here is that both are IMPLEMENTED and that choosing between them CHANGES THE ANSWER, which is what makes the declaration meaningful. Extends crates/mapeq/src/graph.rs and crates/mapeq/src/codelength.rs which CD-12 creates; no new file. NO HYLLA TYPES cross into this crate - orientation is this crate own enum over its own edge representation, and CD-10 guards that independently.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CD-12"
+  ],
+  "paths": [
+    "crates/mapeq/src/graph.rs",
+    "crates/mapeq/src/codelength.rs"
+  ],
+  "crates": [
+    "mapeq"
+  ],
+  "acceptance": [
+    "MARKOV TIME IS LOAD-BEARING, PROVEN BY AN ARGMIN FLIP. On one fixed graph with two fixed partitions - a FINE one and a COARSE one - there exist two declared markov-time values t_low and t_high, both written into the test as constants, such that at t_low the FINE partition scores strictly lower codelength and at t_high the COARSE one does. The direction is fixed by the reference semantics higher values result in fewer modules and the test asserts that direction, not merely that the numbers differ. An implementation that accepts markov time and ignores it returns an unchanged ordering and FAILS. A test asserting only that two different t values give two different floats grades arithmetic, not semantics, and does not satisfy this clause.",
+    "ORIENTATION IS LOAD-BEARING, PROVEN ON AN ASYMMETRIC GRAPH BY CONSTRUCTION RATHER THAN BY ASSERTION. The fixture graph is directed and NOT equal to its own transpose, and that non-equivalence is PROVEN inside the test by also scoring the TRANSPOSE and asserting the results differ - a symmetric fixture cannot go red on the wrong orientation, which is the precise blindness this clause closes. Under the preserved-direction orientation the transpose scores differently; under the defined symmetrization the graph and its transpose score IDENTICALLY, which is the defining property of a symmetrization and is asserted as such. An implementation that silently symmetrizes fails the first assertion; one that ignores the symmetrization request fails the second.",
+    "THE SYMMETRIZATION IS DEFINED IN CODE AND ITS COMBINING RULE IS OBSERVABLE, not left as a word. The test discriminates a RECIPROCAL pair (both directions present, possibly at different weights) from a ONE-WAY pair and asserts the undirected weight each produces under the declared rule. CD-8 records that DL-149 ruled the edge set WEIGHTED without ruling weighted BY WHAT and that no record rules orientation at all; a symmetrization whose combining rule nobody can state produces weights nobody can explain, which is the exact defect CD-8 clause 3 names for the double-granularity question.",
+    "A NEGATIVE MARKOV TIME IS A TYPED ERROR NAMING THE PARAMETER AND THE VALUE, never a clamped or best-effort score. The reference records min 0 (ParameterCatalog.cpp:631-638). Discriminated against an input differing from a passing one only in the sign of that one value. Silent clamping is a default-coercion HYLLA section 8 forbids."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/mapeq/src/graph.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "orientation applied to the edge representation"
+    },
+    {
+      "ref": "crates/mapeq/src/codelength.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "markov time scaling of link flow"
+    },
+    {
+      "ref": "crates/hylla-model/src/edge.rs:192",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Edge is directed and carries from and to"
+    },
+    {
+      "ref": "docs/evidence/CD_PARITY_BASELINE.txt",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "graphify symmetrizes - cluster.py:157-158 recorded in section 1"
+    },
+    {
+      "ref": "SPEC.md:443",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-140 names the flow objective and is silent on orientation"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 90,
+    "test_loc": 140,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p mapeq -E test(declared_). Test names are prefixed declared_ exactly so this selection is disjoint from CD-12 test(codelength), CD-15 test(declaration_required) and every CD-9 child. Strictly after CD-12 by blocked_by because it edits the same two files and selects the same crate.",
+    "FALSIFIER THAT MUST BE RUN AND MUST GO RED, mutating PRODUCTION code and never a test: in the codelength path, drop the markov-time factor from the link-flow term so the parameter is accepted and discarded. The argmin-flip test MUST go RED. Then restore it and instead make the orientation argument unused by symmetrizing unconditionally at graph construction; the transpose test MUST go RED. A mutation that only loosens an assertion proves nothing - both mutations are on the shipped path, and a green suite under either one means the parameters are decorative and the droplet has not landed its oracle."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,89 @@
+{
+  "id": "PT-W1",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "GET /prompt returns the EFFECTIVE prompt badged with the layer that supplied it",
+  "objective": "Make the devserver prompt LIST path resolve instead of project. Today prompt_list (crates/hylla-fe-api/src/bin/devserver.rs:1000-1014) hands back settings rows and PromptRow (:992) has four fields - node_type, action, template, updated_at - so the FE badge cannot be honest and a key with no stored row is invisible. Change PromptRow to carry the profile, the resolved LAYER and a body_hash over the resolved bytes, and make prompt_list build each row through PT-R3 EffectivePrompt with the stored body fetched from the PT-S2 profile-keyed repo.\n\nTHE RESOLUTION CONTRACT IS DL-262 (docs/MVP_DECISIONS_LOG.md:9757 plus its CORRECTION BLOCK at :9793) AND THE FORMER TEXT HERE IS WITHDRAWN. The old objective said the builtin layer belongs to DEFAULT_PROFILE only and that a named profile listing is its own rows and nothing else. THAT IS THE WRONG CONTRACT AND MUST NOT RETURN: the builtin is a LAYER AVAILABLE TO EVERY PROFILE, a profile OVERRIDES ONLY WHAT IT DEFINES, and a named profile with no settings row for a registered key MUST return the builtin badged Default. What stays forbidden is the LEAK ONLY - a named profile may never return ANOTHER named profile stored bytes. THE MVP ORDER IS settings THEN builtin, WITH NO CONFIG ARM: hylla-config has zero prompt surface, verified by execution, so this droplet neither reads nor is graded on a config layer, and supplying no config value is correct rather than a defect.\n\nTake the profile as a query parameter defaulting to PT-S0 DEFAULT_PROFILE as a SYMBOL - a string literal spelling of it is a defect, since two spellings make every migrated legacy template unreachable. RETENTION WORK THIS DROPLET OWNS: the devserver builds its one Cascade inside main (:497) and AppState (:221) does not carry it, so AppState gains the cascade the resolution needs.\n\nTHIS DROPLET ADDS THE DEPENDENCY AND A LABELLED GUARD CLAUSE GRADES IT - objective prose is not a grading owner, which is why the edge is asserted in acceptance[1] and in the validation plan rather than only here. crates/hylla-fe-api/Cargo.toml gains hylla-llm as an OPTIONAL path dep in the same shape as hylla-storage-libsql (:18) and hylla-settings (:20), and the devserver feature at :40 gains dep:hylla-llm. It is a workspace PATH dep with no version and no registry resolution, authorized for a builder by DL-259.\n\nTHE PURITY CLAIM THAT USED TO SIT HERE IS FALSE AND MUST NOT RETURN. hylla-fe-api ALREADY links hylla-llm unconditionally: crates/hylla-fe-api/Cargo.toml:24 deps hylla-concept and crates/hylla-concept/Cargo.toml:14 deps hylla-llm with no optional flag and no feature gate. So plain hylla-fe-api does NOT link zero LLM crates and this edge does not establish contract-crate LLM purity. What the optional-plus-feature shape actually buys is narrower and is the only thing to claim: the DIRECT edge is scoped to the devserver binary rather than declared for every consumer of the contract crate, and NOTHING new enters either closure.\n\nPROFILE-NAME CASE FOLDING IS AN OPEN DEVELOPER QUESTION AND THIS DROPLET HARDENS NEITHER ANSWER. The acceptance generator excludes pairs differing only by case or normalisation form. WHAT FLIPS: under a full-fold answer two such names would be ONE profile and a leak arm between them would be vacuous; under byte-exact-after-NFC they are TWO profiles and arm 4 applies to them like any other pair. Nothing else in this droplet changes either way.\n\nUNKNOWNS AND SEAMS HAVE NO WRITER AND ARE FOLDED HERE. SEAM: the effective-prompt wire row carrying profile, resolved layer and body_hash on the HTTP transport. UNKNOWN: none open that blocks dispatch; the Cascade retention source is identified at :497.\n\nDo not add any other dependency; surface it instead.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S2",
+    "PT-R3"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "crates/hylla-fe-api/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, CONFORMED TO DL-262 (docs/MVP_DECISIONS_LOG.md:9757, and its CORRECTION BLOCK at :9793 which strikes the config layer). THE BUILTIN IS A LAYER AVAILABLE TO EVERY PROFILE, NOT A PROPERTY OF DEFAULT_PROFILE, AND THE MVP ORDER IS settings THEN builtin - hylla-config has ZERO prompt surface, verified by execution, so NO arm of this clause may be graded on a config layer and supplying no config value is CORRECT rather than a defect. Four arms on one endpoint against a real libsql settings.db, every value read OFF the response. (1) With a settings row stored for one registered key under DEFAULT_PROFILE, GET /prompt returns that key with the layer reported as Settings, the stored bytes and a body_hash over those bytes. (2) With that row deleted the SAME key is still returned, reported as Default, with the registry bytes and a DIFFERENT body_hash. (3) FALL-THROUGH, REQUIRED AND NOT FORBIDDEN - this arm REVERSES the pre-DL-262 text that stood here: GET /prompt for a profile name P the test GENERATES, holding no settings row at all, returns every registered key badged Default carrying the REGISTRY bytes, so an implementation that fail-louds, omits the key, or returns an empty listing for a named profile on a settings miss FAILS - a profile overrides only what it defines. (4) NO CROSS-PROFILE LEAK, the only thing still forbidden: with a SECOND generated profile Q holding a stored row of its own distinctive bytes under that same key, the listing for P still reports Default with the REGISTRY bytes and Q stored bytes appear NOWHERE in the P response, so an implementation resolving a settings miss by borrowing any OTHER named profile row fails. RANGES OVER NAME SHAPE BY GENERATION, NOT BY A CLASS LIST: P and Q are produced per run by a generator drawing over the accepted domain - Unicode scalar sequences minus the empty and whitespace-only inputs PT-S0 acceptance[1] refuses - with the seed RECORDED and REPORTED and N fresh draws per run, so a prefix, charset, script or length nobody enumerated is reachable with no test edit. LENGTH IS AN ARM, NOT A CONSTANT: one draw per run is several thousand scalars long and the assertion is NO SILENT CAP - the name either round-trips byte-identical through store and list, or the surface returns a TYPED refusal naming the input; a truncated or silently shortened name fails. PT-S0 declares NO maximum length, so the former longest-accepted-length case is STRUCK as unconstructible, which is what the round-4 lens found. THE GENERATOR EXCLUDES ANY PAIR DIFFERING ONLY BY LETTER CASE OR BY UNICODE NORMALISATION FORM and rejects a draw colliding with a prior draw under either: whether two such names denote ONE profile is an OPEN developer question carried by PT-S0 acceptance[2], full folding maps the German sharp s and the two-letter s-s sequence together and could silently MERGE two distinct user profiles, and no clause here decides it in either direction. WHAT THE RANGING DOES NOT COVER, NAMED RATHER THAN IMPLIED: a generator is a SAMPLE per run, so a special case on a shape it never draws survives; the domain is Unicode scalars, so a non-UTF-8 byte sequence is never reached; and the case and normalisation axes are excluded BY CONSTRUCTION, so nothing here observes them. THE INERT-CHANGE STATEMENT IS A DATED WITNESS, NOT A CHECK THE BUILDER RUNS: re-derived at HEAD 2026-09-01, PromptRow (crates/hylla-fe-api/src/bin/devserver.rs:992) carries node_type, action, template and updated_at and has NO layer, profile or hash field, so no inert change satisfies the arms above today. It is plan-time evidence of non-inertness and it says nothing about a field added tomorrow.",
+    "GUARD - inert-satisfied, labelled as one, and it can only say NO. The DIRECT dependency edge this droplet declares is present in the manifest and scoped to the devserver feature: cargo tree -p hylla-fe-api --features devserver -e normal --depth 1 lists hylla-llm, and cargo tree -p hylla-fe-api -e normal --depth 1 with no features does NOT. This clause exists because the ORACLE above can be reproduced by a builder who copies the type instead of declaring the edge, and objective prose cannot fail a build - a dependency assertion living only in an objective is graded by nothing. IT ASSERTS NOTHING ABOUT LINKAGE OR PURITY: hylla-llm is already in this crate closure unconditionally through hylla-concept (crates/hylla-fe-api/Cargo.toml:24, crates/hylla-concept/Cargo.toml:14), so the second half of the check is about the DECLARED direct edge only and any reading of it as LLM-free linkage is false. WHAT IT MISSES: cargo tree reports the DECLARATION, so a builder who declares the edge and then reaches EffectivePrompt some other way still passes this guard - only the ORACLE catches that."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1000",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_list - projects raw settings rows today"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:992",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptRow - the four-field wire row gaining profile and layer and body_hash"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:221",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "AppState - gains the Cascade built at :497"
+    },
+    {
+      "ref": "crates/hylla-fe-api/Cargo.toml:40",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the devserver feature list gaining dep:hylla-llm - :18 and :20 are the optional-dep pattern to copy"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/effective.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R3 EffectivePrompt - the resolution this endpoint calls"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 75,
+    "test_loc": 95,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --all-features -E test(prompt_effective) - the --all-features flag is MANDATORY because the plain per-crate command skips all 18 devserver tests (HYLLA.md section 2.1). Re-derive this filter baseline BEFORE editing and report both numbers.",
+    "cargo tree -p hylla-fe-api --features devserver -e normal --depth 1 AND cargo tree -p hylla-fe-api -e normal --depth 1 - the executable half of the GUARD clause: hylla-llm present in the first, absent in the second. Report both outputs.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet changes a manifest and a wire type whose only consumer is the devserver bin. THIS COMMAND IS THE SERIALIZER AGAINST SIX SIBLINGS OUTSIDE PT-W: crates/hylla-fe-api is a workspace member through members = [crates/*] (Cargo.toml:3), so PT-C4, PT-C5, PT-C6, PT-C7, PT-G6 and PT-P2 all parse the manifest this droplet mutates when they run their own workspace check. The ordering is PT-W1 FIRST and each of those six blocked_by PT-W1; those six edges were APPLIED by the orchestrator and re-verified this session in the round-4 verdict disposition table. Do not dispatch this droplet concurrently with any of them.",
+    "FALSIFIER, must be RUN and go RED, and all three mutations are DL-262-DIRECTED rather than the pre-DL-262 set they replace: (1) make prompt_list return ONLY stored settings rows when the profile is not DEFAULT_PROFILE, so a named profile no longer falls through to the builtin - acceptance arm 3 must go RED because the registered key disappears from the P listing; (2) make a settings miss under P resolve by scanning OTHER profiles rows and returning the first hit - acceptance arm 4 must go RED because Q stored bytes appear in the P response; (3) hardcode the layer to Settings - arm 2 must go RED on both the layer and the body_hash. Restore all three and show GREEN. THE FORMER FALSIFIER, which made prompt_list backfill registered keys for EVERY profile and expected the named-profile arm to go RED, IS STRUCK: under DL-262 that backfill is the REQUIRED behaviour, and a builder running it would have been misled into implementing the leak this node forbids."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T01:15:00Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING ON THE ESCALATION THIS DROPLET RAISED, 2026-09-01. The planner correctly surfaced rather than silently decided whether HYLLA.md section 2's \"agents NEVER add deps; surface to orch\" forbids a builder from writing the hylla-llm entry into this droplet's manifest. RULED: IT DOES NOT. See DL-259 for the full reasoning; the operative summary is now in HYLLA.md section 2 beside the policy itself.\n\nWHAT THIS DROPLET'S BUILDER MAY DO: add the workspace-internal path dependency on hylla-llm to the manifest named in this node's paths. That is ordinary wiring between two crates already in this workspace, not an acquisition. Section 2's machinery - latest-stable selection, the 72-hour supply-chain window, licence and copyleft rejection, RUSTSEC and yank status, the exact pin, the re-evaluation trigger, the DEPENDENCIES.md ledger row - has nothing to grip on a path dep with no version and no registry resolution. The closure impact was MEASURED as nil: hylla-llm was already reachable transitively, so declaring the edge makes a reachable crate NAMEABLE and admits no new external code into the binary.\n\nWHAT IT STILL MAY NOT DO: add any REGISTRY dependency, bump a version, add a patch or git-rev entry, or add a new member crate to the workspace. All of those remain orchestrator-only with every clause of section 2 in force. Citing DL-259 to justify any of them is a falsifier named in the ruling itself.\n\nAND THE PART MOST EASILY DROPPED: a manifest edit is STILL A BUILD-ORDERING EVENT even though the closure does not change, because another crate's build PARSES this manifest. The blocked_by edges the planner set for that reason are NOT optional and must not be relaxed on the grounds that no new dependency is being added. The absence of a new dependency is not the absence of a serializer.\n\nNOTHING IN THIS COMMENT CHANGES THIS NODE'S ACCEPTANCE. The ruling settles WHO APPLIES the manifest line, not what the droplet is graded on."
+    }
+  ],
+  "outcome": null
+}

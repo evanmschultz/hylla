@@ -9,7 +9,9 @@
   "objective": "REPAIR THE TWO CODE FINDINGS the round-5 Sol lens raised against CW-N1. Its logic was NOT refuted - both falsifiers still red, git diff empty - so nothing here changes behaviour. FINDING A, HYLLA.md SECTION 8: docstrings added by the CW-N1 commit NARRATE WHAT THE CODE DOES instead of WHY. The lens names the summary 'Prose verbatim, PATH_SHAPED split' in node.py and two same-shape oracle summaries in node_test.py. Section 8 bans restating what code does. Rewrite each to carry the REASON the behaviour exists - why prose must survive verbatim while path-shaped fields split - or delete it if it carries no reason worth keeping. A comment that only restates the next line is worth less than no comment. The lens confirms no added comment names a date, round or DL number, so that half is already clean; do not regress it. FINDING B, A GAP IN THE EQUIVALENCE TEST: the create-vs-replace equivalence case gives BOTH writers the same hybrid shape - one comma-packed flag followed by one repeated flag - so it never tests a packed-create against a repeated-replace, or the reverse. Add both crossed cases. BE HONEST THAT FINDING B IS A GUARD, NOT AN ORACLE. The lens executed the real splitting bytes on packed and repeated forms and got identical results in both directions, and confirmed both writers route through the same helper. So the new cases pass against today's code and can only ever say NO to a future regression. That is worth having and it is NOT a defect in this droplet - what would be a defect is dressing it up as an oracle. EVERY LINE NUMBER IN THIS BRIEF AND IN THE VERDICT IS A HINT TO RE-DERIVE, NEVER A FACT.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-SEAL"
+  ],
   "paths": [
     ".claude/skills/cascade/node.py",
     ".claude/skills/cascade/node_test.py"

@@ -1,0 +1,79 @@
+{
+  "id": "EV-plan-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA proof twin for EV: is the endpoint-validity plan supported by real bytes?",
+  "objective": "PROOF LENS on the EV plan. Ask only: is each claim the plan rests on SUPPORTED against real bytes right now? Do not attack the plan; the falsification twin does that, and a proof lens that argues is not a second falsifier, it is an unowned one. Re-derive EVERY coordinate in the EV objective independently - every line number there is a HINT, not a fact, and the plan itself says so. The load-bearing claims to verify, each separately: that retirement is populated ONLY in the evict_file_paths loop in apply.rs and consumed by close_retired_embedding_windows in vector.rs; that promote_working touches no embedding row; that top_k filters the EMBEDDING row window and not the node window; that MCP vector mode hands top_k output to the wire with no join-back node read; that get_concept_group_bounded pushes edge.from after a working-band guard only; that shortest_path_bounded filters hop EDGES by the pin and reads no node, and that its existing pin test covers only the forward direction. Then verify the DEPENDENCY facts the shared-helper ruling rests on, because that ruling shapes the whole tree: that hylla-search and hylla-skill do not depend on each other, that hylla-storage is trait plus error plus blob with no concrete algorithm code, and above all that NodeQuery carries NO id filter and that every production impl of node_exists_at is a full scope scan with a linear id compare. If that last claim is false the cost argument collapses and the cross-crate rejection loses its evidence. Verify the god_nodes chain separately: that is_behavior_carrier of an empty kind is already false, that only the include_all path is exposed, and that labels already IS the open-node set at the pin. Finally CONFIRM BY EXECUTION that probe_deleted_node_vector_leak.rs is RED and probe_control_evict_retires_embedding.rs is GREEN against the current tree - the plan treats the first as its oracle, and an oracle nobody has observed failing is an assumption.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-storage-libsql",
+    "hylla-search"
+  ],
+  "acceptance": [
+    "Every coordinate cited in the EV objective is RE-DERIVED independently and reported as CONFIRMED, MOVED with its new location, or FALSE. A coordinate reported only as 'checked' fails this clause: the verdict must name what was found at each location.",
+    "The four leak claims are each verified as CODE PATHS against current bytes and reported SEPARATELY, never as one aggregate finding. Leak 1 is additionally confirmed BY EXECUTION: probe_deleted_node_vector_leak.rs is run and observed RED, and probe_control_evict_retires_embedding.rs is run and observed GREEN, with both command lines and both outputs quoted verbatim. A RED asserted from reading the test source rather than running it fails this clause.",
+    "The dependency evidence behind the shared-helper ruling is verified independently of the ruling it supports: the absence of a hylla-search/hylla-skill dependency edge in BOTH directions, the absence of an id filter on NodeQuery, and the full-scope-scan-with-linear-id-compare shape of every production impl of node_exists_at. Each is reported with the bytes that show it. If NodeQuery does carry an id filter, or any impl is a point read, the verdict says the cost argument does not hold - that is a SUPPORTED finding of a false premise, not a failure of this lens.",
+    "The scheduling claim is checked, not assumed: that chain A (EV-1, EV-2) and chain B (EV-3, EV-4, EV-5) name DISJOINT test commands, that every within-chain pair sharing a crate suite carries a blocked_by edge, and that no two droplets in the tree write the same file without a blocker between them. Report the actual paths arrays you read, not the plan's summary of them.",
+    "It is confirmed from the droplet records themselves that neither probe file appears in any droplet paths array, so no builder holds write scope on the red test. The verdict states which nodes DO carry them, and in what field."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/29-2026-09-01-endpoint-validity/EV.json",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "the plan under proof, including the shared-helper ruling in its objective"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "RED BY DESIGN - the oracle for leak 1, must be observed failing"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "green control proving the probe harness itself works"
+    },
+    {
+      "ref": "crates/hylla-model/src/query.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeQuery - the absent id filter the whole cost argument rests on"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only over crates/hylla-storage-libsql/src/{apply,promote,vector}.rs, crates/hylla-search/src/analytics/{concept_group,shortest_path,god_nodes}.rs, crates/hylla-model/src/query.rs, crates/hylla-skill/src/group.rs, crates/hylla-mcp/src/tools/skill.rs, the three Cargo.toml manifests, and every record in the cascade dir.",
+    "EXECUTED, and this is the only clause that runs anything: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --test probe_deleted_node_vector_leak --test probe_control_evict_retires_embedding. Expect the first RED and the second GREEN. Quote both verbatim. Run nothing else; no builder is in flight on these crates but a broad suite run would still collide with chain A once it dispatches."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "EXECUTED, clause 2. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --test probe_deleted_node_vector_leak --test probe_control_evict_retires_embedding. 3 tests run, 1 passed, 2 failed. Control GREEN: control_evict_route_retires_the_embedding_window PASS. LEAK-1 ORACLE RED ON BOTH ROUTES, not one: probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k panicked at probe_deleted_node_vector_leak.rs:277 \"LEAK: top_k returned the closed node\", and probe_gdd_commit_route_deleted_node_still_returned_by_top_k panicked at :212 \"LEAK: top_k returned the deleted node\". Instrumentation confirms the mechanism directly: open node rows for the closed id = 0 while embedding rows total=1 open=1, and top_k still returns the id. Neither probe file was edited.",
+      "CLAUSE 3, THE LOAD-BEARING COST PREMISE, VERIFIED INDEPENDENTLY OF THE RULING IT SUPPORTS AND IT HOLDS. No dependency edge between hylla-search and hylla-skill in EITHER direction, both manifests read in full including dev-deps. NodeQuery (crates/hylla-model/src/query.rs:79-95) carries scope, kinds, file_path, snapshot and NO id filter, while EdgeQuery DOES carry from/to (:111,:114) - the asymmetry is real. Production impls of node_exists_at are EXACTLY TWO, both full scope scans with a linear id compare: crates/hylla-mcp/src/tools/skill.rs:113-136 and crates/hylla-cli/src/cmd/skill.rs:141. The other two impls are inside cfg(test). NO impl is a point read. hylla-storage/src is blob.rs, error.rs, lib.rs, traits.rs only - trait plus error plus blob, no concrete algorithm module.",
+      "NUANCE 1, RECORDED SO THE ESCALATION IS NOT OVERSTATED: Storage::get_node (crates/hylla-storage/src/traits.rs:2231) EXISTS and IS id-keyed, but takes NO snapshot argument, so it cannot answer \"exists AT the pin\". The plan escalation wording - an id-filtered node read or a point read on the trait - therefore still holds, but a reader must not conclude from it that no per-id read exists at all.",
+      "NUANCE 2, WIDENS EV-5 SLIGHTLY: god_nodes exposure is the opt-in include_all path PLUS the pathological include_kinds=[EMPTY STRING] case, because god_nodes.rs:270-273 compares kind by equality. The plan says \"include_all path alone\". EV-5 should cover both or say why not.",
+      "CLAUSE 1, ALL COORDINATES RE-DERIVED. CONFIRMED: apply.rs:1694 and :1714 both retired_embedding_windows.insert inside the evict_file_paths loop at :1628, and grep shows ONLY those two insert sites, so \"populated ONLY in the evict loop\" is supported; vector.rs:623 close_retired_embedding_windows; promote.rs:342-357 close re-stamp, :363-371 residue delete, and rg for node_embeddings in promote.rs returns only a test fixture field at :541, so \"touches no embedding row\" is supported and is corroborated by the probe stderr; vector.rs:770-773 filters n.version_end IS NULL where n is bound at :853 JOIN node_embeddings, i.e. the EMBEDDING window with no nodes join; MCP vector mode search.rs:498 then :566-575 maps straight to SearchHitDto with no join-back node read; vector.rs:1512 mints veracity None; concept_group.rs:121-127 pushes edge.from after the working-band continue at :123 with the only node read being the CONCEPT stream at :102; shortest_path.rs:115-136 sets EdgeQuery snapshot Some(at) at :118 and performs ZERO node reads in the file, and its existing pin test at :422 covers the forward direction only; god_nodes.rs:127-131 strip_prefix returns None for the empty kind so is_behavior_carrier is already false, :221-233 labels IS the open-node set, :245 the empty-kind fallback. TWO CITATIONS RAN SHORT rather than wrong: apply.rs read-side-defended clause actually runs :1837-1842 (cited :1837-1841), and the DL-257 leak list runs :9433-9439 (cited :9424-9436).",
+      "CLAUSES 4 AND 5. Scheduling verified from the paths arrays themselves, not the plan summary: chain A is EV-1 (vector.rs, apply.rs) then EV-2 (promote.rs), chain B is EV-3 (endpoint.rs, mod.rs, concept_group.rs) then EV-4 (shortest_path.rs) then EV-5 (god_nodes.rs); the chains name disjoint crate suites, every within-chain same-suite pair carries a blocker, ZERO file appears in two droplets paths, and the dir contains no sixth droplet. Both probe files appear in ZERO paths arrays, only as context_blocks refs on EV-1, EV-2 and this twin, so no builder holds write scope on the red test; git status --porcelain shows both untracked, matching the record."
+    ],
+    "ts": "2026-09-01T01:30:00Z"
+  }
+}

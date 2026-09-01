@@ -1,0 +1,45 @@
+{
+  "id": "PT-S-plan-qa-falsification-r2",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: settings.db carries the profile axis: schema plus repo",
+  "objective": "CAN THE CLAIM BE FALSE? Attack it to REFUTE. A refuted verdict with a concrete reproducible defect is a SUCCESS; a manufactured finding is worse than none. TARGET PT-S. Read PT-S.json in full - it is the authority and this brief is orientation only. Read DL-253, DL-114, DL-195, DL-10 and HYLLA.md section 1's prompt bullet; this cascade IMPLEMENTS those rulings and must not re-litigate them.\n\nWHERE TO SPEND YOUR ATTENTION: TWO MIGRATIONS IN ONE CASCADE IS THE SHARP CASE: two droplets both bumping SCHEMA_VERSION collide invisibly until both land. Verify they are ordered, and verify V12's rebuild of prompt_templates preserves existing rows rather than dropping user data.\n\nSTANDING CHECKS: every acceptance clause is either an ORACLE an inert change FAILS or a GUARD that is inert-satisfied and LABELLED one (DL-241); every anchor_state 'existing' resolves against real bytes; no two droplets able to run concurrently share a file, a suite or a migration without a blocked_by; and no seam is named but unowned.\n\nTWO FACTS THAT CONSTRAIN EVERY BRANCH, verified this session: a settings-db prompt row is read by NO model path today, and hylla-config has no prompt key at all - so any claim that a declaration reaches a model is a claim about NEW wiring, not existing wiring. And there is no canonical node-type enumeration: NodeCore.kind is a free-form string, measured at 92 distinct kinds of which the registry recognises 3.\n\nRECORD YOUR OWN OUTCOME through node.py; set status in_progress first, since outcome refuses pending-to-complete. --value refuses text containing a backtick pair - use --value-file, ONE FILE PER ELEMENT. Never write to another node.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - which anchors resolved, which acceptance clauses are oracles versus guards, and which seams have owners - not what the record asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings. Report the counts you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/PT_S_R2_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/PT-S-plan-qa-falsification-r2.jsonl",
+      "VERDICT: REFUTED\n\n1. **BLOCKING \u2014 the round-one bind-ordering defect was not repaired.** [PT-S3.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-S3.json:9) requires binding before graph writes, then falsely concludes that a failed ingest leaves no binding. If binding succeeds and the subsequent CLI or MCP pipeline fails, `artifact_profiles` retains an orphan because the databases share no transaction. The current graph writes occur at [CLI ingest.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-cli/src/cmd/ingest.rs:287) and [MCP ingest.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/tools/ingest.rs:649). Neither PT-S3 acceptance nor PT-P1/PT-P2 tests this post-bind pipeline-failure case.\n\n2. **BLOCKING \u2014 PT-S1\u2019s repaired crash/replay requirement remains ungraded.** [PT-S1.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-S1.json:9) requires a survivor probe and explicit BUSY posture, but its acceptance only observes an ordinary migration and key widening; its sole falsifier at line 86 deletes the copy-across clause. An implementation omitting the V12 survivor probe still satisfies those checks. The existing V11 replay test at [migrate.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/migrate.rs:2268) does not exercise V12. Thus round-one F5 was moved into objective prose, not actually sealed against the measured data-loss window.\n\n3. **MAJOR \u2014 acceptance launders several independent oracles as \u201cone database, one observable.\u201d** PT-S1 line 23 independently observes `user_version` and row preservation; PT-S2 line 26 independently observes cross-profile isolation and a typed missing-profile error; PT-S3 line 24 independently observes named binding, unbound defaulting, and replacement. Distinct mutations can break each arm separately, so these violate the single-observable rule despite sharing a database. All are oracle-shaped\u2014an inert implementation fails\u2014while PT-S1\u2019s compatibility constraint is correctly guard-shaped. No wholly inert-satisfied acceptance clause was found.\n\n4. **MAJOR \u2014 PT-S2 and PT-M share mandatory suites without ordering.** [PT-S2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-S2.json:94) and [PT-M.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-M.json:80) both require the workspace all-targets/all-features check and the same Tauri nextest suite under `/private/tmp/hylla-gate-tauri`. Neither is in the other\u2019s `blocked_by` ancestry; sharing PT-SEAL as a predecessor does not order them.\n\n5. **MINOR \u2014 repaired sizing telemetry is internally stale.** PT-S1 declares `prod_files: 1` while mandating production edits to both `migrate.rs` and `prompt.rs`; PT-S2 declares `prod_files: 2` while mandating edits across four production files. All existing anchors in PT-S/S0/S1/S2/S3/T2 resolved at current coordinates, including corrected `DDL_V11` at `migrate.rs:345`. The mandated baseline ran 336 tests: 336 passed, 2 skipped. No direct PT-S source-comment violation of HYLLA.md \u00a78 was found.\n\nNo repository or git mutation was made. Cargo wrote only build/test artifacts under `/private/tmp/hylla-gate`; the pre-existing dirty worktree was left untouched."
+    ],
+    "ts": "2026-09-01T04:03:03Z"
+  }
+}

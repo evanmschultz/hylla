@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Capture the graphify parity floor as a retained baseline artifact",
   "objective": "Capture the graphify partition as a RETAINED, NON-GATING reference artifact. The CD root bar is capability PRESENCE, not similarity to graphify, and CD-6 measures the comparison as a FINDING - so this capture is what makes that later measurement reproducible, never a threshold Hylla must clear. Capture it NOW, before any Hylla code exists, so the comparison is against a preserved artifact rather than a re-run that may drift. The reference implementation is real and readable at /Users/evanschultz/.local/share/uv/tools/graphifyy/lib/python3.10/site-packages/graphify/cluster.py. RE-DERIVE EVERY LINE NUMBER AND EVERY CONSTANT: at read time it runs Leiden via graspologic when importable with random_seed 42 and trials 1, else falls back to networkx louvain_communities with seed 42, threshold 1e-4 and max_level 10; both take a resolution argument defaulting to 1.0; directed graphs are converted to undirected; isolates become singleton communities; communities larger than 0.25 of the graph and at least 10 nodes are split by a second pass; communities of at least 50 nodes scoring below 0.05 cohesion are re-split; final ids are reindexed by size descending with a sorted-member tiebreak; cohesion_score is intra-community edges over n times n minus 1 over 2. NOTE THE OBJECTIVE MISMATCH AND RECORD IT: graphify runs Leiden or Louvain, both modularity-family, while DL-173 R2 ruled Infomap and the map equation for Hylla, so the two partitions optimise DIFFERENT objectives and are expected to differ systematically. This session read graph_stats on this repo as 17371 nodes, 45626 edges, 720 communities - every figure is a HINT to re-derive.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -38,5 +38,19 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "docs/evidence/CD_PARITY_BASELINE.txt sha256=d591ceea5003aaeb5ef030bc442e50939776b5b9db0bfc8ac08a727703052ec0 18391 lines 1083359 bytes 715 communities",
+      "PARTITIONER ESTABLISHED BY IMPORT NOT BY SOURCE ORDER: graspologic ABSENT from /Users/evanschultz/.local/share/uv/tools/graphifyy/lib/python3.10/site-packages; ImportError No module named graspologic; find_spec None; branch tracer over the real cluster() run recorded LOUVAIN x53 calls, kwargs {seed:42, threshold:0.0001, resolution:1.0}. networkx 3.4.2 Louvain FALLBACK ran; Leiden did NOT.",
+      "ACCEPT-vs-CONTROL on the partitioner oracle: stub graspologic.partition.leiden injected into sys.modules, SAME tracer over SAME _partition path reported LEIDEN with random_seed=42 trials=1 resolution=1.0; stub removed, reported LOUVAIN. Oracle is not blind.",
+      "GRAPH IDENTITY: graphify-out/graph.json bytes=25516747 sha256=d3269b72f56304358e260b2cdf15e85f4ce471cb3f7a875f352cfc0c66ffb2e8 mtime=2026-08-31T20:46:17-0700 built_at_commit=3b0c8083237344d328039eb2530f507a6e4674bd (== git HEAD, verified). graphify 0.9.32. Graph partitioned over: 17529 nodes, 45845 edges, undirected, 38 isolates. Result: 715 communities, 17529 members, largest=331, smallest=1, 38 singletons, 1.9s.",
+      "OBJECTIVE-FAMILY MISMATCH RECORDED IN ARTIFACT SECTION 1: graphify optimises MODULARITY (Leiden/Louvain); DL-173 R2 ruled Infomap/map equation for Hylla. Different objectives, EXPECTED to differ. Non-gating reference, not a target.",
+      "POLICY-vs-ALGORITHM SPLIT RECORDED IN ARTIFACT SECTION 4, re-derived from cluster.py at read time: _MAX_COMMUNITY_FRACTION=0.25 :80, _MIN_SPLIT_SIZE=10 :81, _COHESION_SPLIT_THRESHOLD=0.05 :82, _COHESION_SPLIT_MIN_SIZE=50 :83, resolution default 1.0 :135, max_size=max(10,int(N*0.25)) :210, resplit when n>=50 and cohesion<0.05 :222, size-desc reindex with sorted-member tiebreak :235, directed->undirected :157-158, isolates->singletons :175/187-189. Algorithm half: leiden(random_seed=42,trials=1) :51-56; louvain_communities(seed=42,threshold=1e-4,max_level=10) :73-76; cohesion=intra/(n(n-1)/2) :257-265.",
+      "UNKNOWNS NAMED IN ARTIFACT SECTION 5: node identity does NOT correspond 1:1 (graphify partitions its own tree-sitter extraction, not the Hylla corpus graph; no id join; a comparison assuming matching ids is unfalsifiable); edge sets differ; stored per-node community field is a remapped earlier run; orientation open per CD root clause 9.",
+      "CD ROOT CAPABILITY-ABSENCE RE-DERIVED, accept-vs-control per HYLLA.md section 12. ACCEPT: rg over crates/ app/src/ app/src-tauri/src/ xtask/ for louvain|leiden|modularity|infomap|stochastic block|SBM|map equation returned exactly TWO hits, both doc-comment prose at crates/hylla-search/src/analytics/concept_group.rs:21-22 asserting the absence. Zero implementation. CONTROL: identical rg, identical regex, over the graphify package returned hits in analyze.py(3) cluster.py(14) callflow_html.py(1) hooks.py(2) build.py(2) - the probe DETECTS the capability where it exists.",
+      "SECOND HALF RE-DERIVED: concept_group.rs:9-18 - membership is edge-READ but edges are minted by embeddings prefilter + LLM pairwise verdict; members MAY SHARE NO EDGES; module DETECTS nothing. Rename alone does NOT satisfy graphify parity. Confirmed against current bytes."
+    ],
+    "ts": "2026-08-31"
+  }
 }

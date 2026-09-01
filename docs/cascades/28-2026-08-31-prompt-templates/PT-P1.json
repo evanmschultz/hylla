@@ -6,11 +6,13 @@
   "kind": "build",
   "lens": null,
   "title": "hylla ingest --profile records the artifact-to-profile binding",
-  "objective": "Add a profile declaration to IngestArgs (crates/hylla-cli/src/cmd/ingest.rs:143, alongside release_version at :163) and record the (artifact_id, branch) to profile binding through PT-S3 repo as part of the ingest run. THE VALUE IS A PT-S0 ProfileName, constructed from the flag text through that one constructor - so CLI Math-Books and MCP math-books cannot become two profiles, and an empty --profile is refused by the constructor rather than binding an invisible name that fail-louds at every later enrichment. THREE RULES ARE INHERITED, NOT RE-DECIDED HERE, because PT-S3 owns them for both surfaces: omission with no existing binding records nothing and therefore resolves to DEFAULT_PROFILE later, which is the ONE legitimate default in this cascade and is stated rather than silent; omission against an ALREADY-BOUND artifact is the typed fail-loud refusal, never a silent carry-over of the last profile used; and the bind runs BEFORE any graph write, so a failed ingest leaves no binding and a bind failure aborts with the typed error. That last rule is deliberately NOT the --doi discipline in this same file - crates/hylla-cli/src/cmd/ingest.rs:314 binds AFTER the commit and reports the failure through doi_bind_error at :210 - because a --doi bind needs the committed root node while a profile bind does not, and a post-commit profile bind failure would report a successful ingest whose artifact silently resolves to the default. HOW THE RUN REACHES A SettingsDb, since nothing said so before: crates/hylla-cli/src/cmd/common.rs:139 open_settings_db, which resolves through hylla-config and CREATES the file when absent, so this surface has no no-settings arm to guard. The flag carries a doc comment in the clap declaration; that is a code-quality duty and NOT an acceptance clause, because HYLLA.md section 12 records that --help is not a sufficient oracle.",
+  "objective": "Add a profile declaration to IngestArgs (crates/hylla-cli/src/cmd/ingest.rs:143, alongside release_version at :163) and route the run through PT-P3 resolve_ingest_binding BEFORE the graph write at crates/hylla-cli/src/cmd/ingest.rs:287. THE FLAG TEXT IS TURNED INTO A PT-S0 ProfileName THROUGH THAT ONE CONSTRUCTOR, so CLI Math-Books and MCP math-books cannot become two profiles and an empty flag is refused rather than binding an invisible name that fail-louds at every later enrichment. THE ACCEPTANCE USES A NON-CANONICAL SPELLING DELIBERATELY: it is what makes a surface that binds raw flag text fail, and it is why this cascade needs no separate cross-surface parity test - parity is structural, one function and one constructor, and each surface proves its own call. WHAT IS NOT DECIDED HERE: the three ingest-time cases and the bind ordering rationale belong to PT-P3, which owns them for both surfaces so they cannot diverge; the OMISSION-AGAINST-AN-EXISTING-BINDING case is graded on THIS surface by PT-P4, which is a separate droplet because it is a separate end state with its own falsifier. THE OPTION IS PASSED THROUGH, NEVER GATED ON: the surface calls the shared function with the user OPTION whether or not a profile was supplied. Gating the call on the flag being present is exactly the defect round two found - it lets PT-P3 refusal pass its own unit test while an unflagged re-ingest silently keeps the previous profile - and PT-P4 is the node that can see it. THIS IS ALSO WHY THE BIND IS NOT MODELLED ON THE --doi DISCIPLINE IN THIS SAME FILE: crates/hylla-cli/src/cmd/ingest.rs:314 binds AFTER the commit and reports through doi_bind_error at :210, because a DOI bind needs the committed doc root. A profile bind needs nothing from the graph, and a post-commit profile bind failure would report a successful ingest whose artifact silently resolves to the default - the silent residue PT-P3 rules out. HOW THE RUN REACHES A SettingsDb: crates/hylla-cli/src/cmd/common.rs:139 open_settings_db, which resolves through hylla-config and CREATES the file when absent, so this surface has no no-settings arm to guard. The flag carries a doc comment in the clap declaration; that is a code-quality duty and NOT an acceptance clause, because HYLLA.md section 12 records that --help is not a sufficient oracle.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PT-S3"
+    "PT-S3",
+    "PT-P3",
+    "PT-P6"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
@@ -19,7 +21,7 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "An ingest run naming a profile leaves that exact ProfileName bound to the run (artifact_id, branch) in a real on-disk settings.db, an otherwise identical run with no flag leaves no binding for its own artifact, and a run whose bind is refused leaves NO graph write for that artifact - accept-versus-control against one database, so an inert flag that parses but records nothing fails the first arm and a post-commit bind fails the third."
+    "A CLI ingest run naming a profile in a NON-CANONICAL spelling leaves exactly the bytes the PT-S0 ProfileName constructor returns for that spelling as the COMMITTED binding of that run (artifact_id, branch) in a real on-disk settings.db, while an otherwise identical run of a DIFFERENT and previously unbound artifact with no flag leaves no row for its own key. THE COMMITTED HALF IS THE ASSERTION, not the pending one - under the DL-262 two-phase journal PT-P3 writes only a PENDING declaration before the graph write and this surface must call PT-P6 commit_ingest_binding after the graph write returns Ok, so a run that declares but never promotes fails this clause even though a pending column would hold the right bytes. Accept-versus-control on one database and one command: a flag that parses but never calls the shared function fails the accept arm, a surface that stores the raw flag text fails on the stored bytes, a surface that never promotes fails on the committed read, and an inert change fails all three."
   ],
   "context_blocks": [
     {
@@ -63,6 +65,20 @@
       "kind": "ruling",
       "importance": "critical",
       "label": "DL-253 RULING 1 - profile selected at ingest, unset resolves to default"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:287",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "pipeline.ingest_allow_dirty - the graph write the bind must precede"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile_bind.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-P3 resolve_ingest_binding - the shared decision this surface calls with the user OPTION, never gated on it"
     }
   ],
   "sizing": {
@@ -72,9 +88,9 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-cli -E 'test(ingest_profile)'",
-    "Re-derive that filter baseline BEFORE editing and report both numbers.",
-    "FALSIFIER, must be RUN and go RED: parse the flag but skip the bind call - the accept arm must go RED while the control arm stays green, which is exactly the inert-change case this droplet must not be able to satisfy; separately move the bind to AFTER the graph commit - the no-graph-write-on-refusal arm must go RED. Restore both and show GREEN."
+    "cargo nextest run -p hylla-cli -E test(ingest_profile)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. PT-P4 edits this same file and runs a filter under the same crate, which is why it is blocked_by this droplet.",
+    "FALSIFIER, must be RUN and go RED, and both mutations attack the SAME single clause: parse the flag but skip the call to resolve_ingest_binding - the accept arm must go RED while the control arm stays green, which is exactly the inert-change case; then, separately, pass the raw flag string to the repo instead of the ProfileName constructor - the same accept arm must go RED on the stored bytes, proving the assertion is sensitive to the constructor being bypassed. Restore both and show GREEN."
   ],
   "unknowns": [],
   "seams": [],

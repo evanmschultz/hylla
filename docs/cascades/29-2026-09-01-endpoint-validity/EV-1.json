@@ -1,0 +1,114 @@
+{
+  "id": "EV-1",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "embedding retirement becomes an invariant of the committed write txn (apply leg)",
+  "objective": "MAKE EMBEDDING RETIREMENT AN INVARIANT OF THE COMMITTED WRITE TRANSACTION INSTEAD OF A PROPERTY OF ONE ROUTE. Today retirement is populated ONLY inside the evict_file_paths loop (crates/hylla-storage-libsql/src/apply.rs:1694 and :1714) and handed to close_retired_embedding_windows (crates/hylla-storage-libsql/src/vector.rs:623, re-derived this round: it takes tx plus the scope triple scope_kind/artifact_id/branch plus a retired slice, probes sqlite_master at :634-643, fail-loud arms at :647-653, :667-672 and :679-686, same-start DELETE at :688-700, UPDATE close at :703-716). Every other way a node window closes leaves the embedding row open, and top_k filters the EMBEDDING window (crates/hylla-storage-libsql/src/vector.rs:770-773) so the vector reappears at HEAD. ADD ONE NEW CRATE-PRIVATE HELPER beside close_retired_embedding_windows that enforces the INVARIANT SET-WISE inside the callers transaction: after the batch writes, NO open node_embeddings row may remain whose node identity has no open nodes row in the SAME scope triple, and any such row is closed at the batch snapshot, or DELETED when its version_start already equals that snapshot so no zero-width window is minted. Reuse the existing fail-loud posture: a future open row and a negative or GDD-working close snapshot both roll the whole structural transaction back; an absent node_embeddings table is a valid vector-less store and a no-op. THE CAP IS THE ATTACK THIS DROPLET NOW ANSWERS, AND IT IS WHY THE PLAN WAS REFUTED. A cross-family lens exhibited a buildable implementation - the anti-join with the right scope triple plus ORDER BY e.rowid LIMIT 1024 - that keeps EVERY named fixture GREEN because each closes exactly ONE doomed node, and then leaks the 1025th node of a 1025-node transaction. A fixture that closes one node CANNOT catch a cap, so the oracle had to move from the fixture into the CODE. THEREFORE THE HELPER MUST END, INSIDE THE SAME TRANSACTION, WITH A VERIFICATION READ that re-runs the orphan anti-join and returns a typed CasDrift if ANY orphan open row survives. That converts every possible cap, page, batch or cursor into a LOUD FAILURE AT EVERY ROW COUNT rather than a silent leak above the bound - it is the NO SILENT CAPS invariant enforced by construction instead of by enumeration, and it is the one mechanism that ranges over N. THE COST OF THAT SECOND READ IS OWED AS A REPORT, NEVER AS A CAP: if it measures hot on a real corpus, report and stop. WHY A SET-BASED ANTI-JOIN AND NOT A SECOND ROUTE-SPECIFIC LIST: a list enumerates the routes we know today (evict, plain apply, and the latent twins in crates/hylla-gdd/src/rename.rs and crates/hylla-gdd/src/reingest.rs), so a route added tomorrow leaks again. The anti-join is stated over the TABLE, so a new route is covered without touching this code, and a builder that narrows it to a route list has refuted the droplet. NAMED RESIDUAL, NOT PAPERED OVER: the anti-join covers new routes only where it is CALLED, and this crate has no single commit chokepoint - crates/hylla-storage-libsql/src has 24 tx.commit sites. A future writer that closes committed node windows and never calls the sweep is therefore still a leak. That residual is closed by EV-2b, a source-scanning wiring-coverage test, and it is stated here so nobody reads this droplet as covering it. Wire the helper at the ONE apply-side committed write transaction here; promote_working is EV-2. Do NOT delete or weaken the existing per-identity path: the eviction leg keeps its precise per-identity close snapshots, with the sweep running after it as a backstop that must find nothing on that route - which is exactly what the green control proves. THE ROUTE-2 ORACLE ALREADY EXISTS AND YOU MUST NOT WRITE ANOTHER: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs is untracked and RED BY DESIGN, and its test probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k is that oracle. Do not edit it, do not add an ignore attribute, do not delete it, do not author a replacement for the same claim. Its SHA-256 is recorded on EV-INTEGRITY and re-derived after chain A. THE CARDINALITY ORACLE IS NEW AND THIS DROPLET OWNS IT: crates/hylla-storage-libsql/tests/sweep_cardinality.rs, a different claim (row count, not route) about the same seam, which is why authoring it is required rather than forbidden.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/tests/sweep_cardinality.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ROUTE-2 ORACLE, UNCHANGED: after a committed apply closes a node window with an EMPTY evict_file_paths, the deleted identity has ZERO open node_embeddings rows and top_k at HEAD does not return it - observed by the pre-existing test probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k passing UNMODIFIED, whose three assertions (open node rows 0, top_k excludes the id, open embedding rows 0) are one observable of one seam",
+    "NO SILENT CAP AT ANY ROW COUNT - this clause RANGES OVER ROW COUNT and is the clause the LIMIT-1024 counterimplementation must fail. The helper ends, INSIDE the same transaction and after it has swept, with a VERIFICATION READ that re-runs the orphan anti-join and returns a typed fail-loud LibsqlError::CasDrift, rolling the whole transaction back, if even ONE open node_embeddings row still lacks an open nodes row in the same scope triple. A sweep that is capped, paginated, batched, rowid-cursored or otherwise bounded is therefore a LOUD PRODUCTION FAILURE AT EVERY N, not a silent leak above the cap - the property is enforced by the code on every real transaction, not sampled by a fixture. OBSERVED by a NEW test file this droplet owns, crates/hylla-storage-libsql/tests/sweep_cardinality.rs: ONE committed apply closes 4097 embedded nodes in ONE transaction, crossing 1024, 2048 and 4096, and afterwards a WHOLE-TABLE query counts ZERO open embedding rows lacking an open node row and exactly 4097 rows retired. The assertion is quantified over the TABLE, never over a sampled id. A fixture closing ONE node can never catch a cap and is not acceptable evidence for this clause",
+    "RANGE OVER WRITE ROUTES, SOURCE-SHAPE: the enforcing statement is expressed over the node_embeddings TABLE as an anti-join on the scope triple (scope_kind, artifact_id, branch) plus node identity, and carries NO row bound of any kind - no LIMIT, no OFFSET, no batch size, no bounded ORDER BY, no rowid cursor - and NO reference to evict_file_paths, promote_working, rename, reingest or any other route name in its predicate. A reviewer reads the statement and finds only the table, the scope triple, the identity join and the open-window predicate. An INERT change fails this clause because no enforcing statement exists at all; a LATER narrowing is caught by the second falsifier below and, at runtime, by the verification read in the clause above",
+    "The eviction route is unchanged and still retires precisely: the pre-existing control test control_evict_route_retires_the_embedding_window passes UNMODIFIED (GUARD - inert-satisfied, it can only say NO)",
+    "A structurally impossible shape fails the whole transaction loudly rather than being skipped: an embedding row open at a version_start AFTER the close snapshot, or a negative/GDD-working close snapshot, returns a typed CasDrift and the caller rolls back (GUARD)",
+    "A store with no node_embeddings table is a valid vector-less store and the sweep, including its verification read, is a no-op on it, so an unconfigured handle can still apply (GUARD)"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "test",
+      "label": "THE ORACLE - untracked, red by design, MUST NOT be edited/deleted/ignored"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "test",
+      "label": "green control proving the assertions can pass"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "code",
+      "label": "close_retired_embedding_windows at :623 - same-start DELETE, forward-only, fail-loud arms to mirror"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "code",
+      "label": "retired_embedding_windows populated only in the evict loop :1694 :1714, consumed :527 :1463"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "close_open_node_window :3183 - the no-evict close path that contributes nothing today"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 80,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E test(=probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_cardinality)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E test(=control_evict_route_retires_the_embedding_window)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "FALSIFIER 1, MUST BE RUN AND MUST GO RED (production mutation, never a test edit): in crates/hylla-storage-libsql/src/apply.rs delete the new sweep call from the committed write transaction, leaving the eviction leg untouched. RED EXPECTED: test(=probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k) fails on the open embedding row assertion. GREEN EXPECTED IN THE SAME RUN: test(=control_evict_route_retires_the_embedding_window) still passes, which is what proves the red is the sweep and not a broken fixture. Restore before reporting.",
+    "FALSIFIER 2, THE CAP FALSIFIER, MUST BE RUN AND MUST GO RED - this is the falsifier the REFUTED round lacked. In crates/hylla-storage-libsql/src/vector.rs append ORDER BY rowid LIMIT 1024 to the sweep statement and change NOTHING else. RED EXPECTED: binary(sweep_cardinality) fails, AND it must fail through the typed CasDrift raised by the in-transaction verification read - a failure that arrives only as a count mismatch means the verification read is missing and the droplet is NOT satisfied. GREEN EXPECTED IN THE SAME RUN: both tests in binary(probe_deleted_node_vector_leak) that this droplet fixes, and control_evict_route_retires_the_embedding_window - that split is what proves a one-node fixture cannot see the cap and the cardinality oracle can. Repeat with LIMIT 4096 and confirm RED again. Restore before reporting.",
+    "FALSIFIER 3, MUST GO RED, aimed at the range-over-routes clause: narrow the sweep predicate so it only considers identities the batch named in evict_file_paths. test(=probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k) must go RED again, proving the acceptance is not satisfiable by a route-keyed list.",
+    "COST, REPORTED NEVER CAPPED (SPEC NO SILENT CAPS): report the measured wall-clock added per committed apply transaction by the anti-join AND by the verification read, on the largest fixture you have. If it measures hot, REPORT it to the orchestrator and STOP - do not add a row limit, a batch, or a sampling shortcut, because every one of those is the counterimplementation this droplet exists to exclude."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T03:00:00Z",
+      "by": "planner",
+      "basis": "verification read added to the helper (finding 2); new owned test file sweep_cardinality.rs closes 4097 nodes in one txn",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 110,
+        "test_loc": 130,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 80,
+          "measured": 110
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 130
+        }
+      }
+    }
+  ]
+}

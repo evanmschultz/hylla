@@ -1,0 +1,87 @@
+{
+  "id": "PT-C2",
+  "cascade": "prompt-templates",
+  "parent": "PT-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the None-settings branch of the enrichment prompt field, decided and locked",
+  "objective": "SEAM TWO OF THREE ON THE MCP SUMMARY PATH: the branch nobody owns today. Re-derived: crates/hylla-mcp/src/lib.rs:310 holds settings as an OPTION, the accessor at :583 returns SettingsNotConfigured, and the sole production wiring is crates/hylla-cli/src/cmd/serve.rs:181 - every other HyllaServer embedder, including every test server, has None. So the field PT-C1 adds has an undefined branch on the majority of constructions, and an undefined branch is exactly where a silent default gets introduced. THE DESIGN CALL, MADE HERE WITH ITS REASON AND FLAGGED TO ORCH RATHER THAN TAKEN SILENTLY - orch may overturn it and this droplet then inverts: None settings resolves the prompt from the BUILTIN LAYER and BADGES the default layer; it does NOT fail loud. AT MVP THERE IS NO CONFIG LAYER TO CONSULT AND NONE IS GRADED HERE: crates/hylla-config has ZERO prompt surface, so the order is settings then builtin, this branch simply supplies NOT CONSULTED for settings and None for the middle layer of PT-M resolve_layered, and supplying no config value is CORRECT rather than a defect (DL-262 correction, docs/MVP_DECISIONS_LOG.md:9793). WHY THE BUILTIN RATHER THAN A REFUSAL: DL-253 forbids a GENERIC FALLBACK, meaning one body standing in for a missing node-type or a missing profile, and that is a different thing from a declared LAYER being absent. The built-in layer is a DECLARATION Hylla ships, it is a LAYER AVAILABLE TO EVERY PROFILE per DL-262, PT-M makes its provenance observable, and the badge is what makes the absence visible instead of silent. Failing loud here would make enrichment context unserveable on every server that never calls with_settings, which is every embedder except serve.rs:181. IF ORCH OVERTURNS: the accept arm below becomes a typed SettingsNotConfigured refusal naming the key, the control arm is unchanged, and the falsifier inverts. WHAT THIS DROPLET IS NOT: it does not add or reshape the field (PT-C1 owns it), does not run the checked render (PT-C3 owns it), and does not touch the analogy path. SEAM CARRIED DOWN, folded here because node.py has no writer for the seams array: the None-settings branch is THIS droplet seam and no sibling may re-decide it. PROFILE NAMES ARE NEVER RAW STRINGS: cite PT-S0 DEFAULT_PROFILE as a symbol. THE SINGLE ORACLE IS THE RESPONSE OF TWO SERVERS THAT DIFFER ONLY IN WHETHER with_settings WAS CALLED.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-C1",
+    "PT-P5",
+    "PT-P8"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Two servers differing ONLY in whether with_settings was called answer the byte-identical hylla_enrichment_context request: the one built WITH a settings db holding a row for the key returns that row body badged with the settings layer, and the one built WITHOUT with_settings returns the built-in body badged with the default layer and does NOT surface SettingsNotConfigured - ONE accept-versus-control over the server construction, so an implementation that propagates the accessor error fails the second arm and one that badges a constant layer fails whichever arm it did not hardcode."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:310",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "settings as an Option - the undefined branch this droplet defines"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:583",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "settings_db accessor returning SettingsNotConfigured - the error this droplet must NOT propagate onto the prompt field"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/serve.rs:181",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the SOLE production with_settings wiring - every other embedder is None"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9199",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 - a generic FALLBACK is forbidden; an absent declared LAYER is a different thing and this objective argues the distinction"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-C1.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "the field this droplet branches; do not reshape it here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(enrichment_context_without_settings)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. NARROWEST-COMMAND DISJOINTNESS: this filter is disjoint from PT-C1 test(enrichment_context_effective_prompt) and PT-C3 test(enrichment_context_render), but all three edit crates/hylla-mcp/src/tools/enrich.rs and run -p hylla-mcp, so the chain PT-C1 then PT-C2 then PT-C3 is the ordering and none of them is ever concurrent.",
+    "FALSIFIER, must be RUN and go RED: make the None branch propagate SettingsNotConfigured instead of resolving the builtin layer - the no-settings arm must go RED; separately make the None branch badge the settings layer - the layer assertion must go RED while the bytes stay correct, which is what discriminates a real badge from a constant. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-conformance-sweep",
+      "body": "VERDICT: CONFORMED. The None-settings branch described itself as resolving from the BUILTIN AND CONFIG layers, and its falsifier named both. There is no config layer at MVP (crates/hylla-config has zero prompt surface), so the branch supplies NOT CONSULTED for settings and None for the middle layer and resolves the BUILTIN, badging the default layer; the falsifier is reworded to match. The design call itself is unchanged and still flagged to orch as overturnable; DL-262 is now cited as the reason the builtin is a layer every profile may reach rather than a generic fallback."
+    }
+  ],
+  "outcome": null
+}

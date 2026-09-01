@@ -1,0 +1,45 @@
+{
+  "id": "PT-C-plan-qa-falsification-r2",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: SUB-PLAN: a production call path actually sends the resolved",
+  "objective": "CAN THE CLAIM BE FALSE? Attack it to REFUTE. A refuted verdict with a concrete reproducible defect is a SUCCESS; a manufactured finding is worse than none. TARGET PT-C. Read PT-C.json in full - it is the authority and this brief is orientation only. Read DL-253, DL-114, DL-195, DL-10 and HYLLA.md section 1's prompt bullet; this cascade IMPLEMENTS those rulings and must not re-litigate them.\n\nWHERE TO SPEND YOUR ATTENTION: which production paths are claimed, and whether each is genuinely reachable in production rather than only from tests. Verify the cfg(test) boundary for every one.\n\nSTANDING CHECKS: every acceptance clause is either an ORACLE an inert change FAILS or a GUARD that is inert-satisfied and LABELLED one (DL-241); every anchor_state 'existing' resolves against real bytes; no two droplets able to run concurrently share a file, a suite or a migration without a blocked_by; and no seam is named but unowned.\n\nTWO FACTS THAT CONSTRAIN EVERY BRANCH, verified this session: a settings-db prompt row is read by NO model path today, and hylla-config has no prompt key at all - so any claim that a declaration reaches a model is a claim about NEW wiring, not existing wiring. And there is no canonical node-type enumeration: NodeCore.kind is a free-form string, measured at 92 distinct kinds of which the registry recognises 3.\n\nRECORD YOUR OWN OUTCOME through node.py; set status in_progress first, since outcome refuses pending-to-complete. --value refuses text containing a backtick pair - use --value-file, ONE FILE PER ELEMENT. Never write to another node.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - which anchors resolved, which acceptance clauses are oracles versus guards, and which seams have owners - not what the record asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings. Report the counts you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-C",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/PT_C_R2_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/PT-C-plan-qa-falsification-r2.jsonl",
+      "VERDICT: REFUTED\n\n1. **BLOCKING \u2014 Round-1 decomposition was not repaired.** [PT-C.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-C.json:28) still has empty acceptance, `children only` validation, empty seams, and `require_children_complete=true`; exhaustive inspection of all 51 records found zero nodes with `parent: \"PT-C\"`. Therefore an inert PT-C satisfies its node-local contract vacuously, its prospective MCP children have no `blocked_by` ordering, and none of its three named seams has a grading owner. The repair record converted the prior finding into prose obligations, not executable droplets.\n\n2. **BLOCKING \u2014 Four registry prompts remain without production consumers.** PT-C explicitly assigns `Extract`, `Refine`, `CrossJudge`, and `EmbedInput` to a nonexistent future child. Current bytes confirm their references remain confined to the registry/tests; only `AnalogyJudge` has a production lookup at `verdict.rs:169/194`. PT-T/PT-T3 only create taxonomy resolution, and PT-G2 only tests registry coverage. This violates HYLLA.md:474\u2013476 and DL-253:9208\u20139210: registry presence is not acceptance and every required prompt must be consumed by a production path.\n\n3. **MAJOR \u2014 The formal oracle can pass with one production path inert.** PT-C has no acceptance clauses. Parent PT acceptance says only \u201ca production call path,\u201d while [PT-X.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-X.json:23) does not separately require observable captures for both MCP enrichment and the analogy judge. Thus the analogy path can be wired while the summary path remains unchanged and the formal oracle can still pass. The two paths require separate grading owners and accept-versus-control observables.\n\nAll amended PT-C anchors were re-derived successfully, including `enrich.rs:289`, `lib.rs:583`, `verdict.rs:169/194/199`, and `concepts.rs:782/785`. No planned comment text exists to violate HYLLA.md \u00a78. The required baseline passed: 336 tests run, 336 passed, 2 skipped. No repository or git mutation was made; Cargo artifacts were written only to `/private/tmp/hylla-gate/PT-C-r2.ksRZO6`."
+    ],
+    "ts": "2026-09-01T04:03:03Z"
+  }
+}

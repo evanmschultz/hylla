@@ -68,7 +68,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T12:07:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT, for the orchestrator. unknowns is CREATE-ONLY and this node was created without one. EXACT REPLACEMENT, unknowns must be the single entry: WHETHER THE PINNED CLIENT ACTUALLY SEPARATES NOT-READY FROM DIED AGAINST A REAL SERVER IS UNMEASURED. LI-P2 measured that still-indexing and cannot-resolve did NOT separate - both a successful response carrying an empty result - and that QueryDeadline never fired once; only death and non-installation were measured as typed errors. The separation now rests on the bage await_ready gate and its typed ReadyDeadline, added after that probe and never executed here. This droplet is where it is first exercised and it reports BLOCKED if a variant cannot be provoked through the production path."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

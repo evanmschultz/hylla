@@ -1,0 +1,41 @@
+{
+  "id": "CW-N2-FIX-build-qa-falsification",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N2-FIX (retrospective DL-213 backfill)",
+  "objective": "FALSIFICATION LENS on CW-N2-FIX, minted RETROSPECTIVELY \u2014 the droplet completed without its DL-213 twin. ATTACK TO REFUTE, but grade what the droplet actually claimed rather than what later droplets changed underneath it.\n\nTHE HIGHEST-VALUE FIND IN THIS CASCADE, four times over: a check that claims a UNIVERSAL property while testing a finite sample of it, and a docstring claiming coverage its code does not deliver. For every universal word in this node's acceptance \u2014 every, any, all, no \u2014 ask what the check does when a NEW instance appears tomorrow. If the answer is nothing, it enumerates.\n\nAlso judge ORACLE vs GUARD honestly: an ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Both are legitimate \u2014 mislabelling is not, and a guard wearing an oracle's label has already been found here.\n\nHYLLA.md section 8 requires a comment's justification to be TRUE; several false ones have been found in these files. Check every comment this node added or touched.\n\nMutate ONLY copies under a uniquely-named subdirectory of /private/tmp/hylla-gate. Run the oracle and REPORT THE COUNT YOU OBSERVE.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N2-FIX"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N2-FIX",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CW_N2_FIX_BACKFILL_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/bf_CW-N2-FIX-build-qa-falsification.jsonl",
+      "VERDICT: REFUTED\n\n1. MAJOR \u2014 CW-N2-FIX\u2019s derivation oracle was ineffective. Against exact commit `15ef368c`, baseline was 97/97; replacing production `CB_HELP` with the correct hand-written six-key text, preserving line count and leaving tests untouched, also passed 97/97. The required seventh-key mutation produced 96/97 only because the fixed expected literal changed, proving responsiveness rather than derivation. This directly violates [acceptance clause 1](</Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/23-2026-08-31-cascade-writes/CW-N2-FIX.json:24>).\n\n2. MAJOR \u2014 The touched test docstring also violated the guard and HYLLA \u00a78. At `15ef368c`, it claimed the accepted keys were not restated and that its literal distinguished derived from hand-written help; `EXPECT_CB_HELP` was exactly such a restatement, and the mutation above disproved the distinction. This is the previously recorded round-5 defect, independently reproduced\u2014not a new finding. CW-N2-FIX2 subsequently repaired it: current HEAD\u2019s hand-written production mutant fails 111/112.\n\n3. MINOR \u2014 Record citations do not resolve against current bytes. Re-derived locations are `CB_KEYS` [node.py:113](</Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node.py:113>), comment 115\u2013118, `CB_GRAMMAR` 119, `CB_HELP` 120\u2013122, `_parse_blocks` 125\u2013151, `EXPECT_CB_HELP` [node_test.py:484](</Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:484>), and the help test 490\u2013531. Moreover, the outcome\u2019s `node_test.py:790` validator citation was wrong even at `15ef368c`; that validator case began at 794. Most current drift is from later droplets, so it is refuted-at-HEAD with no repair owed to this completed droplet.\n\n4. MINOR \u2014 Two comments added by CW-N2-FIX remain contrary to HYLLA \u00a78\u2019s \u201cwhy, never how\u201d rule: [node.py:115](</Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node.py:115>) narrates that help derives from the accepted set, and [node_test.py:482](</Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:482>) narrates what `EXPECT_CB_HELP` represents. Their accompanying justifications are true, but the implementation narration is explicitly banned.\n\n5. MINOR \u2014 Latest current-byte oracle run: **112/112 passed**. Both current help paths advertise all six accepted keys, and both production call sites use `CB_HELP`; there is no seam deferral. Acceptance clause 1 is honestly an ORACLE, while clause 2 is honestly a GUARD. All mutations were confined to `/private/tmp/hylla-gate/cw-n2-fix-retro.XYy1Zf`; no repository file was modified."
+    ],
+    "ts": "2026-09-01T05:30:41Z"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "id": "CW-N24",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "make the detector's stated scope true and generate cycle fixtures by depth",
+  "objective": "STOP CHASING WRITE SPELLINGS. THE DETECTOR CANNOT BE MADE TOTAL BY ADDING CASES, AND THE HONEST REPAIR IS TO MAKE ITS STATED SCOPE TRUE AND ITS LABEL CORRECT, THEN FIX THE THREE THINGS THAT GENUINELY ARE FIXABLE.\n\nTHIS IS THE FOURTH ROUND ON THIS FILE AND EACH ROUND HAS FOUND SOMETHING STRICTLY NARROWER: an inert oracle, then an enumerated member set, then a syntactic payload match, now blind spots in the analysis that replaced it. That is convergence, not the amendment loop that produced eleven rounds elsewhere, and it is worth saying so - but it converges only if this round stops trying to be exhaustive and starts being HONEST about a bound.\n\nWHAT A CROSS-FAMILY LENS PROVED BY EXECUTION, all in private copies, repository untouched.\n\nDEFECT ONE, THE DETECTOR IS A GUARD WEARING AN ORACLE'S LABEL. An INERT tree - one with no second writer at all - satisfies the check, so by this repo's own definition it is a GUARD and cannot be the ORACLE the record claims. That mislabel is the finding, not the guard itself; a guard here is legitimate and wanted. Relabel it honestly and make sure the acceptance does not rest on it being an oracle.\n\nDEFECT TWO, LIVE FALSE NEGATIVES THAT MAKE THE STATED SCOPE FALSE. A class-attribute writer and a two-level returned-path writer BOTH mutated a real JSON record while the copied suite stayed 107/107. The analysis tracks names but loses a path through an attribute and through a function return. These are blind spots BEYOND the three the docstring admits, so the docstring is claiming coverage the analysis does not deliver - the exact defect class this droplet chain exists to close, one level up.\n\nTHE REPAIR IS NOT TO ADD ATTRIBUTE-TRACKING AND RETURN-TRACKING AND THEN CLAIM TOTALITY AGAIN. A static taint analysis over an unrestricted language has no total form, and the next lens will find the next hop. Instead: state the bound the analysis ACTUALLY has, name the classes it does not follow, and say plainly that it is a best-effort detector over the common spellings plus a named list of what it cannot see. A docstring that says LESS and is TRUE is worth more than one that says MORE and is false. If you can cheaply extend it to attributes and single-return paths, do - but the docstring must remain true afterwards, not aspirational.\n\nDEFECT THREE, THE CYCLE FAMILY STILL ENUMERATES, AND THIS ONE IS PROPERLY FIXABLE. Cases cover only the fixture's seven ids, depths two through seven. A production copy capped at seven hops kept the suite at 107/107 and then ACCEPTED an eight-record cycle. The bound is the FIXTURE, not the domain, and the record calls it whole-domain coverage. Fix it by generating the fixture at the depth the case needs rather than borrowing a fixed one - a cycle of depth N requires N records, so mint them. Then the case for depth N+1 exists because the generator makes it, and a hop cap at any depth reddens. That is a real ranging property, and it is achievable here precisely because the domain is parameterised by a number you control.\n\nDEFECT FOUR, REFUSAL ATOMICITY IS NOT ASSERTED. The cycle cases check only that the tail's parent is None. A production copy that CHANGED the objective field before refusing the cycle kept every cycle case and the whole suite green. A refusal that mutates the record before refusing is a wrong answer that passes: the walk chain is asserted correctly, the byte state is not. Assert the record is BYTE-IDENTICAL across the refusal, by hash, as the sibling refusal cases already do elsewhere in this file.\n\nDEFECT FIVE, A LEGITIMATE READ IS ACCUSED. A read-only module using the open call with an explicit read mode was reported as a second writer, taking the suite to 106/107, while execution confirmed it read one record and changed nothing. Attribute calls absent from the read set are classified as writes UNCONDITIONALLY, so the read set being the finite side is wrong for any call whose MODE decides its direction. Make the open call mode-aware rather than adding one more name to a list.\n\nDEFECT SIX, SECTION 8 VIOLATIONS IN THE NEW HELPERS, and the outcome claims the opposite. Several new helpers narrate their own mechanics rather than saying why, and the oracle docstring recounts the removal of the former test-file exclusion - decision history, which is banned outright. The previous droplet reported the residual narration corrected; against these bytes that claim is false. Correct the comments and do not restate the correction anywhere.\n\nDEFECT SEVEN, MINOR, CITATIONS. The node record cites coordinates that no longer resolve - one points at failure printing, another at a taint-set insertion, neither at the helper named. Re-derive and correct them.\n\nTHE ORACLES. For defect three, cap the ancestry walk at a depth ABOVE the current fixture size and prove the generated deeper case still reddens. For defect four, mutate production to write a field before refusing and prove a cycle case reddens on byte identity. For defect five, prove the read-mode open is NOT flagged while a write-mode open on the same path IS. Observe each red before fixing and quote it. For defects one, two, six and seven there is no red to observe - they are honesty repairs, and the check is that the text matches the bytes.\n\nSUITE: 107/107 as observed by two independent runs. Re-derive it yourself and report what YOU observe; do not carry 103 or 107 forward as fact.\n\nEVERY LINE NUMBER REACHING YOU IS A HINT TO RE-DERIVE.\n",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "CW-N23"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "suite re-derived: 112/112 passed, python3 -B .claude/skills/cascade/node_test.py (was 107/107 before this droplet)",
+      "RED1 observed: node.py copy with _check_parent capped at 7 hops kept the OLD suite at 107/107 and ACCEPTED an 8-node cycle (rc=0 N7.parent='N0'); after the fix cycle_cases mints its chain per depth to CYCLE_MAX_DEPTH=12 and the same cap reddens 5 cases (107/112), a cap of 10 reddens 2 (110/112). Roots: /private/tmp/hylla-gate/cw-n24-falsify-20260831-a1/{red1-cap,final-p_cap,final-p_cap10}",
+      "RED2 observed: node.py copy writing objective before the cycle die kept the OLD suite at 107/107 while the record measured byte-identical=False, objective='o touched'; cycle cases now grade a per-record sha256 of the whole tree snapshotted after setup, and the same mutation reddens every cycle case with 'WROTE THROUGH A REFUSAL: PC-CY<n>.json'. Roots: .../red2-touch, .../final-p_touch",
+      "RED3 observed: a read-only module using path.open('r') was reported SECOND WRITER: reader_probe.py:7 .open(...) on a record path, 106/107. _record_writes now decides .open by MODE via _read_mode; the same reader is unflagged while writer_probe.py:10 open(<record path>, write mode) on the same path is flagged, 111/112. Root: .../final-p_readwrite",
+      "Detector relabelled GUARD, not ORACLE (an inert tree satisfies it) and its scope statement is now measured clause by clause: FOLLOWED argv/module-level enumeration/argument crossing/returned value/open write mode; NOT FOLLOWED attribute-parked path, string round trip, runtime verb, env-sourced local dir, subprocess. Executed at /private/tmp/hylla-gate/cw-n24-falsify-20260831-a1/claims",
+      "Return-path taint added (_returns_path plus rets in _flow): with it disabled a two-level returned-path writer escapes at 112/112; enabled it reports return_probe.py:17 .write_text(...) on a record path, 111/112. Roots: .../return-tracking-off, .../final-p_return",
+      "Section 8: docstrings of _binds, _visible, _record_writes rewritten to why; the oracle docstring's account of a former test-file exclusion removed",
+      "Production untouched: git diff --stat shows node.py and regen_twins.py carrying only the modifications that predate this droplet; no file outside .claude/skills/cascade/node_test.py was edited"
+    ],
+    "ts": "2026-08-31"
+  }
+}

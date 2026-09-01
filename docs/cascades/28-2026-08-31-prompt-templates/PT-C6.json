@@ -1,0 +1,116 @@
+{
+  "id": "PT-C6",
+  "cascade": "prompt-templates",
+  "parent": "PT-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "EmbedInput becomes the text the analogy prefilter actually sends to the embedder",
+  "objective": "ONE OF THE FOUR REGISTRY ENTRIES ROUND 2 FOUND UNOWNED, AND THE ONE THAT HAS A REAL PRODUCTION SEAM TODAY. PromptKind::EmbedInput is registered at crates/hylla-llm/src/prompts/mod.rs:161 with its template arm at :254 and is documented as the text handed to the embedder for the analogy prefilter - and nothing consumes it. Re-derived against real bytes: crates/hylla-concept/src/handlers/link.rs:118 to :125 builds PrefilterConcept from the concept slug, domain and RAW summary, hands them to embed_and_rank at :127, and crates/hylla-concept/src/analogy/prefilter.rs:210 collects c.summary and embeds THAT. So the embedder receives the bare summary and the registered EmbedInput body is dead. THIS DROPLET MAKES IT LIVE: link_corpus takes the RESOLVED EmbedInput prompt as a parameter, the text embedded for each concept is that body rendered over the concept summary through the PT-R2 checked render, and the raw summary stops being the embedded text. hylla-concept GAINS NO SETTINGS DEPENDENCY: the resolved object is injected by the same host as PT-C5, crates/hylla-mcp/src/tools/concepts.rs, which passes it at the link_corpus call at :785 - a compile-forced argument, which is why the wiring needs no separate clause and the single observable can be spent on the embedded bytes. WHY THIS MATTERS BEYOND COVERAGE: the embeddings PREFILTER is load-bearing for concept mapping per HYLLA.md section 1, so what text is embedded is a product decision a user must be able to declare, and today it is a compiled one. SCOPE FENCE: thresholds, the over-cap guard, ranking and truncation reporting are untouched; the cap guard still counts the text actually sent, which is now the rendered text, and that is the intended semantics rather than an accident. THE SINGLE ORACLE IS THE REQUEST BYTES A RECORDING LOOPBACK EMBEDDINGS FIXTURE RECEIVES ACROSS TWO DIFFERENT INJECTED RESOLVED EmbedInput OBJECTS.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-C5",
+    "PT-W1",
+    "PT-P5",
+    "PT-P8"
+  ],
+  "paths": [
+    "crates/hylla-concept/src/handlers/link.rs",
+    "crates/hylla-concept/src/analogy/prefilter.rs",
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-concept",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, ON THE CONSUMER. Running link_corpus against a recording loopback embeddings fixture with injected resolved EmbedInput object A, the request body the fixture receives contains A body with the concept summary enclosed by the declared markers and is NOT the bare summary; the byte-identical run under injected object B contains B body instead - accept-versus-control on the injected object, asserted on the bytes the embedder actually received rather than on the call arguments, so an implementation that still collects c.summary sends identical bytes under both and fails, and one that renders only under the built-in fails the B arm.",
+    "ORACLE, ON THE HOST KEY SELECTION - the arm a generic EffectivePrompt argument cannot supply. Driven through the PRODUCTION MCP host rather than a direct link_corpus call: with a settings row stored for the EmbedInput key and a DIFFERENT row stored for the AnalogyJudge key under the same profile, the bytes the recording embeddings fixture receives carry the EmbedInput row body; deleting ONLY the EmbedInput row reverts those bytes to the built-in EmbedInput body while the AnalogyJudge row is still present and unused by the embedder. Same observable as clause one - the recorded request bytes - so a host that resolves AnalogyJudge, or hands a builtin-resolved object, fails BOTH arms, and a host that hardcodes the key fails the revert arm. The construction site is crates/hylla-mcp/src/tools/concepts.rs:782 with the link_corpus call at :785, above the cfg(test) boundary at :1010."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-concept/src/handlers/link.rs:127",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "embed_and_rank call; PrefilterConcept built from the RAW summary at :118 to :125 - re-derived"
+    },
+    {
+      "ref": "crates/hylla-concept/src/analogy/prefilter.rs:200",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "embed_and_rank; it collects c.summary at :210 and embeds that - the byte-level defect this droplet fixes"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:161",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptKind::EmbedInput in ALL, its template arm at :254 - registered and consumed by nothing today"
+    },
+    {
+      "ref": "crates/hylla-concept/src/analogy/prefilter.rs:513",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "spawn_embeddings_fixture - the existing loopback replay technique; this droplet needs a RECORDING variant that captures the request body"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs:785",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the link_corpus production call site that must pass the injected object - compile-forced"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 120,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-concept -E test(embed_input_prompt)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(embed_input_host_selection) - acceptance clause two drives the PRODUCTION host at crates/hylla-mcp/src/tools/concepts.rs:782, so it lives in the MCP crate; a hylla-concept test cannot observe which key the host resolved.",
+    "Re-derive BOTH filter baselines BEFORE editing and report all four numbers. NARROWEST-COMMAND DISJOINTNESS: -p hylla-concept is shared with PT-C4 and this droplet is blocked_by PT-C5 which is blocked_by PT-C4, so they never run concurrently. -p hylla-mcp is shared with PT-C1, PT-C2, PT-C3, PT-C5, PT-P2 and PT-N: PT-C5 is upstream and holds crates/hylla-mcp/src/tools/concepts.rs, PT-P2 is upstream of PT-C1, and PT-N plus PT-G6 are both ordered strictly after this droplet, so nothing else holds hylla-mcp while it runs.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet changes the link_corpus signature and its production call site is crates/hylla-mcp/src/tools/concepts.rs:785.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating PRODUCTION this node holds in paths: restore collecting c.summary as the embedded text in crates/hylla-concept/src/analogy/prefilter.rs while still accepting the injected object - clause one must go RED because both injections then send identical bytes and the bare summary reappears; separately render the built-in EmbedInput body instead of the injected one - the B arm must go RED alone. Restore both and show GREEN.",
+    "FALSIFIER TWO, THE HOST-SELECTION ONE, must be RUN and go RED, mutating PRODUCTION this node holds in paths: at crates/hylla-mcp/src/tools/concepts.rs:782 make the host resolve PromptKind::AnalogyJudge and pass that object to link_corpus - clause two must go RED on BOTH arms while clause one stays GREEN, which is exactly the substitution a generic EffectivePrompt argument cannot detect; separately make the host resolve the built-in EmbedInput body without consulting the settings row - the first arm of clause two must go RED alone. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T09:20:00Z",
+      "by": "planner",
+      "basis": "acceptance clause two adds the production MCP host key-selection arm: the host must resolve the EmbedInput key specifically, which is a second production edit at concepts.rs:782 and a second test in hylla-mcp",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 75,
+        "test_loc": 190,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 60,
+          "measured": 75
+        },
+        "test_loc": {
+          "recorded": 120,
+          "measured": 190
+        }
+      }
+    }
+  ]
+}

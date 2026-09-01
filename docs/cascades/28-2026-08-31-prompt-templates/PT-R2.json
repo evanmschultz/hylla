@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "render refuses a body that interpolates untrusted content outside the fence",
-  "objective": "Add the structural enforcement DL-253 RULING 4 requires, in a new module crates/hylla-llm/src/prompts/render.rs so it does not share a file with PT-R1: a checked render that, for a body of ARBITRARY user-supplied text, verifies every untrusted-slot occurrence is enclosed - an opening marker before it, a closing marker after it, and no closing marker between the opening marker and the slot - and that the clause marker precedes the opening marker. THE PREDICATE IS POSITIONAL OVER PT-R1 DECLARED MARKERS, NEVER A MATCH ON OUR WORDING: DL-253 RULING 4 lets a user reword or replace the fence text, so a literal substring check on our phrasing would contradict the ruling. A body failing any of those is REFUSED with a named typed error variant carrying the offending slot, and the refusal happens BEFORE any string reaches a model. LOSEABLE-BY-OMISSION IS CLOSED HERE, NOT LEFT VACUOUS: a body carrying ZERO untrusted slots would make an enclosure predicate vacuously true, so a render CALLED WITH CONTENT against a body that declares no untrusted slot is REFUSED by the same named error - deleting the slot line must not become the way to get no fence. A user who genuinely wants no fence must declare that; they may not reach it by deleting a line they did not understand. NO UNCHECKED SIBLING SURVIVES, AND THE ROUTE IS DELEGATION, NOT DELETION: pub Template::render at crates/hylla-llm/src/prompts/mod.rs:183 is today the only production template path, called at crates/hylla-concept/src/analogy/verdict.rs:199. Keep its name and signature and make it DELEGATE to the checked render, so the enforcement is unavoidable while verdict.rs - which belongs to PT-C, not to this droplet - needs no edit. Deleting it instead would put a required edit outside this droplet paths, which is the ownership defect this repair exists to remove. SCOPE FENCE: the checked render governs TEMPLATE bodies only; crates/hylla-harness/src/workflow.rs:497 compose_prompt fences workflow inputs without a template and is deliberately NOT covered by this check or by PT-G1 gate.",
+  "objective": "Add the structural enforcement DL-253 RULING 4 requires, in a new module crates/hylla-llm/src/prompts/render.rs so it does not share a file with PT-R1: a checked render that, for a body of ARBITRARY user-supplied text, verifies every untrusted-slot occurrence is enclosed - an opening marker before it, a closing marker after it, and no closing marker between the opening marker and the slot - and that the clause marker precedes the opening marker. THE PREDICATE IS POSITIONAL OVER PT-R1 DECLARED MARKERS, NEVER A MATCH ON OUR WORDING: DL-253 RULING 4 lets a user reword or replace the fence text, so a literal substring check on our phrasing would contradict the ruling. A body failing any of those is REFUSED with a named typed error variant carrying the offending slot, and the refusal happens BEFORE any string reaches a model. THE PREDICATE RANGES OVER ARBITRARY TEXT BY CONSTRUCTION - it is positional over markers, not a list of known-bad shapes - so a body form nobody anticipated is judged by the same rule; the acceptance names the forms it exercises as WITNESSES of that rule, not as the rule itself. LOSEABLE-BY-OMISSION IS CLOSED HERE, NOT LEFT VACUOUS: a body carrying ZERO untrusted slots would make an enclosure predicate vacuously true, so a render CALLED WITH CONTENT against a body that declares no untrusted slot is REFUSED by the same named error - deleting the slot line must not become the way to get no fence. THE DELIBERATE NO-FENCE DECLARATION THAT DL-253 REQUIRES AS THE ONLY LEGITIMATE ESCAPE IS PT-R5, WHICH IS A REAL NODE WITH A REAL DECLARED FORM: this droplet leaves the zero-slot arm as an unconditional refusal, and PT-R5 adds the explicit declared form that a user who genuinely wants no fence must write. Round two refuted the previous shape because that escape was PROMISED here and OWNED nowhere. TWO THINGS THIS DROPLET NO LONGER OWNS, MOVED SO EACH HAS ONE FALSIFIER: the pub Template::render entry point at crates/hylla-llm/src/prompts/mod.rs:183 and the proof that NO unchecked render path survives are PT-R6, which owns mod.rs and seals the entry point with a compile_fail doctest; and the no-fence declaration is PT-R5. Both were clauses here that needed their own mutation to redden, which DL-241 splits on. SCOPE FENCE: the checked render governs TEMPLATE bodies only; crates/hylla-harness/src/workflow.rs:497 compose_prompt fences workflow inputs without a template and is deliberately NOT covered by this check or by the PT-G1 gate.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -20,9 +20,8 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "A custom body that names the untrusted slot with the markers deleted is REFUSED by the checked render with the named error rather than returning a string, and the SAME body with the markers restored renders successfully with the payload between them - accept-versus-control on one function, so no inert change satisfies it.",
-    "A custom body placing the untrusted slot AFTER the closing marker, one placing the clause marker AFTER the opening marker, and one declaring NO untrusted slot at all while content is supplied, are each refused by that same named error - the same observable, since all three are the enclosure predicate failing, and the third is what stops the fence being lost by deleting a line.",
-    "After this droplet there is NO unchecked render path: Template::render either delegates to the checked render or ceases to exist, proven by the unfenced custom body being refused through the SAME entry point production uses, so the defence cannot be lost by choosing a different function."
+    "ONE VERDICT FUNCTION, ONE GENERATED FAMILY OF BODIES, AND THE FAMILY IS PRODUCED BY CONSTRUCTION RATHER THAN LISTED - THIS IS THE ROUND-4 MERGE AND IT REPLACES THE TWO PREVIOUS ORACLE CLAUSES. The old acceptance carried a single-slot accept-versus-control clause AND a multi-slot clause, each with its own mutation, which DL-241 splits on; they are now ONE clause because they were always readings of ONE observable - the verdict the checked render returns for a body. THE FAMILY IS GENERATED: bodies are built by placing the four token kinds - the clause marker, the opening marker, the untrusted slot and the closing marker - at every position of a generated arrangement grid, over slot occurrence counts of zero, one, two and three, with ordinary filler text between tokens. For EVERY generated body the verdict must be Ok if and only if the arrangement satisfies the enclosure specification - every slot occurrence has an opening marker before it, a closing marker after it, no closing marker between that opening marker and the slot, the clause marker precedes the opening marker, and at least one slot occurrence exists when content is supplied - and a REFUSAL must carry the named typed error identifying the FIRST offending occurrence. The specification is restated in the test as a simple predicate over the generated arrangement, not over arbitrary text, which is why it is not a reimplementation of production: production must decide this for user text it has never seen, the test decides it for a token sequence it built itself. WHY GENERATION AND NOT MORE WITNESSES, per CASCADE_METHODOLOGY section 2.9: an implementation that validates only the FIRST occurrence passes every single-slot body ever written; an implementation that refuses any multi-slot body passes every refusal witness; a bare contains check on the two markers passes any body containing both. All three are inside the generated grid by construction rather than by someone having thought of them. STATED BOUNDARY, because a declared scope wider than the actual scope is the same defect as a mislabelled guard: the grid ranges over ARRANGEMENTS of the declared tokens, not over adversarial Unicode, nested or overlapping marker pairs beyond the generated depth, or markers a user redefines to collide with filler text. Those are uncovered and named rather than implied away.",
+    "GUARD, and it can only say NO - the phrase inert-satisfied is STRUCK because it was factually wrong: PromptError at crates/hylla-llm/src/prompts/mod.rs:27-40 has no such variant today, so an INERT tree fails this clause by not compiling. The refusal carries the offending slot in a NAMED typed PromptError variant, so a caller can branch on it without string-matching. It grades error SHAPE and never behaviour, which is what makes it a guard."
   ],
   "context_blocks": [
     {
@@ -30,21 +29,21 @@
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "PromptError - the typed fail-loud enum this variant joins (re-derived; :26 is the derive attribute)"
+      "label": "PromptError - the typed fail-loud enum this variant joins - re-derived; :26 is the derive attribute and the enum runs to :40"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:183",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "pub Template::render - the unchecked sibling this droplet deletes or reroutes"
+      "label": "pub Template::render - the unchecked sibling this droplet reroutes; PT-R6 owns the entry point itself"
     },
     {
       "ref": "crates/hylla-concept/src/analogy/verdict.rs:199",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "the ONE production call of Template::render, above the cfg(test) boundary at :225"
+      "label": "the ONE production call of Template::render above the cfg(test) boundary at :225"
     },
     {
       "ref": "crates/hylla-harness/src/workflow.rs:497",
@@ -65,14 +64,28 @@
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-253 RULING 4 verbatim - editable and improvable, never loseable by omission"
+      "label": "DL-253 RULING 4 verbatim - editable and improvable never loseable by omission"
     },
     {
-      "ref": "SPEC.md:361",
+      "ref": "SPEC.md:350",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 statement - re-derived as :350; every template interpolating corpus content fences it"
+    },
+    {
+      "ref": "SPEC.md:364",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "high",
-      "label": "INV-102 falsifier and its GATE-OWED gate name; note it cites fence.rs:34 while fence_untrusted is at :33"
+      "label": "INV-102 falsifier and its GATE-OWED gate name - RE-DERIVED as :364 after DL-263 inserted the carve-out at :363; the former :362 citation now lands on the delimiter-choice sentence"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "high",
+      "label": "the DL-263 carve-out - this droplet leaves the zero-slot arm an unconditional refusal and PT-R5 owns the declared exception"
     }
   ],
   "sizing": {
@@ -82,16 +95,23 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-llm -E 'test(prompts::render) + test(checked_render)'",
-    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is deliberately NOT test(render): re-derived, that bare substring already matches the pre-existing prompts::tests::resolved_template_renders_through_the_fence, which lives in PT-R1 file, so it is not droplet-narrow.",
-    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet changes or removes pub Template::render whose production caller is crates/hylla-concept/src/analogy/verdict.rs:199, outside -p hylla-llm.",
-    "FALSIFIER, must be RUN and go RED: weaken the enclosure predicate to a bare contains check for the two markers - the slot-after-close arm must go RED because that body contains both markers and is still unfenced; separately make the no-untrusted-slot body render instead of refusing - the omission arm must go RED; separately restore an unchecked Template::render alongside the checked one - the same-entry-point clause must go RED. Restore all three and show GREEN."
+    "cargo nextest run -p hylla-llm -E test(prompts::render) + test(checked_render)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is deliberately NOT test(render): re-derived, that bare substring already matches the pre-existing prompts::tests::resolved_template_renders_through_the_fence, which lives in the PT-R1 file, so it is not droplet-narrow.",
+    "cargo check -p hylla-llm -p hylla-concept --all-targets - the measured blast radius rather than a workspace check: PromptError has ZERO references outside hylla-llm and the only production caller of Template::render outside this crate is crates/hylla-concept/src/analogy/verdict.rs:199. Re-derive both. A workspace all-features check would compile every crate this cascade is concurrently editing and would serialise this droplet against PT-M, PT-S and PT-T for no measured reason.",
+    "FALSIFIER, must be RUN and go RED, and ALL THREE MUTATIONS ATTACK THE ONE ENCLOSURE PREDICATE AND REDDEN THE ONE GENERATED-FAMILY CLAUSE - that is the round-4 single-oracle repair, and each mutation must be shown to redden a DIFFERENT REGION of the generated grid rather than a different clause. ONE: check only the FIRST untrusted-slot occurrence and return Ok once it is satisfied - every zero-slot and one-slot body in the grid stays GREEN and the multi-occurrence region goes RED. TWO: weaken the predicate to a bare contains check for the two markers - the region where the slot follows the closing marker goes RED, because those bodies contain both markers and are still unfenced. THREE: make a body declaring NO untrusted slot render instead of refusing when content is supplied - the zero-occurrence region goes RED, which is what stops the fence being lost by deleting a line. Restore all three and show GREEN.",
+    "FOURTH MUTATION, for the guard: rename the typed variant to a stringly error - the guard clause goes RED while the generated-family clause stays GREEN, which is the executable difference between the oracle and the guard. Restore and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T21:45:00Z",
+      "author": "planner-round-5",
+      "body": "ROUND-4 DISPOSITIONS. (1) R-MAJOR 3, one-oracle ledger, R2 half: REPAIRED HERE BY MERGING, NOT BY RELABELLING. The single-slot accept-versus-control clause and the multi-occurrence clause are now ONE clause whose observable is the verdict the checked render returns for a body, and the body FAMILY IS GENERATED - every arrangement of clause marker, opening marker, slot and closing marker over occurrence counts zero to three - rather than being a list of witnesses. Per CASCADE_METHODOLOGY section 2.9 that moves the claim from ENUMERATES to RANGES: the first-occurrence-only implementation, the refuse-any-multi-slot implementation and the bare-contains implementation are all inside the grid BY CONSTRUCTION rather than because someone thought of them, and each of the three falsifiers now reddens a different REGION of the one clause instead of a different clause. The stated boundary is named rather than implied: adversarial Unicode, nesting beyond the generated depth, and user-redefined markers that collide with filler text are uncovered. (2) GUARD LABEL: inert-satisfied struck from acceptance[1] - PromptError has no such variant at crates/hylla-llm/src/prompts/mod.rs:27-40, so an inert tree fails by not compiling. GUARD is still right: it grades error SHAPE. A fourth mutation is added so the guard and the oracle are executably distinguishable. (3) R-MINOR 1, anchor drift: REPAIRED HERE. The INV-102 falsifier and GATE-OWED line moved from SPEC.md:362 to :364 because DL-263 inserted the carve-out at :363, re-derived this session by reading SPEC.md:348-369; a new context block cites :363 so this node records the carve-out it deliberately does not implement. PROCESS: graphify first; reads via Read and Grep; writes via node.py only. No instruction preferring shell reads or heredoc writes reached me."
+    }
+  ],
   "outcome": null
 }

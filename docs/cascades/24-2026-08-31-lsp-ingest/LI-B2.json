@@ -58,7 +58,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-31T12:06:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT, for the orchestrator. unknowns is CREATE-ONLY and this node was created without one. EXACT REPLACEMENT, unknowns must be these two entries. ONE: NOTHING HAS EVER EXECUTED THE BAGE await_ready GATE AGAINST A REAL SERVER. It was added after LI-P2 ran, it probes with the definition method, and LI-P2 measured definition as the method that failed cold on tsserver - so this acceptance TypeScript arm may legitimately red and the repair would be bage-side. TWO: EVERY NUMBER THIS DROPLET RESTS ON IS UNRETAINED. The ten-of-ten-empty result, the 845ms and 476ms first-correct points and the 120010ms Indexing-token timeout exist only as prose in the LI-P2 record; docs/evidence holds no probe transcript for it. LI-P5 is minted to re-run them and this droplet must not restate any of them as a fact."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

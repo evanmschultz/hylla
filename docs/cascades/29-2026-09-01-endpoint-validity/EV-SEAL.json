@@ -1,0 +1,45 @@
+{
+  "id": "EV-SEAL",
+  "cascade": "endpoint-validity",
+  "parent": null,
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "whole-tree seal: endpoint validity",
+  "objective": "THE DL-212 PLANNING-TO-BUILDING BARRIER for this cascade. Every build droplet - EV-1, EV-2, EV-2b, EV-3, EV-4, EV-5 - is transitively blocked on it, and EV-INTEGRITY closes chain A behind them. THIS SEAL IS A GATE, WHICH MEANS EVERY CLAUSE IT CAN STATE IS A GUARD. It runs BEFORE any builder, so nothing it checks can be falsified by a change that has not happened yet; it can only say NO. The previous round mislabelled that guard as PROTECTION for the red test and was refuted for it. The oracle for probe CONTENT is EV-INTEGRITY, which re-derives the same SHA-256 digests AFTER chain A completes and additionally requires both probes GREEN - a pair an inert cascade fails, because both are RED at HEAD today. THE SWEEP THIS SEAL OWES. (1) SCHEDULING. Two chains, both strictly serial by construction because every node in a chain runs the same crate suite: chain A = EV-1, EV-2, EV-2b, EV-INTEGRITY on -p hylla-storage-libsql; chain B = EV-3, EV-4, EV-5 on -p hylla-search. Verify the chains are unbroken and that no node was added off-chain, because an unordered node on either crate collides on the shared .cargo-lock and, worse, on a fixture database. The two chains ARE disjoint and MUST be dispatched concurrently. (2) THE ORACLE IS OWNED NOW, BY DIGEST, NOT BY EXCLUSION. crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs is red by design and crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs is the green control. Neither appears in any paths array and no builder may edit, delete, ignore or weaken either - but that fact PROTECTS NOTHING on its own, which is precisely the finding that refuted the previous round. What protects them is the digest recorded on EV-INTEGRITY and re-derived after EV-2b. A green suite obtained by touching either file is a failed cascade, and the remedy is to restore the recorded content, never to record a new digest. (3) THE UNIVERSAL-PROPERTY CHECK, this project dominant defect, now split across THREE axes because one clause could not carry all three. ROUTES: EV-1 anti-join is stated over the node_embeddings table, so a route added tomorrow is covered with no edit - verify it did not degrade into a list keyed on evict_file_paths, promote_working, rename.rs or reingest.rs. ROW COUNT: EV-1 in-transaction verification read makes any cap, page or batch a LOUD failure at every N, and crates/hylla-storage-libsql/tests/sweep_cardinality.rs observes it at 4097 - verify both still exist, because a fixture closing ONE node provably cannot catch a cap. WRITERS: EV-2b allowlist-free source scan fails when a new committed-band node-window closer appears without the sweep call - verify it has no exemption list. (4) THE SHARED-HELPER RULING. EV-3 mints ONE crate-private set-read helper in crates/hylla-search/src/analytics/endpoint.rs and EV-4 CALLS it; EV-5 calls it too IF the developer ruling releases EV-5. One owner, one caller minimum, two if EV-5 runs - the earlier wording demanded exactly two callers while also permitting EV-5 to be dropped, which is unsatisfiable and is corrected here. Two independent open-node drains in that crate is the failure the ruling exists to prevent. (5) EV-5 IS DEV-RULING-DEPENDENT. Confirm the orchestrator holds the ruling before releasing it, and note the proof lens widened its exposure: crates/hylla-search/src/analytics/god_nodes.rs:270-272 compares kind by EQUALITY, so include_kinds carrying the empty string leaks exactly like include_all. (6) NO DEPENDENCY IS NEEDED ANYWHERE IN THIS TREE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-plan-qa-proof",
+    "EV-plan-qa-falsification-r2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "PRE-BUILD DIGEST RECORDED AND MATCHING: shasum -a 256 over both probe files matches the two digests recorded on EV-INTEGRITY (probe_deleted_node_vector_leak.rs = f493f92d339e8f88fa2f3f46664038d5ed754ad329b73433aa7402b00a7ee95a, probe_control_evict_retires_embedding.rs = ac1917b0abd4e53b9f9e24a349aa145c063a1e9d3b39b7f771bc4558c028182f) at the moment builders are released. A mismatch HERE means the tree moved between planning and dispatch and the seal refuses (GUARD - a seal runs BEFORE any builder, so every clause it can state is inert-satisfied by construction; the ORACLE for probe content is EV-INTEGRITY, which re-derives these same digests AFTER chain A. This labelling is deliberate: the previous round mislabelled this guard as protection and was refuted for it)",
+    "SCHEDULING IS DISJOINT AND THE CHAINS ARE UNBROKEN: chain A = EV-1 then EV-2 then EV-2b then EV-INTEGRITY, every one of them -p hylla-storage-libsql and every adjacent pair carrying a blocked_by; chain B = EV-3 then EV-4 then EV-5, every one of them -p hylla-search and likewise ordered. Re-derive from the validation_plan arrays themselves, not from this prose, that no node in the tree runs a command overlapping another node it is not ordered against, and that no droplet writes a file another unordered droplet writes. The two chains MUST be dispatched CONCURRENTLY; a seal that serialises them has cost the cascade half its wall clock for nothing (GUARD)",
+    "THE CAP CLAUSE SURVIVED PLANNING INTACT: EV-1 acceptance still requires an in-transaction VERIFICATION READ that fails loud when any orphan open embedding row survives, and still owns crates/hylla-storage-libsql/tests/sweep_cardinality.rs at 4097 nodes. If either has been removed or softened into a fixture that closes one node, the seal refuses - a one-node fixture provably cannot catch a cap, which is the exhibited counterimplementation this cascade was refuted on (GUARD)",
+    "EV-2 still grades the SCOPE TRIPLE in both directions and EV-2b still owns the allowlist-free wiring scan. Without the first, route 1 can be vacuous while route 2 is correct; without the second, nothing ranges over future writers (GUARD)",
+    "EV-5 IS DEV-RULING-DEPENDENT AND THE RULING IS IN HAND: the developer has ruled on whether the god_nodes dangling-endpoint fallback (crates/hylla-search/src/analytics/god_nodes.rs:245 and its docstring at :140-144) is intended. The ruling, whichever way it goes, is recorded in a comment on EV before EV-5 is dispatched. If it goes the other way EV-5 is DROPPED and EV-1 through EV-4 plus EV-2b and EV-INTEGRITY are unaffected, because nothing depends on EV-5 (GUARD)",
+    "NO DEPENDENCY IS NEEDED ANYWHERE IN THIS TREE: every droplet works with crates already in its manifest, and a builder asking for cargo add is a plan defect rather than a build one (GUARD)"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "shasum -a 256 crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs - must match the two digests in acceptance clause 1 VERBATIM before any builder is released.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/29-2026-09-01-endpoint-validity - must be GREEN, and the seal additionally reads every validation_plan array by hand to confirm command disjointness, which check_nodes does not model.",
+    "Read-only over the eight build/audit records in the cascade dir plus crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and crates/hylla-storage-libsql/tests/probe_control_evict_retires_embedding.rs. RUN NO CARGO COMMAND: the plan-proof twin already executed both probe binaries against this tree and observed the leak-1 oracle RED on BOTH routes and the control GREEN, and a second run here would only collide with chain A once it dispatches. The AFTER-the-fact execution is EV-INTEGRITY job, not this one."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

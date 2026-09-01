@@ -1,0 +1,33 @@
+{
+  "id": "CW-N20-build-qa-falsification",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N20 (retrospective DL-213 backfill)",
+  "objective": "FALSIFICATION LENS on CW-N20, minted RETROSPECTIVELY \u2014 the droplet completed without its DL-213 twin. ATTACK TO REFUTE, but grade what the droplet actually claimed rather than what later droplets changed underneath it.\n\nTHE HIGHEST-VALUE FIND IN THIS CASCADE, four times over: a check that claims a UNIVERSAL property while testing a finite sample of it, and a docstring claiming coverage its code does not deliver. For every universal word in this node's acceptance \u2014 every, any, all, no \u2014 ask what the check does when a NEW instance appears tomorrow. If the answer is nothing, it enumerates.\n\nAlso judge ORACLE vs GUARD honestly: an ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Both are legitimate \u2014 mislabelling is not, and a guard wearing an oracle's label has already been found here.\n\nHYLLA.md section 8 requires a comment's justification to be TRUE; several false ones have been found in these files. Check every comment this node added or touched.\n\nMutate ONLY copies under a uniquely-named subdirectory of /private/tmp/hylla-gate. Run the oracle and REPORT THE COUNT YOU OBSERVE.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CW-N20"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N20",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

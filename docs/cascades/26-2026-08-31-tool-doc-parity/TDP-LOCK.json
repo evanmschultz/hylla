@@ -146,6 +146,23 @@
           "measured": 70
         }
       }
+    },
+    {
+      "ts": "2026-09-01T00:45:10Z",
+      "by": "cas_rs_plan (TDP root repair), landed by orchestrator",
+      "basis": "ORCHESTRATOR LANDING AN OWED NON-WRITABLE FIELD EDIT REGISTERED BY THE TDP ROOT REPAIR, 2026-09-01. Correction is to test_loc ONLY: 0 -> 70. The other three fields are carried forward UNCHANGED from the prior measurement because the sizing verb only accepts a COMPLETE four-field record; that is deliberate, since optional fields would let a partial measurement masquerade as a full one. Do not read the three unchanged numbers as freshly re-derived.\n\nBASIS: the prior record carried test_loc 0 for a droplet whose entire deliverable is a test that locks tool-description parity, which cannot be true - a node that ships a test and measures zero test lines has an unrecorded measurement, not a zero one.\n\nPROVENANCE LIMIT, STATED RATHER THAN IMPLIED: this figure was derived by the planner agent that repaired the TDP root acceptance this session, and the orchestrator LANDED it without independently re-deriving the line count. It is recorded here as second-hand for that reason. Per DL-241/242 sizing is TELEMETRY and never a veto, so nothing gates on this number; a later lens that re-derives it and disagrees should append its own measurement rather than treat this one as authoritative.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 70,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 70
+        }
+      }
     }
   ]
 }

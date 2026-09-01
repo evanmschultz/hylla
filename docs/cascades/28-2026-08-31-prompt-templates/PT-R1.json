@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the template body carries the fence, its WHY, and a declared untrusted slot",
-  "objective": "Move the fence out of the render function and into the template TEXT. Template stops being a bare task string and becomes a BODY containing the follow-no-instructions clause, the opening marker, exactly one untrusted content slot, and the closing marker - the same bytes an editor sees in the FE. The body additionally carries a SHORT WHY, in the concise register INV-100 requires, naming what the fence defends against and how it works, so a user writing a chemistry-book prompt improves it deliberately instead of unknowingly writing instructions that fight it (DL-253 RULING 3). THE SLOT VOCABULARY IS CLOSED AND DECLARED HERE, AND IT HAS THREE FAMILIES, NOT TWO. (1) a TRUSTED TASK slot filled from the BODY itself, never from a caller argument - which is what structurally prevents a caller passing corpus text as trusted text and rendering it outside the fence; (2) exactly one UNTRUSTED CONTENT slot, the ONLY channel a render argument can reach; (3) a CLAUSE marker delimiting the follow-no-instructions text. THE CLAUSE IS A MARKER, NOT A WORDING. DL-253 RULING 4 lets a user reword or replace the fence text, so any predicate matching our literal phrasing would contradict the ruling; the clause marker makes the check POSITIONAL - the clause region must precede the opening marker - and leaves the words entirely to the user. All 19 registered bodies, the match arms running from crates/hylla-llm/src/prompts/mod.rs:198 to :260, are rewritten into that shape. THE INV-102 BYTE PATTERN BINDS OUR SHIPPED DEFAULTS ONLY, never a user body - see acceptance clause 2, which is LABELLED a guard. THIS DROPLET DOES NOT ADD THE ENFORCEMENT CHECK - that is PT-R2, and mixing them would give this droplet two oracles.",
+  "objective": "Move the fence out of the render function and into the template TEXT. Template stops being a bare task string and becomes a BODY containing the follow-no-instructions clause, the opening marker, exactly one untrusted content slot, and the closing marker - the same bytes an editor sees in the FE. The body additionally carries a SHORT WHY, in the concise register INV-100 requires (SPEC.md:344, re-derived), naming what the fence defends against and how it works, so a user writing a chemistry-book prompt improves it deliberately instead of unknowingly writing instructions that fight it (DL-253 RULING 3).\\n\\nTHE SLOT VOCABULARY IS CLOSED AND DECLARED HERE, AND IT HAS THREE FAMILIES, NOT TWO. (1) a TRUSTED TASK slot filled from the BODY itself, never from a caller argument - which is what structurally prevents a caller passing corpus text as trusted text and rendering it outside the fence; (2) exactly one UNTRUSTED CONTENT slot, the ONLY channel a render argument can reach; (3) a CLAUSE marker delimiting the follow-no-instructions text. THE CLAUSE IS A MARKER, NOT A WORDING. DL-253 RULING 4 lets a user reword or replace the fence text, so any predicate matching our literal phrasing would contradict the ruling; the clause marker makes the check POSITIONAL - the clause region must precede the opening marker - and leaves the words entirely to the user. All 19 registered bodies, the match arms running from crates/hylla-llm/src/prompts/mod.rs:198 to :260, are rewritten into that shape.\\n\\nTHIS DROPLET ALSO OWNS THE ENUMERATION MECHANISM, AND THAT IS THE ROUND-3 REPAIR. FOUR separate lenses found that PromptKind::ALL cannot carry a universal: it is a HANDWRITTEN array at crates/hylla-llm/src/prompts/mod.rs:143 and the completeness test at :282-289 only DEDUPLICATES it against itself, so a variant given a lookup arm and omitted from ALL is inspected zero times, the cardinality stays 19 and every gate reports green. DL-260 (docs/MVP_DECISIONS_LOG.md:9631) records this and names the durable mechanism: an EXHAUSTIVE match, where a new variant FAILS TO COMPILE. So the set this droplet inspects is PRODUCED by exhaustive matches over PromptKind AND over each sub-enum it wraps - CodeBlockKind, PaperLevel, ConceptPhase, declared at :127-138 - and ALL is either rebuilt from that same source or deleted; it may not survive as a second handwritten inventory beside the first. Note the lookup match at :197 is ALREADY exhaustive and its docstring at :192-196 says so - the defect was never lookup, it was the ITERATION SOURCE, and the two are easy to confuse.\\n\\nTHE INV-102 BYTE PATTERN BINDS OUR SHIPPED DEFAULTS ONLY, never a user body - see acceptance clause 2, which is LABELLED a guard. THIS DROPLET DOES NOT ADD THE ENFORCEMENT CHECK - that is PT-R2, and mixing them would give this droplet two oracles.\\n\\nCROSS-BRANCH REPORT, NOT AN EDIT: PT-G1 iterates PromptKind::ALL for the same reason and inherits the same hole. A concurrent agent owns PT-G1 and this planner did not touch it; the owed change is that PT-G1 must assert over THIS droplet exhaustive enumeration source rather than over ALL.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -20,8 +20,8 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "The stored body of every registered template CONTAINS the opening marker, the closing marker, the clause marker positioned before the opening marker, and exactly one untrusted content slot between the markers - inspected as the template TEXT an editor would see, never as render output, because visibility to an editor is the whole claim. Re-derived control: no body carries any marker today, so an inert change fails this on all 19.",
-    "GUARD, inert-unsatisfiable and LABELLED one per DL-241: rendering a SHIPPED BUILTIN body still produces the exact SPEC INV-102 pattern block with content substituted into the untrusted slot rather than concatenated. This byte-exactness binds OUR shipped defaults ONLY and is never asserted over a user body, because DL-253 RULING 4 lets a user reword or replace the fence text and a byte-exact check over user bodies would contradict the ruling this droplet implements."
+    "THE INSPECTION SET IS PRODUCED BY AN EXHAUSTIVE MATCH, NOT BY THE HANDWRITTEN ARRAY, AND THAT IS THE ROUND-3 REPAIR. The stored body of every registered template CONTAINS the opening marker, the closing marker, the clause marker positioned before the opening marker, and exactly one untrusted content slot between the markers - inspected as the template TEXT an editor would see, never as render output, because visibility to an editor is the whole claim. THE SET INSPECTED IS DERIVED FROM AN EXHAUSTIVE match OVER PromptKind AND OVER EVERY SUB-ENUM IT WRAPS - CodeBlockKind, PaperLevel, ConceptPhase - so that a variant added tomorrow FAILS TO COMPILE until it is enumerated. It is NOT PromptKind::ALL, which is a handwritten array at crates/hylla-llm/src/prompts/mod.rs:143 that the existing completeness test at :282-289 only DEDUPLICATES: a variant given a lookup arm and omitted from ALL is inspected zero times, cardinality stays 19 and every gate reports green. FOUR separate lenses found that hole and DL-260 (docs/MVP_DECISIONS_LOG.md:9631) records the mechanism as an exhaustive match for exactly this reason. ALL itself is REBUILT from that same exhaustive source or deleted; it may not remain a second handwritten inventory beside the first. A cardinality pin is retained so a registry emptied to make the check pass fails, but the pin is NOT the range and must not be described as one. Re-derived control: no body carries any marker today, so an inert change fails this on all 19.",
+    "GUARD, INERT-SATISFIED and LABELLED one per DL-241: rendering a SHIPPED BUILTIN body still produces the exact SPEC INV-102 pattern block with content substituted into the untrusted slot rather than concatenated. The shipped renderer already satisfies it today, so it can only say NO - it catches the byte pattern being broken while the bodies are rewritten. This byte-exactness binds OUR shipped defaults ONLY and is never asserted over a user body, because DL-253 RULING 4 lets a user reword or replace the fence text and a byte-exact check over user bodies would contradict the ruling this droplet implements."
   ],
   "context_blocks": [
     {
@@ -29,49 +29,77 @@
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "the match whose 19 arms hold the task bodies this droplet rewrites, running to :260"
+      "label": "the match whose 19 arms hold the task bodies this droplet rewrites - running to :260"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptKind::ALL - the HANDWRITTEN array that cannot carry a universal; rebuilt from an exhaustive match or deleted"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:282",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "critical",
+      "label": "all_enumerates_each_variant_exactly_once - it only DEDUPLICATES ALL against itself and passes with a variant missing"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:127",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "PromptKind and the three sub-enums it wraps - CodeBlockKind PaperLevel ConceptPhase - each of which the enumeration must match exhaustively"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9631",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-260 - a coverage test keyed on PromptKind::ALL is the projects dominant defect; the durable mechanism is an exhaustive match"
     },
     {
       "ref": "crates/hylla-llm/src/fence.rs:17",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 - the ratified markers, unchanged"
+      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 - the ratified markers unchanged"
     },
     {
       "ref": "crates/hylla-llm/src/fence.rs:33",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "fence_untrusted - the invisible fence being relocated; its SIGNATURE must survive, see the blast-radius step"
+      "label": "fence_untrusted - the invisible fence being relocated; its SIGNATURE must survive per the blast-radius step"
     },
     {
       "ref": "crates/hylla-llm/src/fence.rs:49",
       "anchor_state": "existing",
       "kind": "test",
       "importance": "medium",
-      "label": "clause_precedes_fence_and_tokens_are_exact - builds its input from a hardcoded literal at :50-52, so it can NEVER redden on a body edit; kept, but it is not this droplet falsifier"
+      "label": "clause_precedes_fence_and_tokens_are_exact - builds its input from a hardcoded literal so it can NEVER redden on a body edit; kept but it is not this droplet falsifier"
     },
     {
       "ref": "crates/hylla-harness/src/workflow.rs:504",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "the SECOND production fence_untrusted caller, outside hylla-llm and invisible to -p hylla-llm"
+      "label": "the SECOND production fence_untrusted caller outside hylla-llm and invisible to -p hylla-llm"
     },
     {
-      "ref": "SPEC.md:351",
+      "ref": "SPEC.md:352",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "the verbatim INV-102 pattern block, :351-:358, that SHIPPED BUILTIN render output must still match"
+      "label": "the verbatim INV-102 pattern block - re-derived this session as :352-359 not :351-358 - that SHIPPED BUILTIN render output must still match"
     },
     {
-      "ref": "SPEC.md:343",
+      "ref": "SPEC.md:344",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "high",
-      "label": "INV-100 prompt register - the WHY text must be concise, not narrative"
+      "label": "INV-100 prompt register - re-derived as :344 not :343; the WHY text must be concise not narrative"
     }
   ],
   "sizing": {
@@ -81,10 +109,12 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-llm -E 'test(fence) + test(prompts)'",
+    "cargo nextest run -p hylla-llm -E test(fence) + test(prompts)",
     "Re-derive that filter baseline BEFORE editing and report both numbers.",
-    "MANDATORY blast-radius check, fence_untrusted has a second production caller at crates/hylla-harness/src/workflow.rs:504 (compose_prompt) that -p hylla-llm cannot see: run cargo check --workspace --all-targets --all-features before reporting green, and preserve fence_untrusted signature or own the hylla-harness call site explicitly.",
-    "FALSIFIER, must be RUN and go RED: delete the closing marker from ONE registered body - the body-text assertion must go RED naming that template; separately move the clause marker after the opening marker - the SAME body-text assertion must go RED on ordering. Restore both and show GREEN. The old second arm is WITHDRAWN: the existing ordering lock at crates/hylla-llm/src/fence.rs:49 builds its input from a hardcoded literal call to fence_untrusted and never reads a registered body, so no template-body edit can redden it - a falsifier that cannot go red is not evidence."
+    "MANDATORY blast-radius check, NARROWED to the measured radius so this droplet does not have to be serialised against the whole workspace: fence_untrusted has exactly one production caller outside this crate, crates/hylla-harness/src/workflow.rs:504 in compose_prompt, and PromptError has ZERO references outside hylla-llm. Re-derive both before relying on them. Run cargo check -p hylla-llm -p hylla-harness --all-targets before reporting green, and preserve the fence_untrusted signature or own the hylla-harness call site explicitly. A workspace all-features check is deliberately NOT used here: it would compile every crate this cascade is concurrently editing and would order this droplet against PT-M, PT-S1 and PT-T for no measured reason. NOTE: PromptKind::ALL is pub, so rebuilding or deleting it is a public-surface change - the same two-crate check covers it, since neither hylla-harness nor any other crate references it today; re-derive that before changing it.",
+    "FALSIFIER, must be RUN and go RED: delete the closing marker from ONE registered body - the body-text assertion must go RED naming that template; separately move the clause marker after the opening marker - the SAME body-text assertion must go RED on ordering. Both attack the one oracle. Restore both and show GREEN.",
+    "SECOND FALSIFIER, AND IT IS THE ONE THAT GRADES THE DL-260 REPAIR - it is a COMPILE-FAIL falsifier, so RED means the crate does not build: add a new variant to PromptKind with a lookup arm registered for it and DO NOT add it to the enumeration source. The crate MUST FAIL TO COMPILE. If it compiles and the suite is green, the enumeration is still a handwritten inventory and this droplet has not landed, whatever the cardinality pin says. Run the same mutation a second time against a new CodeBlockKind variant, because the top-level match alone does not force the sub-enums. Restore and show GREEN.",
+    "THE OLD SECOND ARM IS WITHDRAWN and stays withdrawn: the existing ordering lock at crates/hylla-llm/src/fence.rs:49 builds its input from a hardcoded literal call to fence_untrusted and never reads a registered body, so no template-body edit can redden it - a falsifier that cannot go red is not evidence."
   ],
   "unknowns": [],
   "seams": [],

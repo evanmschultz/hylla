@@ -1,0 +1,66 @@
+{
+  "id": "PT-W3",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "POST /prompt refuses an unfenced body through the PT-R2 checked render and writes nothing",
+  "objective": "Put the fence VERDICT in front of the devserver write, and RELAY IT rather than decide it. prompt_upsert (crates/hylla-fe-api/src/bin/devserver.rs:1026-1037) takes the write lock and stores the body unconditionally, so a template that interpolates untrusted content outside the fence is accepted today and reaches a model later. Call the PT-R2 and PT-R5 checked render BEFORE the upsert and return its outcome verbatim: a named typed refusal carrying the offending slot on an UNDECLARED unfenced body, a plain accept on a fenced body, and an accept whose response REPORTS UNFENCED on a body carrying the PT-R5 declared no-fence marker.\n\nWHY THIS DROPLET IS blocked_by PT-R5 AND WHY THE THIRD ARM EXISTS. DL-263 (docs/MVP_DECISIONS_LOG.md:9859, amended into SPEC INV-102 at SPEC.md:363 with the falsifier line at :364) permits a DECLARED, VISIBLE, never-default, never-inherited no-fence form. The former acceptance here graded only that a MARKERLESS body is refused - which a builder satisfies by refusing EVERY non-fenced body, silently voiding DL-263 condition 1 at this write surface while staying green. The declared-unfenced ACCEPT arm is what makes that failure visible, and it can only be written against PT-R5, which owns the form: the marker is constructed from the exported UNFENCED_CONTENT_SLOT constant and never respelled here. THE DEPENDENCY IS GRADED IN THE ACCEPTANCE CLAUSE, not in this prose.\n\nTHE PREDICATE IS NOT RE-IMPLEMENTED HERE: this handler delegates, so an enclosure rule the render gains tomorrow is enforced at this surface with no edit to this file - that delegation is why the guarantee ranges over future RULES rather than over the bodies these tests happen to try. A local substring check, or any TypeScript equivalent, is a second authority over DL-253 RULING 4 and DL-263 and is refused.\n\nDL-263 IS FLAGGED SECURITY-ADJACENT AND EASY TO OVERTURN. If the developer refuses the carve-out, PT-R5 is deleted and the third arm here is struck with it, leaving the unconditional refusal as the whole contract. That is a clean outcome and must not be worked around by softening the refusal arm instead.\n\nUNKNOWNS AND SEAMS HAVE NO WRITER AND ARE FOLDED HERE. SEAM: the checked-render call site at the devserver write handler and the mapping of its three outcomes onto the HTTP response.\n\nScope fence: the write KEY is PT-W2 and is already landed when this runs; this droplet adds only the pre-write check and its outcome mapping.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W2",
+    "PT-R2",
+    "PT-R5"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE - the handler RELAYS the checked-render verdict and decides nothing, which under DL-263 (docs/MVP_DECISIONS_LOG.md:9859; SPEC.md:363) is THREE arms on ONE observable. (1) REFUSAL: POST /prompt with a body naming the untrusted slot, the enclosure markers deleted AND no declaration present returns the named refusal carrying the offending slot. (2) FENCED ACCEPT: the SAME body with the markers restored returns 204 and the following GET returns the new bytes. (3) DECLARED-UNFENCED ACCEPT, THE ARM DL-263 REQUIRES AND THE ROUND-4 LENS FOUND ABSENT: the SAME body carrying the PT-R5 declared no-fence marker - CONSTRUCTED FROM THE EXPORTED UNFENCED_CONTENT_SLOT CONSTANT, never a literal respelled in this crate, which is how the dependency on PT-R5 is graded here rather than asserted in prose - is ACCEPTED, is stored, and the write RESPONSE REPORTS UNFENCED as an explicit discriminant read off the response rather than inferred from absent markers. A surface that refuses every non-fenced body passes the old clause and FAILS this one, which is exactly the DL-263 condition-1 violation the lens named. THE NOTHING-WAS-WRITTEN HALF RANGES OVER THE TABLE RATHER THAN OVER ONE KEY: the test snapshots the ENTIRE prompt table before the refused POST - every stored row under every profile, fully drained, each with its key, its profile and its bytes - and asserts the snapshot taken after the refusal is byte-identical set-wise, so an implementation that writes the rejected body under a DIFFERENT profile or a DIFFERENT key fails. WHAT THIS DOES NOT COVER, STATED RATHER THAN IMPLIED: it observes the prompt table only. A persistent side effect landing outside that table - another settings.db table, the corpus db, the audit db, the filesystem - is NOT observed and no wording here covers it. The verdict is the one the PT-R2 and PT-R5 checked render produced rather than a status this handler invented, so a rule that render gains tomorrow is enforced here with no edit to this file. An inert change fails - a DATED WITNESS re-derived 2026-09-01, not a check the builder runs: prompt_upsert (crates/hylla-fe-api/src/bin/devserver.rs:1026) stores unconditionally at :1032-1035 today and has no verdict to relay."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1026",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_upsert - writes unconditionally at :1032-1035"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R2 checked render - the sole authority over the enclosure predicate"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9190",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULING 4 - editable and improvable but never loseable by omission"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 65,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --all-features -E test(prompt_upsert_fence) - --all-features is MANDATORY per HYLLA.md section 2.1. Re-derive the filter baseline BEFORE editing and report both numbers. Shared command with PT-W1 and PT-W2; the blocked_by chain is what keeps them apart.",
+    "FALSIFIER, must be RUN and go RED: (1) skip the checked render and write directly - the refusal arm must go RED by storing the undeclared unfenced body; (2) return the refusal AFTER the upsert instead of before - the whole-table-unchanged half must go RED; (3) REFUSE EVERY BODY WHOSE UNTRUSTED SLOT IS NOT ENCLOSED, ignoring the declaration - the DECLARED-UNFENCED ACCEPT arm must go RED, and this is the mutation that discriminates the DL-263 contract from the pre-DL-263 one; (4) accept the declared body but drop the UNFENCED discriminant from the response - the same arm must go RED for a different reason, because DL-263 condition 2 requires the report and not merely the acceptance. Restore all four and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -6,11 +6,13 @@
   "kind": "build",
   "lens": null,
   "title": "gate every_template_fences_interpolated_content",
-  "objective": "Write the INV-102 gate as a test function named every_template_fences_interpolated_content in a new crates/hylla-llm/tests/gate_fence.rs, and update SPEC.md:361 gate marker from GATE-OWED to a pointer at that function - correcting, in the same edit, the stale path in that line, which cites crates/hylla-llm/src/fence.rs:34 while pub fn fence_untrusted is at :33. WHAT THIS ADDS BEYOND PT-R1 AND PT-R2, stated because plan-QA correctly asked: their assertions live in unit tests inside the crate and range over whatever the droplet author put in front of them. This is a STANDING NAMED gate in tests/, discovered by the workspace all-features partitions HYLLA.md section 2.1 runs, ranging over the SHIPPED registry rather than a fixture, and named identically to the SPEC line it discharges so a grep from SPEC finds the check. It asserts THROUGH PT-R2 checked render, never by re-implementing the predicate, so gate and production can never drift apart. The gate must range over EVERY registered builtin body AND over a stored custom body, because the whole point of DL-253 RULING 4 is that a CUSTOM body is where the fence can go missing - a gate that only checks builtins proves nothing about the editable path. IT MUST ALSO PIN ITS OWN ITERATION SET: assert the registered set is non-empty and assert its cardinality, or an empty registry makes the gate green with zero assertions - the same vacuity the existing all_enumerates_each_variant_exactly_once at crates/hylla-llm/src/prompts/mod.rs:283 would also suffer on an empty ALL.",
+  "objective": "Write the INV-102 gate as a test function named every_template_fences_interpolated_content in a new crates/hylla-llm/tests/gate_fence.rs, and update the SPEC gate marker from GATE-OWED to a pointer at that function - correcting, in the same edit, the stale path on that line, which cites crates/hylla-llm/src/fence.rs:34 while pub fn fence_untrusted is at crates/hylla-llm/src/fence.rs:33. COORDINATES RE-DERIVED THIS SESSION AND THEY MOVED AGAIN: the INV-102 statement is SPEC.md:350, its verbatim pattern block SPEC.md:352-:359, the delimiter-choice sentence SPEC.md:361, the DL-263 CARVE-OUT SPEC.md:363, and the F and G line carrying the GATE-OWED name is SPEC.md:364 - the old :362 citation in this record pointed at a blank line and is corrected here. WHAT THIS ADDS BEYOND PT-R1 AND PT-R2: their assertions live in unit tests inside the crate and range over whatever the droplet author put in front of them. This is a STANDING NAMED gate in tests/, discovered by the workspace all-features partitions HYLLA.md section 2.1 runs, ranging over the SHIPPED registry rather than a fixture, and named identically to the SPEC line it discharges so a grep from SPEC finds the check. It asserts THROUGH the PT-R2 checked render, never by re-implementing the predicate, so gate and production can never drift apart. THE GATE IS WRITTEN AGAINST THE DECLARATION, NOT AGAINST THE MARKERS, WHICH IS THE ROUND-4 REPAIR. SPEC.md:364 now scopes this gate to every template that does NOT declare the exception, and its falsifier list names FOUR violations: an unfenced interpolation without the declaration, an unfenced render that does not REPORT unfenced, A BUILTIN SHIPPING UNFENCED, and an opt-out inherited by a new profile, node type or copied template. So a gate that only asserts SUCCESS on builtin bodies discharges none of them, and a gate that refuses every non-fenced render voids DL-263 condition 1 while looking stricter. It must read the FENCE DISCRIMINANT off the PT-R5 render outcome and assert on it. DIVISION OF LABOUR WITH PT-R5, STATED SO NEITHER RE-DECIDES THE OTHER: PT-R5 owns the render behaviour and ranges DL-263 conditions 3 and 4 inside the render; THIS gate owns the SPEC marker and asserts the SHIPPED REGISTRY half - every builtin renders FENCED and none reports UNFENCED - plus the two stored-custom-body directions at the same seam. It must range over registered builtin bodies AND over stored custom bodies, because the whole point of DL-253 RULING 4 is that a CUSTOM body is where the fence can go missing. IT MUST ALSO PIN ITS OWN ITERATION SET: assert the registered set is non-empty and assert its cardinality, or an empty registry makes the gate green with zero assertions - the same vacuity all_enumerates_each_variant_exactly_once at crates/hylla-llm/src/prompts/mod.rs:283 would suffer on an empty ALL. WHAT HAPPENS WHEN A NEW PROMPT KIND APPEARS TOMORROW: it enters PromptKind::ALL, which after PT-G7 is emitted from the SAME declaration as the enum so it cannot be omitted, and the gate reads that at run time, so the kind is checked with no test edit while the cardinality pin goes RED until someone re-pins it deliberately.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PT-R3"
+    "PT-R3",
+    "PT-G7",
+    "PT-R6"
   ],
   "paths": [
     "crates/hylla-llm/tests/gate_fence.rs",
@@ -21,29 +23,37 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "The named gate passes over every registered builtin body and over a stored custom body, FAILS when handed a stored body whose markers were removed, and FAILS if its iteration set is empty or its cardinality differs from the pinned count - all arms in the same file, so a gate that can only ever be green, and a gate that silently ranges over nothing, are both refuted."
+    "ORACLE ON THE FENCE DISCRIMINANT THE PT-R2 CHECKED RENDER RETURNS, ranged over the SHIPPED REGISTRY and written against the DECLARATION per SPEC.md:364. For EVERY key the PT-G7 GENERATED PromptKind::ALL yields - generated from the same declaration as the enum, so a variant cannot exist outside it and a kind added tomorrow is graded with no test edit - the gate renders the registered BUILTIN body through the checked render and the outcome REPORTS FENCED, never merely succeeds, which is the SPEC.md:364 falsifier a builtin shipping unfenced. At the SAME seam and on the SAME observable it drives three STORED CUSTOM bodies for one key that differ only in declared slot family: a body carrying the PT-R1 untrusted-slot markers reports FENCED; a body carrying the PT-R5 declared UNFENCED slot RENDERS and reports UNFENCED rather than being refused; a body declaring NEITHER while content is supplied is REFUSED by the PT-R2 named error NAMING that key. ONE observable, the checked-render outcome, so a gate asserting only that builtins render fails the first arm, an implementation shipping one unfenced builtin fails it, one that maps every non-fenced render onto an error fails the declared-UNFENCED arm and voids DL-263 condition 1, one that returns unfenced bytes with no report fails that arm on the discriminant alone, and an inert tree fails everything because no such gate exists.",
+    "GUARD, labelled and inert-satisfied: the iteration set is asserted non-empty and its cardinality pinned at 19. It can only say NO to a silently emptied or shrunk registry; it is NOT the universality mechanism - that is the PT-G7 single declaration site, without which this pin is satisfied by an ALL that is complete only by hand. A variant omitted from ALL is UNCONSTRUCTIBLE after PT-G7 rather than merely uncounted here. WHAT THIS GUARD AND THIS NODE DO NOT COVER, NAMED RATHER THAN DISCLAIMED: DL-263 condition 3 across profiles, copied bodies and unmigrated rows, and condition 4 for a body carrying BOTH marker families, are ranged inside the render by PT-R5 acceptance and are NOT re-decided here; and this gate sees only bodies reachable through the registry and the stored-template repo, so a body a future surface renders without going through the checked render is invisible to it."
   ],
   "context_blocks": [
     {
-      "ref": "SPEC.md:361",
+      "ref": "SPEC.md:364",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "the GATE-OWED marker this droplet discharges; it also carries the stale fence.rs:34 pointer to correct"
+      "label": "the F and G line carrying GATE-OWED every_template_fences_interpolated_content - RE-DERIVED; DL-263 inserted the carve-out at :363 and moved this line down from :362 which is now blank. It also carries the stale fence.rs:34 pointer to correct against fence_untrusted at fence.rs:33"
     },
     {
-      "ref": "SPEC.md:349",
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "the DL-263 carve-out - four conditions, and the reason this gate is written against the DECLARATION rather than against the markers"
+    },
+    {
+      "ref": "SPEC.md:350",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "high",
-      "label": "INV-102 statement and, at :351-:358, the verbatim pattern block"
+      "label": "INV-102 statement, with the verbatim pattern block at :352-:359 and the delimiter-choice sentence at :361"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/render.rs",
       "anchor_state": "new",
       "kind": "code",
       "importance": "critical",
-      "label": "PT-R2 checked render - the gate asserts THROUGH it, never re-implementing the predicate"
+      "label": "PT-R2 checked render extended by PT-R5 with the fence discriminant - the gate asserts THROUGH it and reads the discriminant off its outcome; NOT held in paths and never mutated here, the PT-R branch owns it"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:283",
@@ -51,6 +61,20 @@
       "kind": "test",
       "importance": "medium",
       "label": "all_enumerates_each_variant_exactly_once - passes on an empty ALL, the vacuity shape this gate must not repeat"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "PromptKind::ALL at :143-:163 - the run-time iteration set the gate ranges over and pins; PT-G7 makes it generated from the enum declaration"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R5.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "the declared UNFENCED slot and the render discriminant this gate reads; PT-R5 owns DL-263 conditions 3 and 4 inside the render and falsifies the refuses-every-non-fenced-render direction there"
     },
     {
       "ref": "crates/hylla-llm/tests/gate_fence.rs",
@@ -68,8 +92,12 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm -E 'test(every_template_fences_interpolated_content)'",
-    "Re-derive that filter baseline BEFORE editing and report both numbers.",
-    "FALSIFIER, must be RUN and go RED: delete the closing marker from one registered builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that template rather than reporting a bare count; separately empty the iteration set - the cardinality arm must go RED. Restore both and show GREEN. crates/hylla-llm/src/prompts/mod.rs is IN this droplet paths precisely so the mutation is in scope, and no agent may run the hylla-llm suite while this droplet holds it."
+    "Re-derive that filter baseline BEFORE editing and report both numbers. This droplet is blocked_by PT-G7, which generates the ALL this gate ranges over and is itself behind PT-R5 and PT-R6, and it sits before PT-G5 on the single hylla-llm chain; no agent may run the hylla-llm suite while it holds the crate.",
+    "IT DOES NOT HOLD crates/hylla-llm/src/prompts/render.rs AND MUST NOT MUTATE IT. That file is held by the PT-R branch, and the render-side direction - mapping every non-fenced outcome onto the PT-R2 error - is already required to go RED by PT-R5 acceptance[0] at the render seam. Duplicating it here would put two nodes on one file with no blocker between them, which is the collision the seal sweep refuses.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating PRODUCTION this node holds in paths: delete the closing marker from one registered builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that key rather than reporting a bare count. Restore and show GREEN.",
+    "FALSIFIER TWO, THE DL-263 ONE AND THE REASON THE BUILTIN ARM ASSERTS ON THE DISCRIMINANT RATHER THAN ON SUCCESS, must be RUN and go RED, mutating PRODUCTION this node holds in paths: give ONE registered BUILTIN body the PT-R5 declared UNFENCED slot in crates/hylla-llm/src/prompts/mod.rs - that body still RENDERS SUCCESSFULLY, so a gate asserting only success stays GREEN while this gate must go RED because that key now reports UNFENCED. That is the SPEC.md:364 falsifier a builtin shipping unfenced, and it is the direction that discriminates a gate written against the declaration from one written against success. Restore and show GREEN.",
+    "FALSIFIER THREE, THE RANGING ONE, must be RUN and go RED, mutating PRODUCTION ONLY and never the gate file: in crates/hylla-llm/src/prompts/mod.rs replace the PT-G7 generated ALL with a HANDWRITTEN array that omits one variant the enum still declares, then delete the closing marker from that omitted key body - the gate STAYS GREEN on that key while the cardinality pin goes RED at 18, which exhibits the sampled-universal shape this clause exists to refuse and proves the generated read rather than the pin is what ranges. Restore the generated declaration and confirm the same marker deletion now reddens the ORACLE. A red produced by rewriting the assertion in crates/hylla-llm/tests/gate_fence.rs proves nothing and is forbidden.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY on the falsifier-three restore, since replacing the generated ALL with a handwritten array touches a declaration re-exported at crates/hylla-llm/src/lib.rs:31."
   ],
   "unknowns": [],
   "seams": [],
@@ -77,5 +105,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T14:15:00Z",
+      "by": "planner",
+      "basis": "the gate now reads the fence discriminant and grades three declared slot families on stored bodies plus a FENCED assertion on every builtin, and gained a third falsifier",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 150,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 95,
+          "measured": 150
+        }
+      }
+    }
+  ]
 }

@@ -1,0 +1,45 @@
+{
+  "id": "PT-R-plan-qa-falsification-r2",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: hylla-llm: the fence moves into the body and resolution beco",
+  "objective": "CAN THE CLAIM BE FALSE? Attack it to REFUTE. A refuted verdict with a concrete reproducible defect is a SUCCESS; a manufactured finding is worse than none. TARGET PT-R. Read PT-R.json in full - it is the authority and this brief is orientation only. Read DL-253, DL-114, DL-195, DL-10 and HYLLA.md section 1's prompt bullet; this cascade IMPLEMENTS those rulings and must not re-litigate them.\n\nWHERE TO SPEND YOUR ATTENTION: the fence-outside-the-fence case. If a body can interpolate untrusted content anywhere the checker does not look, the whole ruling is decorative. Also: can a body declare its untrusted slot in a way the checker accepts but the renderer treats differently?\n\nSTANDING CHECKS: every acceptance clause is either an ORACLE an inert change FAILS or a GUARD that is inert-satisfied and LABELLED one (DL-241); every anchor_state 'existing' resolves against real bytes; no two droplets able to run concurrently share a file, a suite or a migration without a blocked_by; and no seam is named but unowned.\n\nTWO FACTS THAT CONSTRAIN EVERY BRANCH, verified this session: a settings-db prompt row is read by NO model path today, and hylla-config has no prompt key at all - so any claim that a declaration reaches a model is a claim about NEW wiring, not existing wiring. And there is no canonical node-type enumeration: NodeCore.kind is a free-form string, measured at 92 distinct kinds of which the registry recognises 3.\n\nRECORD YOUR OWN OUTCOME through node.py; set status in_progress first, since outcome refuses pending-to-complete. --value refuses text containing a backtick pair - use --value-file, ONE FILE PER ELEMENT. Never write to another node.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - which anchors resolved, which acceptance clauses are oracles versus guards, and which seams have owners - not what the record asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm -p hylla-config -p hylla-settings. Report the counts you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-R",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/PT_R_R2_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/PT-R-plan-qa-falsification-r2.jsonl",
+      "VERDICT: REFUTED\n\n1. **BLOCKING \u2014 Resolution states contradict required fallback.** [PT-R3](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-R3.json:24) requires config/default fallback when no settings body exists, while its profile-miss state must immediately fail. [PT-S2](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-S2.json:26) turns every absent settings row into that miss. Consequently, deleting an override cannot restore the builtin as [PT acceptance](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT.json:16) requires. The three-state repair still lacks \u201csettings consulted, override absent, continue through lower layers.\u201d\n\n2. **BLOCKING \u2014 Deliberate no-fence declaration is named but unowned.** DL-253 requires an explicit declaration for intentionally disabling the fence ([decision log](/Users/evanschultz/Developer/hylla/hylla/main/docs/MVP_DECISIONS_LOG.md:9196)). [PT-R2](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-R2.json:9) repeats that promise but defines no declaration syntax, type, production behavior, or acceptance. Its zero-slot arm always refuses. No other cascade node owns this seam.\n\n3. **MAJOR \u2014 The one-oracle ledger remains false.** PT-R has no acceptance itself. PT-R1 clause 1 is the body-shape oracle and clause 2 is a guard. PT-R2 clauses 1\u20132 share the checked-render observable, but clause 3 grades the distinct production `Template::render` entry point; its validation explicitly requires a separate mutation ([PT-R2](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-R2.json:88)). PT-R3 clauses 1\u20132 grade layer resolution, while clause 3 independently grades model/provider/version metadata\u2014and varies only the model, so provider can remain inert ([PT-R3](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-R3.json:26)). These require separate falsifiers and grading owners.\n\n4. **MAJOR \u2014 Shared suites remain unordered.** PT-M and PT-R1 can start concurrently after PT-SEAL yet both run `cargo check --workspace --all-targets --all-features`. PT-M and PT-S2 are likewise unordered and run the identical workspace-excluded Tauri suite ([PT-M](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-M.json:78), [PT-S2](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-S2.json:92)). The amended PT-R chain orders shared files internally but does not order these dependent/shared-suite siblings.\n\n5. **MINOR \u2014 Guard classification text contradicts the contract.** [PT-R1 clause 2](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-R1.json:24) is correctly a guard\u2014the current shipped renderer already satisfies it\u2014but calls itself \u201cinert-unsatisfiable,\u201d the opposite of the supplied guard definition.\n\n6. **MINOR \u2014 One repaired anchor still overclaims its coordinate.** [PT-R](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/28-2026-08-31-prompt-templates/PT-R.json:52) cites line 9182 as \u201cRULINGS 3 and 4\u201d; line 9182 is Ruling 3, while Ruling 4 begins at line 9190. All other existing PT-R/R1/R2/R3 anchors re-derived exactly. No proposed comment was found violating HYLLA.md \u00a78; the planned short WHY is prompt text, not a source-code comment.\n\n7. **MINOR \u2014 Validation and mutation record.** The required three-crate run completed: **336 run, 336 passed, 2 skipped**. I made no repository or git mutation. The only mutation was cargo build output under `/private/tmp/hylla-gate/PT-R-plan-qa-falsification-r2.DAVjbj`."
+    ],
+    "ts": "2026-09-01T04:03:03Z"
+  }
+}

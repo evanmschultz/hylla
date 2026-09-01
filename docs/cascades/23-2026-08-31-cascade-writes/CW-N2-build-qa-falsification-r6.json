@@ -1,0 +1,52 @@
+{
+  "id": "CW-N2-build-qa-falsification-r6",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification on CW-N2 \u2014 attack the closed set and the comma path",
+  "objective": "BUILD-QA on CW-N2, which is SHIPPED. DL-213 requires twins on EVERY droplet; the deterministic suite is a FLOOR that catches compile and test failure and nothing else.\n\nWHAT LANDED, from the builder's report \u2014 every line is a CLAIM TO CHECK against the diff and real bytes:\n  `.claude/skills/cascade/node.py` gained CB_KEYS = {ref, anchor_state, kind, label, importance, anchor_text}, replacing an inline four-key set, and `_parse_blocks` now checks against it.\n  Counts reported: 57/57 before, 62/62 after. Falsifier RED twice \u2014 58/62 with the allowlist narrowed back, 61/62 with it opened to any key \u2014 both reverted.\n  Diff reported: node.py +10/-2, node_test.py +47.\n\nTHE ORACLE YOU GRADE: `anchor --context-block ref=<path>:<lines>,anchor_state=existing,anchor_text=<text>,importance=primary` stores anchor_text EXACTLY and importance as given. An INERT change fails it with the unknown-key refusal.\n\nATTACK SURFACES, ranked by where this can actually be wrong:\n1. THE SET MUST BE CLOSED AT EXACTLY SIX. An unrecognised key must still exit 2 NAMING the key. An open key set turns a typo into a field the checker never reads \u2014 that is the whole reason this is an allowlist and not a passthrough. Prove a seventh key is refused.\n2. anchor_state is still MANDATORY and still confined to existing|new. Widening the key set must not have loosened the value check.\n3. THE LABEL-WITH-COMMAS PATH. `_parse_blocks` treats a fragment with no `=` as a CONTINUATION of the previous value, so prose labels survive commas. Confirm an `anchor_text` or `label` CONTAINING A COMMA round-trips intact \u2014 this is the interaction most likely to be broken by a key-set change and the builder was not asked about it.\n4. NO SEMANTIC CREEP. node.py STORES; check_nodes.py JUDGES. Confirm node.py did NOT start rejecting whole-file refs carrying anchor_text, or `anchor_state: \"new\"` carrying anchor_text \u2014 those belong to the checker, and duplicating them here would put the same rule in two places that can drift.\n5. SCOPE. SETTABLE, AMENDABLE, PATH_SHAPED, blocked_by, outcome, id, parent, kind, target_id must be untouched. context_blocks REPLACEMENT is CW-N3's droplet, not this one.\n\nEXECUTE and report verbatim: `python3 -B .claude/skills/cascade/node_test.py .` and `git diff HEAD~1 -- .claude/skills/cascade/node.py .claude/skills/cascade/node_test.py`. Confirm or refute 62/62 yourself.\n\nTHE RECORD CARRIES TWO SELF-REPORTED DRIFT FINDINGS \u2014 verify both rather than trusting them: it cites the allowlist at `node.py:92` (the builder says it was `:97`), and acceptance clause 1 calls `node.py:74` the def line (`def _parse_blocks` moved to `:87` post-edit). Say whether the cited RANGE still contains what its label claims.\n\nGrade the added comments against HYLLA.md section 8: WHY, never HOW, never history. A comment naming a date, a round or a DL number as narrative is a finding.\n\nRE-DERIVE every line number, including every one above.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N2",
+    "CW-N2-build-qa-proof",
+    "CW-N1",
+    "CW-N12",
+    "CW-N11",
+    "CW-N3-build-qa-proof",
+    "CW-N1-build-qa-proof",
+    "CW-N10",
+    "CW-N3",
+    "CW-N11-build-qa-proof",
+    "CW-N10-build-qa-proof",
+    "CW-N1-build-qa-falsification-r7"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CW_N2_R6_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/CW-N2_par.jsonl",
+      "VERDICT: REFUTED\n\n1. MAJOR \u2014 CW-N2 added a false justification, violating HYLLA \u00a78\u2019s requirement that comments explain a true WHY. The objective and comments claim a four-key parser would silently drop `anchor_text` during whole-list replacement ([CW-N2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/23-2026-08-31-cascade-writes/CW-N2.json:9), [node.py](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node.py:107), [node_test.py](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:800)). Execution proves the opposite: restoring the four-key allowlist makes replacement exit 2 naming `anchor_text` and `importance`, leaving the record unchanged. The production comment also says every anchored record would require hand-writing, but that four-key writer successfully wrote a `ref`/`anchor_state`/`label` block. These comments contradict production behavior and the node\u2019s own fail-loud oracle, breaching [HYLLA.md \u00a78](/Users/evanschultz/Developer/hylla/hylla/main/HYLLA.md:665).\n\n2. MINOR \u2014 The current oracle command produced exactly **97/97 passed**. Production-only mutations were made exclusively to `/private/tmp` copies; tests and repository files were untouched. The four-key allowlist mutant produced **92/97**, and disabling closed-set subtraction produced **96/97**. Thus the required falsifiers genuinely mutate production logic and go red.\n\n3. MINOR \u2014 The remaining contract checks hold. All nine current context-block citations resolve and their `anchor_text` matches; the directory validator emitted no problem naming a CW-N2 context block. Acceptance clauses 1 and 3 are ORACLES; clause 2 is a GUARD, honestly signalled by \u201cstill.\u201d Direct probes confirmed exit 2 with the offending unknown key named, mandatory/domain-checked `anchor_state`, comma-bearing values round-tripping, and checker-only handling of whole-file or `new` anchors carrying `anchor_text`."
+    ],
+    "ts": "2026-09-01T03:51:25Z"
+  }
+}

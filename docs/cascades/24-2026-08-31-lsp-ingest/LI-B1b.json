@@ -28,12 +28,14 @@
       "ref": "crates/hylla-settings/src/lsp.rs",
       "anchor_state": "existing",
       "kind": "file",
-      "label": "the three docstrings at 8-10 and 40-44 and 68-69 asserting the fallback this cascade reverses; root_markers is Option<Vec<String>> at 44 and None persists as SQL NULL at 70-73"
+      "importance": "high",
+      "label": "re-derived this session - the three contradicting sentences are the module header at 9-10, the root_markers field doc at 41 inside 40-44, and the lsp_set write-path comment at 68-69; root_markers is Option<Vec<String>> at 44 and None persists as SQL NULL at 70-73; the unregistered-language fail-loud sentence at 12-17 AGREES with the ruling and must survive"
     },
     {
       "ref": "crates/hylla-cli/src/cmd/lsp.rs",
       "anchor_state": "existing",
       "kind": "file",
+      "importance": "medium",
       "label": "the CLI writer takes a non-Option Vec at 55 and stores Some at 139 - why a null can only arrive from a raw insert"
     }
   ],
@@ -45,8 +47,10 @@
   },
   "validation_plan": [
     "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings, plus cargo doc -p hylla-settings --no-deps to prove the rustdoc still builds. NO sibling droplet in this cascade runs hylla-settings or declares this file, so the command is disjoint from every other lane - the blocked_by on LI-B1 is a SEMANTIC serializer (prose must not lead behaviour), not a command collision.",
+    "ASSERT THE POSITIVE STATEMENT AT EACH OF THE THREE SITES INDIVIDUALLY, not a whole-file count. A count is satisfied by editing whichever site was easiest to find; three site-scoped assertions are not. The negative spelling check is a GUARD over a SET of spellings and can only say NO.",
+    "DO NOT DELETE THE UNREGISTERED-LANGUAGE FAIL-LOUD SENTENCE at :12-17. It contains the word fallback and AGREES with the ruling; a broadened search-and-delete would remove a correct statement and no clause here would notice. Assert it is still present.",
     "NO BEHAVIOUR CHANGES HERE AND NO SIGNATURE CHANGES HERE. Assert the existing hylla-settings suite is unchanged and still green: the three-state Option round-trip is already locked - an explicitly empty Vec round-trips as an empty Vec and None persists as SQL NULL - and this droplet must leave both untouched.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE FILE UNDER TEST AND NEVER THE ASSERTION: restore one of the three default-anchor sentences and confirm the case REDS - that pairing is what shows the assertion reads all three sites and not just the one that was easiest to find."
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE FILE UNDER TEST AND NEVER THE ASSERTION: reword ONE of the three sites to a DIFFERENT spelling of the same wrong semantics - a fallback anchor rather than a default anchor - and confirm the case still REDS. A falsifier that merely restores the original sentence proves only that the grep matches its own string."
   ],
   "unknowns": [],
   "seams": [],

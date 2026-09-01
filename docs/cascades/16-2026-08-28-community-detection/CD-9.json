@@ -1,0 +1,79 @@
+{
+  "id": "CD-9",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "The map-equation optimizer inside mapeq - our own, pure Rust, standalone-extractable",
+  "objective": "Sub-plan. Own the INTERIOR of the algorithm: search the partition space for the partition minimising the codelength CD-12 evaluates, under the declaration CD-15 requires. DL-254 RULES this is OURS, pure Rust, in its own crate, architected so extraction later is easy - narrow seam, no reaching back into Hylla types. COST DATAPOINTS, both measured and recorded in CD-1 outcome evidence rather than estimated here: the reference C++ multi-level implementation is 26663 lines across 88 files; infomap-rs 0.1.1 is a complete pure-Rust two-level PLUS hierarchical implementation in 1982 lines across 7 files, of which its map equation module is 525 lines, its optimizer 773, its hierarchy 230, its network 175, its flow 130, its result 74 and its crate root 38, so two-level only without the hierarchy module is roughly 1750 lines. That is the honest size of this leg and it is why this is a sub-plan and not a droplet. SCOPE IS TWO-LEVEL. Hierarchical multi-level detection is NOT in this cascade: SPEC DES-140 at SPEC.md:443-449 names Infomap and the map equation and does not require a hierarchy, and YAGNI restrains speculation while never restraining the spec. A sub-planner wanting hierarchy ESCALATES rather than adding it. FOUR RULING-LEVEL FALSIFIERS ARE ALREADY OWNED BY SIBLINGS AND MUST NOT BE RE-OWNED OR RESHAPED HERE - they sit outside this sub-plan deliberately, because a clause delegated into a sub-plan can be argued away by the sub-planner and these are the clauses DL-254 exists to make unarguable: CD-12 owns the objective function, CD-14 owns markov time and orientation being load-bearing, CD-15 owns the declaration being required with no Default, CD-10 owns the crate having no hylla dependency. What THIS leg owns and nothing else does: the search itself, its CORRECTNESS against a planted partition, its DETERMINISM under a declared seed, and its stopping rule being DECLARED rather than compiled. THE STOPPING RULE IS THE TRAP. infomap-rs failed HARDCODES-NOTHING on exactly this - a compiled iteration cap and a compiled improvement epsilon behind a private module, per CD-1 evidence - and every published Louvain-family implementation carries an equivalent pair. Our iteration bound and improvement epsilon arrive from the CD-15 declaration and a bound that is REACHED is REPORTED as reached, distinguished from one merely configured: NO SILENT CAPS is one of the seven invariants. NO NEW DEPENDENCY. If a sub-planner concludes an RNG crate is needed for seeded determinism it STOPS and reports to the orchestrator with the reason; a small internal deterministic PRNG keeps the extracted crate dependency-free and is the smallest concrete design. Builders never run cargo add. TEST-SELECTION CONSTRAINT ON EVERY CHILD, non-negotiable and a scheduling decision this planner owns rather than delegates: every child selects -p mapeq, so the children of this node are SERIAL with respect to each other unless a child proves a disjoint filter, and NO child may use the filters test(codelength), test(declared_) or test(declaration_required) which belong to CD-12, CD-14 and CD-15. Two children both running -p mapeq without a blocked_by between them is a planning defect the seal checks for. EVERY CHILD ALSO NAMES A FALSIFIER IT MUST RUN AND SEE GO RED, mutating production code and never an assertion.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CD-15",
+    "CD-SEAL"
+  ],
+  "paths": [
+    "crates/mapeq/src/optimize.rs",
+    "crates/mapeq/src/lib.rs"
+  ],
+  "crates": [
+    "mapeq"
+  ],
+  "acceptance": [
+    "THE PARTITION IS CORRECT, NOT MERELY PRESENT, against a PLANTED fixture whose ground-truth grouping is known independently of this implementation - disjoint dense blocks joined by a small declared number of bridge edges - so an implementation returning one community, or all singletons, or any grouping disagreeing with the planted one FAILS. Asserting that some grouping came back is satisfied by a stub and is not an oracle. The fixture is DIRECTED and asymmetric by construction and the non-equivalence is PROVEN in the test by also running the transpose and asserting the groupings differ, so a wrong orientation goes RED; a symmetric planted graph cannot.",
+    "THE SEARCH ACTUALLY MINIMISES THE DECLARED OBJECTIVE, cross-checked against CD-12 rather than asserted. On the planted fixture the codelength of the partition this optimizer returns is strictly lower than the codelength of BOTH degenerate partitions - all-in-one-module and all-singletons - and lower than or equal to the planted ground truth, every figure computed by the CD-12 evaluator and not by a private copy of the formula. A second implementation of the objective inside the optimizer is itself the finding: it would let the search and its oracle drift apart silently.",
+    "DETERMINISM UNDER A DECLARED SEED IS EXACT AND CROSS-PROCESS. Two runs with the identical declaration return byte-identical module assignments, and the assignment is stable across separate process invocations rather than only within one test binary - iteration order of a hash container is a real source of drift that an in-process repeat cannot see. Two runs with DIFFERENT declared seeds are permitted to differ and the test states which behaviour it asserts. Silent run-to-run drift fails this clause. This clause pairs with the correctness clause deliberately: determinism ALONE is inert-satisfied by a stub returning a constant partition, so it is never evidence on its own.",
+    "EVERY STOPPING VALUE ARRIVES FROM THE DECLARATION AND A BOUND THAT IS REACHED IS REPORTED AS REACHED. The iteration limit and the improvement epsilon are declared values; the result distinguishes a search that CONVERGED from one that STOPPED AT A BOUND and names which bound and the count actually reached. Discriminated by a declaration with a deliberately tiny iteration limit on a fixture that needs more, asserting the result is marked bound-reached with the true count - and by a generous limit on the same fixture asserting it is marked converged. A result reporting the CONFIGURED bound as if applied fails this clause, and so does a silent cap. NO SILENT CAPS, HYLLA seven invariants.",
+    "NO COMPILED PARTITION-AFFECTING CONSTANT SURVIVES ANYWHERE IN THE CRATE. Every numeric or identity value that can change which nodes end up together traces to the CD-15 declaration. Named as findings if present: an iteration cap, an improvement epsilon, a random seed, a markov time, an orientation, an oversize-split fraction, a minimum split size or a cohesion threshold - the last three because docs/evidence/CD_PARITY_BASELINE.txt section 4 records exactly those four values as bare module constants in the graphify reference, with their own file and lines, and copying that structure is the natural mistake. DL-196 and DL-197 make a compiled constant a violation EVEN WHEN ITS VALUE IS THE ONE WE WANT.",
+    "NO HYLLA TYPE, MODULE OR DEPENDENCY IS INTRODUCED BY ANY CHILD OF THIS NODE. The optimizer works over the crate own graph and partition vocabulary. CD-10 is the standing guard; this clause exists so a child cannot introduce the violation and blame the guard for catching it late."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/mapeq/src/optimize.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the search this leg builds"
+    },
+    {
+      "ref": "crates/mapeq/src/codelength.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "CD-12 objective - the correctness oracle this search is graded against"
+    },
+    {
+      "ref": "crates/mapeq/src/declaration.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "CD-15 declaration - where every stopping value comes from"
+    },
+    {
+      "ref": "docs/evidence/CD_PARITY_BASELINE.txt",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "section 4 - the bare module constants Hylla may not copy"
+    },
+    {
+      "ref": "SPEC.md:443",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-140 Infomap and the map equation - no hierarchy required"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "This plan node runs nothing. Every child selects cargo nextest run -p mapeq with its own filter and children are therefore SERIAL by blocked_by unless a child proves a disjoint filter. FORBIDDEN filters, owned by siblings: test(codelength) CD-12, test(declared_) CD-14, test(declaration_required) CD-15. The whole mapeq lane is disjoint from CD-3 -p hylla-config, CD-4 -p hylla-search, CD-5 -p hylla-mcp and -p hylla-fe-api, and CD-10 and CD-11 -p xtask."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

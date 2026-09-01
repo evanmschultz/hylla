@@ -1,0 +1,68 @@
+{
+  "id": "EV-2b",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no committed node-window closer may exist without the sweep (wiring coverage, ranges over FUTURE writers)",
+  "objective": "THE SIXTH-WRITER QUESTION, ANSWERED BY A CHECK INSTEAD OF BY A PROMISE. EV-1 states the retirement invariant over the node_embeddings TABLE, which ranges over ROUTES the anti-join sees, and its in-transaction verification read ranges over ROW COUNT. Neither ranges over WRITERS: the sweep only runs where it is CALLED, and crates/hylla-storage-libsql/src has 24 tx.commit sites and no single committed-write chokepoint, so a writer added tomorrow that closes a committed node window and never calls the sweep leaks again and nothing fails. A cross-family lens named exactly this - with no edit ENUMERATES, a new independent writer transaction receives no automatic call. THE ANSWER IS A SOURCE-SCANNING TEST, and the precedent in this repo is cargo xtask env-guard, which denies std::env::var outside hylla-config by scanning bytes rather than by listing known offenders. This droplet owns crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs: it reads the crate own src tree, finds every site that closes a COMMITTED-band node window - an UPDATE of nodes setting version_end, or a DELETE of an open nodes row, on the committed band - and asserts that each enclosing production function either calls the EV-1 sweep helper within the same transaction or IS that helper. A new writer file added next month fails this test WITHOUT ANYONE EDITING IT, which is the whole point and the only shape that ranges over writers. NO ALLOWLIST. A per-file or per-function exemption list converts this back into the enumeration it exists to replace. If the builder finds a committed-band closer that legitimately must not sweep, REPORT it to the orchestrator with the bytes and STOP; do not add a name to a list, and do not loosen the scan to make it pass. WORKING-BAND WRITERS ARE NOT IN SCOPE: crates/hylla-storage-libsql/src/advance.rs updates WORKING rows in place and mints no committed close, so the scan must discriminate on the band, not on the file name - and that discrimination is itself part of what the falsifier below grades. THIS DROPLET WRITES NO PRODUCTION CODE. It is on chain A because it runs -p hylla-storage-libsql and must observe the tree AFTER both wirings land.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE THAT RANGES OVER WRITERS: a NEW production function that closes a committed-band node window and does NOT call the sweep helper makes crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs go RED, with ZERO edits to the test - demonstrated by executing the falsifier below, which adds exactly such a function and observes RED, then removes it and observes GREEN. An INERT change fails this clause because no scan exists at all",
+    "The scan discriminates on the BAND, not on the file: the working-band in-place updates in crates/hylla-storage-libsql/src/advance.rs are NOT reported, and the test is GREEN on the tree as EV-2 leaves it, so the check is usable rather than permanently red (GUARD)",
+    "NO ALLOWLIST EXISTS: the test contains no per-file, per-function or per-symbol exemption list, and a reviewer reads it and finds only the structural predicate. A builder that needed an exemption REPORTED it instead - the report is on this node and names the bytes (GUARD)"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/vector.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the EV-1 sweep helper whose call sites this test enumerates from the bytes"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "working-band in-place updates that must NOT be reported by the scan"
+    },
+    {
+      "ref": "xtask/src/main.rs",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "code",
+      "label": "env-guard - the repo precedent for a byte-scanning structural check with no allowlist"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 90,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED (production mutation, never a test edit): add a small production function to crates/hylla-storage-libsql/src that closes a committed-band node window - an UPDATE of nodes setting version_end at a committed snapshot - and does NOT call the sweep helper. RED EXPECTED: binary(sweep_wiring_coverage), with the new function named in the failure. Then delete the function and observe GREEN. This is the sixth-writer oracle and it must be EXECUTED, not argued.",
+    "SECOND FALSIFIER, MUST GO RED, aimed at the band-discrimination guard: point the scan at working-band updates as well. The test must go RED on the unmodified tree, proving the discrimination is asserted rather than accidental. Restore before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

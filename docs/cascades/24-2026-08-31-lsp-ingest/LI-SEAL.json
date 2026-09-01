@@ -10,10 +10,11 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "LI-plan-qa-proof-r2",
-    "LI-plan-qa-falsification-r2",
+    "LI-plan-qa-proof-r3",
+    "LI-plan-qa-falsification-r3",
     "LI-F-plan-qa-proof",
-    "LI-F-plan-qa-falsification-r3"
+    "LI-F-plan-qa-falsification-r3",
+    "LI-F-plan-qa-falsification-r4"
   ],
   "paths": [],
   "crates": [],

@@ -1,0 +1,106 @@
+{
+  "id": "ES-UUID",
+  "cascade": "embed-split",
+  "parent": "ES-PROV",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "A node version and an edge version each carry a version-range uuid that persists, hydrates, and is what a fragment origin reference keys on",
+  "objective": "SEGMENT. SUB-PLAN REQUIRED - decompose, do not build from this record. THE CONTRACT IS SPEC.md:130-137 DES-100. SPEC.md:132 gives every node and every edge TWO ids and states the path-derived id is SHARED ACROSS VERSIONS OF THE SAME LOGICAL THING BY DESIGN. SPEC.md:136 divides the labour and is the load-bearing sentence: the path id is NAVIGATION AND ADDRESSING, the uuid is VERSION-RANGE IDENTITY, WHAT PROVENANCE, AUDIT, AND SUMMARY-STALENESS KEY ON. SPEC.md:137 F names a uuid reused across two snapshot ranges and a uuid without a bound start AND end, and its owed gate is dual_id_present_on_every_node_and_edge. WHY THIS SEGMENT IS LOAD-BEARING RATHER THAN SCOPE CREEP: the fragment origin reference this cascade persists has no legal key without it. A reference that derives the origin version from the FRAGMENT own version_start selects NOTHING, byte-verified this round - crates/hylla-model/src/snapshot.rs:289-291 defines contains as v greater-or-equal version_start AND version_end is none or v LESS THAN end, while crates/hylla-storage-libsql/src/apply.rs:1698-1714 closes the superseded window with version_end bound to close_at, which IS the candidate, and the fragments open AT the candidate, so candidate less-than candidate is false and the lookup resolves to no row or to a successor row opening at the candidate. A reference from which no version is recoverable is PATH-ONLY IN SUBSTANCE, which SPEC.md:132 and :136 forbid. RE-DERIVED AT HEAD: rg -ic uuid over crates/hylla-model/src returns ZERO on every file; crates/hylla-model/src/node.rs:371 pub embedding_rejected is the last NodeCore field; ChangeSet carries exactly four fields at crates/hylla-model/src/changeset.rs:50-65 - scope :52, evict_file_paths :60, nodes :62, edges :64 - so nothing but the node value and the edge value reaches apply() and a side table is unreachable from the SPEC.md:295 one-ChangeSet transformation. SCOPE, DELIBERATELY MINIMAL: this segment mints the uuid VALUE TYPE and its field on the node value and on the edge value, the persisted COLUMN and ensure-column migration on each of the two tables, the HYDRATION on the read path, and the ingest write that populates both. THE TYPE HAS EXACTLY ONE HOME AND IT IS HERE - every later record that stores a uuid, including a fragment origin reference, uses the type this segment mints and does not re-decide it. The field is additive and follows the shipped embedding_rejected precedent at crates/hylla-model/src/node.rs:370-371 with serde default, and the column follows crates/hylla-storage-libsql/src/schema.rs:87 with its ensure-column function at :532 invoked at :372. THIS SEGMENT IS THE FIRST FIELD GROWTH ON EITHER VALUE IN THIS CASCADE AND IS THEREFORE A CASCADE-WIDE BARRIER: crates/hylla-storage-libsql/Cargo.toml:22-23 dev-depends on hylla-test-support, which carries NodeCore literals, so no storage lane compiles until it lands. ROUTED OUT AS OWED FOLLOW-ONS AND NOT CLAIMED MET HERE: universal SPEC.md:137 conformance across every ingest, GDD and enrichment write path, and the second SPEC.md:137 gate edge_closes_on_endpoint_version_change; docs/HANDOFF.md:992-996 records that the DL-217 second id is planned nowhere and that no cascade owns it, and this segment owns the split-provenance-critical half only. A sub-planner claiming the universal reports BLOCKED. FIELDS WITH NO node.py WRITER, so their content is stated here rather than left unwritten - unknowns carries TWO open questions. FIRST, whether the uuid is minted by the ingest builder or by the storage adapter at apply time, which decides whether a replayed same-candidate checkpoint at crates/hylla-ingest/src/pipeline.rs:1188-1198 mints a SECOND uuid for one version range against SPEC.md:137. SECOND, whether an existing corpus row with a NULL uuid column is backfilled deterministically or is left NULL and reported, since a serde default zero value would be a uuid reused across every legacy range, which SPEC.md:137 F names by hand. A THIRD ITEM IS A DEPENDENCY DECISION AND IS ESCALATED, NEVER PICKED BY A CHILD: the uuid representation may need a new workspace dependency, and no builder adds one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ES-P1",
+    "ES-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-model/src/node.rs",
+    "crates/hylla-model/src/edge.rs",
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/reads.rs"
+  ],
+  "crates": [
+    "hylla-model",
+    "hylla-storage-libsql",
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "ORACLE - THE UUID IS BOUND TO A VERSION RANGE AND IS NEVER REUSED ACROSS TWO. Ingest one artifact, then re-ingest it with the SAME logical node changed, against real in-process embedded libsql. The node path id is IDENTICAL across the two rows, per SPEC.md:132 which makes that sharing the design. The two rows uuids DIFFER, each row uuid is bound to that row own version_start and version_end, and reading the corpus back after dropping and reopening the connection returns both uuids unchanged. AN INERT CHANGE FAILS THIS: rg -ic uuid over crates/hylla-model/src returns ZERO at HEAD, so no field exists to read back and the assertion cannot be satisfied without the mint, the column, the write and the hydration all landing. REFUTING OBSERVATIONS: two version ranges of one path id sharing a uuid; a uuid present on the value but absent from the row after reopen; a uuid whose start or end is unbound; and a serde default zero uuid surviving a real write, which is SPEC.md:137 F reuse under another name.",
+    "ORACLE - THE EDGE HALF IS NOT OPTIONAL AND IS GRADED BY THE SAME OBSERVABLE. SPEC.md:132 says every node AND EVERY EDGE. The same round trip that grades the node half asserts the edge half on a containment edge whose endpoint version changed, so ONE observable serves both clauses rather than two. AN INERT CHANGE FAILS THIS: rg -ic uuid over crates/hylla-model/src returns ZERO at HEAD, on crates/hylla-model/src/edge.rs as on every other file. REFUTING OBSERVATION: an edge version persisted with no uuid, or an edge uuid carried on the value and dropped by the row.",
+    "GUARD, CAN ONLY SAY NO - NO PATH-ONLY PROVENANCE IS REINTRODUCED ANYWHERE IN THIS SUBTREE. No child of this segment may persist an origin, dependency or provenance reference from which the referent VERSION RANGE cannot be recovered directly from the stored bytes. REFUTING OBSERVATIONS: a stored reference carrying a path id alone; and any child deriving the referent version from the referrer own version_start, which crates/hylla-model/src/snapshot.rs:289-291 read against crates/hylla-storage-libsql/src/apply.rs:1698-1714 resolves to no row once the referent window is closed at the candidate.",
+    "GUARD, CAN ONLY SAY NO - FILE SCOPE IS DECLARED, NEVER ASSUMED. This segment subtree writes ONLY files this record paths array carries. THE SUB-PLANNER WIDENS paths BEFORE MINTING ANY CHILD, by RE-RUNNING the field-initializer sweep command for EACH of the two values it grows - rg -l over crates/ and app/src-tauri/src for the NodeCore embedding_rejected field-initializer form, and the same command for the literal Edge brace form - because a new field on either value is an E0063 at every exhaustive struct literal and an E0027 at every exhaustive destructure across the workspace, so a partial sweep does not compile. REFUTING OBSERVATIONS: a child writing a file this record paths does not carry; a re-run of either sweep command returning a file no record in this subtree carries; and a bare name match used in place of the field-initializer form, which over-reports by matching mentions that carry no struct literal and cannot break."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:130-137",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "DES-100 two ids - :132 path id shared across versions by design, :136 uuid is what provenance keys on, :137 F and the dual_id gate"
+    },
+    {
+      "ref": "crates/hylla-model/src/snapshot.rs:289-291",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "contains is half-open with exclusive end - why the derived-version rescue selects no row"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1698-1714",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the superseded window closes AT the candidate and its embedding window retires"
+    },
+    {
+      "ref": "crates/hylla-model/src/node.rs:370-371",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "embedding_rejected - the shipped additive serde(default) field-growth precedent"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:532",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "ensure_embedding_rejected_column - the shipped ensure-column migration precedent, invoked at :372"
+    },
+    {
+      "ref": "crates/hylla-model/src/edge.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the edge value - carried in no record paths array anywhere in this cascade"
+    },
+    {
+      "ref": "docs/HANDOFF.md:992-996",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-217 second id is planned nowhere and no cascade owns it"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "SUB-PLANNER OWES: a lane command per child naming the NARROWEST covering command, drawn from -p hylla-model and -p hylla-storage-libsql. Any child growing the NodeCore or Edge field runs the cascade-wide barrier CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features first, because crates/hylla-storage-libsql/Cargo.toml:22-23 dev-depends on hylla-test-support which carries NodeCore literals, so a new field is E0063/E0027 workspace-wide. Children sharing a lane are ordered by blocked_by and never by a disjointness claim.",
+    "REQUIRED RED, OWED BY THE SUB-PLANNER PER CHILD, AND THE ONE THIS SEGMENT NAMES NOW: mint the uuid ONCE per path id rather than once per version range and assert the re-ingest round trip goes RED on the two-rows-differ assertion while every other assertion stays green. A red that loosens an assertion instead of mutating production code is not a red."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31T20:11:00Z",
+      "author": "planner",
+      "body": "ORDERING CHANGED AND THE SCOPE STATEMENT WITH IT. This segment no longer follows the NodeCore split-state field growth; it PRECEDES it, and the edge is the only place that fact lives. REASON: the split-state origin reference carries a uuid-typed member, so whichever record lands first decides the uuid REPRESENTATION. This segment is that representation only home, so it lands first and is the first value-shape field growth in the cascade and therefore the cascade-wide barrier. COST STATED: two NodeCore field-growth sweeps rather than one, ordered and never concurrent. CONSEQUENCE THE SUB-PLANNER OWES BEFORE MINTING ANY CHILD: paths here carries only the five core files, and the two field-initializer sweeps are not enumerated in it. RE-RUN both commands and WIDEN paths first - rg -l over crates/ and app/src-tauri/src for the NodeCore embedding_rejected field-initializer form, re-derived at 67 files across 13 crates, and the same form for the literal Edge brace value, whose bare-name upper bound is 66 files across 15 crates and is an UPPER BOUND because that spelling also matches declarations and impls. A bare name match is the wrong instrument in both cases. ESCALATION, NOT A PICK: the uuid representation may require a new workspace dependency. No builder adds one and no child of this segment may pick it; report it upward. OWED NON-WRITABLE FIELD EDIT: unknowns has no node.py writer and this record carries its two open questions in objective prose instead - whether the uuid is minted by the ingest builder or by the storage adapter at apply time, which decides whether a replayed same-candidate checkpoint at crates/hylla-ingest/src/pipeline.rs:1188-1198 mints a SECOND uuid for one version range against SPEC.md:137; and whether a legacy row with a NULL uuid is backfilled deterministically or left NULL and reported, since a serde default zero value is a uuid reused across every legacy range."
+    },
+    {
+      "ts": "2026-08-31T22:00:00Z",
+      "author": "orchestrator",
+      "body": "DL-255 SETTLES THE ESCALATION THIS NODE RAISED. THE FORK IS CLOSED; BUILD AGAINST THIS.\n\nA fragment's origin reference carries the DES-100 version-range uuid of the origin version OPEN AT THE CANDIDATE - the version whose bytes this ingest actually read to produce the fragment. It does NOT carry the prior version closed at the candidate.\n\nWHY, in one line each. Provenance means DERIVED-FROM, and the bytes a fragment is made of live in the version this ingest wrote; naming the superseded version would name an edition the fragment was not made from, which is no more informative than the path id the two versions already share. The rule is TOTAL - on a first ingest there is no prior committed version, so the alternative is undefined exactly where corpora start, and a special case at the commonest entry point is where the defect lives. Carrying BOTH is rejected: the origin's own version chain already answers what-did-this-replace by walking its window, and two stored fields that can disagree is the duplication failure this cascade spent eleven rounds on.\n\nEXPLICITLY OVERRIDDEN: the rescue keyed on the FRAGMENT's own version_start. It selects nothing - the window predicate needs v strictly less than version_end, rows close with version_end set to the candidate, and fragments open AT the candidate, so candidate < candidate is false. Re-derive both sites in hylla-model snapshot and hylla-storage-libsql apply before building; they have moved. A reference that silently resolves to zero rows is worse than a missing one, so the acceptance must be able to FAIL on a no-row result rather than read it as an empty-but-valid answer.\n\nAUTHORITY, stated so it is not overread: this is an ORCHESTRATOR ruling made under developer delegation, not a developer ruling. A developer ruling naming DL-255 supersedes it without argument."
+    }
+  ],
+  "outcome": null
+}

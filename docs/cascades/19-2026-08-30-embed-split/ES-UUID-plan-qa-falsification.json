@@ -1,0 +1,31 @@
+{
+  "id": "ES-UUID-plan-qa-falsification",
+  "cascade": "embed-split",
+  "parent": "ES-PROV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on ES-UUID version-range provenance",
+  "objective": "FALSIFICATION LENS on ES-UUID. ATTACK TO REFUTE.\n\nThis cascade has run ELEVEN plan-QA rounds and its confirmed root cause is that each fact is stored in two-to-four places, so corrections never reach a fixed point. Your FIRST duty is to check whether ES-UUID re-introduces that: is any fact it states - ordering, scope, ownership, or ruling text - stored anywhere other than its single home? Ordering belongs ONLY in blocked_by, scope ONLY in paths, ownership ONLY in the owning acceptance array, rulings ONLY in the root comment log. A copy in prose is the defect, even when the copy is currently accurate, because it is what goes stale.\n\nThen the standard attack. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Both legitimate, mislabelling is not. This project's dominant defect is an oracle claiming a UNIVERSAL property while testing a finite sample - five measured instances in one day - so for every universal word ask what the check does when a new instance appears tomorrow.\n\nSpecifically attack the provenance claim: a reference keyed on a path id plus a version bound that can never match selects NOTHING, and a test that never exercises a second version of the same logical node would not notice. Verify the acceptance would catch a silent no-row result rather than reading it as an empty-but-valid answer.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ES-UUID",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

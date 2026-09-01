@@ -1,0 +1,96 @@
+{
+  "id": "EV-3",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "concept group membership is endpoint-validated by one shared set read",
+  "objective": "GET_CONCEPT_GROUP RETURNS MEMBERS WHOSE NODE WINDOW IS CLOSED, AND THIS DROPLET ALSO MINTS THE SHARED MECHANISM EV-4 AND EV-5 CALL. get_concept_group_bounded (crates/hylla-search/src/analytics/concept_group.rs:97-138) reads expresses edges into the concept, skips working-band edges (crates/hylla-search/src/analytics/concept_group.rs:123), and pushes edge.from (crates/hylla-search/src/analytics/concept_group.rs:126) without ever reading the member node. Storage DECLINES to guarantee this write-side and says so explicitly - endpoint existence is READ-SIDE-DEFENDED, never write-side-guaranteed (crates/hylla-storage-libsql/src/apply.rs:1837-1841) - and close_incident_edges cannot cover it anyway, since it runs only when evict_file_paths is non-empty and its re-added arm deliberately excludes expresses. So the read side is the correct layer and a write-side fix is OUT OF SCOPE and must not be attempted. MINT ONE CRATE-PRIVATE HELPER, crates/hylla-search/src/analytics/endpoint.rs, exposing a SET read: given a storage handle, an optional scope and an optional snapshot predicate, drain the nodes stream ONCE and return the set of node ids present at that pin, applying the SAME working-band rule the sibling defence uses - a committed pin skips working-band rows, HEAD counts them, matching get_node. Then filter membership through it. WHY A SET AND NOT A PER-ID POINT READ, and this is the cascade design ruling: hylla-skill defends via GraphSource::node_exists_at (crates/hylla-skill/src/group.rs:52-74), but every production implementation of that method is a FULL SCOPE SCAN with a linear id compare (crates/hylla-mcp/src/tools/skill.rs:113-136), because NodeQuery carries no id filter at all (crates/hylla-model/src/query.rs:79-95). Calling it once per member is order members times scope size. One drain per call is the shape both leaking consumers need, and both live in THIS crate, so the helper is crate-private here rather than a cross-crate abstraction - hylla-search and hylla-skill do not depend on each other and hylla-storage is a port crate. hylla-skill is NOT touched by this droplet. RANGE, NOT ENUMERATION: the filter is set membership against the open-node set, so a member reached by a route nobody has written yet, of a kind nobody has declared yet, is still excluded the moment its node row is not open at the pin. Do NOT implement it as a list of known-bad ids or a kind check. PRESERVE WHAT ALREADY WORKS: the working-band edge guard stays, both streams stay fully drained (SPEC NO SILENT CAPS - a concept with a thousand members is never cut short), concept METADATA stays global and unfiltered so the catalogue does not vary by who is asking, and get_concept_group keeps delegating to the bounded form.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-search/src/analytics/endpoint.rs",
+    "crates/hylla-search/src/analytics/mod.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "A concept whose expresses edge is still OPEN but whose MEMBER NODE window has closed at the pin is absent from that concept members list - one observable over a real libsql fixture: seed concept plus member plus expresses edge, close the member node window only, read the group, and the member is gone while the edge is verifiably still open",
+    "A member whose node IS open at the pin is still returned, so the filter removes exactly the dangling endpoints and not the membership itself (GUARD - inert-satisfied, it can only say NO)",
+    "The exclusion is decided by SET MEMBERSHIP against the open-node set at the pin, not by any enumeration of ids, kinds or write routes, so a member closed by a route added later is excluded with no edit to this code - a reviewer reads the filter predicate and finds it references only the open-node set",
+    "crates/hylla-search/src/analytics/endpoint.rs is the ONE AND ONLY place in crates/hylla-search/src/analytics/ that drains a node stream to answer endpoint validity, and it is the mechanism EV-4 and (if released) EV-5 call. This is what makes the root all-consumer clause checkable by a command instead of by a promise: rg over the module for a NodeQuery drain must find this helper and no rival. A future consumer that drills its own drain is visible to the same command (GUARD at this node; the ranging half is graded at EV)",
+    "The pin semantics match the sibling defence: at a committed pin a working-band member row does NOT count as present, at HEAD it does - mirroring get_node and hylla-skill node_exists_at (GUARD)",
+    "Both streams stay fully drained and concept metadata stays global: a concept with no surviving members still appears with an empty membership rather than vanishing from the catalogue (GUARD)"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-search/src/analytics/concept_group.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "code",
+      "label": "get_concept_group_bounded :97-138 - pushes edge.from at :126 after only the working-band guard :123, never reads the member node"
+    },
+    {
+      "ref": "crates/hylla-skill/src/group.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "GraphSource::node_exists_at :52-74 - the defence that exists in the sibling crate and WHY it is not reusable here (per-id point read)"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/skill.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "node_exists_at production impl :113-136 - a FULL SCOPE SCAN per id; this is the cost argument for a set read"
+    },
+    {
+      "ref": "crates/hylla-model/src/query.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "NodeQuery :79-95 has scope/kinds/file_path/snapshot and NO id filter, so a point read cannot be cheap today"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "doc",
+      "label": "close_incident_edges docstring :1837-1841 - endpoint existence is READ-SIDE-DEFENDED, never write-side-guaranteed; this is why the fix belongs here and not in storage"
+    },
+    {
+      "ref": "crates/hylla-search/src/analytics/mod.rs",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "code",
+      "label": "module list :12-20 - add the new private module here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 80,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -E test(concept_group)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -E test(endpoint)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-search --all-targets -- -D warnings",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED (production mutation, never a test edit): in crates/hylla-search/src/analytics/concept_group.rs remove the endpoint filter and push edge.from unconditionally as it does today. RED EXPECTED: the new closed-member test. GREEN EXPECTED IN THE SAME RUN: the four pre-existing get_concept_group tests, proving the red is the new defence and not a broken fixture. Restore before reporting.",
+    "SECOND FALSIFIER, MUST GO RED, aimed at the pin-semantics clause: make the helper count working-band rows as present at a COMMITTED pin. The bounded-pin test must go RED, proving the working-band rule is asserted and not merely described.",
+    "THIRD FALSIFIER, MUST GO RED, aimed at the over-filtering guard: make the helper return an EMPTY set. The open-member test must go RED, proving the acceptance is not satisfiable by a filter that removes everything."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

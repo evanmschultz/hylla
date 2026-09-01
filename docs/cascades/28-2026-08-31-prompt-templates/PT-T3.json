@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the production bridge from a declared semantic kind to a registry key",
-  "objective": "THE SEAM PLAN-QA FOUND NAMED BUT UNOWNED, and the reason PT-G2 could go green by construction: the registry key is the COMPILED enum PromptKind (crates/hylla-llm/src/prompts/mod.rs, variants at :115-:137, ALL at :143, lookup at :197) while coverage is defined over PT-T DECLARED semantic kinds. With no PRODUCTION function joining them, PT-G2 builder would have had to author the mapping inside its own test and the gate would certify a test-local mapping that trivially passes. This droplet builds that join IN PRODUCTION. SHAPE: a new crates/hylla-llm/src/prompts/taxonomy.rs exposing one function that takes a RAW node kind string, resolves it to a declared semantic kind through PT-T resolve, and maps that semantic kind onto a PromptKind - returning a typed fail-loud error naming the raw kind when the map does not cover it, and a DIFFERENT typed fail-loud error naming the semantic kind when the map covers it but no registry key exists for it. THE TWO ERRORS ARE NOT COSMETIC: they are what makes PromptError::Unregistered (crates/hylla-llm/src/prompts/mod.rs, declared and never constructed today) CONSTRUCTIBLE, which is what makes PT-R3 both-miss arm and PT-G2 open-universe arm writable at all. DEPENDENCY, FLAGGED TO ORCH, BUILDER MUST NOT ADD IT: hylla-llm gains hylla-config as a normal dependency, already flagged on PT-M and acyclic because crates/hylla-config/Cargo.toml carries ZERO hylla-star dependencies. This supersedes PT-G2 dev-dep proposal and its alternative-home fork - both are withdrawn. SCOPE FENCE: this changes NOTHING about how hylla-ingest mints NodeCore.kind and does NOT close DL-195. THE SINGLE ORACLE IS THE RETURN OF THAT ONE FUNCTION across its three arms.",
+  "objective": "THE SEAM PLAN-QA FOUND NAMED BUT UNOWNED, and the reason PT-G2 could go green by construction: the registry key is the COMPILED enum PromptKind (crates/hylla-llm/src/prompts/mod.rs, enum at :127, variants :129 through :137, ALL at :143 through :163, lookup at :197) while coverage is defined over PT-T DECLARED semantic kinds. With no PRODUCTION function joining them, the PT-G2 builder would have had to author the mapping inside its own test and the gate would certify a test-local mapping that trivially passes. This droplet builds that join IN PRODUCTION. THE BRIDGE TAKES THE ACTION, AND THAT IS THE ROUND-TWO REPAIR. Round two refuted this branch for an AXIS MISMATCH: PT-G2 grades (semantic kind, action) PAIRS while this function planned raw kind to semantic kind to PromptKind with NO action input, so two required actions for one semantic kind could not resolve distinctly and PT-G2 would have had to ignore the action or author its own mapping - recreating the self-certifying seam round one found. THE AXIS IS FIXED HERE, IN THE PRODUCTION FUNCTION, RATHER THAN BY NARROWING THE GATE, and the bytes decide it: crates/hylla-llm/src/prompts/mod.rs:123 states the registry key IS node TYPE times ACTION, and the enum shape proves it - Concept(ConceptPhase) covers three phases declared at crates/hylla-llm/src/prompts/mod.rs:113 through :121, and EmbedInput and AnalogyJudge at crates/hylla-llm/src/prompts/mod.rs:135 and :137 are actions with no separate node type at all. The settings side agrees: prompt_templates is keyed on (node_type, action) at crates/hylla-settings/src/migrate.rs:77, with PT-S adding profile as a third column. A function without the action is not a function on that key, and it could not address a stored row either. SHAPE: a new crates/hylla-llm/src/prompts/taxonomy.rs exposing ONE function taking a RAW node kind string AND the declared ACTION term, resolving the raw kind to a declared semantic kind through PT-T resolve, and mapping the (semantic kind, action) PAIR onto a PromptKind. The action term is the SAME one the PT-T declared required pairs carry - never a second vocabulary, and never a compiled action enum minted here. THREE TYPED FAIL-LOUD OUTCOMES, none cosmetic: a raw kind the declared map does not cover errors NAMING the raw kind; a covered kind whose (semantic kind, action) pair has no registry key errors NAMING THE PAIR; everything else resolves to exactly one PromptKind. THE PAIR-MISS IS A NEW TYPED VARIANT, NOT PromptError::Unregistered, and the earlier record here was wrong about that: Unregistered carries a PromptKind (declared at crates/hylla-llm/src/prompts/mod.rs:40) and a pair with NO registry key has none to carry, so it cannot express this case. The new variant is what makes the PT-G2 open-universe arm and the PT-R3 both-miss arm writable at all; PT-R3 prose still says Unregistered and owes that one-word correction. DEPENDENCY, FLAGGED TO ORCH, BUILDER MUST NOT ADD IT: hylla-llm gains hylla-config as a normal dependency, already flagged on PT-M and acyclic because crates/hylla-config/Cargo.toml carries ZERO hylla-star dependencies. This supersedes the PT-G2 dev-dep proposal and its alternative-home fork - both withdrawn. THE PROFILE AXIS IS NOT A FOURTH INPUT HERE: a profile selects which BODY is resolved for a key (PT-R3), never which key exists, and a profile miss is a typed fail-loud error there rather than a fallback - so widening this signature with a profile would model a choice the registry does not make. SCOPE FENCE: this changes NOTHING about how hylla-ingest mints NodeCore.kind and does NOT close DL-195. THE SINGLE ORACLE IS THE RETURN OF THAT ONE FUNCTION across its three arms.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -22,7 +22,8 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "A raw node kind the declared map covers, whose semantic kind has a registered template, resolves through this ONE production function to that PromptKind; a raw kind the map does NOT cover returns the typed error naming the raw kind; and a semantic kind the map DOES cover with no registered template returns the typed unregistered error naming the semantic kind - accept-versus-control on one function, so a bridge that folds unknown kinds onto a nearest match fails the second arm and a bridge that cannot express an unregistered key fails the third."
+    "A raw node kind the declared map covers, presented with an action whose (semantic kind, action) pair has a registered template, resolves through this ONE production function to that exact PromptKind; the SAME raw kind presented with a DIFFERENT declared action for the same semantic kind resolves to a DIFFERENT PromptKind - accept-versus-control on one function, so a bridge that ignores the action argument fails the second arm by returning one key for both, which is the axis mismatch that made the coverage gate ungradable.",
+    "A raw kind the declared map does NOT cover returns the typed error naming that raw kind rather than folding onto a nearest match, and a covered semantic kind whose (kind, action) pair has no registry key returns the typed pair-miss error naming BOTH the semantic kind and the action - the same function, so a bridge that synonym-folds an unknown kind fails the first and one that cannot express a missing registry key fails the second."
   ],
   "context_blocks": [
     {
@@ -37,14 +38,14 @@
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "PromptKind::ALL - 19 compiled keys, the CLOSED half of the join"
+      "label": "PromptKind::ALL at :143-:163, 19 keys, the CLOSED half of the join - handwritten today and generated from the enum declaration by PT-G7"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:27",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "PromptError - Unregistered is declared here and has ZERO construction sites today; this droplet makes it constructible"
+      "label": "PromptError - the typed family this droplet extends with a PAIR-MISS variant naming semantic kind AND action; Unregistered at :40 carries a PromptKind and stays unconstructed, because a missing key cannot supply one"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:79",
@@ -65,7 +66,21 @@
       "anchor_state": "new",
       "kind": "code",
       "importance": "critical",
-      "label": "the new bridge module"
+      "label": "the new bridge module; PT-G2 holds this file after this droplet completes, PURELY so its falsifiers mutate production"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:123",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the registry key docstring - node TYPE times ACTION, the byte that decides the action axis"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:77",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "prompt_templates keyed on (node_type, action) - the storage side of the same axis, PT-S adding profile as a third column"
     }
   ],
   "sizing": {
@@ -78,7 +93,7 @@
     "cargo nextest run -p hylla-llm -E 'test(taxonomy)'",
     "Re-derive that filter baseline BEFORE editing and report both numbers.",
     "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet adds a dependency edge and a PromptError variant, and PromptError is re-exported at crates/hylla-llm/src/lib.rs.",
-    "FALSIFIER, must be RUN and go RED: replace the uncovered-raw-kind error with a fold onto a nearest registered kind - the second arm must go RED by returning a PromptKind for a kind the map never declared, which is the exact DL-195 synonym-fold defect; separately make the unregistered-semantic-kind path return a registered key - the third arm must go RED. Restore both and show GREEN."
+    "FALSIFIER ONE, must be RUN and go RED: drop the action argument and resolve on the raw kind alone - the two-actions-one-kind arm must go RED by returning the same PromptKind for both, which is exactly the axis mismatch round two refuted. FALSIFIER TWO: replace the uncovered-raw-kind error with a fold onto a nearest registered kind - that arm must go RED by returning a PromptKind for a kind the map never declared, the DL-195 synonym-fold defect. FALSIFIER THREE: make the pair-miss path return a registered key - the pair-miss arm must go RED. Restore all three and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -86,5 +101,32 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T06:20:00Z",
+      "by": "plan-repair",
+      "basis": "the bridge now takes the action and carries a pair-miss error variant naming semantic kind plus action, so one more production symbol and one more accept-versus-control pair in tests",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 100,
+        "test_loc": 135,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 85,
+          "measured": 100
+        },
+        "test_loc": {
+          "recorded": 110,
+          "measured": 135
+        }
+      }
+    }
+  ]
 }

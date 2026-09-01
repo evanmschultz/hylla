@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for GF-B4",
   "objective": "Grade GF-B4 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE TIER EITHER USES THE BACKEND IT DECLARED OR SAYS LOUDLY THAT IT IS REUSING ANOTHER. REFUTING OBSERVATION: a run silently reusing a listener on 4952 with nothing in the output naming it. Reuse may stay available -- it is a real convenience for iteration -- but it must be DECLARED and REPORTED, never inferred from a socket.\n  2. GUARD, may only say NO: a developer who WANTS reuse can still have it. REFUTING OBSERVATION: the opt-in path disappearing, which would make local iteration rebuild three processes per run and get the whole tier avoided.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "GF-B4"
@@ -49,7 +49,22 @@
       "ts": "2026-08-30T04:39:36Z",
       "author": "orchestrator",
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
+    },
+    {
+      "ts": "2026-08-31T00:05:00Z",
+      "author": "qa-proof",
+      "body": "NAMED SKIP, not a pass. Target plan step 1 second half - foreign listener on 4952, full tier run, falsifier RED - was NOT executed here. Command it needs: HYLLA_E2E_REUSE_SERVER unset, imposter bound to 4952, then env -C app pnpm test:e2e. Clause it would settle: an unattended run ABORTS on the exact URL instead of adopting the imposter corpus. Expected red under the pre-change default-true config: specs run green against the imposter. Two independent blockers: the coordinator serialized the Playwright tier away from this lane mid-session (4953 contended by a concurrent e2e owner), and this QA persona cannot spawn a listener at all - python3, node -e and lsof each refused by the write gate, same class as GF.json finding that cas_rs_qa_* personas cannot execute what they grade. The builder two-direction imposter run remains the only execution of that half; I corroborated its MECHANISM from playwright 1.61.1 bytes rather than restating its claim.\nMINOR-1 telemetry drift, reported not a veto per DL-241: GF-B4.json sizing is all zeros while the diff is 29 added / 5 removed prod TS LOC in 1 prod file plus 12 doc lines. Build-QA re-derived prod_loc 29, prod_files 1, prod_symbols 3 - DEVSERVER_PORT, VITE_PORT, reuse warning block.\nCITATION AUDIT of the target outcome: README.md:37 already published =1 verified against PRE-change bytes - git show 4f3beb0a~1:app/tests/e2e/README.md line 37 is exactly HYLLA_E2E_REUSE_SERVER=1 pnpm test:e2e; at HEAD that content sits at :27 and :49. graph-scale.spec.ts:1403 and package.json:20 exact at HEAD. No fabricated anchor found.\nGATE-BLINDNESS JUDGEMENT, asked explicitly: TS-only droplet and Playwright is not a Cargo target, so no --workspace --all-features run can observe either clause; acceptance rests on GATE_BLIND_SURFACES=1 step e2e, the correct instrument. The hylla-fe-api required-features=devserver asymmetry does not bear on this node - no Rust touched, no enum variant added, no per-crate command load-bearing. The config compiles: playwright transformed and loaded it in all four executed --list runs.\nPROCESS: graphify first, graph_stats 17529 nodes / 45845 edges then query_graph on the playwright/devserver subgraph. Read-only on git and all source; every file read via Read/Grep, none via cat/head/sed. No agents spawned. No instruction preferring shell reads or heredoc writes was received; the only mid-session message was the coordinator serializer notice, complied with, and my instrument never bound a port."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 declared-or-loud SUPPORTED, re-derived at HEAD. app/playwright.config.ts:24 reuseExistingServer = process.env.HYLLA_E2E_REUSE_SERVER === 1-string; :26-33 emits the DECLARED REUSE warning naming 4953/4952/1420 and stating the adopted corpus is not necessarily the --seed-fixture one. Port literals :8 :11 :14 are the same values the webServer entries bind at :170 port, :181 url, :189 url. Flag applied at :171 :185 :190; the record objective cited pre-change :147 :161 :166, drifted, re-derived.",
+      "EXECUTED DIFFERENTIAL. Instrument: env -C app pnpm exec playwright test --list. NOT pnpm test:e2e and NOT a tier run - --list starts no webServer and binds no port, so the coordinator serializer on 4952/4953/1420 was never taken; all four runs returned in seconds with no cargo build. Counts: unset -> 0 DECLARED REUSE lines and 183 listed cases; =0 -> 0; =true -> 0; =1 -> 1 line, printed first. Refusal of every spelling but 1 is measured, not inferred.",
+      "CLAUSE 1 abort-half SUPPORTED FROM LIBRARY BYTES rather than my own listener. app/node_modules/.pnpm/playwright@1.61.1/node_modules/playwright/lib/runner/index.js:821-828 - port already available plus falsy reuseExistingServer throws <url> is already used ... or set reuseExistingServer:true; :824-825 returns and adopts ONLY when the flag is true. Silent adoption is structurally unreachable with the flag false.",
+      "CLAUSE 2 guard-may-only-say-NO SUPPORTED. Opt-in survives: =1 adopts per index.js:824-825, documented app/tests/e2e/README.md:27 and :49. Backward compat load-bearing and intact - app/package.json:20 test:e2e:graph-scale pins HYLLA_E2E_REUSE_SERVER=0, and app/tests/e2e/graph-scale.spec.ts:1403 asserts the env is exactly 0 as a canonical-run violation check; both still hold under the ===1 rule.",
+      "ATTRIBUTION HOLDS AT HEAD, not laundered. git blame -L 5,35 app/playwright.config.ts attributes lines 10-33 entirely to 4f3beb0a with no later rewrite. git show --numstat 4f3beb0a = 29/5 app/playwright.config.ts and 12/0 app/tests/e2e/README.md, exactly the two declared paths, zero out-of-scope shipped code."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

@@ -1,0 +1,66 @@
+{
+  "id": "PT-R4",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the resolved prompt carries the model and provider it was resolved FOR, not just the body it resolved TO",
+  "objective": "DL-114 PR1a (docs/MVP_DECISIONS_LOG.md:2686) requires the effective-prompt object to carry model and provider provenance and a version, beside the body and its source. That was a third acceptance clause on PT-R3 with its own mutation, which DL-241 splits on, and round two named it: varying only the model left the provider able to ship inert. THIS DROPLET OWNS THAT HALF. It extends the PT-R3 EffectivePrompt with the version tag and the model and provider identifiers the resolution was performed FOR, threaded from the caller rather than invented, and it is a separate droplet because it has a separate falsifier - hardcoding either identifier reddens nothing PT-R3 asserts. WHY IT MATTERS RATHER THAN BEING BOOKKEEPING: HYLLA.md section 3 G12 acceptance requires the effective prompt SOURCE, BODY HASH, VERSION and MODEL and PROVIDER IDs to be persisted in the evidence manifest, and per-model thresholds are a standing invariant - a resolution object that cannot say which model it resolved for cannot support either. THE OBSERVABLE VARIES BOTH IDENTIFIERS INDEPENDENTLY, which is the repair: a check that varies only the model proves nothing about the provider field, and that is exactly how a field ships inert. SCOPE FENCE: this droplet does not touch the layering, the miss arms or the body hash - those are PT-R3 - and it selects no model, provider or default itself; every identifier arrives from the caller, because Hylla chooses none of them (HYLLA.md first rule, DL-161). SERIALISATION: it edits crates/hylla-llm/src/prompts/effective.rs, the PT-R3 file, and runs under -p hylla-llm which the whole PT-R and PT-G chain shares; it is blocked_by PT-G2, the tail of that chain, so it is last and never concurrent with PT-G1, PT-G3 or PT-G2.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R3",
+    "PT-G2"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/effective.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "Resolving ONE key three times - once for a baseline model and provider pair, once changing ONLY the model, once changing ONLY the provider - returns objects whose reported version, model identifier and provider identifier are read OFF the object and differ exactly where the input differed and nowhere else. One function, one observable triple varied on each axis independently, so a hardcoded provider fails the third call, a hardcoded model fails the second, and an object that reports the identifiers it was CONSTRUCTED with rather than the ones it was RESOLVED for fails both."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:2686",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-114 PR1a - body, source, version or body hash, and model/provider provenance"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/effective.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the PT-R3 resolution object this droplet extends"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:190",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the single V version tag the builtin arm reports today"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E test(effective_prompt_provenance)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. It runs under -p hylla-llm, shared with the whole PT-R and PT-G chain, which is why this droplet is blocked_by PT-G2 and is last in that chain.",
+    "FALSIFIER, must be RUN and go RED, mutating THIS node production file: hardcode the provider identifier on the constructed object - the provider-varying call must go RED while the model-varying call stays green, which is what proves the two axes are graded independently; separately hardcode the model identifier - the model-varying call must go RED. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

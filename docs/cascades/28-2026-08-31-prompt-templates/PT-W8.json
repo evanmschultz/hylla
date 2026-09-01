@@ -1,0 +1,74 @@
+{
+  "id": "PT-W8",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "a11y",
+  "title": "the editor exposes the profile as an editable third key reachable by keyboard",
+  "objective": "Give the human the third key. After PT-W6 the editor renders the resolved layer but still sends PT-S0 DEFAULT_PROFILE for every call, so the profile axis exists in the database and in the wire and NOT where a person edits. Add a profile control to PromptTemplatesSection.tsx that chooses which profile the list, the save and the remove address, and pass it through the PT-W6 client signatures.\n\nTHE CONTROL TAKES A USER-SUPPLIED NAME: DL-253 gives profiles no fixed vocabulary, so a control offering only a compiled set of names is the defect this droplet exists to avoid - the names offered come from what the backend reports plus whatever the user types, and DEFAULT_PROFILE is rendered from the PT-S0 symbol carried on the wire rather than spelled as a literal in TypeScript, because two spellings make every migrated legacy template unreachable.\n\nWHAT A NAMED PROFILE SHOWS, CONFORMED TO DL-262 (docs/MVP_DECISIONS_LOG.md:9757 plus its CORRECTION BLOCK at :9793) - AND THE FORMER TEXT HERE IS WITHDRAWN. It said a named profile shows its own rows only, is not backfilled from the registry, and that switching to a fresh name legitimately shows an empty or shorter list. THAT IS THE WRONG CONTRACT AND MUST NOT RETURN: the builtin is a LAYER available to EVERY profile, so a fresh profile shows every registered key badged Default with the registry bytes, plus its own overrides badged Settings. A named-profile listing that comes back EMPTY is now a FAILURE rather than the observable. What stays forbidden is the LEAK - another named profile stored bytes must never appear. The MVP order is settings THEN builtin with NO config arm; hylla-config has zero prompt surface, verified by execution.\n\nPROFILE-NAME CASE FOLDING IS AN OPEN DEVELOPER QUESTION AND THIS DROPLET HARDENS NEITHER ANSWER, WHICH MATTERS MOST HERE BECAUSE THIS IS THE SURFACE A HUMAN TYPES A NAME INTO. WHAT FLIPS: under full folding, typing a case variant of an existing profile name selects THAT profile and the control must not present them as two; under byte-exact-after-NFC it creates a SECOND profile and the control must not merge them. The generator excludes such pairs so no arm of the acceptance depends on the answer, and the control must implement neither behaviour to pass.\n\nUNKNOWNS AND SEAMS HAVE NO WRITER AND ARE FOLDED HERE. SEAM: the profile control in the editor and its pass-through to the three client methods.\n\nScope fence: the badge is PT-W6 and the refusal surface is PT-W7, both already landed; the fence-state indication is PT-W10 and runs after. This is a Playwright droplet: ONE Playwright agent at a time on the shared port 4952 and the shared corpus, chained W6 then W7 then W8 then W10.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W7",
+    "PT-W2"
+  ],
+  "paths": [
+    "app/src/settings/sections/PromptTemplatesSection.tsx",
+    "app/tests/e2e/settings-prompts.spec.ts"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, CONFORMED TO DL-262 (docs/MVP_DECISIONS_LOG.md:9757 and its CORRECTION BLOCK at :9793). Against a real running devserver, entering a profile name P the test GENERATES - no name is written into the spec - and saving a template under it stores a row that the DEFAULT_PROFILE listing does NOT show, while the P listing DOES show that key with P own bytes badged Settings. THE OTHER REGISTERED KEYS REMAIN VISIBLE UNDER P, badged Default with the REGISTRY bytes: the builtin is a LAYER available to every profile, so a fresh profile is NOT an empty list and an editor that shows one for a named profile FAILS. The pre-DL-262 expectation that switching to a fresh name legitimately shows an empty or shorter list is WITHDRAWN and must not return. Switching back to the default profile shows the registered keys again unchanged. NO CROSS-PROFILE LEAK: with a SECOND generated profile Q holding its own distinctive bytes for that same key, the P listing still shows P bytes and never Q bytes. RANGES OVER NAME SHAPE BY GENERATION, NOT BY A CLASS LIST: the names are produced per run by a generator drawing over the accepted domain - Unicode scalar sequences minus the empty and whitespace-only inputs PT-S0 acceptance[1] refuses - with the seed RECORDED and REPORTED and N fresh draws per run, so a control or a client special-casing a PREFIX, a CHARSET, a SCRIPT or a LENGTH nobody enumerated fails with no test edit. LENGTH IS AN ARM, NOT A CONSTANT: one draw per run is several thousand scalars long and the assertion is NO SILENT CAP - the name either round-trips byte-identical through the control, the wire and the listing, or the surface shows a TYPED refusal naming the input; a silently truncated name in the control or on the wire fails. PT-S0 declares NO maximum length, so the former longest-accepted-length case is STRUCK as unconstructible. THE GENERATOR EXCLUDES ANY PAIR DIFFERING ONLY BY LETTER CASE OR BY UNICODE NORMALISATION FORM and rejects a colliding draw: that equivalence is an OPEN developer question carried by PT-S0 acceptance[2], folding could silently MERGE two distinct user profiles, and no clause here decides it in either direction. WHAT THE RANGING DOES NOT COVER, NAMED: a generator is a SAMPLE per run so a special case on a shape it never draws survives; the domain is Unicode scalars so a non-UTF-8 byte sequence is never reached; the case and normalisation axes are excluded BY CONSTRUCTION. The whole sequence is driven with the keyboard alone - the profile control is reachable by Tab and operable without a pointer - and is completed at 375x667, 768x1024 and 1280x800. THE NO-CONTROL-TODAY STATEMENT IS THE CONTROL ARM OF AN ACCEPT-VERSUS-CONTROL PAIR AND A DATED WITNESS, NOT A UNIVERSAL: re-derived at HEAD 2026-09-01, the editor sends one profile and has no control to change it, so the two listings would be identical; it claims nothing about a control added elsewhere or tomorrow."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/settings/sections/PromptTemplatesSection.tsx:231",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the editor row region - the profile control lands in this component"
+    },
+    {
+      "ref": "app/tests/e2e/settings-prompts.spec.ts:214",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "the spec file this droplet extends after PT-W6 and PT-W7"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile_name.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-S0 ProfileName and DEFAULT_PROFILE - carried on the wire never respelled in TypeScript"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9164",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 - a profile is a user-named set with no fixed vocabulary; RE-DERIVED at HEAD - the former :9149 citation was stale and points at DL-10/M0 shadowing"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 70,
+    "test_loc": 75,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e settings-prompts.spec.ts - against a real running devserver per HYLLA.md section 9; the script lives in app/package.json, there is NO root package.json. ONE Playwright agent at a time - port 4952 and the corpus are shared with PT-W6, PT-W7 and PT-W10; the blocked_by chain W6 then W7 then W8 then W10 serializes all four. Re-derive the spec-file baseline BEFORE editing and report both numbers.",
+    "env -C app pnpm check-types and env -C app pnpm lint.",
+    "FALSIFIER, must be RUN and go RED: (1) ignore the control value and send DEFAULT_PROFILE regardless - the two-listings-differ assertion must go RED because both listings become identical; (2) make the control pointer-only by removing it from the tab order - the keyboard-driven run must go RED; (3) filter the named-profile listing down to its own stored rows in the client - the DL-262 arm must go RED because the registered keys stop appearing badged Default under P. Restore all three and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

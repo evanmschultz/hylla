@@ -1,0 +1,66 @@
+{
+  "id": "PT-W5",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the Tauri prompt upsert refuses an unfenced body through the PT-R2 checked render and writes nothing",
+  "objective": "The desktop transport mirror of PT-W3. prompt_upsert_impl (app/src-tauri/src/settings_cmds.rs:283) writes the body straight to settings.db through settings.prompt_upsert at :290, so the desktop editor is the second way to store a template that interpolates untrusted content outside the fence. Call the PT-R2 and PT-R5 checked render BEFORE the write and return its outcome verbatim: a named typed error carrying the offending slot on an UNDECLARED unfenced body, a plain success on a fenced body, and a success whose result REPORTS UNFENCED on a body carrying the PT-R5 declared no-fence marker - without touching settings.db in the refusal case.\n\nWHY THIS DROPLET IS blocked_by PT-R5 AND WHY THE THIRD ARM EXISTS. DL-263 (docs/MVP_DECISIONS_LOG.md:9859, amended into SPEC INV-102 at SPEC.md:363 with the falsifier line at :364) permits a DECLARED, VISIBLE, never-default, never-inherited no-fence form. The former acceptance here graded only that a MARKERLESS body is refused, which a builder satisfies by refusing EVERY non-fenced body - silently voiding DL-263 condition 1 at this write surface while staying green. The declared-unfenced ACCEPT arm makes that failure visible and can only be written against PT-R5, which owns the form: the marker is constructed from the exported UNFENCED_CONTENT_SLOT constant and never respelled here. THE DEPENDENCY IS GRADED IN THE ACCEPTANCE CLAUSE, not in this prose.\n\nTHE PREDICATE IS NOT RE-IMPLEMENTED HERE: this command delegates, so a rule the render gains tomorrow is enforced here with no edit to this file. A local check, or a TypeScript one in the editor, is a second authority over DL-253 RULING 4 and DL-263 and is refused.\n\nDL-263 IS FLAGGED SECURITY-ADJACENT AND EASY TO OVERTURN. If the developer refuses the carve-out, PT-R5 is deleted and the third arm here is struck with it, leaving the unconditional refusal as the whole contract.\n\nUNKNOWNS AND SEAMS HAVE NO WRITER AND ARE FOLDED HERE. SEAM: the checked-render call site at the Tauri write command and the mapping of its three outcomes onto the command result.\n\nScope fence: the wire SHAPE and the resolution are PT-W4 and are already landed when this runs; the write KEY is PT-W9 and runs after. This droplet adds only the pre-write check and its outcome mapping. app/src-tauri is workspace-EXCLUDED so the manifest-path run is the only evidence.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W4",
+    "PT-R2",
+    "PT-R5"
+  ],
+  "paths": [
+    "app/src-tauri/src/settings_cmds.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE - the command RELAYS the checked-render verdict and decides nothing, which under DL-263 (docs/MVP_DECISIONS_LOG.md:9859; SPEC.md:363) is THREE arms on ONE observable. (1) REFUSAL: invoking the prompt upsert command with a body naming the untrusted slot, the enclosure markers deleted AND no declaration present returns the named error carrying the offending slot. (2) FENCED ACCEPT: the SAME body with the markers restored succeeds and the following list returns the new bytes. (3) DECLARED-UNFENCED ACCEPT, THE ARM DL-263 REQUIRES AND THE ROUND-4 LENS FOUND ABSENT: the SAME body carrying the PT-R5 declared no-fence marker - CONSTRUCTED FROM THE EXPORTED UNFENCED_CONTENT_SLOT CONSTANT, never a literal respelled in this crate, which is how the dependency on PT-R5 is graded here rather than asserted in prose - is ACCEPTED, is stored, and the command RESULT REPORTS UNFENCED as an explicit discriminant read off the result rather than inferred from absent markers. A command that refuses every non-fenced body passes the old clause and FAILS this one. THE NOTHING-WAS-WRITTEN HALF RANGES OVER THE TABLE RATHER THAN OVER ONE KEY: the test snapshots the ENTIRE prompt table before the refused invoke - every stored row under every profile, fully drained, each with its key, its profile and its bytes - and asserts the snapshot taken after the refusal is byte-identical set-wise, so an implementation that writes the rejected body under a DIFFERENT profile or a DIFFERENT key fails. WHAT THIS DOES NOT COVER, STATED RATHER THAN IMPLIED: it observes the prompt table only; a persistent side effect landing outside that table is NOT observed. The verdict is the one the PT-R2 and PT-R5 checked render produced rather than a message this command invented. An inert change fails - a DATED WITNESS re-derived 2026-09-01, not a check the builder runs: prompt_upsert_impl (app/src-tauri/src/settings_cmds.rs:283) writes unconditionally through settings.prompt_upsert at :290 and has no verdict to relay."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/settings_cmds.rs:283",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "prompt_upsert_impl - writes unconditionally today"
+    },
+    {
+      "ref": "app/src-tauri/src/settings_cmds.rs:334",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "prompt_delete_impl - unchanged here; named so the builder does not widen scope into it"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R2 checked render - the sole authority over the enclosure predicate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E test(prompt_upsert_fence) - the ONLY evidence for this workspace-EXCLUDED crate. Re-derive the filter baseline BEFORE editing and report both numbers. Shared command with PT-W4 and PT-W9 and the blocked_by chain PT-W4 then PT-W5 then PT-W9 is what keeps them apart.",
+    "FALSIFIER, must be RUN and go RED: (1) skip the checked render and write directly - the refusal arm must go RED by storing the undeclared unfenced body; (2) run the check AFTER the write - the whole-table-unchanged half must go RED; (3) REFUSE EVERY BODY WHOSE UNTRUSTED SLOT IS NOT ENCLOSED, ignoring the declaration - the DECLARED-UNFENCED ACCEPT arm must go RED, and this is the mutation that discriminates the DL-263 contract from the pre-DL-263 one; (4) accept the declared body but drop the UNFENCED discriminant from the command result - the same arm must go RED for a different reason, because DL-263 condition 2 requires the report and not merely the acceptance. Restore all four and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

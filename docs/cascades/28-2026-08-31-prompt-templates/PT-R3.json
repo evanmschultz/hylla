@@ -6,12 +6,14 @@
   "kind": "build",
   "lens": null,
   "title": "EffectivePrompt: a settings body shadows the builtin, loudly, or both miss and it fails",
-  "objective": "Build DL-114 PR1a resolution OBJECT in a new module crates/hylla-llm/src/prompts/effective.rs: EffectivePrompt carrying the resolved body, the LAYER that supplied it, a body_hash over the resolved body bytes, a version, and the model and provider identifiers. THE LAYERING IS NOT REIMPLEMENTED HERE - it calls PT-M resolve_layered, the ONE mechanism the node-type taxonomy also uses, so builtin then config then settings.db with loud source badging exists exactly once in the workspace. The source discriminant IS hylla-config Provenance (Default for the builtin registry body, File for a config-declared body, Settings for a settings.db row), not a private second vocabulary. Precedence is DL-10/M0 verbatim and is NOT reopened: a stored body SHADOWS the builtin and the object says so; absent a stored body the builtin resolves; a miss in EVERY layer is a typed fail-loud error and never a generic template. THE STORED ARGUMENT IS THREE-STATE, NEVER AN OPTION, and that is the defect this repair fixes: an Option collapses no-profile-declared with profile-declared-but-missing, so a named profile with no row would silently resolve to the builtin - the cross-tier fallback DL-253 RULING 1 and INV-101 forbid. The parameter is a typed lookup outcome with three cases: no settings layer consulted, a body found, or a PROFILE MISS naming the profile, and the profile-miss case propagates as the fail-loud error rather than degrading to Builtin. PURITY IS THE POINT: every layer arrives as a VALUE, so hylla-llm performs no settings.db access and the hosts that hold a SettingsDb do the fetch - that wiring is PT-C, not this droplet. hylla-llm does gain a normal hylla-config dependency, flagged on PT-M and added by PT-T3, so this droplet adds no dependency itself. body_hash exists so downstream provenance - the G12 manifest, and the algo_version an agent submits back through hylla_submit_summary - can be compared against what was actually sent, which is what makes registry presence insufficient as acceptance. THE KEY IS THE DECLARED SEMANTIC KIND RESOLVED THROUGH PT-T3, which is what makes a neither-registered-nor-stored key CONSTRUCTIBLE at all: with the compiled PromptKind as the key, lookup is an exhaustive match returning Ok unconditionally and PromptError::Unregistered has zero construction sites, so the both-miss arm could not be written.",
+  "objective": "Build the DL-114 PR1a resolution OBJECT in a new module crates/hylla-llm/src/prompts/effective.rs: EffectivePrompt carrying the resolved body, the LAYER that supplied it, and a body_hash over the resolved body bytes. THE LAYERING IS NOT REIMPLEMENTED HERE - it calls PT-M resolve_layered, the ONE mechanism the node-type taxonomy also uses, so the ladder exists exactly once in the workspace, and the source discriminant IS hylla-config Provenance (Default for the builtin registry body, Settings for a settings.db row), never a private second vocabulary.\\n\\nTHE RESOLUTION CONTRACT IS RULED AND THIS NODE CONFORMS TO IT RATHER THAN ARGUING IT. DL-262 (docs/MVP_DECISIONS_LOG.md:9757) settled four mutually unimplementable versions carried by four nodes: THE BUILTIN IS A LAYER AVAILABLE TO EVERY PROFILE, NOT A PROPERTY OF DEFAULT_PROFILE. AT MVP THE PROMPT-BODY ORDER IS settings(profile, node_type, action) THEN builtin(node_type, action), AND FAIL LOUD ONLY WHEN BOTH MISS - the config layer of the ruling first draft DOES NOT EXIST and is not owed here: crates/hylla-config has ZERO prompt surface, so this resolver calls resolve_layered and passes None for the middle layer, which is CORRECT rather than a defect, and NO CLAUSE BELOW GRADES A CONFIG ARM (DL-262 correction, docs/MVP_DECISIONS_LOG.md:9793). If a prompt-body declaration surface is ever built it sits between settings and builtin and changes nothing here. A profile OVERRIDES ONLY WHAT IT DEFINES, so deleting an override RESTORES the builtin under a NAMED profile too. HYLLA.md no-generic-fallback forbids ONE PROMPT SERVING ALL NODE TYPES; it does not forbid LAYERING, and conflating those produced the contradiction. The PT root acceptance has already been AMENDED by the orchestrator to match.\\n\\nTHE THREE-STATE OUTCOME, AND WHY THE THIRD STATE EXISTS. The stored argument is a typed settings-lookup OUTCOME with three cases: NOT CONSULTED, meaning this host holds no settings layer at all; ABSENT, meaning the settings layer WAS consulted and has no row for THIS fully qualified key; and FOUND, carrying the body. ABSENT CONTINUES TO THE BUILTIN FOR THAT SAME KEY. What is forbidden is CROSS-PROFILE BORROWING, not cross-LAYER continuation, and DL-262 requires the two be distinguishable EXECUTABLY rather than argued: the predicate keys on the FULL profile-plus-node-type-plus-action triple, so an ABSENT carries no other profile bytes and a named profile can fall through to the builtin but can NEVER read another named profile stored body. PT-S2 supplies exactly that predicate; the acceptance here grades the discrimination on this side of the seam with a mutation that borrows across profiles while leaving the ladder intact.\\n\\nPURITY IS THE POINT: every layer arrives as a VALUE, so hylla-llm performs no settings.db access and the hosts that hold a SettingsDb do the fetch and construct the three-state outcome - that wiring is PT-C, not this droplet. hylla-llm gains a normal hylla-config dependency, flagged on PT-M and added by PT-T3, so this droplet adds no dependency itself. body_hash exists so downstream provenance - the G12 manifest, and the algo_version an agent submits back through hylla_submit_summary - can be compared against what was actually sent.\\n\\nTHE KEY IS THE DECLARED SEMANTIC KIND RESOLVED THROUGH PT-T3, which is what makes a neither-registered-nor-stored key CONSTRUCTIBLE at all: with the compiled PromptKind as the key, lookup at crates/hylla-llm/src/prompts/mod.rs:197 is an exhaustive match returning Ok unconditionally and PromptError::Unregistered has zero construction sites, so the all-miss arm could not be written.\\n\\nONE DEFERRAL THIS NODE MUST NOT VIOLATE: DL-260 (docs/MVP_DECISIONS_LOG.md:9631) defers Extract, Refine and CrossJudge as RM32 and rules that resolving a DEFERRED key returns a TYPED ERROR naming the kind and RM32 - it must NOT fall back to a builtin, a default profile or any other template. That refusal is a DIFFERENT arm from the all-layers-miss arm and neither may be implemented as the other.\\n\\nMOVED OUT SO EACH ORACLE HAS ONE FALSIFIER: the model, provider and version provenance the object also carries is PT-R4.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
     "PT-R2",
-    "PT-T3"
+    "PT-T3",
+    "PT-R6",
+    "PT-R5"
   ],
   "paths": [
     "crates/hylla-llm/src/prompts/effective.rs",
@@ -21,11 +23,24 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "For one declared key, resolving with a settings body yields Provenance Settings and that body bytes with a body_hash over them; resolving the SAME key with a config-declared body and no settings body yields Provenance File and the config bytes; resolving it with neither yields Provenance Default and the registry bytes with a different body_hash - accept-versus-control on one function, with the layer and the hash READ OFF the object rather than inferred.",
-    "Resolving a key that is neither registered nor stored in any layer returns the typed fail-loud error and no EffectivePrompt at all, and resolving a key whose settings lookup reported a PROFILE MISS returns that same fail-loud error naming the profile rather than degrading to the builtin - the same function, the same call, the two miss arms, so an Option-shaped stored argument that cannot tell the two misses apart fails the second.",
-    "The resolved object also reports the version and the model and provider identifiers it was resolved for, read OFF the object; resolving the same key for a different model yields a different provenance triple, so the provenance fields cannot ship inert."
+    "THE LAYER LADDER, AND THE EXECUTABLE DISCRIMINATOR DL-262 REQUIRES: CROSS-LAYER CONTINUATION IS LEGITIMATE, CROSS-PROFILE BORROWING IS NOT, AND ONE FUNCTION MUST TELL THEM APART. For ONE declared key under a NAMED profile that is not DEFAULT_PROFILE: resolving with a settings body FOUND yields Provenance Settings and those body bytes with a body_hash over them; resolving the SAME key with the settings outcome ABSENT yields Provenance Default and the registry bytes with a DIFFERENT body_hash - so DELETING an override RESTORES the builtin under a NAMED profile exactly as under DEFAULT_PROFILE; and resolving with the settings outcome NOT CONSULTED gives the same answer as ABSENT for that key. NO CONFIG ARM IS GRADED AND NONE MAY BE ADDED: at MVP the prompt-body order is settings then builtin, the middle layer of resolve_layered is passed None by this resolver, and that None is CORRECT rather than a defect (DL-262 correction, docs/MVP_DECISIONS_LOG.md:9793). THE DISCRIMINATING ARM: with the settings outcome ABSENT for the named profile while a DIFFERENT profile - including DEFAULT_PROFILE - holds a stored body for the SAME node type and action, the answer is still Provenance Default and the REGISTRY bytes, never the other profile bytes, because the three-state outcome is keyed on the FULL profile-plus-node-type-plus-action triple and an ABSENT therefore carries no other profile bytes at all. Accept-versus-control on one function with the layer and the hash READ OFF the object rather than inferred: a resolver that always returns the builtin fails the first arm, one that treats ABSENT as a terminal miss fails the second and third, and one that lets an ABSENT be filled from another profile row fails the discriminating arm on the returned bytes while every other arm stays green - which is the only way to tell the two axes apart.",
+    "FAIL LOUD ONLY WHEN EVERY LAYER MISSES - NEVER ON A SETTINGS MISS ALONE. The SAME function returns the typed fail-loud error, and no EffectivePrompt at all, for a key that is ABSENT in the settings outcome AND unregistered in the builtin registry, and the error names the profile, the node type and the action. The same call, the miss arm of the same layering, so a resolver that substitutes a generic template fails, one that fail-louds while a builtin exists fails (that was the pre-DL-262 contract and it is now forbidden), and one that borrows the body registered for a DIFFERENT profile-qualified key fails on the named key it reports."
   ],
   "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 PART 2 - the builtin is a LAYER available to every profile and fail loud fires only when ALL layers miss; the correction block at :9793 removes the config layer so the MVP order is settings then builtin"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9631",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-260 - Extract Refine CrossJudge deferred as RM32 and resolution REFUSES a deferred key with a typed error rather than falling back"
+    },
     {
       "ref": "docs/MVP_DECISIONS_LOG.md:9149",
       "anchor_state": "existing",
@@ -38,21 +53,21 @@
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-114 PR1a - body, source, version or body hash, and model/provider provenance"
+      "label": "DL-114 PR1a - body source version or body hash and model/provider provenance"
     },
     {
       "ref": "crates/hylla-config/src/layered.rs",
       "anchor_state": "new",
       "kind": "code",
       "importance": "critical",
-      "label": "PT-M resolve_layered - the ONE layering mechanism; reimplementing precedence here is refused"
+      "label": "PT-M resolve_layered - the ONE layering mechanism; reimplementing precedence here is refused and the middle layer is passed None"
     },
     {
       "ref": "crates/hylla-config/src/provenance.rs:19",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "Provenance - the source vocabulary this object reports, extended with Settings by PT-M"
+      "label": "Provenance - the source vocabulary this object reports extended with Settings by PT-M"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/taxonomy.rs",
@@ -73,7 +88,14 @@
       "anchor_state": "existing",
       "kind": "code",
       "importance": "high",
-      "label": "lookup - an exhaustive match returning Ok unconditionally, which is why a compiled-enum key cannot express a both-miss"
+      "label": "lookup - an exhaustive match returning Ok unconditionally which is why a compiled-enum key cannot express a both-miss"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:82",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the two-state miss PT-S2 replaces with FOUND or ABSENT on the full triple - the settings side of this three-state outcome"
     }
   ],
   "sizing": {
@@ -83,15 +105,22 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-llm -E 'test(prompts::effective) + test(effective_prompt)'",
+    "cargo nextest run -p hylla-llm -E test(prompts::effective) + test(effective_prompt)",
     "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is deliberately NOT test(effective): re-derived, that bare substring already matches the unrelated pre-existing guard::tests::effective_cap_saturates_at_zero_when_margin_exceeds_limit, so it is not droplet-narrow.",
-    "FALSIFIER, must be RUN and go RED: make resolve ignore the settings layer and always return the config or registry body - the Provenance Settings arm must go RED on BOTH the layer and the body_hash; separately make the both-miss arm return a builtin - the fail-loud arm must go RED; separately map a PROFILE MISS onto the no-settings-layer case - the profile-miss arm must go RED by resolving Provenance Default for a named profile, which is the exact cross-tier fallback DL-253 forbids. Restore all three and show GREEN."
+    "FALSIFIER, must be RUN and go RED, all attacking the one layering oracle: make resolve ignore the settings layer and always return the registry body - the Provenance Settings arm must go RED on BOTH the layer and the body_hash; separately map ABSENT onto the fail-loud error instead of continuing to the builtin - the builtin arm must go RED, which is the exact defect DL-262 removes; separately make the all-miss arm return a builtin body - the fail-loud clause must go RED. Restore all three and show GREEN.",
+    "FOURTH FALSIFIER, AND IT IS THE ONE THAT GRADES THE DL-262 DISCRIMINATOR RATHER THAN MERE RESPONSIVENESS: leave the ladder intact and make the caller-supplied three-state outcome fall back to another profile row when the named profile is ABSENT. Every other arm stays GREEN and the discriminating arm goes RED by returning the other profile bytes where the registry bytes were owed. Direction matters and both directions must be shown: the ABSENT-is-a-miss mutation above reddens the CONTINUATION arms while leaving the discriminator green, and this mutation reddens the DISCRIMINATOR while leaving the continuation arms green - a check that cannot separate those two mutations does not satisfy the root clause. THE MUTATION MUST LAND IN THIS NODE OWN PRODUCTION FILES: construct the three-state outcome inside crates/hylla-llm/src/prompts/effective.rs, so the borrow is expressible here without touching the PT-S2 or PT-C1 seam. Restore and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-conformance-sweep",
+      "body": "VERDICT: CONFORMED to the DL-262 CORRECTION. The config arm is GONE from both the objective ladder and acceptance[0]: at MVP the prompt-body order is settings then builtin then fail loud when BOTH miss, this resolver passes None for the middle layer of PT-M resolve_layered, and that None is CORRECT rather than a defect - a host supplying no config value no longer violates anything, which was the exact lens argument. acceptance[1] keeps fail-loud only on the both-miss key. The ABSENT-continues arm, the NOT-CONSULTED arm and the cross-profile discriminating arm are unchanged in substance. The stale DL-262 context block at docs/MVP_DECISIONS_LOG.md:9739 - unrelated version-range text - was REPLACED by :9757 with the correction at :9793 named in its label; note node.py anchor APPENDS, so the whole context_blocks list was rewritten to remove the stale one. Round-4 MAJOR on the fourth falsifier addressed inside my scope: the validation plan now requires the other-profile borrow to be expressed by constructing the three-state outcome inside crates/hylla-llm/src/prompts/effective.rs, this node own file, rather than reaching into the PT-S2 or PT-C1 seam."
+    }
+  ],
   "outcome": null
 }

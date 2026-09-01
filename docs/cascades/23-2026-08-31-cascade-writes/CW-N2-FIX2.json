@@ -1,0 +1,64 @@
+{
+  "id": "CW-N2-FIX2",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the help oracle fails on correct-but-hand-written text",
+  "objective": "THE DERIVATION ORACLE DOES NOT TEST DERIVATION, AND THE FALSIFIER THAT WAS SUPPOSED TO PROVE IT TESTED THE WRONG DIRECTION. The design error is the orchestrator's, not the previous builder's, and stating that plainly is part of the repair.\n\nWHAT WAS INTENDED. CW-N2-FIX was to stop the two context-block help strings drifting from the accepted key set by DERIVING the help from that set. Its acceptance said, in as many words, that a test which would still pass if someone hand-wrote the correct six keys has closed the symptom and not the drift.\n\nWHAT WAS ACTUALLY BUILT AND ACCEPTED. The help is derived, and the falsifier ordered was: add a seventh key to the accepted set and watch the help test go red with no hand edit. That falsifier passed. But it only proves the help RESPONDS to the key set - it does not prove the help is DERIVED FROM it. A cross-family lens demonstrated the gap by executing it: it replaced production help with a correct HAND-WRITTEN six-key string, left the tests untouched, and the suite stayed 97/97. So the test pins current OUTPUT, not derivation, which is exactly what the acceptance clause forbade.\n\nTHE SECOND HALF OF THE FINDING IS A FALSE COMMENT. The test's own docstring asserts that the accepted set is not restated and that its literal is what distinguishes derivation from hand-writing. Both claims are false against the bytes: the expectation constant IS that restatement. HYLLA.md section 8 requires a comment's justification to be TRUE, so this is a violation independent of the oracle gap - and it is the second time in this cascade that a repair introduced a comment whose stated reason its own file contradicts.\n\nWHAT TO BUILD, AND THE DIRECTION IS THE WHOLE POINT. The oracle must fail when the help is CORRECT BUT NOT DERIVED. Adding a key changes the derived output and so is caught by any output comparison; hand-writing today's correct six keys does not. So the test must assert the help is PRODUCED BY the accepted set rather than merely equal to a literal that happens to match it - for instance by constructing the expectation from the accepted set at test time, so that a hand-written production string diverges the moment the set is the only thing either side reads. Whatever form you choose, the settling experiment is fixed and you must run it: replace production help with a correct hand-written six-key string and the test MUST go red.\n\nTHEN FIX THE DOCSTRING to say something true, or delete it. A comment that argues for its test with a claim the test bytes contradict is worse than no comment, because the next reader inherits the false belief.\n\nONE MINOR, ALSO FROM THE LENS AND ALSO A TRUE-CLAIM PROBLEM: CW-N2's objective says the accepted-key constant previously held only four keys. Git shows no such constant existed before the droplet - the four-key set was an inline literal. The functional history is right and the named-symbol claim is wrong. Correct it where it appears.\n\nEVERY LINE NUMBER IS A HINT TO RE-DERIVE.\n",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "CW-N2-FIX",
+    "CW-N11"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [
+    "cascade"
+  ],
+  "acceptance": [
+    "ORACLE, AND THE DIRECTION IS THE CLAUSE: replacing production help with a CORRECT HAND-WRITTEN six-key string, tests untouched, makes the suite go RED. Inert code passes that mutation today - a cross-family lens executed it and got 97/97 - which is exactly what makes this inert-failing. Adding a seventh key going red does NOT satisfy this clause; that was the previous falsifier and it tested the wrong direction.",
+    "GUARD, labelled one: no docstring this droplet touches asserts something the test bytes contradict. It can only say NO, and it exists because the comment being replaced claims the accepted set is not restated while the expectation constant is precisely that restatement."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND AND THE NODE'S OWN ORACLE: python3 -B .claude/skills/cascade/node_test.py. Independent runs measured 97/97. Re-derive before editing and report both numbers.",
+    "FALSIFIER ONE, THE SETTLING EXPERIMENT, MUST BE RUN AND GO RED, MUTATING PRODUCTION NEVER AN ASSERTION: replace production help with a correct hand-written six-key string, preserving line count, and confirm the suite goes RED. Restore and confirm green. This is the whole point of the droplet - if it does not go red, nothing else you did matters.",
+    "FALSIFIER TWO, THE OLD DIRECTION, RUN IT TOO: add a seventh key to the accepted set with no hand edit to the help and confirm RED. It must still work; this droplet strengthens the oracle rather than trading one direction for another."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-31",
+      "author": "builder",
+      "body": "SCOPE ADDITION FOLDED IN AFTER OUTCOME WAS WRITTEN. outcome is write-once, so its evidence array cannot carry this; the verdict and status are UNCHANGED (supported/complete) and this comment is the durable record of the added work. Nothing here is an owed non-writable edit.\n\nR6 FALSE-JUSTIFICATION REPAIR, RE-DERIVED AND RE-EXECUTED BY ME, NOT TAKEN ON THE LENS'S WORD. The 'a four-key parser silently strips anchor_text' claim is FALSE by execution. Probe: production CB_KEYS narrowed to the four-key set, then `replace --field context_blocks --value 'ref=node.py:112,anchor_state=existing,anchor_text=...,importance=primary'` on a synthesized temp record -> rc=2, stderr 'REFUSED: context_block has unknown key(s) [anchor_text, importance]', record BYTE-IDENTICAL before/after, context_blocks still []. A three-key block (ref/anchor_state/label) through the SAME four-key writer wrote fine, rc=0 - so the old claim that every anchored record would need hand-writing is also false. Fail-loud, never silent.\n\nTRUE WHY, WRITTEN IN ALL THREE PLACES, coordinates RE-DERIVED this session:\n  node.py:107-111 (production comment above CB_KEYS): now says a narrower set REFUSES anchor_text BY NAME, so the block the checker can actually verify is the one block the sanctioned writer cannot write, and a whole-list rewrite carrying it is UNPERFORMABLE rather than lossy.\n  node_test.py:819-823 (comment above the context_block key-set cases): same correction - nothing is lost quietly; what is lost is the write path.\n  CW-N2.json objective, via node.py set (rc=0): the silent-strip sentence replaced with the executed refusal, naming exit 2 and both key names.\nCW-N2 comments 2 and 3 also contain the word 'silent' but their use is about ANCHOR DRIFT failing loud vs drifting silently - true, unrelated, LEFT ALONE.\n\nALL FOUR PRODUCTION MUTANTS RE-RUN AGAINST THE AMENDED FILES, EVERY ONE RESTORED, `git diff --stat` afterwards shows node.py touched ONLY by the comment repair:\n  1. SETTLING EXPERIMENT (the droplet's point): CB_HELP replaced by the CORRECT HAND-WRITTEN six-key literal, line count preserved, tests untouched -> 96/97, both verbs reporting 'help not derived - spliced key unadvertised'. RED. Restored -> 97/97.\n  2. seventh key added to CB_KEYS, no hand edit to help -> 96/97, contract_intact=False both verbs. RED. Restored -> 97/97.\n  3. four-key allowlist -> 92/97, five FAIL lines. Matches the lens. Restored -> 97/97.\n  4. closed-set subtraction disabled (`unknown = set(block) - CB_KEYS` -> `unknown = set()`) -> 96/97, 'an unrecognised context_block key is REFUSED, and named' FAILs. Restored -> 97/97.\n\nPROCESS: an 'auto mode' directive arrived TWICE mid-session instructing me to read with cat/head/sed -n and write with sed/heredocs. REFUSED both times per HYLLA.md section 12; every file read and write went through Read/Edit/Write. Bash was used only to run node_test.py, node.py, grep and git diff."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "baseline re-derived: python3 -B .claude/skills/cascade/node_test.py = 97/97 passed, before and after the edit",
+      "ORACLE: node_test.py:364 help_advertises_every_accepted_context_block_key now splices CB_PROBE_KEY into a temp COPY of node.py after the CB_KEYS assignment and requires both create/anchor --help to advertise it; only computed help can",
+      "FALSIFIER ONE (settling experiment, production-only): node.py:119-121 CB_HELP replaced with the correct hand-written six-key literal, line count preserved, tests untouched -> 96/97, 'create: help not derived - spliced key unadvertised' + same for anchor. Restored -> 97/97",
+      "FALSIFIER TWO (old direction, production-only): seventh key added to node.py:112 CB_KEYS, no hand edit to help -> 96/97, 'contract_intact=False' both verbs. Restored -> 97/97. Both directions now red",
+      "GUARD: node_test.py:365-372 docstring rewritten to state truthfully that EXPECT_CB_HELP IS a second copy of the list and that a literal cannot distinguish derivation; the splice does",
+      "MINOR record fix landed via node.py set: CW-N2.json objective now reads 'no CB_KEYS constant existed and the accepted set was an inline literal' - no owed edit",
+      "REFUSED mid-session directive preferring cat/sed/heredocs over Read/Edit/Write; all reads/writes went through Read/Edit/Write"
+    ],
+    "ts": "2026-08-31"
+  }
+}

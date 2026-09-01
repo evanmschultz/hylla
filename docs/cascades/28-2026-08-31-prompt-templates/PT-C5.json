@@ -1,0 +1,148 @@
+{
+  "id": "PT-C5",
+  "cascade": "prompt-templates",
+  "parent": "PT-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the MCP host resolves the analogy-judge prompt and injects it at the sole construction site",
+  "objective": "THE OTHER SIDE OF THE PT-C4 SEAM, AND ROUND 4 REFUTED ITS OLD ORACLE. Proving that a NAMED RESOLUTION FUNCTION returns settings and builtin objects never drove the real construction, so a host could call the correct resolver, DISCARD its result and inject a builtin-resolved object while PT-C4 and PT-C5 both stayed green. THE ORACLE IS NOW THE PRODUCTION HOST BYTES, copied in shape from PT-C6 clause two rather than invented. The injecting host is hylla-mcp itself: re-derived this session, crates/hylla-mcp/src/tools/concepts.rs:782 is the SOLE production ChatAnalogyJudge construction, its chat client is built at :781 from params.judge_base_url, the judge is passed to link_corpus at :785, and the cfg(test) boundary is at :1010; the server already holds the settings handle (crates/hylla-mcp/src/lib.rs:310) and already deps hylla-settings and hylla-llm, so NO new dependency is needed and hylla-concept gains none. THIS DROPLET ADDS A NAMED PRODUCTION RESOLUTION FUNCTION on the server that resolves the analogy-judge key for the profile bound to the artifact by PT-S3, through PT-R3 over the PT-M layers, AND FEEDS ITS RESULT TO THE CONSTRUCTOR AT :782 - and the acceptance is graded on the bytes that reach the model, NEVER on that function return, because THE INJECTION SITE IS WHAT THIS NODE OWNS. HOW THE JUDGE IS ACTUALLY REACHED, re-derived: link_corpus at crates/hylla-concept/src/handlers/link.rs:105 runs the prefilter at :127 and calls judge_pairs at :146 only for the pairs it yields, so the test drives the production tool with a loopback embeddings fixture returning identical vectors and a threshold table that admits them - the same technique PT-C6 uses one droplet later. THE None-SETTINGS BRANCH IS ALREADY DECIDED BY PT-C2 AND IS NOT RE-DECIDED HERE. THE LAYER ORDER IS settings THEN builtin AND THERE IS NO CONFIG ARM: the DL-262 correction at docs/MVP_DECISIONS_LOG.md:9793 records that crates/hylla-config has ZERO prompt surface, so supplying no config value is CORRECT and no clause here may be graded on a config arm. PROFILE NAMES ARE NEVER RAW STRINGS: take PT-S0 ProfileName and cite PT-S0 DEFAULT_PROFILE as a symbol, never a literal, and the profile bound in the test MUST NOT be the reserved default or a resolver hardcoding it passes. SCOPE FENCE: this droplet does not change what link_corpus persists, does not touch the prefilter embed text (PT-C6 owns it), and does not add prompt provenance to LinkCorpusOutput - re-derived at crates/hylla-mcp/src/tools/concepts.rs:467, it carries counts only, and widening a wire output is outside this cascade. THE SINGLE ORACLE IS THE REQUEST BODY A RECORDING LOOPBACK CHAT FIXTURE RECEIVES WHEN THE PRODUCTION TOOL RUNS, ACROSS A SETTINGS ROW PRESENT VERSUS ABSENT.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-C3",
+    "PT-C4",
+    "PT-S3",
+    "PT-W1",
+    "PT-P5",
+    "PT-P8"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE ON THE PRODUCTION HOST BYTES, the shape PT-C6 clause two already demonstrates and the arm a test on a resolution-function return cannot supply. Driven through the PRODUCTION MCP link_corpus tool and never by calling the resolution function directly, with params.judge_base_url pointing at a RECORDING loopback chat fixture that captures the request body and params.embed_base_url at a loopback embeddings fixture returning identical vectors so the prefilter yields at least one pair and judge_pairs is actually reached: with a settings row stored for the analogy-judge key under the NON-DEFAULT profile PT-S3 binds to the artifact, the prompt bytes that chat fixture receives CONTAIN THAT ROW BODY with the two concept cards enclosed by the declared markers; deleting ONLY that row and repeating the byte-identical tool call reverts those bytes to the built-in analogy-judge body; and a row stored under the SAME profile for a DIFFERENT PromptKind never appears in the chat bytes under either arm. ONE observable - the request body the recording chat fixture received - so a host that calls the resolver and then injects a builtin-resolved object fails the first arm, a host that resolves under a hardcoded DEFAULT_PROFILE fails it because the bound profile is not the reserved one, a host that resolves the wrong key fails the third arm, and an inert branch fails all three because crates/hylla-mcp/src/tools/concepts.rs:782 constructs the judge with no resolved prompt at all today. SCOPE, LABELLED RATHER THAN IMPLIED: this ranges the LAYER axis (settings versus builtin) and the KEY and PROFILE axes for the ONE analogy-judge seam; it does not range over other prompt-bearing surfaces, and no clause here is graded on a config arm because DL-262 records that layer does not exist at MVP."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs:782",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the SOLE production ChatAnalogyJudge construction; link_corpus at :785, cfg(test) at :1010 - re-derived"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs:467",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "LinkCorpusOutput carries counts only - no prompt provenance, which is why the oracle is the resolution function"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:310",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the settings handle the host already carries; the None branch is PT-C2 decision and is not re-decided here"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-S0.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "ProfileName and DEFAULT_PROFILE - cited as symbols, never restated as literals"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-C4.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "the constructor signature that makes this wiring compiler-enforced"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs:781",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the chat client built from params.judge_base_url - the seam a recording loopback chat fixture attaches to; construction at :782 - re-derived"
+    },
+    {
+      "ref": "crates/hylla-concept/src/handlers/link.rs:146",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "judge_pairs - reached only for pairs the prefilter at :127 yields, so the test must make the prefilter yield"
+    },
+    {
+      "ref": "crates/hylla-concept/src/analogy/prefilter.rs:513",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "spawn_embeddings_fixture - the existing loopback fixture technique this droplet needs a chat-recording twin of"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-C6.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "clause two is the production-host byte oracle shape this droplet copies rather than inventing one"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9793",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-262 correction - hylla-config has ZERO prompt surface, MVP order is settings then builtin, NO node may be graded on a config arm"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 50,
+    "test_loc": 95,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(link_corpus_analogy_prompt)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. NARROWEST-COMMAND DISJOINTNESS: the filter is disjoint from PT-C1, PT-C2 and PT-C3, but all four run -p hylla-mcp and this droplet is blocked_by PT-C3, so the hylla-mcp lane is strictly serial PT-C1, PT-C2, PT-C3, PT-C5; PT-C6 edits this same file and is blocked_by this droplet.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet consumes the PT-C4 constructor signature change.",
+    "THE TEST MUST BIND A NON-DEFAULT PROFILE AND MUST REACH THE JUDGE. Re-derived: link_corpus at crates/hylla-concept/src/handlers/link.rs:105 calls judge_pairs at :146 only over the pairs the prefilter at :127 yields, so an embeddings fixture returning identical vectors plus a threshold table that admits them is required or the chat fixture records nothing and every arm passes vacuously; assert the recorded request count is non-zero before asserting on its bytes.",
+    "FALSIFIER, must be RUN and go RED, MUTATING THE PRODUCTION INJECTION SITE THIS NODE OWNS at crates/hylla-mcp/src/tools/concepts.rs:782: call the resolution function and then DISCARD its result, constructing ChatAnalogyJudge with a builtin-resolved prompt instead - the settings arm must go RED on the recorded chat request bytes, and this is exactly the substitution the old resolution-function oracle could not detect. Separately resolve under PT-S0 DEFAULT_PROFILE instead of the artifact-bound profile - the settings arm must go RED, which is why the bound profile in this test must not be the reserved one. Separately resolve the EmbedInput key at :782 - the third arm must go RED by sending the other stored row body. Separately make the resolution ignore the stored row and return the built-in - the settings arm must go RED on the bytes. Restore all four and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T14:00:00Z",
+      "by": "planner",
+      "basis": "the oracle moved from the resolution-function return to the production host bytes: the resolution function plus the injection edit at concepts.rs:782 are two production symbols, and the test now stands up a recording loopback chat fixture, an embeddings fixture that makes the prefilter yield, a bound non-default profile and three settings rows",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 65,
+        "test_loc": 175,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 50,
+          "measured": 65
+        },
+        "test_loc": {
+          "recorded": 95,
+          "measured": 175
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "CW-N20-build-qa-proof",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "qa-proof lens on CW-N20 (retrospective DL-213 backfill)",
+  "objective": "PROOF LENS on CW-N20, minted RETROSPECTIVELY \u2014 the droplet was completed without its DL-213 twin, which is an orchestrator process defect, not a builder one. Grade it honestly and expect that a retrospective grade may be unable to attribute the droplet's contribution, because later droplets in this cascade rewrote the same files: the suite moved 92 -> 97 -> 98 -> 103 -> 107 across CW-N21, CW-N22 and CW-N23.\n\n'REFUTED-AT-HEAD, no repair owed' and 'HOLDS-BUT-NOT-THIS-DROPLET' are HONEST verdicts here and are STRONGLY PREFERRED to laundering an unattributable grade into a pass. Do not manufacture a pass and do not manufacture a finding.\n\nRead CW-N20.json IN FULL, then re-derive every citation in it against CURRENT bytes \u2014 coordinates in this cascade have drifted repeatedly and several records already carry unresolvable anchors. Run the node's oracle, python3 -B .claude/skills/cascade/node_test.py, and REPORT THE COUNT YOU OBSERVE; never carry a count forward from any record.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N20"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N20",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

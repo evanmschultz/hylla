@@ -1,0 +1,100 @@
+{
+  "id": "EV-4",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "shortest_path stops routing through nodes absent at the pin",
+  "objective": "SHORTEST_PATH ROUTES THROUGH NODES THAT DO NOT EXIST AT THE PIN. shortest_path_bounded (crates/hylla-search/src/analytics/shortest_path.rs:85) filters every per-frontier EdgeQuery by the snapshot pin and never reads a node, so a hop whose ENDPOINT window closed while its EDGE window stayed open is admitted to parent_of (:131) and can appear in the reconstructed path (:148). Re-derived this round: the trivial return is at :94, the seed insert at :103, the max-depth error at :109, the visited check at :123, the budget error at :128-129, the first-hop success return at :133. Storage explicitly declines to guarantee endpoint existence write-side (crates/hylla-storage-libsql/src/apply.rs:1837-1842), so the defence belongs here. THE EXISTING TEST COVERS THE WRONG HALF: shortest_path_at_pin_n_does_not_cross_a_node_that_only_exists_at_n_plus_1 (:422) proves the FORWARD direction, an edge minted at a later band being invisible at an earlier pin. The BACKWARD direction - endpoint closed at the pin, edge still open - has no coverage at all, and that is exactly the leak. THE CLAUSE THAT YIELDED, DECIDED HERE AND STATED SO NOBODY HAS TO GUESS. The refuted acceptance array demanded BOTH that an absent node be rejected as the SEED and that from==to perform NO node read. Those are mutually unsatisfiable: the function receives only storage, scope, pin and two ids, and :94 returns before any read, so without reading endpoint validity it cannot distinguish an open trivial node from an absent one. A cross-family lens could construct no satisfying implementation. THE ZERO-READ PERFORMANCE PROMISE IS WITHDRAWN AND CORRECTNESS WINS, because the correctness clause is DL-257 itself - a query carrying a pin must not answer from something absent at that pin - while the zero-read fast path was an optimisation on a call that already drains an edge stream per frontier. WHAT REPLACES IT: the open-node set is resolved AT MOST ONCE per call, lazily, and the trivial from==to case DOES resolve it. from==to on an id absent at the pin returns None; on an id present at the pin it returns the one-element path exactly as today. CALL THE HELPER EV-3 MINTS - a second drain in this file, or a per-candidate point read, is refused. ONE ADMISSION FUNNEL, NOT THREE SPECIAL CASES: the interior hop, the destination and the seeding from all reach the returned path through a single crate-private admission function that consults the set, so a position added later inherits the check because there is nowhere else to put an id. Three separate position checks would enumerate the positions that exist today; one funnel ranges over the ones that do not exist yet. DO NOT WEAKEN THE EXISTING CONTRACT: NodeBudgetExceeded and MaxDepthExceeded stay LOUD and must not become a silent None because filtering shrank the frontier; the BFS-first-visit-is-shortest property stays; and state in the code doc whether a filtered-out endpoint consumes node budget, then test it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-3"
+  ],
+  "paths": [
+    "crates/hylla-search/src/analytics/shortest_path.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "A path that exists ONLY through a node whose window is CLOSED at the pin, reached by an edge whose window is still OPEN, is not returned: the same fixture read at HEAD before the endpoint closes returns the route, and after it closes returns None (or routes around it if another route exists) - one observable, the backward direction the existing test at crates/hylla-search/src/analytics/shortest_path.rs:422 does not cover",
+    "ONE ADMISSION FUNNEL, WHICH IS WHAT MAKES THIS RANGE OVER POSITIONS RATHER THAN ENUMERATE THEM: every node id that can appear in a returned path - the seeding from at :94 and :103, the destination, and every interior hop admitted at :131 - flows through a SINGLE crate-private admission function that consults the open-node set, and NO id reaches parent_of or the reconstructed path by any other route. A reviewer reads the file and finds exactly one call site of the set-membership check, not three. A position added to this algorithm later inherits the check because there is nowhere else to insert an id. Falsified by bypassing the funnel at ANY ONE position and observing that position own test go RED",
+    "THE TRIVIAL FROM==TO CASE IS RESOLVED, NOT EXEMPTED, AND THIS IS THE CLAUSE THAT YIELDED. The previous acceptance array simultaneously required an absent node to be rejected as the seed AND required from==to to perform NO node read, which is unsatisfiable: crates/hylla-search/src/analytics/shortest_path.rs:94 returns a one-element path before any read, and with only storage, scope, pin and two ids in hand the function cannot tell an open trivial node from an absent one without reading. A cross-family lens could construct no satisfying implementation and it was right. THE PERFORMANCE CLAUSE YIELDS TO THE CORRECTNESS CLAUSE, because the correctness clause is DL-257 - a query carrying a pin must not answer from something absent at that pin - while the zero-read fast path is an optimisation over a call that already drains an edge stream. So: from==to on an id ABSENT at the pin returns None, not a one-element path, which would otherwise be a fresh instance of this very leak; and from==to on an id PRESENT at the pin returns the one-element path exactly as today. One observable: the same call, the same id, before and after that id window closes",
+    "Every route that was findable before is still findable: the pre-existing shortest_path tests including the multi-hop, unreachable, trivial, tight-budget, node-budget and max-depth cases pass UNMODIFIED (GUARD)",
+    "NodeBudgetExceeded (:128-129) and MaxDepthExceeded (:109) remain LOUD typed errors and are never converted into a silent None by the new filtering, and a filtered-out endpoint must not consume node budget in a way that turns a findable path into a budget error - state in the code doc which it does and test it (GUARD)",
+    "THE SET IS RESOLVED AT MOST ONCE PER CALL through the helper EV-3 owns, and never re-drained: this file contains no second node-stream drain and no per-candidate point read. At-most-once REPLACES the withdrawn zero-read promise - a first-hop hit still resolves the set, because the destination must be validated before it is returned (GUARD)"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-search/src/analytics/shortest_path.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "code",
+      "label": "shortest_path_bounded :85-144 - per-frontier EdgeQuery with snapshot at :115-120, admission at :123-135, never a node read"
+    },
+    {
+      "ref": "crates/hylla-search/src/analytics/shortest_path.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "test",
+      "label": "shortest_path_at_pin_n_does_not_cross_a_node_that_only_exists_at_n_plus_1 :422 - the FORWARD direction only (edge not yet open); the backward direction is unguarded"
+    },
+    {
+      "ref": "crates/hylla-search/src/analytics/endpoint.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the open-node set helper EV-3 mints - CALL it, do not add a second drain"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -E test(shortest_path)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-search --all-targets -- -D warnings",
+    "FALSIFIER 1, MUST BE RUN AND MUST GO RED (production mutation, never a test edit): in crates/hylla-search/src/analytics/shortest_path.rs remove the endpoint check from the admission funnel, restoring the unconditional parent_of insert at :131. RED EXPECTED: the new backward-direction test (endpoint closed, edge open). GREEN EXPECTED IN THE SAME RUN: the pre-existing multi-hop, unreachable, trivial, tight-budget, node-budget, max-depth and forward-pin tests. Restore before reporting.",
+    "FALSIFIER 2, MUST GO RED, aimed at the one-funnel clause: bypass the funnel at ONE position at a time - first the destination, then the seeding from - leaving the other two checked. EACH omission must make its OWN test go RED. Three greens under three separate bypasses would prove the funnel is decorative; three reds prove every id really does flow through one place.",
+    "FALSIFIER 3, MUST GO RED, aimed at the trivial-case ruling: restore the pre-read early return at :94 so from==to answers before consulting the set. RED EXPECTED: the absent-trivial-node test (from==to on an id closed at the pin must return None). GREEN EXPECTED IN THE SAME RUN: the pre-existing trivial test on an OPEN id, which is what proves the ruling narrowed the behaviour exactly where it had to and nowhere else.",
+    "FALSIFIER 4, MUST GO RED, aimed at the loudness guard: convert NodeBudgetExceeded to a None return. The pre-existing budget test must go RED."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T03:20:00Z",
+      "by": "planner",
+      "basis": "admission funnel is a second symbol; trivial-case resolution and absent-trivial test added by the finding-3 ruling",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 45,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 110
+        }
+      }
+    }
+  ]
+}

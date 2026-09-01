@@ -1,0 +1,73 @@
+{
+  "id": "PT-P5",
+  "cascade": "prompt-templates",
+  "parent": "PT-P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the MCP surface refuses an omitted profile on an already-bound artifact, before any graph write",
+  "objective": "THE SAME ROUND-TWO REFUTATION AS PT-P4, ON THE OTHER SURFACE, AND IT MUST BE GRADED SEPARATELY BECAUSE THE SURFACES ARE SEPARATE CODE. PT-P2 tests omission only on a FRESH artifact, so an MCP handler that calls the shared decision only when the parameter is present passes PT-P2 and passes the PT-P3 unit test while an unflagged re-ingest silently keeps the previous profile. What is unproven here is that THIS handler invokes PT-P3 resolve_ingest_binding with the user OPTION rather than gating on it, and only a call against an artifact that already carries a COMMITTED binding distinguishes them. THE SAME CALL ALSO FIXES THE BIND ORDER IN PLACE OF A PROSE PROMISE: the refusal happens BEFORE the graph write at crates/hylla-mcp/src/tools/ingest.rs:649, so a refused call leaves the corpus untouched and one end state carries both facts. THE REFUSAL REACHES THE WIRE AS THE TYPED IngestToolError VARIANT PT-P2 ADDS (the enum is at crates/hylla-mcp/src/tools/ingest.rs:56), never as a borrowed SettingsModelToolError and never as a stringly error, so an agent gets a machine-readable refusal naming the bound profile.\\n\\nWHAT THIS DROPLET IS NO LONGER ALLOWED TO SAY, AND WHERE THE REPLACEMENT LIVES. An earlier revision inherited the ACCEPTED-BENIGN-RESIDUE ruling from PT-P3. DL-262 (docs/MVP_DECISIONS_LOG.md:9739) WITHDREW it: SPEC INV-078 at SPEC.md:218 is not database-qualified and does cover the window. The replacement is the two-phase journal - PT-S3 owns the shape, PT-P3 writes only the unaddressable PENDING half, PT-P6 owns promotion and reconciliation. THIS DROPLET GRADES OMISSION ONLY and deliberately starts from a key with ZERO corpus nodes, so it CANNOT represent a failed re-ingest that retained legitimate old nodes; PT-P8 owns that end state on this surface and is blocked_by this droplet.\\n\\nWHAT IS NOT RE-DECIDED HERE: the three ingest-time cases are PT-P3; the parameter declaration and its schema guard are PT-P2. SCOPE FENCE: no new rule, no new declaration - this droplet wires the handler to the shared decision and grades the wiring.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-P2",
+    "PT-P4"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "An MCP ingest call with the profile parameter OMITTED against an artifact that is ALREADY bound returns the typed IngestToolError refusal naming the profile it is bound to, with the artifact_profiles row byte-unchanged and ZERO nodes written for that (artifact_id, branch) in the corpus db. One call, one end state, one pair of real on-disk databases: a handler that gates the shared call on the parameter being present fails because the call instead succeeds and writes a graph, and one that calls the rule AFTER the graph write fails because nodes exist for the refused call."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:649",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "pipeline.ingest - the graph write a refused call must never reach"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:56",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "IngestToolError - the typed enum carrying the refusal PT-P2 adds"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile_bind.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-P3 resolve_ingest_binding - the shared decision this handler must call with the user OPTION"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9163",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-253 RULING 1 - a profile must never silently carry over or fall back"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E test(ingest_profile_rebind)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is a SUBSTRING of PT-P2 test(ingest_profile) and both run under -p hylla-mcp, so the two commands are NOT disjoint - that is why this droplet is blocked_by PT-P2. It is additionally blocked_by PT-P4 because PT-P4 edits crates/hylla-cli, which this crate suite does not compile but the cascade shared workspace check does.",
+    "FALSIFIER, must be RUN and go RED, and it mutates THIS node production file: gate the resolve_ingest_binding call on the parameter being present - the acceptance must go RED because the call succeeds and writes a graph. Then, separately, move the call to AFTER the ingest at crates/hylla-mcp/src/tools/ingest.rs:649 - the same acceptance must go RED on the zero-nodes half. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

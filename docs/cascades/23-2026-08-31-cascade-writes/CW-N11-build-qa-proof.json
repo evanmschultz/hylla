@@ -32,7 +32,13 @@
   "require_children_complete": false,
   "target_id": "CW-N11",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "cascade-qa-proof",
+      "body": "OWED NON-WRITABLE FIELD EDIT: outcome.evidence carries DRIFTED CITATIONS and STALE TELEMETRY. node.py outcome is WRITE-ONCE and refused the legitimate repair verbatim: \"REFUSED: CW-N11-build-qa-proof already has an outcome \u2014 outcomes are written once\" (exit 2). Only the orchestrator can apply. RE-DERIVED 2026-09-01 against real bytes. evidence[0] replace with: GUARD AS CLAIMED: node.py:89-95 _pieces counts AS TYPED; :341-343 counts BEFORE _split, PATH_SHAPED only; :347-348 tautological for prose; compare+die :360-364 AFTER emptying refusal :349-351. evidence[3] replace with: CONTROLS GREEN: wholly-blank paths :1109-1112, DOUBLED-comma prose :1123-1128. node_test.py 112/112 passed (executed 2026-09-01). evidence[5] replace with: MINOR node.py:319-321 says counted after the split; count is BEFORE :341. evidence[6] replace with: crates IS oracled - path_shaped_piece_cases ranges over under_test().PATH_SHAPED at node_test.py:203,207 and generates eaten_piece_cases per member at :159-192, so the MINOR crates-untested finding is REFUTED at HEAD; INFO sizing CW-N11.json:25-30 zeros unchanged. UNMAPPED, do not guess: evidence[1] :511-516/:588-594 and evidence[2] :577,582,587 name spans from a pre-97-case node_test.py and no current construct was matched to them this session; pristine_text is STILL :67-73 and that citation stands."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

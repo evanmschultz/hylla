@@ -1,0 +1,33 @@
+{
+  "id": "CW-N24-build-qa-falsification",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N24 honest scope + generated cycle depth",
+  "objective": "FALSIFICATION LENS on CW-N24, the fourth round of a repair chain that has narrowed each time: inert oracle, then enumerated members, then syntactic payload match, then analyser blind spots. Your job is to decide whether it has actually converged or merely moved again.\n\nTHE CHECK IS NOW HONESTLY LABELLED A GUARD, not an oracle, and its docstring names what it does NOT follow: attribute-parked paths, string round-trips, runtime-chosen verbs, a cascade dir arriving from config or another module, subprocess or shell redirect, writers outside the directory. **A blind spot that is NAMED is not a finding.** Do not re-report those. Find something the docstring claims it DOES follow but does not - that is the defect class this chain exists to close, and one such clause was already found false and repaired mid-build.\n\nSECOND TARGET, the genuinely universal one: cycle cases now mint their own chain to a max depth with a self-check that the range exceeds the fixture size. Is that bound now TOTAL for the domain, or has it merely moved from 7 to 12? Can a cycle exist that the generator cannot express? A hop cap at the max depth itself is the obvious probe.\n\nTHIRD: refusal atomicity is asserted by per-record sha256 taken after setup and compared after the graded call. Find a mutation that writes and still passes - a write outside the snapshotted set, a write to a record the case did not mint, or a write-then-restore within one call.\n\nSuite is claimed 112/112. Re-derive it and report what YOU observe.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N24"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N24",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,87 @@
+{
+  "id": "CD-12",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The mapeq crate and its two-level map-equation codelength evaluator",
+  "objective": "DL-254 RULES community detection is OUR OWN pure-Rust implementation IN ITS OWN CRATE, architected so that lifting it out standalone the way bage is standalone is easy - a narrow seam and NO reaching back into Hylla-specific types from inside it. This droplet CREATES that crate and lands its FIRST seam: the objective function itself. SEAM: given a graph and a partition of it, return the two-level map-equation codelength in bits. ORACLE, and it is a real one: the codelength of a hand-computable graph and partition equals a value derived independently of this code from the Rosvall-Bergstrom two-level map equation (DOI 10.1073/pnas.0706851105, verified by Crossref content negotiation in CD-1 outcome evidence). An inert implementation cannot return a hand-checked number. WHY THE EVALUATOR COMES FIRST AND NOT THE OPTIMIZER: the optimizer is a search for the partition minimising this function, so the function is its correctness oracle; and CD-13 gating A/B needs to score OUR partition and the REFERENCE partition under ONE objective, which is impossible without an evaluator that takes an EXTERNALLY SUPPLIED partition. Both downstream needs are served by making this the first thing built. HYLLA-FREENESS IS ARCHITECTURAL NOW: nothing in this crate may name a Hylla type. The graph input is a plain node-index and weighted-edge structure this crate defines; hylla-model NodeId, Edge and SnapshotPredicate stay on the Hylla side of the seam, and CD-4 owns the adapter that converts. CD-10 guards this property; this droplet must not violate it. NO COMPILED PARTITION-AFFECTING CONSTANT: markov time and orientation are EXPLICIT ARGUMENTS of the evaluator, never defaulted here - CD-14 makes them load-bearing and CD-15 makes them required at the public seam, so this droplet takes them as plain parameters and applies them. crates/mapeq does not exist (verified: ls crates/ lists 25 hylla-* crates and no mapeq). ORCH ACTIONS, builders never do these: creating crates/mapeq/Cargo.toml, and confirming the crate name - mapeq is this planner PROPOSAL chosen because a hylla- prefixed name invites the reaching-back DL-254 forbids and would need renaming at extraction; the developer may rule otherwise and the rename is a one-line manifest change while the seam is what is expensive. Root Cargo.toml:3 members = [crates/*, xtask] picks the crate up by glob with no manifest edit - re-derive that line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CD-SEAL",
+    "CD-1",
+    "CD-16"
+  ],
+  "paths": [
+    "crates/mapeq/src/lib.rs",
+    "crates/mapeq/src/graph.rs",
+    "crates/mapeq/src/codelength.rs"
+  ],
+  "crates": [
+    "mapeq"
+  ],
+  "acceptance": [
+    "THE ORACLE. codelength over a graph and partition small enough to compute by hand returns the value the two-level map equation gives, to a declared numeric tolerance, with the hand derivation written into the test as the expected constant and its terms named. At minimum two fixtures whose expected values DIFFER: a graph partitioned into its two genuine dense blocks, and the SAME graph partitioned into one single module. An implementation returning a constant, a zero, or the same value for both fixtures FAILS. Asserting only that some finite float came back is inert-satisfied and is not this clause.",
+    "THE PARTITION IS AN INPUT, NOT AN OUTPUT. The evaluator scores a partition it did not produce, discriminated by scoring a partition constructed in the test with no call into any optimizer - because CD-13 gating requires scoring the REFERENCE partition under our objective, and an evaluator reachable only through our own optimizer cannot do that. A signature that computes its own partition internally fails this clause.",
+    "A partition that is not a partition is a TYPED ERROR naming what is wrong, never a silently scored number: a node assigned to no module, a node assigned twice, or a module id referring to nothing. Discriminated by three inputs that differ from a passing one only in that one defect each, each producing a distinct typed variant. Returning NaN, infinity or a best-effort score fails this clause - HYLLA fail-loud, no default-coercion.",
+    "MARKOV TIME AND ORIENTATION ARE EXPLICIT PARAMETERS OF THIS FUNCTION AND THE KEY IS MARKOV TIME, NOT A GAMMA. CD-1 outcome evidence establishes from mapequation/infomap v2.15.1 src/io/ParameterCatalog.cpp:631-638 that the resolution role in the map equation is played by markov time - Scale link flow to change the cost of moving between modules, higher values result in fewer modules, default 1, min 0 - and that the map equation HAS no modularity gamma. Falsifiable and gating: no identifier, field, config key, doc comment or test name introduced by this droplet contains gamma or names the parameter a resolution in the modularity sense. SPEC.md:397 INV-116 says such as a clustering gamma illustratively; DL-254 settles that ours is markov time.",
+    "NO DEPENDENCY IS ADDED BY THIS DROPLET. The crate compiles and its tests pass with an EMPTY dependencies table, discriminated by the suite running green - a builder that needs an external crate STOPS and reports BLOCKED to the orchestrator rather than adding one, per HYLLA section 2 agents NEVER cargo add. DL-254 permits a new dependency only if it is Rust with a compatible licence, and every dependency taken here is one more thing to justify at extraction."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/mapeq/src/lib.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "crate root this droplet creates"
+    },
+    {
+      "ref": "crates/mapeq/src/graph.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "hylla-free weighted graph input type"
+    },
+    {
+      "ref": "crates/mapeq/src/codelength.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "two-level map equation evaluator"
+    },
+    {
+      "ref": "Cargo.toml:3",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "members glob picks up crates/mapeq with no manifest edit"
+    },
+    {
+      "ref": "SPEC.md:397",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "label": "INV-116 resolution parameter declared and fail loud when absent"
+    },
+    {
+      "ref": "docs/cascades/16-2026-08-28-community-detection/CD-1.json",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "markov time is the resolution role - ParameterCatalog.cpp:631-638"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 200,
+    "test_loc": 170,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p mapeq -E test(codelength). Disjoint from every sibling: CD-14 runs test(declared_), CD-15 runs test(declaration_required), CD-9 children are forbidden all three filters, CD-10 and CD-11 run -p xtask, CD-3 runs -p hylla-config, CD-4 runs -p hylla-search. First droplet in the mapeq lane; the lane is strictly serial by blocked_by because every member of it selects -p mapeq.",
+    "FALSIFIER THAT MUST BE RUN AND MUST GO RED, mutating PRODUCTION code and never a test: make codelength return the module-count term only, dropping the within-module entropy contribution. The two hand-computed fixture values MUST go RED, and they must go red with DIFFERENT wrong numbers rather than both collapsing to the same one, which would show the fixtures do not discriminate. Second falsifier on the shipped path: make the partition validation accept a node assigned to no module; that typed-error test MUST go RED. A mutation that only loosens an assertion proves nothing."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

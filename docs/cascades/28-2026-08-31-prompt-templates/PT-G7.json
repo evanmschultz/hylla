@@ -1,0 +1,88 @@
+{
+  "id": "PT-G7",
+  "cascade": "prompt-templates",
+  "parent": "PT-G",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "PromptKind and PromptKind::ALL come from ONE declaration, so a variant cannot exist outside ALL",
+  "objective": "THE RANGING MECHANISM EVERY ALL-KEYED GATE IN THIS BRANCH RESTS ON, AND WHICH DOES NOT EXIST TODAY. Re-derived against real bytes this session: PromptKind is declared at crates/hylla-llm/src/prompts/mod.rs:127-138 with payload variants Code(CodeBlockKind), Paper(PaperLevel), Concept(ConceptPhase), EmbedInput and AnalogyJudge, and PromptKind::ALL at :143-:163 is a SEPARATE HANDWRITTEN array of 19 entries. The only test over it, all_enumerates_each_variant_exactly_once at :283, merely DEDUPES: add a variant plus its exhaustive lookup arm at :197 and omit it from ALL, and the array still holds 19 distinct entries and passes. DL-260 records this exact gap (docs/MVP_DECISIONS_LOG.md:9664) and rules that a coverage check keyed on ALL while described as exhaustive is the projects dominant defect wearing a different hat. PT-G1 and PT-G3 both range through ALL, so without this droplet both are universals asserted over a manually maintained finite slice. SHAPE, dependency-free and deliberately so: ONE local macro_rules declaration in crates/hylla-llm/src/prompts/mod.rs emits the PromptKind enum AND the ALL array from the SAME token list, and likewise for the payload enums CodeBlockKind, PaperLevel and ConceptPhase so the nested product is generated rather than typed twice. After it, an entry cannot be missing from ALL because there is no second place to add a variant - omission is UNCONSTRUCTIBLE rather than merely untested. NO EXTERNAL DEPENDENCY IS ADDED: strum appears in Cargo.lock only transitively and is NOT a workspace dependency, and builders never add deps - if orch prefers strum EnumIter over the local macro, that is a one-line reversal of this droplet shape and nothing else in the branch changes. SCOPE FENCE: the variant SET, the lookup arms and every template body are unchanged - this droplet moves the declaration, it does not add, remove or rename a kind, and the pinned cardinality stays 19. THE SINGLE ORACLE IS THE GENERATOR: a second invocation of the same macro over a synthetic variant list, inside the test, must produce an ALL containing exactly the variants declared to it, so a generator that drops one is caught by the generator test rather than by a count of the real enum.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R3",
+    "PT-SEAL",
+    "PT-R5",
+    "PT-R6"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/mod.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "THE GENERATOR IS TOTAL, ranged rather than sampled: the SAME macro invoked in the test over a synthetic three-variant list, one of them carrying a two-variant payload, emits an enum and an ALL array whose contents are EXACTLY those five keys in declaration order - so a generator that drops a variant, drops a payload arm, or emits an entry the list never declared fails on the synthetic instance rather than on a count of the real enum. ONE observable, the generated array of the synthetic instance, and an inert change fails it outright because no generator exists today. THE SYNTHETIC LIST IS THE INPUT, NEVER THE THING UNDER TEST: every falsifier for this clause mutates the MACRO in crates/hylla-llm/src/prompts/mod.rs, because a red produced by editing the input list proves only that the assertion reads its input.",
+    "PromptKind IS the generated declaration and has no second declaration site: the production ALL is produced by the SAME invocation that produces the enum, so ALL.len() equals the declared variant count BY CONSTRUCTION; the test pins that length at 19 and asserts every entry distinct - a LABELLED GUARD, inert-satisfied today, which can only say NO to a silently shrunk registry and can never on its own prove completeness. Completeness is proved by clause one plus the single declaration site, never by this count.",
+    "GUARD, labelled and inert-satisfied - a REGRESSION guard on a declaration move, not an oracle, and it is satisfied by changing nothing at all, which is exactly what it is for. The existing all_enumerates_each_variant_exactly_once at crates/hylla-llm/src/prompts/mod.rs:283 keeps passing unchanged and every one of the 19 keys still resolves through lookup, so the variant set, the lookup arms at :197 onward and every template body are byte-identical in behaviour. It can only say NO to a declaration move that silently changed the registry; it proves nothing about the generator, which is clause one."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:127",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptKind declared at :127-:138 - Code/Paper/Concept payload variants plus EmbedInput and AnalogyJudge; the declaration this droplet generates"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "ALL at :143-:163 - the SEPARATE handwritten 19-entry array a variant can be omitted from today"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:283",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "critical",
+      "label": "all_enumerates_each_variant_exactly_once - only DEDUPES, so an omitted variant passes; the exhibit DL-260 records"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9664",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-260 - ALL cannot serve as a universality check; a coverage test keyed on ALL and described as exhaustive is the dominant defect wearing a different hat"
+    },
+    {
+      "ref": "crates/hylla-llm/src/lib.rs:31",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the PromptKind re-export - why the workspace all-features check is mandatory here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 80,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(prompt_kind_declaration)'",
+    "cargo nextest run -p hylla-llm -E 'test(all_enumerates_each_variant_exactly_once)' and -E 'test(every_registered_type_resolves_to_a_template)' - both pre-existing, at crates/hylla-llm/src/prompts/mod.rs:283 and :272; run BOTH and report them GREEN, since a declaration move that changes the variant set or the order would show up there first.",
+    "Re-derive all three baselines BEFORE editing and report the numbers. NARROWEST-COMMAND DISJOINTNESS: -p hylla-llm is the busiest lane in this cascade - PT-R1, PT-R2, PT-R3, PT-R4, PT-R5, PT-R6, PT-T3, PT-G1, PT-G5, PT-G3, PT-G2 and PT-C7 all run it. This droplet is FIRST in the PT-G segment of that chain and holds crates/hylla-llm/src/prompts/mod.rs, which PT-R6 ALSO mutates, so it is blocked_by PT-R6 as well as PT-R5 and PT-R3; PT-G1 is blocked_by it and no agent may run the hylla-llm suite while it holds the crate.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, PromptKind is re-exported at crates/hylla-llm/src/lib.rs:31 and consumed in crates/hylla-concept/src/analogy/verdict.rs, so a generated declaration that changes a variant path breaks another crate.",
+    "FALSIFIER ONE, must be RUN and go RED, MUTATING THE MACRO IN crates/hylla-llm/src/prompts/mod.rs AND NEVER THE SYNTHETIC LIST IN THE TEST: make the macro emit the enum arms but SKIP the last declared variant when building ALL - clause one must go RED on the synthetic instance naming the missing key, while the real ALL count stays 19, which is precisely the omission the handwritten array cannot detect. Restore and show GREEN.",
+    "FALSIFIER TWO, must be RUN and go RED, same production file and same rule: make the macro DROP one payload arm when expanding a payload-carrying variant - clause one must go RED because the synthetic instance emits four keys instead of five; separately make the macro append one entry to ALL that the token list never declared - clause one must go RED on the never-declared entry rather than on the count alone, which discriminates a generator that is total from one that merely produces the right number. Restore both and show GREEN.",
+    "FALSIFIER THREE, THE ONE THAT SHOWS THE GUARD IS ONLY A GUARD, must be RUN and go RED, same production file: revert ALL to a handwritten array beside the generated enum AND omit one variant from it - the clause-two pin must go RED at 18 while clause one on the synthetic instance stays GREEN, which is the exact evidence that the pin can only say NO and that completeness rests on the single declaration site. Note the honest limit and do NOT overclaim it: a handwritten array carrying all 19 entries would pass the pin, so this falsifier proves the pin detects a SHRUNK registry and nothing more. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

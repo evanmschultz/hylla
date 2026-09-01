@@ -1,0 +1,55 @@
+{
+  "id": "CW-N12-build-qa-falsification-r2",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of CW-N12",
+  "objective": "Grade CW-N12, which changed .claude/skills/cascade/node.py - the ONLY write path for cascade records. It made the `parent` field repairable in place, a dev-ruled and deliberate narrowing of the create-only contract, chosen over deleting and re-minting four mis-parented records. The one-line set membership is NOT the work - the guards are. Judge the refusal of an unresolvable parent, of self-parenting, and of a CYCLE AT ANY DEPTH, which is the case a single-hop self-check misses entirely. Judge also that null stays expressible, since a cascade root and a root-targeting twin both legitimately have no parent, and that seams, unknowns and sizing remain create-only - that last one is what proves the contract was narrowed rather than opened. FORMAT.md had to move in the same change; check that it actually matches the new behaviour. WHAT TO SETTLE YOURSELF, none of it pre-confirmed: whether the guard sits where the record claims; whether a refusal really leaves the record BYTE-IDENTICAL rather than merely exiting nonzero; whether the paired control still succeeds, so the change did not buy its clause by refusing everything; and whether any pre-existing guard was shadowed or had its message silently changed. RE-DERIVE every path, symbol and line - sibling droplets have shifted this file repeatedly this session, so any number you are given is a hint. Use rg -n, never rg -r, which consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Counts are telemetry. Say UNVERIFIED where you cannot settle something and assign your own severities. EXECUTE, do not derive: python3 -B .claude/skills/cascade/node_test.py and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Report both verbatim. The checker is RED for reasons that PREDATE this droplet - split verdicts and owed reruns across the cascade - so judge whether anything in its output is attributable to THIS change rather than treating the colour as a verdict on it. YOUR LENS IS FALSIFICATION: can it be FALSE? Consider, none pre-confirmed: a route that still slips through; a value that is one thing by one definition and another by a second; a refusal that leaves the record altered; a control that passes for the wrong reason; a guard whose absence no test would notice. VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks on our own tooling - this is internal build-process tooling for a local-first developer tool, not a security product.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N12",
+    "CW-N12-build-qa-proof",
+    "CW-N1",
+    "CW-N2-build-qa-proof",
+    "CW-N11",
+    "CW-N2",
+    "CW-N3-build-qa-proof",
+    "CW-N1-build-qa-proof",
+    "CW-N10",
+    "CW-N3",
+    "CW-N11-build-qa-proof",
+    "CW-N10-build-qa-proof"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CW_N12_R2_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/CW-N12-build-qa-falsification-r2.jsonl",
+      "VERDICT: REFUTED\n\n1. MAJOR \u2014 The \u201ccycle at any depth\u201d falsifier proves only the two enumerated depths. Capping the production ancestry walk at three hops in [scratch node.py](/private/tmp/hylla-gate/CW-N12-r2.yySUAt/depthcap/.claude/skills/cascade/node.py:245) left the suite **103/103 green**, yet accepted the four-node cycle `A \u2192 D \u2192 C \u2192 B \u2192 A`. Current production correctly refuses that cycle, but the required mutation does not discriminate the universal claim.\n\n2. MAJOR \u2014 The repaired \u201conly writer\u201d oracle is syntactic, not mechanism-complete. [_json_writes](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:541) detects `json.dumps` only when nested directly inside the write call. An actual production bypass using `payload = json.dumps(...)` followed by `path.write_text(payload)` in [scratch regen_twins.py](/private/tmp/hylla-gate/CW-N12-r2.yySUAt/writeralias/.claude/skills/cascade/regen_twins.py:78) still passed **103/103**. This also makes the docstring\u2019s claim that it detects the write \u201cmechanism\u201d untrue under HYLLA \u00a78. Current [regen_twins.py](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/regen_twins.py:82) does route through `node.py`; the regression oracle does not establish that invariant.\n\n3. MAJOR \u2014 The prior citation finding remains open. [CW-N12-build-qa-proof.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/23-2026-08-31-cascade-writes/CW-N12-build-qa-proof.json:50) cites `node.py:661-665` for `--null`, now at [node.py:673](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node.py:673). Its parent-control and create-only references now resolve to unrelated tests; the current cases are at [node_test.py:970](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:970), [node_test.py:1014](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:1014), and [node_test.py:1019](/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_test.py:1019).\n\n4. MINOR \u2014 The new `PATH_SHAPED` ranging oracle is genuine. Weakening production logic for `crates` produced **99/103**, red on its four refusal cases; adding a new accepted member automatically grew the suite to **108/108**. Clause 1 is an ORACLE overall; clause 2 is honestly a GUARD.\n\n5. MINOR \u2014 Required live validation observed **103/103 passed**. The checker reported verbatim header `nodes=65  qa_nodes=39  problems=199  advisories=7` and `RESULT: RED`; its CW-N12 entries are split-verdict/concurrency/rerun-record issues, not failures of the current parent implementation.\n\n6. MINOR \u2014 All mutations were confined to `/private/tmp/hylla-gate/CW-N12-r2.yySUAt`. No repository file was modified by this audit."
+    ],
+    "ts": "2026-09-01T04:35:04Z"
+  }
+}
