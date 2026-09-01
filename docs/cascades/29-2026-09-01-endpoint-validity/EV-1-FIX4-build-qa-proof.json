@@ -1,0 +1,52 @@
+{
+  "id": "EV-1-FIX4-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-1-FIX4 build-QA proof: is the aggregate really gone and the fork correctly executed",
+  "objective": "IS EV-1-FIX4 SUPPORTED? It is the FOURTH repair of one invariant and each previous repair was passed by a proof lens and then refuted by the falsification twin - call-site coverage, then input-form, then batch endpoint, then a per-IDENTITY max standing in for a per-GENERATION value. DO NOT TREAT A GREEN SUITE AS THE ANSWER; all three earlier repairs had green suites. The claim is that each open embedding now correlates to the UNIQUE node window CONTAINING its version_start, leaving no aggregate anywhere on the sweep path. RE-DERIVE EVERY LINE NUMBER: the correlation around crates/hylla-storage-libsql/src/vector.rs:770-793, the four-case classification around :881-935, the independent verification read around :825. THE DISCRIMINATING CONSTRUCTION is an identity closed, reopened and closed AGAIN with a first-generation embedding: a single-closed-window identity CANNOT distinguish the fix from the bug, because max and the correlated value are then the SAME NUMBER - which is exactly why three rounds missed it. THIS NODE ALSO EXECUTED A SEMANTIC FORK THE ORCHESTRATOR RULED, INVERTING AN EXISTING ASSERTION, and grading that inversion is part of your job rather than something to take on trust.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX4"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "CLAUSE 1: the generation test asserts the endpoint EXACTLY at the bounding close, and would fail against the identity-wide maximum. Confirm the fixture really builds two separate closed windows plus a first-generation embedding, and that the assertion is on the exact value rather than on the row merely being closed.",
+    "CLAUSE 2, THE AGGREGATE RECOGNISER, GRADED AS A GUARD: no max, GROUP BY, count or sum on the sweep path. Run it and report every hit with its context, confirming any survivor is genuinely unrelated. NAME WHAT THE RECOGNISER MISSES - the builder already named three classes it cannot see, including an aggregate expressed without those tokens such as a correlated subquery or ORDER BY with LIMIT 1. Verify no such spelling is present, since the recogniser itself cannot.",
+    "CLAUSE 3, THE FORK. a_reopened_identity_keeps_its_open_embedding_window is GONE and replaced by an assertion of the EXACT INVERSE. Grade whether the inversion is CORRECT, not merely whether it was done: under the ruling, top_k filters the EMBEDDING window, so a stale prior-generation row left open serves stale content at HEAD. Confirm the over-sweep concern the old test carried is genuinely now held by the live-generation test PLUS the route-level observer, and say so if it is not.",
+    "CLAUSE 4, THE OTHER TWO CHANGED ASSERTIONS: the negative-endpoint test inverted from silent Ok to fail-loud, and the backwards-window test detail moved because that case is now the no-bounding-window case. Verify BOTH still assert a typed error naming the node, and that the original guarantee - a negative value never becomes a version_end - is genuinely KEPT rather than traded away.",
+    "CLAUSE 5, THE FOUR CASES ARE DISTINCT: unbounded fails loud; an OPEN bounding window is skipped as a live generation; a NEGATIVE close fails loud; a GDD WORKING-BAND close is skipped silently and deliberately. Confirm no two collapse into one predicate and that the working-band skip is the ONLY silent one.",
+    "CLAUSE 6, THE VERIFICATION READ IS GENUINELY A DIFFERENT SHAPE, not the sweep query renamed. It must share NO correlation predicate with the sweep. VERIFY THE CONDITIONAL SAFETY THE BUILDER NAMED: it does not run at all on an empty candidate set, which is safe ONLY because the candidate query excludes nothing on the embedding side. Confirm that is true TODAY and state that a future WHERE filter there turns the early return into a real blind spot (GUARD)",
+    "CLAUSE 7: the route-level observer through the public plain apply path exists and is independent of the in-module unit test, so the over-sweep property no longer rests on a single assertion.",
+    "CLAUSE 8, NO REGRESSION AND SIZING. Suite 405 run / 404 pass / 1 fail with the ONLY failure being the EV-2 probe, which must FAIL and not pass. Both probe blobs at their anchored ids. THE BUILDER FLAGGED THE RECORDED SIZING AS A MATERIAL UNDERCOUNT and correctly did not self-author a replacement - RE-DERIVE IT and report the drift."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings",
+    "READ-ONLY on git and on code. You verify; you do not repair. DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER docs/ - INCLUDING VIA node.py. You do not record your own outcome and you do not set your own status; the builder of EV-1-FIX3 did exactly that and froze its node as self-certified.",
+    "Do not create any file under .claude/skills/cascade/ or anywhere under crates/*/tests/ - a stray rustfmt-dirty file there BLOCKS ALL COMMITS repo-wide, which happened on this very cascade today.",
+    "If a suite result surprises you in EITHER direction, cargo clean -p hylla-storage-libsql and re-run before believing it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
