@@ -1,0 +1,90 @@
+{
+  "id": "PT-T3",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the production bridge from a declared semantic kind to a registry key",
+  "objective": "THE SEAM PLAN-QA FOUND NAMED BUT UNOWNED, and the reason PT-G2 could go green by construction: the registry key is the COMPILED enum PromptKind (crates/hylla-llm/src/prompts/mod.rs, variants at :115-:137, ALL at :143, lookup at :197) while coverage is defined over PT-T DECLARED semantic kinds. With no PRODUCTION function joining them, PT-G2 builder would have had to author the mapping inside its own test and the gate would certify a test-local mapping that trivially passes. This droplet builds that join IN PRODUCTION. SHAPE: a new crates/hylla-llm/src/prompts/taxonomy.rs exposing one function that takes a RAW node kind string, resolves it to a declared semantic kind through PT-T resolve, and maps that semantic kind onto a PromptKind - returning a typed fail-loud error naming the raw kind when the map does not cover it, and a DIFFERENT typed fail-loud error naming the semantic kind when the map covers it but no registry key exists for it. THE TWO ERRORS ARE NOT COSMETIC: they are what makes PromptError::Unregistered (crates/hylla-llm/src/prompts/mod.rs, declared and never constructed today) CONSTRUCTIBLE, which is what makes PT-R3 both-miss arm and PT-G2 open-universe arm writable at all. DEPENDENCY, FLAGGED TO ORCH, BUILDER MUST NOT ADD IT: hylla-llm gains hylla-config as a normal dependency, already flagged on PT-M and acyclic because crates/hylla-config/Cargo.toml carries ZERO hylla-star dependencies. This supersedes PT-G2 dev-dep proposal and its alternative-home fork - both are withdrawn. SCOPE FENCE: this changes NOTHING about how hylla-ingest mints NodeCore.kind and does NOT close DL-195. THE SINGLE ORACLE IS THE RETURN OF THAT ONE FUNCTION across its three arms.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R2",
+    "PT-T"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/taxonomy.rs",
+    "crates/hylla-llm/src/prompts/mod.rs",
+    "crates/hylla-llm/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A raw node kind the declared map covers, whose semantic kind has a registered template, resolves through this ONE production function to that PromptKind; a raw kind the map does NOT cover returns the typed error naming the raw kind; and a semantic kind the map DOES cover with no registered template returns the typed unregistered error naming the semantic kind - accept-versus-control on one function, so a bridge that folds unknown kinds onto a nearest match fails the second arm and a bridge that cannot express an unregistered key fails the third."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:197",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "lookup - the exhaustive PromptKind match this bridge feeds"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptKind::ALL - 19 compiled keys, the CLOSED half of the join"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:27",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptError - Unregistered is declared here and has ZERO construction sites today; this droplet makes it constructible"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:79",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "from_bage_kind - the compiled synonym fold this bridge replaces on the prompt path"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:5001",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-195 - the universe of raw kinds is OPEN, 92 measured, 3 recognised"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/taxonomy.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the new bridge module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 85,
+    "test_loc": 110,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E 'test(taxonomy)'",
+    "Re-derive that filter baseline BEFORE editing and report both numbers.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet adds a dependency edge and a PromptError variant, and PromptError is re-exported at crates/hylla-llm/src/lib.rs.",
+    "FALSIFIER, must be RUN and go RED: replace the uncovered-raw-kind error with a fold onto a nearest registered kind - the second arm must go RED by returning a PromptKind for a kind the map never declared, which is the exact DL-195 synonym-fold defect; separately make the unregistered-semantic-kind path return a registered key - the third arm must go RED. Restore both and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

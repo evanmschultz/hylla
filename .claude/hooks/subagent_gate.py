@@ -511,6 +511,19 @@ MECHANISM_DENY = (
 
 # Commands that mutate the filesystem, mapped to which argv positions are
 # targets. `ALL` = every non-flag token is a target.
+#
+# ON THE MECHANISM ARM THIS WHOLE SET IS REFUSED ON A REPO PATH, deliberately
+# and not as a side effect. `rm`, `truncate`, `shred`, `dd`, `patch`, `unlink`,
+# `tee`, `cp`, `mv`, `install` and `ln` change tracked bytes; `chmod` and
+# `chown` change the mode git tracks alongside them. None leaves a tool call to
+# reconcile the change against, which is the whole boundary.
+#
+# `mkdir` and `rmdir` are the arguable pair — a directory holds no bytes and git
+# records no empty one — and they stay refused anyway, because Write and Edit
+# create their own parents, so nothing legitimate is inside the refusal and a
+# per-command carve-out would have to be re-justified on every future entry.
+# The refusal is loud and names Edit/Write, so an agent that genuinely needs one
+# reports BLOCKED rather than routing around.
 MUTATING_CMDS = {
     "cp": "LAST", "mv": "LAST", "install": "LAST", "ln": "LAST",
     "rm": "ALL", "mkdir": "ALL", "rmdir": "ALL", "touch": "ALL",
@@ -1178,8 +1191,30 @@ def _deny_write(target: str) -> str:
             f"personas may write ONLY under {WRITE_ROOT}/ (DL-211).")
 
 
-def write_segment_verdict(tokens, segment: str,
-                          root: str = WRITE_ROOT) -> str | None:
+# Commands that move the shell's cwd. `_confined` places a relative target
+# against REPO_ROOT, which IS the shell's base only until one of these runs.
+DIR_CHANGERS = frozenset({"cd", "pushd", "popd", "chdir"})
+
+
+def _placeable(target: str, dir_changed: bool) -> bool:
+    """False when argv alone cannot say where a target lands.
+
+    A relative path is placeable only while the shell still stands at
+    REPO_ROOT. Past a directory change the gate's base and the shell's differ,
+    and the SAME resolution that merely over-denies on the region arm (where
+    outside-the-root means deny) under-denies on the mechanism arm (where
+    inside-the-root means deny) — a fail-closed weakness inverted into a
+    fail-open one. So the mechanism arm refuses rather than answering against a
+    root it cannot show is the shell's.
+    """
+    if not dir_changed:
+        return True
+    p = target.strip().strip("'\"")
+    return not p or os.path.isabs(p)
+
+
+def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
+                          dir_changed: bool = False) -> str | None:
     """Deny reason for a write this persona may not make, or None if allowed.
 
     `root` selects the QUESTION, not merely the boundary. WRITE_ROOT asks
@@ -1187,18 +1222,23 @@ def write_segment_verdict(tokens, segment: str,
     the shell writes repo files at all, so the verdict inverts and the command
     allowlist drops out: the personas that arm serves legitimately run any
     toolchain, and refusing them by NAME is the boundary HYLLA.md §1 rules out.
+
+    A segment may run SEVERAL commands — a compound construct is not a
+    separator, so `then tee <path>` survives `split_segments` intact and every
+    command word in it must be judged, not just the first. Shared with the git
+    arm through `command_word_indices`: one rule, one implementation.
+
+    Tokens are NOT paren-re-split here, unlike the git arm. shlex has already
+    dropped the quotes, so `rg 'fn foo()'` is indistinguishable from a real
+    subshell — and this arm, which refuses an unrecognised command word, would
+    turn that ambiguity into a refusal of an ordinary read.
     """
     mechanism = root == MECHANISM_ROOT
-    i = _effective_cmd_index(tokens)
-    if i is None:
-        return UNNAMEABLE_CMD_DENY
-    if i >= len(tokens):
-        return None
-    cmd = os.path.basename(tokens[i])
-    args = tokens[i + 1:]
 
-    # Redirections first: a segment whose operator has no target is refused for
-    # THAT reason, and a bare operator has no command word to judge.
+    # Redirections first, and once for the whole segment: a redirection belongs
+    # to the segment's text, not to any one command word. An operator with no
+    # target is refused for THAT reason, and a bare operator has no command word
+    # to judge.
     for kind, target in _redirections(segment):
         if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
             continue  # no repo file is written
@@ -1213,18 +1253,34 @@ def write_segment_verdict(tokens, segment: str,
                     f"confined to {WRITE_ROOT}/ (DL-211). Simplify the "
                     "command.")
         if mechanism:
-            if _confined(target, root):
+            if not _placeable(target, dir_changed) or _confined(target, root):
                 return MECHANISM_DENY
         elif not _confined(target):
             return (_deny_write(target) + " Report BLOCKED with what you "
                     "needed written.")
 
+    for i in command_word_indices(tokens):
+        if i is None:
+            return UNNAMEABLE_CMD_DENY
+        reason = _write_command_verdict(tokens, i, root, mechanism, dir_changed)
+        if reason:
+            return reason
+    return None
+
+
+def _write_command_verdict(tokens, i: int, root: str, mechanism: bool,
+                           dir_changed: bool) -> str | None:
+    """Deny reason for the single command word at `i`, or None."""
+    cmd = os.path.basename(tokens[i])
+    args = tokens[i + 1:]
+
     if mechanism:
         in_place, edited = _inplace_scan(cmd, args)[:2]
         # No operand means the edited path is not visible in argv — a glob or a
         # variable — so containment is unprovable and the arm FAILS CLOSED.
-        if in_place and (not edited or any(_opaque(t) or _confined(t, root)
-                                           for t in edited)):
+        if in_place and (not edited
+                         or any(_opaque(t) or not _placeable(t, dir_changed)
+                                or _confined(t, root) for t in edited)):
             return MECHANISM_DENY
     elif cmd not in CONFINED_TOOLS:
         # The word AS WRITTEN, not `cmd`: the basename is what the exemption is
@@ -1296,7 +1352,7 @@ def write_segment_verdict(tokens, segment: str,
                 f"{WRITE_ROOT}/ cannot be proven — denied (DL-211). "
                 "Spell the path out literally.")
         if mechanism:
-            if _confined(t, root):
+            if not _placeable(t, dir_changed) or _confined(t, root):
                 return MECHANISM_DENY
         elif not _confined(t):
             return (f"`{cmd}`: " + _deny_write(t) + " Report BLOCKED to "
@@ -1489,6 +1545,41 @@ def _word_break(tokens):
             out.append("(")
         out += [")"] * tail
     return out
+
+
+def _has_unquoted_paren(text: str) -> bool:
+    """True when a `(` or `)` in `text` reaches the shell as a METACHARACTER.
+
+    `split_segments` cuts on `; | & && || newline` and NOTHING else, so a paren
+    — subshell open or close, case-arm terminator, function-definition suffix —
+    never ends a segment and the command word behind it hides inside one. The
+    fix is to re-split the tokens, which is what the git arm has always done;
+    what stopped the write arm doing it is that shlex drops the quotes, leaving
+    `rg 'fn foo()'` indistinguishable from a subshell and denying an ordinary
+    read.
+
+    The RAW segment still carries the quoting, so asking it — rather than the
+    tokens — separates the two: only an unquoted paren opens a command position,
+    and a quoted or backslash-escaped one stays the data it is.
+    """
+    quote, i, n = "", 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+            i += 1
+        elif c == "\\":
+            i += 2
+        elif c in "'\"":
+            quote, i = c, i + 1
+        elif c in "()":
+            return True
+        else:
+            i += 1
+    return False
 
 
 def command_word_indices(tokens):
@@ -1731,13 +1822,18 @@ def _git_command_verdict(tokens, i: int) -> str | None:
 
 
 def command_verdict(command: str, write_confined: bool, depth: int = 0,
-                    mechanism: bool = True) -> str | None:
+                    mechanism: bool = True,
+                    dir_changed: bool = False) -> str | None:
     """Deny reason for a whole command string, or None — recursing into shell payloads.
 
     `write_confined` and `mechanism` select the two INDEPENDENT questions of the
     module docstring, and a persona may face both: an unnameable one is confined
     by REGION and still owes the MECHANISM answer. Defaulting `mechanism` on
     keeps a caller that forgets it fail-closed.
+
+    `dir_changed` is carried FORWARD across segments because that is where a
+    directory change acts: `cd x` and the write that follows it are separated by
+    `&&`, so no single segment can see both.
     """
     command, substitutions = _mask_substitutions(_prerender(command))
     for body in substitutions:
@@ -1768,17 +1864,24 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
                 # tokenizer resolves cannot be shown to write no repo file.
                 return MECHANISM_DENY
             continue
+        # A paren is the ONE command-position opener `split_segments` cannot
+        # see, so it is re-split here — once, for every arm plus `_changes_dir`,
+        # since a subshell hides a directory change as readily as a write.
+        if _has_unquoted_paren(segment):
+            tokens = _word_break(tokens)
         reason = git_segment_verdict(tokens)
         if reason:
             return reason
         # Mechanism first: it names the missing tool call, which is the
         # actionable cause for every persona that holds Edit/Write.
         if mechanism:
-            reason = write_segment_verdict(tokens, segment, MECHANISM_ROOT)
+            reason = write_segment_verdict(tokens, segment, MECHANISM_ROOT,
+                                           dir_changed)
             if reason:
                 return reason
         if write_confined:
-            reason = write_segment_verdict(tokens, segment)
+            reason = write_segment_verdict(tokens, segment, WRITE_ROOT,
+                                           dir_changed)
             if reason:
                 return reason
         for payload in _carrier_payloads(tokens):
@@ -1787,10 +1890,19 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
                         "denied, because what it runs cannot be shown "
                         "permitted. Report BLOCKED to the orchestrator.")
             reason = command_verdict(payload, write_confined, depth + 1,
-                                     mechanism)
+                                     mechanism, dir_changed)
             if reason:
                 return reason
+        # AFTER the segment is judged: a cd binds what FOLLOWS it, and asking
+        # first would refuse the very segment that names its own base.
+        dir_changed = dir_changed or _changes_dir(tokens)
     return None
+
+
+def _changes_dir(tokens) -> bool:
+    """True if any command word in this segment moves the shell's cwd."""
+    return any(i is not None and os.path.basename(tokens[i]) in DIR_CHANGERS
+               for i in command_word_indices(tokens))
 
 
 def main() -> int:

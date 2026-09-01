@@ -567,6 +567,50 @@ CASES = [
     ("builder writes code through the shell",
      "cat > crates/hylla-model/src/lib.rs", BUILD, "DENY-MECHANISM"),
     ("builder runs python", "python3 -B foo.py", BUILD, "ALLOW"),
+    # --- a compound construct is not a separator, and the write arm judged only
+    # the segment's FIRST word. `split_segments` cuts on `;` and `|`, so the
+    # keyword arrives in command position and the write behind it was never
+    # asked about. All four forms measured ALLOWING against the real hook.
+    # RED-BEFORE / GREEN-AFTER.
+    ("write behind `then` — THE MEASURED BYPASS",
+     "echo pwned | if true; then tee crates/hylla-model/src/lib.rs; fi",
+     BUILD, "DENY-MECHANISM"),
+    ("write behind a `for` body",
+     "for x in 1; do tee crates/hylla-model/src/lib.rs; done",
+     BUILD, "DENY-MECHANISM"),
+    ("write behind a `while` body",
+     "while true; do tee crates/hylla-model/src/lib.rs; done",
+     BUILD, "DENY-MECHANISM"),
+    ("write behind `else`",
+     "if false; then :; else tee crates/hylla-model/src/lib.rs; fi",
+     BUILD, "DENY-MECHANISM"),
+    ("a redirection behind a keyword",
+     "if true; then echo x > HYLLA.md; fi", BUILD, "DENY-MECHANISM"),
+    # A keyword-shaped word in ARGUMENT position must stay an argument, or the
+    # fix above buys a false deny for every ordinary read.
+    ("a keyword-shaped argument is not a command word",
+     "wc -l done", BUILD, "ALLOW"),
+    ("a quoted paren is not a subshell for the write arm",
+     "rg -n 'fn foo()' crates/", BUILD, "ALLOW"),
+    # --- a relative target is placed against REPO_ROOT, which is the shell's
+    # base only until a `cd`. On the region arm the mismatch over-denies; on the
+    # mechanism arm the polarity inverts and the SAME mismatch let a repo write
+    # through. Measured ALLOWING against the real hook. RED-BEFORE/GREEN-AFTER.
+    ("relative write after a cd — THE MEASURED BYPASS",
+     "cd crates && tee ../HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("relative redirection after a cd",
+     "cd crates && echo x > ../HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("cd through pushd is the same move",
+     "pushd crates && tee ../HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a cd inside a shell payload binds that payload",
+     "bash -c 'cd crates && tee ../HYLLA.md'", BUILD, "DENY-MECHANISM"),
+    # The cd binds what FOLLOWS it. Asking first would refuse the segment that
+    # names its own base, and an absolute target is placeable regardless.
+    ("a bare cd writes nothing", "cd crates", BUILD, "ALLOW"),
+    ("an absolute target survives a cd",
+     "cd crates && tee /private/tmp/out.txt", BUILD, "ALLOW"),
+    ("a cd with no write is not a write",
+     "cd crates && cargo check -p hylla-model", BUILD, "ALLOW"),
     # Each non-builder unconfined persona is named LITERALLY: confining one by
     # omission disables the work it is assigned. cas_probe executes GF-P1.
     ("cas_probe runs python3", "python3 -B probe.py", "cas_probe", "ALLOW"),

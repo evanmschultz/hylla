@@ -700,25 +700,37 @@ mod tests {
     /// comment and would then read the remainder as code, which is exactly the
     /// hole a false claim can be written into. A depth counter closes it.
     ///
-    /// BOUND, TAKEN DELIBERATELY: string literals are not tracked, so a `//` or
-    /// `/*` inside a literal opens a span here. The lock reads three files this
-    /// repo owns, and the error direction is toward reading MORE prose. Both
-    /// halves now read one source, so widening reaches both — with OPPOSITE
-    /// consequences, which is the part to hold onto. The denial half only gains
-    /// haystack, so it can only red, loudly. The affirmative half is a bare
-    /// presence check and this file is one of its own sites, spelling the
-    /// guarantee needle as a CODE string literal: an UNTERMINATED `/*` above
-    /// that literal swallows the remainder of the file into one span, the
-    /// needle is then found in "prose", and the affirmative half passes on this
-    /// file with every doc comment deleted — SILENTLY GREEN. That, not the
-    /// denial half's loud red, is the hazard of the untracked literal, and
-    /// nothing locks it: it is inert only because the first `/*` here opens the
-    /// module documentation and every literal `/*` below is balanced. Tracking
-    /// literals means raw-string hash counting and escape rules — a second
-    /// lexer, bought for nothing at this scope.
+    /// BOUND, TAKEN DELIBERATELY AND LOCKED BY
+    /// [`no_gated_file_leaves_a_block_comment_opener_unbalanced`]: string
+    /// literals are not tracked, so a `//` or `/*` inside a literal opens a span
+    /// here. The lock reads three files this repo owns, and the error direction
+    /// is toward reading MORE prose. Both halves now read one source, so
+    /// widening reaches both — with OPPOSITE consequences, which is the part to
+    /// hold onto. The denial half only gains haystack, so it can only red,
+    /// loudly. The affirmative half is a bare presence check and this file is
+    /// one of its own sites, spelling the guarantee needle as a CODE string
+    /// literal: an UNBALANCED `/*` literal swallows the remainder of the file
+    /// into one span, the needle is then found in "prose", and the affirmative
+    /// half passes on this file with every doc comment deleted — SILENTLY
+    /// GREEN. That, not the denial half's loud red, is the hazard of the
+    /// untracked literal, and it is what the named test holds: a gated file
+    /// carrying an unbalanced opener FAILS instead of going quietly green.
+    /// Tracking literals means raw-string hash counting and escape rules — a
+    /// second lexer, bought for nothing at this scope.
     fn comment_spans(source: &str) -> Vec<&str> {
+        comment_scan(source).0
+    }
+
+    /// [`comment_spans`], plus whether the scan ended with every block comment
+    /// closed.
+    ///
+    /// The flag is the observable the bound above rests on. Rust rejects a
+    /// genuinely unterminated block comment, so a file that compiles yet ends
+    /// with a span still open opened it from a string literal.
+    fn comment_scan(source: &str) -> (Vec<&str>, bool) {
         let bytes = source.as_bytes();
         let mut spans = Vec::new();
+        let mut balanced = true;
         let mut i = 0;
         while i + 1 < bytes.len() {
             if bytes[i] == b'/' && bytes[i + 1] == b'/' {
@@ -741,6 +753,7 @@ mod tests {
                     }
                 }
                 if depth > 0 {
+                    balanced = false;
                     i = bytes.len();
                 }
                 spans.push(&source[start..i]);
@@ -748,7 +761,7 @@ mod tests {
                 i += 1;
             }
         }
-        spans
+        (spans, balanced)
     }
 
     /// The string body of a `doc` attribute line, else `None`.
@@ -856,7 +869,10 @@ mod tests {
         let block_prose = normalise(
             comment_spans(source)
                 .into_iter()
-                .filter(|span| span.starts_with("/*"))
+                // Spelled in halves: written whole it is a block-comment opener
+                // with no terminator, and this file is one of the lock's own
+                // sites, so it would swallow everything below into one span.
+                .filter(|span| span.starts_with(concat!("/", "*")))
                 .flat_map(str::lines)
                 .map(str::trim_start),
         );
@@ -865,6 +881,26 @@ mod tests {
             "{path}: no block comment carries {PARSER_GUARANTEE:?}, so the block \
              branch of the lexer decides nothing at any real site"
         );
+    }
+
+    /// Holds [`comment_spans`]'s stated bound instead of asserting it. The
+    /// lexer is safe without literal tracking only while no gated file carries
+    /// an unbalanced block-comment-opener literal, and that condition was
+    /// written down, believed, and silently false. Rust rejects a genuinely
+    /// unterminated comment, so a compiling file whose scan ends still open
+    /// opened it from a literal — and that literal is exactly the swallow that
+    /// lets the affirmative half pass with every doc comment deleted.
+    #[test]
+    fn no_gated_file_leaves_a_block_comment_opener_unbalanced() {
+        for (path, source) in GATE_DOC_SITES {
+            assert!(
+                comment_scan(source).1,
+                "{path}: a block comment opener is never terminated. This file \
+                 compiles, so that opener is a string literal, and it swallows \
+                 the remainder of the file into one comment span — spell it in \
+                 halves"
+            );
+        }
     }
 
     /// A synthetic file in the shape of the real sites: `module_doc` verbatim,

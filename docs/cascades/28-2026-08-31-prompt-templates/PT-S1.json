@@ -6,14 +6,15 @@
   "kind": "build",
   "lens": null,
   "title": "DDL_V12 rebuilds prompt_templates onto a three-column PK carrying profile",
-  "objective": "Append DDL_V12 to crates/hylla-settings/src/migrate.rs in the established step-wise form (a new frozen DDL_V{n} const keyed on the pre-step version, plus a SCHEMA_VERSION bump 11 to 12), rebuilding prompt_templates as (profile, node_type, action, template, updated_at) with PRIMARY KEY (profile, node_type, action). SQLite cannot widen an existing PRIMARY KEY in place, so the step is create-new / copy-across / drop / rename inside the migration transaction, and every pre-existing v11 row is copied with profile set to the reserved default name. This droplet changes SCHEMA ONLY - the repo in prompt.rs still compiles against the old column list only because the rebuilt table keeps the same column NAMES plus one; making the repo profile-aware is PT-S2 and MUST NOT be done here.",
+  "objective": "Append DDL_V12 to crates/hylla-settings/src/migrate.rs in the established step-wise form (a new frozen DDL_V{n} const keyed on the pre-step version, plus a SCHEMA_VERSION bump 11 to 12 at crates/hylla-settings/src/migrate.rs:34), rebuilding prompt_templates as (profile, node_type, action, template, updated_at) with PRIMARY KEY (profile, node_type, action). SQLite cannot widen an existing PRIMARY KEY in place, so the step is create-new, copy-across, drop, rename inside the migration transaction, and every pre-existing v11 row is copied with profile set to PT-S0 DEFAULT_PROFILE - cited as that symbol, never restated as a literal. THE MINIMAL REPO REPAIR IS IN SCOPE AND MANDATORY, because without it this droplet leaves its own crate RED and no filter would show it: crates/hylla-settings/src/prompt.rs:42-45 INSERTs the four old columns and targets ON CONFLICT(node_type, action), which after the rebuild matches no PRIMARY KEY or UNIQUE index and omits a NOT NULL column - a SQLite RUNTIME error, not a compile error, reddening prompt.rs:151, :170 and :188. So this droplet ALSO pins prompt_upsert, prompt_get and prompt_delete to DEFAULT_PROFILE: profile added to the INSERT column list, the ON CONFLICT target widened to the three-column key, and a profile predicate added to the SELECT and DELETE WHERE clauses. THAT REPAIR IS A GUARD, NOT A SECOND ORACLE - it changes NO observable behaviour, because every call still runs in one profile. LIFTING profile INTO THE REPO API is PT-S2 and MUST NOT be done here. VALIDATION IS THE WHOLE CRATE, NOT A MIGRATE FILTER, for exactly that reason: every hylla-settings test opens through SettingsDb::open_in_memory and therefore migrates.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-SEAL"
+    "PT-S0"
   ],
   "paths": [
-    "crates/hylla-settings/src/migrate.rs"
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/prompt.rs"
   ],
   "crates": [
     "hylla-settings"
@@ -28,28 +29,49 @@
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "SCHEMA_VERSION const to bump"
+      "label": "SCHEMA_VERSION = 11 today, the const to bump"
     },
     {
       "ref": "crates/hylla-settings/src/migrate.rs:77",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "DDL_V1 prompt_templates definition being superseded"
+      "label": "DDL_V1 prompt_templates being superseded; its two-column PK is at :82"
     },
     {
-      "ref": "crates/hylla-settings/src/migrate.rs:344",
+      "ref": "crates/hylla-settings/src/migrate.rs:345",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "high",
-      "label": "DDL_V11 the most recent step and the exact form to copy"
+      "label": "DDL_V11 - the most recent shipped step and the exact const form to copy"
     },
     {
       "ref": "crates/hylla-settings/src/migrate.rs:20",
       "anchor_state": "existing",
       "kind": "doc",
       "importance": "high",
-      "label": "module docstring stating shipped DDL blocks are FROZEN and later reshapes are new steps"
+      "label": "module docstring - shipped DDL blocks are FROZEN, later reshapes are new steps"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:42",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the INSERT column list and ON CONFLICT(node_type, action) target that breaks at RUNTIME under the widened key"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:72",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "prompt_get SELECT WHERE - no profile predicate today, so it would read an arbitrary profile row"
+    },
+    {
+      "ref": "crates/hylla-settings/src/profile_name.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-S0 DEFAULT_PROFILE - cited as a symbol, never restated as a literal"
     }
   ],
   "sizing": {
@@ -59,8 +81,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-settings -E 'test(migrate)'",
-    "Re-derive the baseline for that exact filter BEFORE editing and report both numbers.",
+    "cargo nextest run -p hylla-settings",
+    "Re-derive the WHOLE-CRATE baseline BEFORE editing and report both numbers. Deliberately not a test(migrate) filter: the schema break this droplet must not leave behind is a RUNTIME error inside prompt.rs tests, which that filter does not match.",
     "FALSIFIER, must be RUN and go RED: delete the copy-across clause from DDL_V12 so the rebuild drops pre-existing rows - the migrated round-trip assertion must go RED naming the lost row; restore it and show GREEN."
   ],
   "unknowns": [],

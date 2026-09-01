@@ -31,6 +31,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T04:30:00Z",
+      "author": "orchestrator",
+      "body": "OWED, AND BLOCKED BY A TOOLING GAP RATHER THAN BY JUDGEMENT - recorded so it is not mistaken for an oversight. The proof lens for LI-F graded the ROUND-1 contract and completed SUPPORTED. That contract has since been amended twice, so the amended contract has NEVER been graded by a proof lens, and LI-SEAL still blocks on that stale record. EVERY ROUTE THE TOOLING OFFERS IS REFUSED, and each refusal is individually correct: rerun refuses because it supersedes a REFUTED round and this one is complete; complete is terminal with no legal transition; and a live twin is documented as amended in place, never replaced - but there is no amend verb for a graded outcome. This is the SAME CLASS as the split-verdict deadlock and the un-rerunnable failed seal, and it is now the fifth node.py write gap found this session. CW-N14 owns the class. UNTIL THAT LANDS, LI-SEAL CANNOT HONESTLY PASS: it would be certifying a contract on the strength of a lens that graded a different one. Recording that plainly rather than re-pointing the edge to something that looks fresher, because the edge is not the problem - the missing verb is."
+    }
+  ],
   "outcome": null
 }

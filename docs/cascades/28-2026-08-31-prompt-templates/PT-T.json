@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "the declared raw-to-semantic node-type map, without which coverage is uncheckable",
-  "objective": "JUDGEMENT CALLED, NOT ASSUMED: the DL-195 user-declared raw-to-semantic map DOES NOT EXIST - a workspace search for a taxonomy or kind-map surface returns nothing, and HANDOFF.md:1354 still carries it as owed row 4. This cascade therefore BUILDS the minimum of it, because PT's own validation plan owns the gate every_node_type_has_a_registered_template and that gate is literally uncheckable without a declared set of semantic kinds. SCOPE FENCE, explicit: this droplet builds the MAP and its consumption ON THE PROMPT PATH ONLY. It does NOT touch how hylla-ingest mints NodeCore.kind, it does NOT close DL-195, and nobody may report DL-195 done from it. SHAPE: a declared inventory in a new crates/hylla-config/src/prompts.rs following the exact idiom of resolve_file_root_kinds (crates/hylla-config/src/ingest.rs:34) - a defaults TOML shipped as an editable declaration, a dotted key, fail-loud MissingKey on absence and EmptyInventory on an explicitly empty map, provenance on every resolved value. The map is raw-kind to semantic-kind, plus the declared set of REQUIRED (semantic kind, action) pairs that coverage is measured over. A raw kind absent from the map is FAIL-LOUD at prompt resolution, never silently passed through, which is the DL-195 rule and the direct opposite of today's from_bage_kind synonym-folding. OPEN FORK FLAGGED TO ORCH, not silently picked: config-cascade declaration (recommended, and what this droplet builds) versus a settings.db table with FE CRUD. Recommendation stands on three grounds - it is operator-level declaration data read at resolution time, the cascade already supplies fail-loud plus provenance, and no FE editing of the taxonomy is specified anywhere. If the developer wants the map FE-editable, this droplet's shape changes and the orchestrator must say so before dispatch.",
+  "objective": "DEV RULING 2026-08-31 SUPERSEDES THE FORK THIS NODE USED TO FLAG. The node-type taxonomy is BOTH a config declaration AND a settings.db override - not one or the other - and it resolves through PT-M layered mechanism, the SAME one prompt bodies use. There is no bespoke taxonomy resolution path; a second path would be a second thing that must never disagree with the first. JUDGEMENT RE-DERIVED, NOT ASSUMED: the DL-195 user-declared raw-to-semantic map DOES NOT EXIST - docs/HANDOFF.md:1354 still carries it as owed and no map surface exists in the workspace - so this cascade builds the minimum of it, because PT own validation plan owns the gate every_node_type_has_a_registered_template and that gate is uncheckable without a declared set of semantic kinds. SCOPE FENCE, unchanged and explicit: this droplet builds the MAP and its consumption ON THE PROMPT PATH ONLY. It does NOT touch how hylla-ingest mints NodeCore.kind, it does NOT close DL-195, and nobody may report DL-195 done from it. SHAPE: crates/hylla-config/src/prompts.rs following the exact idiom of resolve_file_root_kinds (crates/hylla-config/src/ingest.rs:34) - a defaults TOML shipped as an editable declaration (the sensible default a user can pick up and gradually tweak), a dotted key, MissingKey on absence and EmptyInventory on an explicitly empty map. The resolve function takes the SETTINGS-layer map as a VALUE and hands builtin, config and settings to PT-M resolve_layered, so the resolved semantic kind carries its Provenance and the source is BADGED, never inferred. A raw kind absent from ALL THREE layers is FAIL-LOUD naming that raw kind, never silently passed through - the DL-195 rule and the direct opposite of the from_bage_kind synonym fold at crates/hylla-llm/src/prompts/mod.rs:79. The declaration also carries the required (semantic kind, action) pairs coverage is measured over. THE REQUIRED SET IS NOT SELF-CERTIFYING: it MUST be declared independently of the compiled registry, and PT-G2 gate ranges over the OPEN raw universe as well as the required list, so the two cannot become a tautology. THE SINGLE ORACLE IS THE RETURN OF THE TAXONOMY RESOLVE FUNCTION across its four arms.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-SEAL"
+    "PT-SEAL",
+    "PT-M"
   ],
   "paths": [
     "crates/hylla-config/src/prompts.rs",
@@ -20,8 +21,8 @@
     "hylla-config"
   ],
   "acceptance": [
-    "A raw kind declared in the shipped defaults resolves to its semantic kind with Default provenance, a TOML layer overriding the map wins and reports File provenance, and a raw kind absent from the map returns the typed fail-loud error naming that kind rather than passing it through - one cascade, one resolve function, all three arms.",
-    "An explicitly empty map is the typed EmptyInventory error and an absent key is the typed MissingKey error, naming the dotted key in both - the same resolve function, because an empty inventory silently matching nothing is the exact misconfiguration the existing idiom already refuses."
+    "A raw kind declared ONLY in the shipped defaults resolves to its semantic kind with Provenance Default, the SAME raw kind redeclared in a TOML layer resolves to the TOML semantic kind with Provenance File, and the SAME raw kind redeclared in the settings-layer map passed as a value resolves to the settings semantic kind with Provenance Settings - accept-versus-control on one resolve function, with the layer read OFF the Resolved rather than inferred, so an implementation that consults only the defaults fails the second and third arms.",
+    "A raw kind present in NO layer returns the typed fail-loud error naming that raw kind rather than passing it through; an explicitly empty map is EmptyInventory and an absent key is MissingKey, both naming the dotted key - the same resolve function, because an empty inventory that silently matches nothing is the exact misconfiguration the existing hylla-config idiom already refuses."
   ],
   "context_blocks": [
     {
@@ -37,6 +38,13 @@
       "kind": "code",
       "importance": "critical",
       "label": "INGEST_DEFAULTS_TOML - defaults shipped as a declaration, not compiled behaviour"
+    },
+    {
+      "ref": "crates/hylla-config/src/layered.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-M resolve_layered - the ONE mechanism this consumer uses; a bespoke second path is refused"
     },
     {
       "ref": "docs/MVP_DECISIONS_LOG.md:5001",
@@ -68,8 +76,8 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-config -E 'test(prompts)'",
-    "Re-derive that filter's baseline BEFORE editing and report both numbers.",
-    "FALSIFIER, must be RUN and go RED: make the undeclared-raw-kind path pass the raw kind through unchanged instead of erroring - the fail-loud arm must go RED; separately delete the empty-map check - the EmptyInventory arm must go RED. Restore both and show GREEN."
+    "Re-derive that filter baseline BEFORE editing and report both numbers. NOTE the filter test(prompts) is narrow but PT-M runs test(layered) in the same crate - PT-T is blocked_by PT-M so they are never concurrent.",
+    "FALSIFIER, must be RUN and go RED: make the undeclared-raw-kind path pass the raw kind through unchanged instead of erroring - the fail-loud arm must go RED; separately delete the empty-map check - the EmptyInventory arm must go RED; separately make the resolve ignore the settings-layer argument - the Provenance Settings arm must go RED on BOTH the layer and the resolved kind. Restore all three and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
