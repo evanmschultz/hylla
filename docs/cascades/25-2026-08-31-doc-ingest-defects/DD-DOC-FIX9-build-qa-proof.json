@@ -1,0 +1,42 @@
+{
+  "id": "DD-DOC-FIX9-build-qa-proof",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: the enforced untracked-literal bound",
+  "objective": "IS THE BUILD'S CLAIM SUPPORTED? DD-DOC-FIX9 closed a self-referential defect: the comment lexer deliberately does not track string literals, and its docstring justified that as safe on the condition that every literal block-comment opener in the file is balanced - a condition the file ITSELF violated, with a bare unbalanced opener in one of its own tests. The droplet repaired the literal AND added a lock so the condition is enforced rather than asserted. VERIFY THE LOCK IS REAL, not merely present. Read it and determine what input makes it fail. A lock that cannot go red has not closed anything, and this repo has a measured instance of a seal passing vacuously. THEN VERIFY THE HAZARD DIRECTION THE DOCSTRING NAMES, because it is the silent one: with literals untracked, a stray opener makes the scanner swallow the rest of the file, and the AFFIRMATIVE half can then pass with every doc comment deleted - green for the wrong reason. Confirm the affirmative half still genuinely depends on the prose it claims to read.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX9",
+    "DD-DOC-FIX8-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - what makes the lock fail, what it does not cover, and whether the affirmative half depends on the prose it reads - not what the builder reported."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. The tree measures 35 passed / 1 skipped, the skip a declared pdfium-dylib ignore. Report what you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,43 @@
+{
+  "id": "DD-DOC-FIX9-build-qa-falsification",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: the enforced untracked-literal bound",
+  "objective": "CAN THE BUILD'S CLAIM BE FALSE? DD-DOC-FIX9 claims the untracked-literal bound is now ENFORCED rather than asserted. Attack that. PRIMARY: find a form of unbalanced block-comment opener the new lock does NOT catch - inside a raw string with hashes, inside a nested or escaped literal, in a file the lock does not scan, or split across a construct it reads as balanced. The droplet was explicitly forbidden from adding raw-string and escape handling, so the lock is narrow BY DESIGN; the question is whether its narrowness is honestly bounded or silently incomplete. A bound that is documented is fine; a bound that is claimed wider than it is, is not. SECOND: the OVER-REACH direction. Does the lock reject a legitimate balanced literal, or a comment that merely mentions the delimiters? THIRD, AND THE ONE THAT MATTERS MOST: the silent-green hazard. With literals untracked, a stray opener makes the scanner swallow the rest of the file and the affirmative half can pass with every doc comment deleted. Determine whether the affirmative half is genuinely load-bearing on the prose it claims to read, or whether it would still pass with that prose gone. A previous round found exactly that shape - a half routing through the lexer while being load-bearing on it at no real site.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX9",
+    "DD-DOC-FIX8-build-qa-falsification",
+    "DD-DOC-FIX9-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "A verdict naming what was RE-DERIVED from real bytes - what makes the lock fail, what it does not cover, and whether the affirmative half depends on the prose it reads - not what the builder reported."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc. The tree measures 35 passed / 1 skipped, the skip a declared pdfium-dylib ignore. Report what you observe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DD-DOC-FIX9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

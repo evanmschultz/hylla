@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "gate every_template_fences_interpolated_content",
-  "objective": "Write the INV-102 gate as a test function named every_template_fences_interpolated_content in a new crates/hylla-llm/tests/gate_fence.rs, and update SPEC.md:361's gate marker from GATE-OWED to a pointer at that function. The gate must range over EVERY registered builtin body AND over a stored-body case, because the whole point of DL-253 RULING 4 is that a CUSTOM body is where the fence can go missing - a gate that only checks the builtins proves nothing about the editable path. It asserts through PT-R2's checked render, not by re-implementing the predicate, so the gate and the production check can never drift apart.",
+  "objective": "Write the INV-102 gate as a test function named every_template_fences_interpolated_content in a new crates/hylla-llm/tests/gate_fence.rs, and update SPEC.md:361 gate marker from GATE-OWED to a pointer at that function - correcting, in the same edit, the stale path in that line, which cites crates/hylla-llm/src/fence.rs:34 while pub fn fence_untrusted is at :33. WHAT THIS ADDS BEYOND PT-R1 AND PT-R2, stated because plan-QA correctly asked: their assertions live in unit tests inside the crate and range over whatever the droplet author put in front of them. This is a STANDING NAMED gate in tests/, discovered by the workspace all-features partitions HYLLA.md section 2.1 runs, ranging over the SHIPPED registry rather than a fixture, and named identically to the SPEC line it discharges so a grep from SPEC finds the check. It asserts THROUGH PT-R2 checked render, never by re-implementing the predicate, so gate and production can never drift apart. The gate must range over EVERY registered builtin body AND over a stored custom body, because the whole point of DL-253 RULING 4 is that a CUSTOM body is where the fence can go missing - a gate that only checks builtins proves nothing about the editable path. IT MUST ALSO PIN ITS OWN ITERATION SET: assert the registered set is non-empty and assert its cardinality, or an empty registry makes the gate green with zero assertions - the same vacuity the existing all_enumerates_each_variant_exactly_once at crates/hylla-llm/src/prompts/mod.rs:283 would also suffer on an empty ALL.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,13 +14,14 @@
   ],
   "paths": [
     "crates/hylla-llm/tests/gate_fence.rs",
+    "crates/hylla-llm/src/prompts/mod.rs",
     "SPEC.md"
   ],
   "crates": [
     "hylla-llm"
   ],
   "acceptance": [
-    "The named gate function passes over every registered builtin body and FAILS when handed a stored body whose markers were removed - the gate's own red arm is exercised in the same file, so a gate that can only ever be green is refuted."
+    "The named gate passes over every registered builtin body and over a stored custom body, FAILS when handed a stored body whose markers were removed, and FAILS if its iteration set is empty or its cardinality differs from the pinned count - all arms in the same file, so a gate that can only ever be green, and a gate that silently ranges over nothing, are both refuted."
   ],
   "context_blocks": [
     {
@@ -28,7 +29,28 @@
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "the GATE-OWED marker this droplet discharges"
+      "label": "the GATE-OWED marker this droplet discharges; it also carries the stale fence.rs:34 pointer to correct"
+    },
+    {
+      "ref": "SPEC.md:349",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "high",
+      "label": "INV-102 statement and, at :351-:358, the verbatim pattern block"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-R2 checked render - the gate asserts THROUGH it, never re-implementing the predicate"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:283",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "medium",
+      "label": "all_enumerates_each_variant_exactly_once - passes on an empty ALL, the vacuity shape this gate must not repeat"
     },
     {
       "ref": "crates/hylla-llm/tests/gate_fence.rs",
@@ -46,7 +68,8 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm -E 'test(every_template_fences_interpolated_content)'",
-    "FALSIFIER, must be RUN and go RED: delete the closing marker from one registered builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that template rather than reporting a bare count; restore it and show GREEN."
+    "Re-derive that filter baseline BEFORE editing and report both numbers.",
+    "FALSIFIER, must be RUN and go RED: delete the closing marker from one registered builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that template rather than reporting a bare count; separately empty the iteration set - the cardinality arm must go RED. Restore both and show GREEN. crates/hylla-llm/src/prompts/mod.rs is IN this droplet paths precisely so the mutation is in scope, and no agent may run the hylla-llm suite while this droplet holds it."
   ],
   "unknowns": [],
   "seams": [],

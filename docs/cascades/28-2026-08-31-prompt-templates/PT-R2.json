@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "render refuses a body that interpolates untrusted content outside the fence",
-  "objective": "Add the structural enforcement DL-253 RULING 4 requires, in a new module crates/hylla-llm/src/prompts/render.rs so it does not share a file with PT-R1: a checked render that, for a body of ARBITRARY user-supplied text, verifies every untrusted-slot occurrence is enclosed - an opening marker before it, a closing marker after it, and no closing marker between the opening marker and the slot - and that the follow-no-instructions clause precedes the opening marker. A body failing any of those is REFUSED with a named typed error variant carrying the offending slot, and the refusal happens BEFORE any string reaches a model. A user who genuinely wants no fence must declare that; they may not reach it by deleting a line they did not understand. The mechanical definition of interpolated untrusted content is exactly PT-R1's declared untrusted slot - that is what makes the check expressible at all, and it is why PT-R1 settles the format first.",
+  "objective": "Add the structural enforcement DL-253 RULING 4 requires, in a new module crates/hylla-llm/src/prompts/render.rs so it does not share a file with PT-R1: a checked render that, for a body of ARBITRARY user-supplied text, verifies every untrusted-slot occurrence is enclosed - an opening marker before it, a closing marker after it, and no closing marker between the opening marker and the slot - and that the clause marker precedes the opening marker. THE PREDICATE IS POSITIONAL OVER PT-R1 DECLARED MARKERS, NEVER A MATCH ON OUR WORDING: DL-253 RULING 4 lets a user reword or replace the fence text, so a literal substring check on our phrasing would contradict the ruling. A body failing any of those is REFUSED with a named typed error variant carrying the offending slot, and the refusal happens BEFORE any string reaches a model. LOSEABLE-BY-OMISSION IS CLOSED HERE, NOT LEFT VACUOUS: a body carrying ZERO untrusted slots would make an enclosure predicate vacuously true, so a render CALLED WITH CONTENT against a body that declares no untrusted slot is REFUSED by the same named error - deleting the slot line must not become the way to get no fence. A user who genuinely wants no fence must declare that; they may not reach it by deleting a line they did not understand. NO UNCHECKED SIBLING SURVIVES, AND THE ROUTE IS DELEGATION, NOT DELETION: pub Template::render at crates/hylla-llm/src/prompts/mod.rs:183 is today the only production template path, called at crates/hylla-concept/src/analogy/verdict.rs:199. Keep its name and signature and make it DELEGATE to the checked render, so the enforcement is unavoidable while verdict.rs - which belongs to PT-C, not to this droplet - needs no edit. Deleting it instead would put a required edit outside this droplet paths, which is the ownership defect this repair exists to remove. SCOPE FENCE: the checked render governs TEMPLATE bodies only; crates/hylla-harness/src/workflow.rs:497 compose_prompt fences workflow inputs without a template and is deliberately NOT covered by this check or by PT-G1 gate.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -21,15 +21,37 @@
   ],
   "acceptance": [
     "A custom body that names the untrusted slot with the markers deleted is REFUSED by the checked render with the named error rather than returning a string, and the SAME body with the markers restored renders successfully with the payload between them - accept-versus-control on one function, so no inert change satisfies it.",
-    "A custom body placing the untrusted slot AFTER the closing marker, and one placing the clause AFTER the opening marker, are each refused by that same named error - the same observable, since both are the enclosure predicate failing."
+    "A custom body placing the untrusted slot AFTER the closing marker, one placing the clause marker AFTER the opening marker, and one declaring NO untrusted slot at all while content is supplied, are each refused by that same named error - the same observable, since all three are the enclosure predicate failing, and the third is what stops the fence being lost by deleting a line.",
+    "After this droplet there is NO unchecked render path: Template::render either delegates to the checked render or ceases to exist, proven by the unfenced custom body being refused through the SAME entry point production uses, so the defence cannot be lost by choosing a different function."
   ],
   "context_blocks": [
     {
-      "ref": "crates/hylla-llm/src/prompts/mod.rs:26",
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:27",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "PromptError - the typed fail-loud enum this variant joins"
+      "label": "PromptError - the typed fail-loud enum this variant joins (re-derived; :26 is the derive attribute)"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:183",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "pub Template::render - the unchecked sibling this droplet deletes or reroutes"
+    },
+    {
+      "ref": "crates/hylla-concept/src/analogy/verdict.rs:199",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the ONE production call of Template::render, above the cfg(test) boundary at :225"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:497",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "compose_prompt - a templateless production fence path DELIBERATELY out of scope for this check"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/render.rs",
@@ -43,14 +65,14 @@
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-253 RULING 4 verbatim"
+      "label": "DL-253 RULING 4 verbatim - editable and improvable, never loseable by omission"
     },
     {
       "ref": "SPEC.md:361",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "high",
-      "label": "INV-102 falsifier and its GATE-OWED gate name"
+      "label": "INV-102 falsifier and its GATE-OWED gate name; note it cites fence.rs:34 while fence_untrusted is at :33"
     }
   ],
   "sizing": {
@@ -60,8 +82,10 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-llm -E 'test(render)'",
-    "FALSIFIER, must be RUN and go RED: weaken the enclosure predicate to a bare contains check for the two markers - the slot-after-close arm must go RED because that body contains both markers and is still unfenced; restore the real predicate and show GREEN."
+    "cargo nextest run -p hylla-llm -E 'test(prompts::render) + test(checked_render)'",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is deliberately NOT test(render): re-derived, that bare substring already matches the pre-existing prompts::tests::resolved_template_renders_through_the_fence, which lives in PT-R1 file, so it is not droplet-narrow.",
+    "cargo check --workspace --all-targets --all-features - MANDATORY, this droplet changes or removes pub Template::render whose production caller is crates/hylla-concept/src/analogy/verdict.rs:199, outside -p hylla-llm.",
+    "FALSIFIER, must be RUN and go RED: weaken the enclosure predicate to a bare contains check for the two markers - the slot-after-close arm must go RED because that body contains both markers and is still unfenced; separately make the no-untrusted-slot body render instead of refusing - the omission arm must go RED; separately restore an unchecked Template::render alongside the checked one - the same-entry-point clause must go RED. Restore all three and show GREEN."
   ],
   "unknowns": [],
   "seams": [],

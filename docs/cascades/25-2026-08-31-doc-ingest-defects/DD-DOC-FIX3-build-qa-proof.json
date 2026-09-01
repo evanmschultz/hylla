@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof (retrospective, DL-213 backfill): DD-DOC-FIX3",
   "objective": "IS THE BUILD'S CLAIM SUPPORTED? DL-213 requires a lens on EVERY droplet and this one never got it - the droplet was marked complete with no twin, which is the exact failure DL-213 exists to stop. You are grading it RETROSPECTIVELY, against HEAD, which is its own hazard: later droplets in this chain have since rewritten the same file, so a clause this droplet satisfied at its own commit may now be satisfied by someone else's code, or no longer satisfied at all. SAY WHICH. Read the droplet's acceptance, re-derive each clause against current bytes, and state plainly for each whether it holds NOW, whether this droplet is still what makes it hold, and whether that can be distinguished at all at this distance. An honest UNVERIFIABLE beats a retrofitted pass.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "DD-DOC-FIX3"
@@ -38,5 +38,20 @@
   "target_id": "DD-DOC-FIX3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "SUITE RE-RUN (not carried): CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc => 35 tests run: 35 passed, 1 skipped. Skip = declared #[ignore] pdfium-dylib, crates/hylla-doc/src/loader.rs:291-293. Matches brief.",
+      "CLAUSE 1 (guarantee anchored in LEADING MODULE-DOC BLOCK; absence from that block REDS even when present elsewhere) = REFUTED AT HEAD. Positional half is GONE: guarantee_absent crates/hylla-doc/src/gate.rs:820-828 is presence-ANYWHERE over whole-file prose via documentation_prose gate.rs:792-806; its own docstring gate.rs:830-834 says the sentence need only appear SOMEWHERE and gate.rs:836-842 explicitly disclaims deciding position. Deleted by DD-DOC-FIX5 commit 13e63320 'drop the positional doc-lock for a presence check that cannot lie' (416 lines gate.rs). DISTINGUISHABLE: YES, cleanly.",
+      "CLAUSE 1 mechanism names are now TEST-FORBIDDEN: WITHDRAWN_MACHINERY gate.rs:932-944 lists module_doc_run/module_doc_block/module_doc_paragraphs/states_guarantee/affirmative_defect, locked by withdrawn_negation_spellings_are_absent gate.rs:1027 (PASS). The tests DD-DOC-FIX3 named in its outcome (module_doc_carries_guarantee, affirmative_half_requires_the_guarantee_inside_the_leading_module_doc_block) are ABSENT at HEAD.",
+      "CLAUSE 1 PROSE SUB-PART SURVIVES AND IS STILL THIS DROPLET'S: crates/hylla-doc/src/loader.rs:15-20 module doc states 'rejected bytes are never parsed'; git blame = 521e4d93 (the DD-DOC-FIX3 commit). git diff --numstat 521e4d93..HEAD -- gate.rs loader.rs touches gate.rs ONLY (465/159), so loader.rs is byte-unchanged since. Item-level statement on DocLoadError::Gate intact loader.rs:68.",
+      "CLAUSE 1 RECORDED DESIGN DECISION REVERSED: DD-DOC-FIX3 outcome line 'block-form /*! */ module doc REFUSED deliberately' no longer holds. gate.rs:1 IS block form at HEAD (git blame 59d73762, a later droplet; at 521e4d93 the file opened //!), and block_form_module_documentation_passes gate.rs:1151 (PASS) asserts admission. OWED NON-WRITABLE FIELD EDIT on DD-DOC-FIX3 -> append comment: 'SUPERSEDED AT HEAD: the positional module-doc rule and the block-form refusal recorded here were withdrawn by DD-DOC-FIX5 (13e63320) and the block-form conversion (59d73762). Surviving contribution = the loader.rs module-doc sentence (loader.rs:15-20) and withdrawn_negation_spellings_are_absent (gate.rs:1027).'",
+      "CLAUSE 2 (denial half REDS on a false ordering claim in an ordinary test-module comment) = HOLDS NOW but is NOT this droplet's contribution. denial_half_reaches_an_ordinary_comment_inside_the_test_module gate.rs:1040 PASS; git blame 1039-1042 = 16af8076 (DD-DOC-FIX1), and DD-DOC-FIX3's own outcome says 'denial half UNCHANGED'. Attribution DISTINGUISHABLE: YES. As a guard-retention clause it was satisfied then and is satisfied now, by upstream code.",
+      "SURVIVING FIX3 CONTRIBUTION beyond prose: withdrawn_negation_spellings_are_absent introduced by 521e4d93 (git log -S), live and PASS at gate.rs:1027; its array grew 4->9 and its narrowing docstring was rewritten by 13e63320 (gate.rs:927-931 now says NINE spellings).",
+      "NO REPAIR OWED. The refutation is a deliberate later supersession, not rot: DD-DOC-FIX5 judged the positional rule undecidable over source text and replaced it with a presence rule plus a guard forbidding the withdrawn spellings. Recording DD-DOC-FIX3 'complete' remains historically defensible at its own commit; its claim is simply no longer load-bearing at HEAD.",
+      "SIZING re-derived from git show --stat 521e4d93: gate.rs +201/-93, loader.rs +6, plus node json + docs/evidence/DD_DOC_FIX3_FALSIFIER.txt (81 lines). prod_files=2, prod_loc~6 (loader.rs prose only; all gate.rs change is inside #[cfg(test)] mod tests), test_loc~201. Planner sizing recorded 0/0/0/0 - drift reported, not a finding (DL-241).",
+      "PROCESS: no shell file reads or mutations; no git mutation; no instruction preferring cat/head/sed received."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

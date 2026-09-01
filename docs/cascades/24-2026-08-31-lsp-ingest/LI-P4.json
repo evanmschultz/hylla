@@ -1,0 +1,69 @@
+{
+  "id": "LI-P4",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "measure whether a use inside a bodyless signature produces a reference edge at all",
+  "objective": "MEASURE THE PREMISE LI-B0b ORACLE RESTS ON, BECAUSE THE ROUND-2 FALSIFICATION LENS SHOWED IT MAY NOT HOLD AND NOTHING HAS EXECUTED IT. RE-DERIVED THIS SESSION AGAINST REAL BYTES: bage v0.8.6 rev b49ce15 has EXACTLY ONE occurrence emission site, src/facts.rs line 1364, gated at line 1363 on kind equal to identifier - re-derive it in the cargo git checkout, it is outside this repo. The hylla static references pass consumes ONLY Resolution::ImportedName occurrences at crates/hylla-ingest/src/builder/code.rs:2010 and takes its FROM from enclosing_decl at :2067-2068. A Rust function_signature_item and a TypeScript method_signature or abstract_method_signature are BODYLESS BY GRAMMAR, so a cross-file name in a TYPE position is a type_identifier, emits NO occurrence, and produces NO reference edge in EITHER arm - which would leave LI-B0b with an unreachable accept and a FALSE control. THE RESCUE POSITIONS ARE VALUE IDENTIFIERS INSIDE A BODYLESS SIGNATURE, ONE PER LANGUAGE, AND THEY ARE WHAT THIS PROBE MEASURES: in Rust an array-length const in a signature type, a trait method declared as fn buf(and self) -> [u8; CAP] where CAP is imported cross-file; in TypeScript a type query inside an interface method signature, getCfg(): typeof DEFAULT_CFG where DEFAULT_CFG is imported cross-file. Both are expected to parse as kind identifier rather than type_identifier, which is why they may survive the gate - THAT IS THE HYPOTHESIS AND NOT THE FINDING. WHAT MUST BE RECORDED EITHER WAY, AS NODE IDS RATHER THAN A SUMMARY: whether an occurrence is emitted at that position, whether it resolves as ImportedName, and the FROM node id of any resulting reference edge TODAY. IF AN EDGE EXISTS WHOSE FROM IS THE TRAIT OR INTERFACE NODE, LI-B0b has a real control and a reachable accept and proceeds. IF NO EDGE IS EMITTED IN EITHER POSITION, LI-B0b HAS NO REACHABLE OBSERVABLE AT ITS OWN ORDINAL: the span widening is still the right production change, but its oracle must move to LI-B4b, and this node REPORTS that to LI-F rather than deciding it. THIS PROBE MUTATES NO PRODUCTION CODE. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B0"
+  ],
+  "paths": [
+    "crates/hylla-ingest/tests/xfile_references.rs",
+    "crates/hylla-ingest/tests/fixtures/xfile/rust/consumer.rs",
+    "crates/hylla-ingest/tests/fixtures/xfile/ts/consumer.ts"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "The measurement is EXECUTED and its result recorded on this node as node ids rather than a summary: for a cross-file VALUE identifier placed inside a Rust trait method signature and inside a TypeScript interface method signature, either the FROM node id of the reference edge the CURRENT pipeline attributes to it, or the explicit finding that NO reference edge is emitted for that position at all. ONE OBSERVABLE: the reference edge set for those two fixture positions, read from the production pipeline output before any span widening. A probe recording no executed run fails, because an unexecuted premise carried forward is the exact defect this node exists to close."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/builder/code.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "the references pass consumes only Resolution::ImportedName at 2010 and takes FROM from enclosing_decl at 2067-2068 - the two gates that decide whether this position produces an edge at all"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "decl_spans is the FROM index at 1557-1562 and admits only CandidateAndSpan at 1590-1613 so a signature contributes no span today"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/xfile_references.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "where the two measurement cases land beside ts_method_use_coarse_from_attributed_to_class at 816"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 80,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(xfile). Shares the hylla-ingest lane with every build droplet, so it is ORDERED behind LI-B0 and LI-B0b blocks on it. A widened span index would destroy the baseline this probe measures.",
+    "NO PRODUCTION BYTES CHANGE. Fixture and test bytes only; a production edit here makes the baseline unmeasurable.",
+    "RECORD THE ANSWER ON THIS NODE THROUGH node.py outcome WITH THE EXECUTED COMMAND AND ITS OUTPUT, never in prose returned to the orchestrator. If the answer is that NO edge is emitted in either position, report that LI-B0b acceptance is BLOCKED rather than repairing it here - the axis choice belongs to LI-F."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

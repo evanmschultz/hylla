@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "the three GATE-OWED SPEC gates become load-bearing",
-  "objective": "SPEC names three gates for INV-100 through INV-102 and all three are currently GATE-OWED (SPEC.md:344, :347, :361). PT's own validation plan makes them this cascade's oracles, so a plan that leaves them owed has not closed the invariants. Each becomes a REAL named test function whose name is the gate name verbatim, so a grep for the gate name in SPEC finds the test that discharges it - that is how every non-owed gate in SPEC already works (see SPEC.md:42 pointing at xtask env-guard, or :61 pointing at the storage contract suite). ALL THREE CHILDREN RUN cargo nextest run -p hylla-llm, the same command PT-R's children run, so the whole set is a STRICT SERIAL CHAIN behind PT-R3 and behind each other. That serialization is deliberate and named; it is not a planning oversight.",
+  "objective": "SPEC names three gates for INV-100 through INV-102 and all three are currently GATE-OWED (SPEC.md:344, :347, :361). PT own validation plan makes them this cascade oracles, so a plan that leaves them owed has not closed the invariants. Each becomes a REAL named test function whose name is the gate name verbatim, so a grep for the gate name in SPEC finds the test that discharges it - how every non-owed gate in SPEC already works (see SPEC.md:42 pointing at cargo xtask env-guard). TWO RULES EVERY CHILD INHERITS, BOTH FROM PLAN-QA REFUTATIONS. (1) A GATE ASSERTS THROUGH THE PRODUCTION SEAM, NEVER THROUGH A PREDICATE OR A MAPPING IT AUTHORS ITSELF - PT-G1 through PT-R2 checked render, PT-G2 through PT-T3 bridge, PT-G3 over the shipped registry. A gate carrying its own copy of the thing it checks certifies the test. (2) A GATE PINS ITS OWN ITERATION SET - non-empty plus a cardinality assertion - because a loop over an empty set is green with zero assertions, and crates/hylla-llm/src/prompts/mod.rs:283 already shows that shape passing on an empty ALL. THE SPEC MARKERS ARE FLIPPED ONLY AS FAR AS THE GATE ACTUALLY REACHES: SPEC.md:344 falsifier names a shipped template OR a stored summary, so PT-G3 discharges the template arm and leaves a new GATE-OWED marker for the summary arm rather than reporting a half-covered invariant as done. SERIALISATION: all three children run cargo nextest run -p hylla-llm and all three edit SPEC.md, and PT-G1 and PT-G3 also mutate crates/hylla-llm/src/prompts/mod.rs in their falsifiers, so the chain PT-G1 then PT-G3 then PT-G2 behind PT-R3 is required, not an oversight - and no agent may run the hylla-llm suite while any of them holds it.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,6 +16,7 @@
     "crates/hylla-llm/tests/gate_fence.rs",
     "crates/hylla-llm/tests/gate_register_lint.rs",
     "crates/hylla-llm/tests/gate_coverage.rs",
+    "crates/hylla-llm/src/prompts/mod.rs",
     "SPEC.md"
   ],
   "crates": [

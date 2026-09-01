@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "gate templates_pass_register_lint",
-  "objective": "Write the INV-100 gate as a test function named templates_pass_register_lint in a new crates/hylla-llm/tests/gate_register_lint.rs, and update SPEC.md:344's marker. THE HARD PART IS MAKING NARRATIVE REGISTER MECHANICALLY CHECKABLE, and the builder must not hand-wave it: the lint is a DETERMINISTIC predicate over a template body - a declared inventory of banned filler and hedging openers, a bound on sentence count for the instruction half, and a ban on the correction-narrative forms HYLLA.md section 8 already forbids in prose (a date, a round number, a DL number used as narrative, a description of a prior version). The inventory is DECLARED in the test rather than compiled into the product, because this is a lint on OUR shipped defaults, not a restriction on what a user may write - a user's own prompt is theirs and this gate must never refuse one. State that scope in the gate's own docstring so nobody later widens it into a user-facing validator. PT-R1's added WHY text is the most likely thing to trip this lint, which is exactly why the gate is worth having.",
+  "objective": "Write the INV-100 gate as a test function named templates_pass_register_lint in a new crates/hylla-llm/tests/gate_register_lint.rs. THE SPEC EDIT IS NARROWER THAN IT LOOKS AND MUST NOT OVERSTATE. Re-derived, SPEC.md:344 reads: a shipped template OR STORED SUMMARY written in narrative register, and its gate line says templates_pass_register_lint catches either. A lint that reads only shipped template bodies discharges HALF of that invariant, and no summary-register check exists anywhere in the workspace. So this droplet does BOTH halves honestly: the gate predicate is exercised over template bodies AND over a stored-summary string, proving the predicate catches narrative register in either shape; and the SPEC edit points :344 at this gate for the TEMPLATE arm while leaving a NEW GATE-OWED marker named stored_summaries_pass_register_lint for the at-write-time arm, because nothing on the hylla_submit_summary path lints a submitted summary today and this cascade does not build that. Flipping :344 wholesale would report a half-covered invariant as discharged. THE HARD PART IS MAKING NARRATIVE REGISTER MECHANICALLY CHECKABLE, and the builder must not hand-wave it: the lint is a DETERMINISTIC predicate - a declared inventory of banned filler and hedging openers, a bound on sentence count for the instruction half, and a ban on the correction-narrative forms HYLLA.md section 8 already forbids in prose (a date, a round number, a DL number used as narrative, a description of a prior version). TWO PREDICATES ARE SETTLED HERE RATHER THAN LEFT TO THE BUILDER, because plan-QA found them undefined: the INSTRUCTION HALF is the body text preceding the clause marker PT-R1 declares, and the sentence bound is TWELVE sentences over that half. THE INVENTORY MUST NOT BE SELF-CERTIFYING: it is seeded from the banned forms HYLLA.md section 8 names verbatim, and the gate asserts the inventory is non-empty and that every seeded form is actually detected by a positive control, so an inventory holding one token no body could contain cannot pass. The inventory is DECLARED in the test rather than compiled into the product, because this is a lint on OUR shipped defaults, not a restriction on what a user may write - a user own prompt is theirs and this gate must never refuse one. State that scope in the gate docstring so nobody later widens it into a user-facing validator.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,13 +14,15 @@
   ],
   "paths": [
     "crates/hylla-llm/tests/gate_register_lint.rs",
+    "crates/hylla-llm/src/prompts/mod.rs",
     "SPEC.md"
   ],
   "crates": [
     "hylla-llm"
   ],
   "acceptance": [
-    "The named gate passes over every shipped builtin body including PT-R1's fence WHY text, and FAILS over a body seeded with a banned filler opener - both arms in the same file, so the lint is proven capable of going red."
+    "The named gate passes over every shipped builtin body including PT-R1 fence WHY text, FAILS over a body seeded with a banned filler opener, AND FAILS over a stored summary string written in narrative register - three arms in the same file, because SPEC.md:344 falsifier names a shipped template OR a stored summary and a gate covering only templates discharges half the invariant.",
+    "Every entry in the declared banned inventory is proven detectable by its own positive control and the inventory is asserted non-empty - the same gate file, so an inventory holding only tokens no shipped body could ever contain cannot make the pass arm meaningless."
   ],
   "context_blocks": [
     {
@@ -28,14 +30,28 @@
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "INV-100 and its GATE-OWED marker"
+      "label": "INV-100 statement"
+    },
+    {
+      "ref": "SPEC.md:344",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "the GATE-OWED line, whose falsifier names a shipped template OR STORED SUMMARY - the half this droplet must not silently discharge"
     },
     {
       "ref": "HYLLA.md",
       "anchor_state": "existing",
       "kind": "authority",
       "importance": "high",
-      "label": "section 8 comment and prose rules the lint's banned forms come from"
+      "label": "section 8 comment and prose rules the banned forms are seeded from"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/enrich.rs:289",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "medium",
+      "label": "SummarySubmissionParam - the at-write-time summary path this cascade does NOT lint, hence the second GATE-OWED marker"
     },
     {
       "ref": "crates/hylla-llm/tests/gate_register_lint.rs",
@@ -53,7 +69,8 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm -E 'test(templates_pass_register_lint)'",
-    "FALSIFIER, must be RUN and go RED: prepend a banned filler opener to one shipped builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that body and the offending phrase; restore it and show GREEN."
+    "Re-derive that filter baseline BEFORE editing and report both numbers.",
+    "FALSIFIER, must be RUN and go RED: prepend a banned filler opener to one shipped builtin body in crates/hylla-llm/src/prompts/mod.rs - the gate must go RED naming that body and the offending phrase; separately empty the banned inventory - the non-empty and positive-control arms must go RED. Restore both and show GREEN. crates/hylla-llm/src/prompts/mod.rs is IN this droplet paths so the mutation is in scope."
   ],
   "unknowns": [],
   "seams": [],

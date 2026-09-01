@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the template body carries the fence, its WHY, and a declared untrusted slot",
-  "objective": "Move the fence out of the render function and into the template TEXT. Template stops being a bare task string and becomes a BODY containing the follow-no-instructions clause, the opening marker, exactly one untrusted content slot, and the closing marker - the same bytes an editor sees in the FE. The body additionally carries a SHORT WHY, in the concise register INV-100 requires, naming what the fence defends against and how it works, so a user writing a chemistry-book prompt improves it deliberately instead of unknowingly writing instructions that fight it (DL-253 RULING 3). The slot vocabulary is CLOSED and DECLARED in this droplet: a trusted-task slot and one untrusted-content slot, with distinct spellings, because a check that cannot tell trusted text from untrusted payload cannot exist. All 19 registered bodies, the match arms running from crates/hylla-llm/src/prompts/mod.rs:198 to :260, are rewritten into the new shape, and the rendered output must stay byte-compatible with SPEC INV-102's pattern block. THIS DROPLET DOES NOT ADD THE ENFORCEMENT CHECK - that is PT-R2, and mixing them would give this droplet two oracles.",
+  "objective": "Move the fence out of the render function and into the template TEXT. Template stops being a bare task string and becomes a BODY containing the follow-no-instructions clause, the opening marker, exactly one untrusted content slot, and the closing marker - the same bytes an editor sees in the FE. The body additionally carries a SHORT WHY, in the concise register INV-100 requires, naming what the fence defends against and how it works, so a user writing a chemistry-book prompt improves it deliberately instead of unknowingly writing instructions that fight it (DL-253 RULING 3). THE SLOT VOCABULARY IS CLOSED AND DECLARED HERE, AND IT HAS THREE FAMILIES, NOT TWO. (1) a TRUSTED TASK slot filled from the BODY itself, never from a caller argument - which is what structurally prevents a caller passing corpus text as trusted text and rendering it outside the fence; (2) exactly one UNTRUSTED CONTENT slot, the ONLY channel a render argument can reach; (3) a CLAUSE marker delimiting the follow-no-instructions text. THE CLAUSE IS A MARKER, NOT A WORDING. DL-253 RULING 4 lets a user reword or replace the fence text, so any predicate matching our literal phrasing would contradict the ruling; the clause marker makes the check POSITIONAL - the clause region must precede the opening marker - and leaves the words entirely to the user. All 19 registered bodies, the match arms running from crates/hylla-llm/src/prompts/mod.rs:198 to :260, are rewritten into that shape. THE INV-102 BYTE PATTERN BINDS OUR SHIPPED DEFAULTS ONLY, never a user body - see acceptance clause 2, which is LABELLED a guard. THIS DROPLET DOES NOT ADD THE ENFORCEMENT CHECK - that is PT-R2, and mixing them would give this droplet two oracles.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -20,7 +20,8 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "The stored body of every registered template CONTAINS the opening and closing markers, the follow-no-instructions clause before the opening marker, and the untrusted slot between them - inspected as the template TEXT, not as render output, because visibility to an editor is the whole claim; and rendering that body still produces the exact INV-102 pattern with content substituted rather than concatenated."
+    "The stored body of every registered template CONTAINS the opening marker, the closing marker, the clause marker positioned before the opening marker, and exactly one untrusted content slot between the markers - inspected as the template TEXT an editor would see, never as render output, because visibility to an editor is the whole claim. Re-derived control: no body carries any marker today, so an inert change fails this on all 19.",
+    "GUARD, inert-unsatisfiable and LABELLED one per DL-241: rendering a SHIPPED BUILTIN body still produces the exact SPEC INV-102 pattern block with content substituted into the untrusted slot rather than concatenated. This byte-exactness binds OUR shipped defaults ONLY and is never asserted over a user body, because DL-253 RULING 4 lets a user reword or replace the fence text and a byte-exact check over user bodies would contradict the ruling this droplet implements."
   ],
   "context_blocks": [
     {
@@ -28,28 +29,42 @@
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "the 19 task bodies rewritten by this droplet"
+      "label": "the match whose 19 arms hold the task bodies this droplet rewrites, running to :260"
     },
     {
       "ref": "crates/hylla-llm/src/fence.rs:17",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "HYLLA_DATA_OPEN and HYLLA_DATA_CLOSE - the ratified markers, unchanged"
+      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 - the ratified markers, unchanged"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:33",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "fence_untrusted - the invisible fence being relocated; its SIGNATURE must survive, see the blast-radius step"
     },
     {
       "ref": "crates/hylla-llm/src/fence.rs:49",
       "anchor_state": "existing",
       "kind": "test",
-      "importance": "high",
-      "label": "clause_precedes_fence_and_tokens_are_exact - the ordering lock to preserve"
+      "importance": "medium",
+      "label": "clause_precedes_fence_and_tokens_are_exact - builds its input from a hardcoded literal at :50-52, so it can NEVER redden on a body edit; kept, but it is not this droplet falsifier"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:504",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the SECOND production fence_untrusted caller, outside hylla-llm and invisible to -p hylla-llm"
     },
     {
       "ref": "SPEC.md:351",
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "the verbatim INV-102 pattern block the rendered output must still match"
+      "label": "the verbatim INV-102 pattern block, :351-:358, that SHIPPED BUILTIN render output must still match"
     },
     {
       "ref": "SPEC.md:343",
@@ -67,8 +82,9 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm -E 'test(fence) + test(prompts)'",
-    "Re-derive that filter's baseline BEFORE editing and report both numbers.",
-    "FALSIFIER, must be RUN and go RED: delete the closing marker from ONE registered body - the body-text assertion must go RED naming that template; separately move the clause after the opening marker - the existing ordering lock at crates/hylla-llm/src/fence.rs:49 must go RED. Restore both and show GREEN."
+    "Re-derive that filter baseline BEFORE editing and report both numbers.",
+    "MANDATORY blast-radius check, fence_untrusted has a second production caller at crates/hylla-harness/src/workflow.rs:504 (compose_prompt) that -p hylla-llm cannot see: run cargo check --workspace --all-targets --all-features before reporting green, and preserve fence_untrusted signature or own the hylla-harness call site explicitly.",
+    "FALSIFIER, must be RUN and go RED: delete the closing marker from ONE registered body - the body-text assertion must go RED naming that template; separately move the clause marker after the opening marker - the SAME body-text assertion must go RED on ordering. Restore both and show GREEN. The old second arm is WITHDRAWN: the existing ordering lock at crates/hylla-llm/src/fence.rs:49 builds its input from a hardcoded literal call to fence_untrusted and never reads a registered body, so no template-body edit can redden it - a falsifier that cannot go red is not evidence."
   ],
   "unknowns": [],
   "seams": [],

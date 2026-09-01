@@ -6,23 +6,24 @@
   "kind": "build",
   "lens": null,
   "title": "gate every_node_type_has_a_registered_template, over the DECLARED taxonomy",
-  "objective": "Write the INV-101 gate as a test function named every_node_type_has_a_registered_template in a new crates/hylla-llm/tests/gate_coverage.rs, and update SPEC.md:347's marker. COVERAGE IS MEASURED OVER PT-T's DECLARED SEMANTIC KINDS, never over the compiled CodeBlockKind enum - DL-195 explicitly rejected expanding that enum and a gate that ranged over it would certify the exact mismatch DL-195 measured (3 of 92). The gate walks the declared required (semantic kind, action) pairs and asserts each resolves to a template, and asserts a declared kind with NO template fails loud rather than resolving to anything. DEPENDENCY NEEDED, FLAGGED TO ORCH, BUILDER MUST NOT ADD IT: this gate needs both hylla-llm's registry and hylla-config's declared map, and hylla-llm today has no hylla-config dependency at all. The intended shape is hylla-config as a DEV-dependency of hylla-llm, which is acyclic because hylla-config is a leaf with zero hylla-* dependencies, and dev-only so nothing enters a shipped artifact. If the orchestrator prefers not to add it, the alternative home is crates/hylla-ingest/tests, which already deps both (Cargo.toml:20 and :38) - that choice is the orchestrator's, not the builder's.",
+  "objective": "Write the INV-101 gate as a test function named every_node_type_has_a_registered_template in a new crates/hylla-llm/tests/gate_coverage.rs, and update SPEC.md:347 marker. THE VACUITY THIS DROPLET WAS REFUTED FOR, AND HOW IT IS CLOSED. As first planned this gate built BEFORE any production seam mapped a declared semantic kind onto a registry key, so its builder would have authored the mapping inside the test and the gate would have certified a test-local mapping that trivially passes; and it ranged only over a required list this same cascade authors against a registry FIXED at 19 keys, which is the shape assert that a list derived from the registry is in the registry. BOTH ARE CLOSED STRUCTURALLY: this droplet is now blocked_by PT-T3, and it asserts THROUGH PT-T3 PRODUCTION bridge exactly as PT-G1 asserts through PT-R2 checked render - never by re-implementing the mapping; and its second arm ranges over the OPEN RAW UNIVERSE DL-195 measured at 92 kinds, not only over the closed required list. COVERAGE IS MEASURED OVER PT-T DECLARED SEMANTIC KINDS, never over the compiled CodeBlockKind enum - DL-195 explicitly rejected expanding that enum and a gate ranging over it would certify the exact mismatch DL-195 measured, 3 of 92. IT MUST PIN ITS OWN ITERATION SET: assert the declared required set is non-empty and assert its cardinality, or an empty required set makes the gate green with zero assertions. THE DEPENDENCY FORK IS WITHDRAWN, NOT DEFERRED: hylla-llm gains hylla-config as a normal dependency, flagged to orch on PT-M and added by PT-T3, so this droplet adds no dependency, does NOT hold crates/hylla-llm/Cargo.toml in its paths, and the crates/hylla-ingest/tests alternative home is dropped. THE PROFILE AXIS IS AN OPEN QUESTION THIS DROPLET MUST SETTLE IN WRITING BEFORE IT IS CALLED DONE, and the orchestrator owns the answer: DL-253 RULING 1 makes the key node-TYPE times ACTION times PROFILE while SPEC.md:346 still states two axes, so either this gate gains the profile axis and :346 is widened in the same droplet, or the discharge is explicitly scoped to the default profile and SPEC records that scope. Discharging :347 while silently covering only the default profile would repeat the half-invariant defect PT-G3 was refuted for.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "PT-G3",
-    "PT-T"
+    "PT-T",
+    "PT-T3"
   ],
   "paths": [
     "crates/hylla-llm/tests/gate_coverage.rs",
-    "crates/hylla-llm/Cargo.toml",
     "SPEC.md"
   ],
   "crates": [
     "hylla-llm"
   ],
   "acceptance": [
-    "The named gate resolves a template for every declared required (semantic kind, action) pair and FAILS when the declared map is extended with a kind that has no template - both arms in the same file, and the failing arm names the uncovered kind rather than reporting a bare count."
+    "The named gate resolves a template for every declared required (semantic kind, action) pair, AND fails when handed a raw node kind drawn from a real corpus kind inventory that the declared map does not cover - naming that raw kind - so the gate ranges over the OPEN raw universe DL-195 measured at 92 kinds, not only over the closed required list this cascade itself authors.",
+    "Both arms run THROUGH the PT-T3 production bridge rather than a mapping written in the test, and the gate fails if the declared required set is empty or its cardinality differs from the pinned count - the same file, because a gate that carries its own mapping certifies the test rather than the product, and one that ranges over nothing is green by construction."
   ],
   "context_blocks": [
     {
@@ -30,7 +31,14 @@
       "anchor_state": "existing",
       "kind": "spec",
       "importance": "critical",
-      "label": "INV-101 and its GATE-OWED marker"
+      "label": "INV-101 statement - still TWO axes, narrower than DL-253 three-axis key; the widening question this droplet must settle"
+    },
+    {
+      "ref": "SPEC.md:347",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "the GATE-OWED marker this droplet discharges"
     },
     {
       "ref": "docs/MVP_DECISIONS_LOG.md:9173",
@@ -40,11 +48,18 @@
       "label": "DL-253 RULING 2 - coverage keys on the declared taxonomy"
     },
     {
-      "ref": "crates/hylla-ingest/Cargo.toml:20",
+      "ref": "docs/MVP_DECISIONS_LOG.md:5001",
       "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-195 - the raw universe is OPEN, 92 measured, 3 recognised; the source of the second arm"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/taxonomy.rs",
+      "anchor_state": "new",
       "kind": "code",
-      "importance": "high",
-      "label": "the alternative gate home - a crate already deping both"
+      "importance": "critical",
+      "label": "PT-T3 production bridge - the gate asserts THROUGH it, never re-implementing the mapping"
     },
     {
       "ref": "crates/hylla-llm/tests/gate_coverage.rs",
@@ -62,7 +77,10 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-llm -E 'test(every_node_type_has_a_registered_template)'",
-    "FALSIFIER, must be RUN and go RED: add one semantic kind to the declared map's required set with no template registered for it - the gate must go RED naming that uncovered kind; remove it and show GREEN. A gate that stays green here is measuring the compiled enum instead of the declared map, which is the exact DL-195 defect."
+    "Re-derive that filter baseline BEFORE editing and report both numbers.",
+    "FALSIFIER ONE, must be RUN and go RED: add one semantic kind to the declared map required set with no template registered for it - the gate must go RED naming that uncovered kind; remove it and show GREEN.",
+    "SECOND FALSIFIER, must be RUN and go RED: leave the declared required set untouched and instead present the gate with a raw kind absent from the declared map (for example code.Impl). A gate that stays GREEN here is the tautology - it is measuring a list derived from the registry it checks. Falsifier one alone cannot discriminate, because a tautological gate reddens on it too.",
+    "THIRD FALSIFIER, must be RUN and go RED: empty the declared required set - the cardinality arm must go RED rather than the gate passing with zero assertions. Restore and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -70,5 +88,32 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T12:00:00Z",
+      "by": "plan-repair",
+      "basis": "the hylla-llm to hylla-config dependency edge moved to PT-T3, so this droplet no longer holds crates/hylla-llm/Cargo.toml and carries zero production lines; test_loc rises for the open-raw-universe arm and the cardinality pin",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 120,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 4,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 100,
+          "measured": 120
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    }
+  ]
 }

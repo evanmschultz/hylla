@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the splitter's grammar is enumerated, not sampled",
   "objective": "TWO SHELL CONSTRUCTS STILL BYPASS THE WRITE MECHANISM CHECK, and both are separators the segment splitter does not cut on. Found by an orchestrator grammar probe against the real hook, after CW-N19 closed the five forms that had been reported to it. Harness soundness was established on a known-DENY control first. EXECUTED, agent_type cas_rs_build, both ALLOW and both must DENY: a CASE STATEMENT, case x in x) tee HYLLA.md;; esac - its arms are separated by a close-paren and a double semicolon, neither of which the splitter treats as a segment boundary, so the write is never reached as its own command word. and a SUBSHELL WRAPPING A DIRECTORY CHANGE, (cd crates && tee ../HYLLA.md) - CW-N19 handled the top-level cd-then-relative-write, but wrapping it in a subshell hides it again. ALSO EXECUTED AND CONFIRMED DENY, so do not regress them: the four compound-construct keywords if/then, for/do, while/do and else; elif; until/do; a brace group; an if nested inside a for; a multi-step cd chain; and the simple write forms. And confirmed ALLOW: cargo, the cascade writer, rg, read-only git, a scratchpad write, and cargo inside a for-loop. THE DURABLE FIX IS NOT A THIRD ROUND OF NAMED FORMS. Three rounds have each closed the constructs someone happened to name, and each time the next axis was one nobody had thought of. Work from the SPLITTER'S OWN GRAMMAR: enumerate every separator and construct it recognises - and every one it does NOT - and decide deliberately for each whether a command word can hide behind it. Where the splitter cannot see a boundary, the safe default is to treat the whole segment as suspect rather than to judge only its first word. Say what you enumerated, so the next reader can check coverage instead of guessing at it.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CW-N19"
@@ -42,5 +42,13 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ROOT CAUSE, ONE AXIS NOT TWO. Both named bypasses and eleven more are the SAME hole: the PAREN. split_segments cuts on semicolon, pipe, ampersand, and-and, or-or and newline and on NOTHING else, so a paren never ends a segment. command_word_indices already treats a paren as a command-position opener via CMD_POS_PUNCT at subagent_gate.py:1517, and the git arm feeds it word-broken tokens at :1760. The write arm did not, because shlex drops quotes and re-splitting turned an rg pattern containing a quoted paren into a bogus command word. CW-N19 measured that and reverted, leaving the class open.",
+      "FIX ONE, THE DISCRIMINATOR THE WRITE ARM LACKED. New _has_unquoted_paren at subagent_gate.py:1550 asks the RAW segment text, quote and backslash aware, whether a paren reaches the shell as a metacharacter. Applied once in command_verdict at :1849, before the git arm, so ONE re-split serves the git arm, the mechanism arm, the region arm, the carrier recursion and _changes_dir. A quoted or escaped paren stays data and the rg read stays ALLOW; an unquoted one opens a command position exactly as the shell reads it.",
+      "FIX TWO, FOUND BY THE WIDENED PROBE NOT BY THE BRIEF. A paren ENDS the simple command, so words past it are not its arguments. _write_command_verdict at subagent_gate.py:1289 now truncates args at the first CMD_POS_PUNCT token. Without it a close paren was offered to MUTATING_CMDS as a second write target and an out-of-repo write inside a subshell was refused for a path that is not one. Nothing hides behind the cut: the shell is at a command position after a paren, so command_word_indices yields whatever follows in its own right."
+    ],
+    "ts": "2026-08-31T00:00:00Z"
+  }
 }

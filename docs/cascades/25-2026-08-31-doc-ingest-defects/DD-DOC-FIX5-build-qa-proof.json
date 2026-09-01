@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof (retrospective, DL-213 backfill): DD-DOC-FIX5",
   "objective": "IS THE BUILD'S CLAIM SUPPORTED? DL-213 requires a lens on EVERY droplet and this one never got it - the droplet was marked complete with no twin, which is the exact failure DL-213 exists to stop. You are grading it RETROSPECTIVELY, against HEAD, which is its own hazard: later droplets in this chain have since rewritten the same file, so a clause this droplet satisfied at its own commit may now be satisfied by someone else's code, or no longer satisfied at all. SAY WHICH. Read the droplet's acceptance, re-derive each clause against current bytes, and state plainly for each whether it holds NOW, whether this droplet is still what makes it hold, and whether that can be distinguished at all at this distance. An honest UNVERIFIABLE beats a retrofitted pass.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "DD-DOC-FIX5"

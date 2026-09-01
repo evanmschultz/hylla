@@ -15,13 +15,14 @@
     "LI-B1"
   ],
   "paths": [
-    "crates/hylla-ingest/src/lsp.rs"
+    "crates/hylla-ingest/src/lsp.rs",
+    "crates/hylla-ingest/tests/lsp_readiness.rs"
   ],
   "crates": [
     "hylla-ingest"
   ],
   "acceptance": [
-    "Against a real registered server on a FRESH process, for BOTH Rust and TypeScript, the first outgoing-calls query issued after the gate returns a NON-EMPTY callee set, and two fresh-process runs return IDENTICAL sets. ONE OBSERVABLE: the per-language callee sets across the two runs, non-emptiness AND set equality. A TypeScript arm that returns NotReady FAILS this clause and is not a reported skip - the gate is definition-based while definition was measured priming-dependent on tsserver, so TypeScript is the arm that can actually falsify it. The falsifier is known to reach red: without a gate the measured result was ten of ten empty."
+    "Against a real registered server on a FRESH process, for BOTH Rust and TypeScript, the readiness gate returns READY and the first outgoing-calls query issued after it returns a NON-EMPTY callee set, and two fresh-process runs return IDENTICAL sets. ONE OBSERVABLE: the per-language gate verdict paired with the callee sets across the two runs, non-emptiness AND set equality. THE OBSERVABLE IS THE CALLEE SET AND NOT A PERSISTED CALLS EDGE OR A REPORT FIELD: crates/hylla-ingest/src/builder/calls.rs does not exist at this ordinal - LI-B3 creates it and LI-B4 mints rows through it - and the LSP disposition field does not exist either, LI-B5 mints it, so any edge-count or disposition spelling of this clause could never go green here. A TypeScript arm that returns NotReady FAILS this clause and is NOT a reported skip: the gate probes with the definition method while LI-P2 recorded definition as priming-dependent on tsserver, so TypeScript is the arm that can actually falsify it, and if it reds the repair is bage-side and this droplet reports BLOCKED rather than downgrading the clause. THE FALSIFIER REDNESS IS A PREDICTION AND NOT A KNOWN: the ten-of-ten-empty figure it rests on exists only as prose in the LI-P2 record, is ruled UNRETAINED by LI-F, and LI-P5 is minted to re-run it - execute the falsifier and report what it actually did."
   ],
   "context_blocks": [
     {
@@ -46,10 +47,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. The real-server tier MUST report SKIP naming the absent server if it cannot reach one - never a false PASS and never a false FAIL. THE TYPESCRIPT ARM IS THE EXCEPTION: reaching tsserver and then reporting NotReady is a FAILURE, because that outcome is what this droplet exists to rule out.",
-    "ASSERT THE PROBE POSITION IS DERIVED, NEVER GUESSED. Lock that the position comes from a statically-bound cross-file occurrence in this ingest, and that a language with no such site issues NO query at all. A guessed position that happens to answer on the fixture would pass a green suite and burn a 120s deadline on a real repo.",
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. The real-server tier lives in crates/hylla-ingest/tests/lsp_readiness.rs, which this droplet alone declares, and MUST report SKIP naming the absent server if it cannot reach one - never a false PASS and never a false FAIL. THE TYPESCRIPT ARM IS THE EXCEPTION: reaching tsserver and then reporting NotReady is a FAILURE, because that outcome is what this droplet exists to rule out; report BLOCKED naming the bage-side gate rather than converting it to a skip.",
+    "THE ONE-GATE-PER-LANGUAGE GENERALIZATION IS UNMEASURED AND MUST BE MEASURED HERE. It rests on a bage docstring asserting readiness is a property of the SERVER rather than of the probe POSITION, and rust-analyzer indexes per crate. After the gate returns ready, re-query at a position in a SECOND crate and a SECOND file and REPORT the result. A per-position readiness residue would present as MISSING EDGES rather than as a loud failure, which is the silent lower-recall graph the cascade second acceptance clause forbids; if one appears, report BLOCKED.",
+    "ASSERT THE PROBE POSITION IS DERIVED, NEVER GUESSED. Lock that the position comes from a statically-bound cross-file occurrence in this ingest, and that a language with no such site issues NO query at all. A guessed position that happens to answer on the fixture would pass a green suite and burn a 120 second deadline on a real repo.",
     "ASSERT THE PASS IS NOT INSIDE THE FAN-OUT. The placement is the performance contract and it is invisible to a green suite, so lock it structurally rather than trusting it.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: delete the readiness call and confirm the determinism case REDS on both language arms."
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: delete the readiness call and confirm the determinism case REDS on both language arms. Report the observed result rather than the predicted one - the prediction rests on an unretained number."
   ],
   "unknowns": [],
   "seams": [],

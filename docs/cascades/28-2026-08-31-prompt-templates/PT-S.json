@@ -6,17 +6,23 @@
   "kind": "plan",
   "lens": null,
   "title": "settings.db carries the profile axis: schema plus repo",
-  "objective": "OWN THE PROFILE AXIS IN settings.db. DECIDED SHAPE, and the WHY is load-bearing: the profile becomes a THIRD PRIMARY-KEY COLUMN on prompt_templates, not a config keypath. WHY NOT A KEYPATH: the config cascade (crates/hylla-config/src/cascade.rs:18) resolves operator-declared scalars by dotted key with LAYERED PRECEDENCE and has no write path at all, so an FE CRUD editor cannot reach it, and its layered resolution is precisely the silent-fallback semantics DL-253 forbids for a profile miss. WHY THE COLUMN: settings.db already owns the whole prompt surface end to end - the table (crates/hylla-settings/src/migrate.rs:77), the repo (crates/hylla-settings/src/prompt.rs), the HTTP routes (crates/hylla-fe-api/src/bin/devserver.rs:566), the Tauri commands (app/src-tauri/src/settings_cmds.rs:264) and a 479-line editor - all keyed on (node_type, action). A column EXTENDS that surface; a keypath builds a rival one. MIGRATION CONSEQUENCE: SQLite cannot add a column to an existing PRIMARY KEY, so the step is a table REBUILD (create new, copy with profile set to the reserved default name, drop, rename), appended as DDL_V12 in the step-wise form migrate.rs already uses and bumping SCHEMA_VERSION from 11 to 12. TWO migration steps land in this drop and they are the sharpest collision in the cascade: both edit migrate.rs and both bump SCHEMA_VERSION, so the children are a STRICT SERIAL CHAIN, never concurrent.",
+  "objective": "OWN THE PROFILE AXIS IN settings.db. DECIDED SHAPE, and the WHY is load-bearing: the profile becomes a THIRD PRIMARY-KEY COLUMN on prompt_templates, not a config keypath. WHY NOT A KEYPATH: the config cascade (crates/hylla-config/src/cascade.rs:18) resolves operator-declared scalars by dotted key with LAYERED PRECEDENCE and has no write path at all, so an FE CRUD editor cannot reach it, and its layering across LESS SPECIFIC KEYS is precisely the silent-fallback semantics DL-253 forbids for a profile miss. That argument is about PROFILE KEYS and is NOT disturbed by PT-M: PT-M layers across BUILTIN, CONFIG and SETTINGS for ONE fully qualified key, never across profiles, so a miss on a profile-qualified key stays fail-loud. WHY THE COLUMN: settings.db already owns the whole prompt surface end to end - the table (crates/hylla-settings/src/migrate.rs:77), the repo (crates/hylla-settings/src/prompt.rs), the HTTP routes (crates/hylla-fe-api/src/bin/devserver.rs:566), the Tauri commands (app/src-tauri/src/settings_cmds.rs:264) and a 479-line editor - all keyed on (node_type, action). A column EXTENDS that surface; a keypath builds a rival one. MIGRATION CONSEQUENCE: SQLite cannot add a column to an existing PRIMARY KEY, so the step is a table REBUILD, appended as DDL_V12 and bumping SCHEMA_VERSION from 11 to 12. FOUR CHILDREN, STRICTLY SERIAL, AND THE SERIALISER IS NAMED: PT-S0 then PT-S1 then PT-S2 then PT-S3 all run cargo nextest run -p hylla-settings, and PT-S1, PT-S3 and the out-of-branch PT-T2 all edit migrate.rs and all bump SCHEMA_VERSION - two droplets claiming a version number is the collision that surfaces only after both land, so no two of them may ever be concurrent. PT-S0 IS FIRST AND IS NOT OPTIONAL: it owns the reserved default profile name and profile-name identity, which plan-QA found named in five nodes and declared in none.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [
     "crates/hylla-settings/src/migrate.rs",
     "crates/hylla-settings/src/prompt.rs",
-    "crates/hylla-settings/src/error.rs"
+    "crates/hylla-settings/src/error.rs",
+    "crates/hylla-settings/src/profile_name.rs",
+    "crates/hylla-settings/src/profile.rs",
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/settings_cmds.rs"
   ],
   "crates": [
-    "hylla-settings"
+    "hylla-settings",
+    "hylla-fe-api"
   ],
   "acceptance": [],
   "context_blocks": [

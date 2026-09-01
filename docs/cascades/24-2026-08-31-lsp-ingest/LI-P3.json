@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "LI-F",
-    "LI-SEAL"
+    "LI-SEAL",
+    "LI-P5"
   ],
   "paths": [
     "crates/hylla-ingest/tests/xfile_references.rs",

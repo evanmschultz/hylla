@@ -1,0 +1,53 @@
+{
+  "id": "LI-P5",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "re-run the two probes with retained transcripts, because every number this ruling rests on is unretained",
+  "objective": "OWN THE RETENTION GAP THAT WAS RECORDED AS PROSE AND OWNED BY NOBODY. RE-DERIVED: docs/evidence/ holds exactly ONE LI artifact, LI_PLAN_SOL_FALSIFICATION.jsonl, which is the PLAN falsifier and not a probe run, and docs/evidence/probes/ holds only tp2c_probe_enrichment_reingest.rs.txt. So EVERY number underwriting the LI-F ruling exists ONLY as prose inside the LI-P2 record and is NOT re-derivable by anyone: ten of ten queries empty with no readiness gate; the 845ms and 476ms first-correct points; the 120010ms timeout on the nonexistent Indexing token; the three-of-three cachePriming result; the duplicate tsserver caller-side range; the server versions rust-analyzer f8996691e9 and typescript-language-server 6.0.0 with typescript 5.9.3; and the LI-P1 count of 120 edges with zero calls edges. LI-F validation_plan rules them UNRETAINED and citable nowhere outside this cascade, which BOUNDS the damage but discharges nothing - the bound lives in a record a future doc author will never read. THIS NODE IS THE DISCHARGE. Re-run both probe query sets against real rust-analyzer and real typescript-language-server, capture raw stdout to durable files, and promote them into docs/evidence/. A NUMBER THAT DOES NOT REPRODUCE IS THE MOST VALUABLE OUTCOME HERE AND MUST BE REPORTED AS SUCH, not smoothed: the readiness result in particular is what LI-B2 acceptance and LI-F clause 5 both rest on, and it was measured BEFORE the bage readiness gate existed. IF A SERVER IS ABSENT, REPORT SKIP NAMING IT - a skip is not a pass and not a failure - but the retention gap then stays OPEN and this node says so rather than closing. THIS PROBE MUTATES NO PRODUCTION CODE AND NO TEST CODE. EVERY LINE NUMBER AND EVERY NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F"
+  ],
+  "paths": [
+    "docs/evidence/LI_P1_RECALL_GAP.txt",
+    "docs/evidence/LI_P2_REQUEST_SEQUENCE.txt"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "Raw transcripts for BOTH probe query sets exist under docs/evidence/ and each number the LI-F ruling cites is either reproduced in them or explicitly recorded as NOT reproduced, naming which. ONE OBSERVABLE: the promoted transcript files and the per-number reproduce-or-not table read out of them. A summary with no retained stdout fails, because an unretained number is the exact defect this node exists to close; an absent server yields a SKIP naming it and the gap stays open rather than closing."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/evidence",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "importance": "high",
+      "label": "holds exactly one LI artifact today, LI_PLAN_SOL_FALSIFICATION.jsonl, which is the plan falsifier and not a probe run"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: the two probe harnesses run under CARGO_TARGET_DIR=/private/tmp/hylla-gate with stdout redirected to the two declared docs/evidence/ files. It spawns REAL rust-analyzer and REAL tsserver, so it is ORDERED FIRST in this cascade real-server lane and LI-P3 blocks on it; no other node in this tree may spawn a language server concurrently with it.",
+    "NO PRODUCTION AND NO TEST BYTES CHANGE. This node writes only under docs/evidence/.",
+    "RECORD THE PER-NUMBER RESULT ON THIS NODE THROUGH node.py outcome. Report every number that did NOT reproduce as a finding to LI-F, because at least one of them - the readiness measurement - was taken before the bage readiness gate existed and LI-B2 acceptance rests on it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

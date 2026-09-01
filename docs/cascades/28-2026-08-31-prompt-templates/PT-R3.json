@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "EffectivePrompt: a settings body shadows the builtin, loudly, or both miss and it fails",
-  "objective": "Build DL-114's PR1a resolution OBJECT in a new module crates/hylla-llm/src/prompts/effective.rs: EffectivePrompt carrying the resolved body, a Builtin-or-Settings source discriminant, a body_hash over the resolved body bytes, a version, and the model and provider identifiers, plus a pure resolve function taking the registry key and an OPTIONAL stored body. Precedence is DL-10/M0 verbatim and is NOT reopened: a stored body SHADOWS the builtin and the object says so in its source field; absent a stored body the builtin resolves with source Builtin; a miss in BOTH is a typed fail-loud error and never a generic template. PURITY IS THE POINT: the function takes the stored body as a VALUE, so hylla-llm stays a leaf crate and no settings-to-cascade bridge is built for prompts. The hosts that hold a SettingsDb do the fetch - that wiring is PT-C, not this droplet. body_hash exists so downstream provenance (the G12 manifest, and the algo_version an agent submits back through hylla_submit_summary) can be compared against what was actually sent, which is what makes registry presence insufficient as acceptance.",
+  "objective": "Build DL-114 PR1a resolution OBJECT in a new module crates/hylla-llm/src/prompts/effective.rs: EffectivePrompt carrying the resolved body, the LAYER that supplied it, a body_hash over the resolved body bytes, a version, and the model and provider identifiers. THE LAYERING IS NOT REIMPLEMENTED HERE - it calls PT-M resolve_layered, the ONE mechanism the node-type taxonomy also uses, so builtin then config then settings.db with loud source badging exists exactly once in the workspace. The source discriminant IS hylla-config Provenance (Default for the builtin registry body, File for a config-declared body, Settings for a settings.db row), not a private second vocabulary. Precedence is DL-10/M0 verbatim and is NOT reopened: a stored body SHADOWS the builtin and the object says so; absent a stored body the builtin resolves; a miss in EVERY layer is a typed fail-loud error and never a generic template. THE STORED ARGUMENT IS THREE-STATE, NEVER AN OPTION, and that is the defect this repair fixes: an Option collapses no-profile-declared with profile-declared-but-missing, so a named profile with no row would silently resolve to the builtin - the cross-tier fallback DL-253 RULING 1 and INV-101 forbid. The parameter is a typed lookup outcome with three cases: no settings layer consulted, a body found, or a PROFILE MISS naming the profile, and the profile-miss case propagates as the fail-loud error rather than degrading to Builtin. PURITY IS THE POINT: every layer arrives as a VALUE, so hylla-llm performs no settings.db access and the hosts that hold a SettingsDb do the fetch - that wiring is PT-C, not this droplet. hylla-llm does gain a normal hylla-config dependency, flagged on PT-M and added by PT-T3, so this droplet adds no dependency itself. body_hash exists so downstream provenance - the G12 manifest, and the algo_version an agent submits back through hylla_submit_summary - can be compared against what was actually sent, which is what makes registry presence insufficient as acceptance. THE KEY IS THE DECLARED SEMANTIC KIND RESOLVED THROUGH PT-T3, which is what makes a neither-registered-nor-stored key CONSTRUCTIBLE at all: with the compiled PromptKind as the key, lookup is an exhaustive match returning Ok unconditionally and PromptError::Unregistered has zero construction sites, so the both-miss arm could not be written.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-R2"
+    "PT-R2",
+    "PT-T3"
   ],
   "paths": [
     "crates/hylla-llm/src/prompts/effective.rs",
@@ -20,8 +21,9 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "For one registry key, resolving with a stored body yields source Settings and that body's bytes with a body_hash over them; resolving the SAME key with no stored body yields source Builtin and the registry bytes with a different body_hash - accept-versus-control on one function, and the source and hash are READ OFF the object rather than inferred.",
-    "Resolving a key that is neither registered nor stored returns the typed fail-loud error and no EffectivePrompt at all - the same function, the same call, the third arm."
+    "For one declared key, resolving with a settings body yields Provenance Settings and that body bytes with a body_hash over them; resolving the SAME key with a config-declared body and no settings body yields Provenance File and the config bytes; resolving it with neither yields Provenance Default and the registry bytes with a different body_hash - accept-versus-control on one function, with the layer and the hash READ OFF the object rather than inferred.",
+    "Resolving a key that is neither registered nor stored in any layer returns the typed fail-loud error and no EffectivePrompt at all, and resolving a key whose settings lookup reported a PROFILE MISS returns that same fail-loud error naming the profile rather than degrading to the builtin - the same function, the same call, the two miss arms, so an Option-shaped stored argument that cannot tell the two misses apart fails the second.",
+    "The resolved object also reports the version and the model and provider identifiers it was resolved for, read OFF the object; resolving the same key for a different model yields a different provenance triple, so the provenance fields cannot ship inert."
   ],
   "context_blocks": [
     {
@@ -36,7 +38,28 @@
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-114 PR1a - the effective-prompt object carrying body, source, version or body hash, and model/provider provenance"
+      "label": "DL-114 PR1a - body, source, version or body hash, and model/provider provenance"
+    },
+    {
+      "ref": "crates/hylla-config/src/layered.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-M resolve_layered - the ONE layering mechanism; reimplementing precedence here is refused"
+    },
+    {
+      "ref": "crates/hylla-config/src/provenance.rs:19",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "Provenance - the source vocabulary this object reports, extended with Settings by PT-M"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/taxonomy.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PT-T3 bridge - supplies the declared key that makes the both-miss arm constructible"
     },
     {
       "ref": "crates/hylla-llm/src/prompts/mod.rs:190",
@@ -46,11 +69,11 @@
       "label": "the single V version tag the builtin arm reports"
     },
     {
-      "ref": "crates/hylla-llm/Cargo.toml:37",
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:197",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "high",
-      "label": "hylla-llm's only hylla-* dep is a dev-dep - the leafness this droplet must preserve"
+      "label": "lookup - an exhaustive match returning Ok unconditionally, which is why a compiled-enum key cannot express a both-miss"
     }
   ],
   "sizing": {
@@ -60,8 +83,9 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-llm -E 'test(effective)'",
-    "FALSIFIER, must be RUN and go RED: make resolve ignore the stored body and always return the registry body - the source Settings arm must go RED on both the source discriminant and the body_hash; separately make the both-miss arm return a builtin - the fail-loud arm must go RED. Restore and show GREEN."
+    "cargo nextest run -p hylla-llm -E 'test(prompts::effective) + test(effective_prompt)'",
+    "Re-derive that filter baseline BEFORE editing and report both numbers. The filter is deliberately NOT test(effective): re-derived, that bare substring already matches the unrelated pre-existing guard::tests::effective_cap_saturates_at_zero_when_margin_exceeds_limit, so it is not droplet-narrow.",
+    "FALSIFIER, must be RUN and go RED: make resolve ignore the settings layer and always return the config or registry body - the Provenance Settings arm must go RED on BOTH the layer and the body_hash; separately make the both-miss arm return a builtin - the fail-loud arm must go RED; separately map a PROFILE MISS onto the no-settings-layer case - the profile-miss arm must go RED by resolving Provenance Default for a named profile, which is the exact cross-tier fallback DL-253 forbids. Restore all three and show GREEN."
   ],
   "unknowns": [],
   "seams": [],
