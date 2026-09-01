@@ -1,0 +1,76 @@
+{
+  "id": "LI-B6a",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the CLI ingest reads the registry and surfaces the disposition",
+  "objective": "WIRE THE REGISTRY AT THE CLI ASSEMBLY SITE: read the registered servers from settings, build the ingest-side runtime, and surface the per-language disposition on both the human line and the machine-readable output. THE MAPPING LIVES HERE, NOT IN INGEST. This is the crate that already depends on both sides, which is precisely why the ingest crate does not have to. A DISPOSITION THAT IS COMPUTED AND NOT PRINTED IS THE SAME DEFECT AS NOT COMPUTING IT. The operator's only view of what the graph is missing is this output. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B5"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-cli/src/report.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A machine-readable CLI ingest over the fixture emits the per-language disposition block, with an unregistered language appearing BY NAME. One observable: the parsed output."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: drop the disposition from the rendered output while still computing it, and confirm the case REDS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "by": "planner",
+      "basis": "Planner estimate attributed to real call sites; build-QA re-derives and no count is a cap.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 45,
+        "test_loc": 70,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 70
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

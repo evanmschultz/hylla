@@ -1,0 +1,77 @@
+{
+  "id": "LI-B0",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a use inside a TypeScript method binds to the method, not the enclosing class",
+  "objective": "WIDEN THE DECL-SPAN INDEX TO METHOD GRANULARITY FOR TYPESCRIPT. A use or an LSP-located target inside a TS method must bind to the METHOD declaration rather than the class that contains it. THE ASYMMETRY IS MEASURED AND IS NARROWER THAN IT FIRST APPEARED, so do not widen further than it warrants. RUST IS ALREADY FINE: a method in an impl is a function item, which IS in the candidacy set, so its own span is the innermost enclosing declaration and method-granularity targets are available today. TYPESCRIPT IS NOT: a method definition is absent from that set, so neither a source nor an LSP-located target can bind at method granularity - it lands in the enclosing class span, which a currently PASSING test locks by name. PYTHON IS UNVERIFIED AND MUST BE MEASURED, NOT ASSUMED. The locked case is a DECORATOR use, which sits inside the transparent wrapper but OUTSIDE the inner definition. Whether a use in a decorated method's BODY is also coarse depends on whether the parser emits a separate inner definition block, and nobody has executed it. Measure it and either fix it or record the answer - an unmeasured half is how the TypeScript gap survived this long. CANDIDACY STAYS DENY-BY-DEFAULT. This droplet contributes a SPAN without granting import candidacy: a method is not an importable declaration and making it one would reopen the false-bind class the deny-by-default index exists to prevent. A CONSEQUENCE TO ASSERT RATHER THAN DISCOVER: widening the index CHANGES THE SOURCE ENDPOINT of already-shipped reference edges. Forward-only re-ingest closes the old window and opens a new one, which is correct behaviour and not a regression - but it must be stated and tested, because a reader meeting it cold will read it as one. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/code.rs",
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A reference edge FROM a use inside a TypeScript method names the METHOD declaration as its source, not the enclosing class. Accept-vs-control on the real cross-file fixture: the currently-passing coarse-attribution case INVERTS, and the golden's known-gap entry for it is REMOVED rather than reworded. An inert change leaves the coarse binding and fails."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. Re-derive the baseline BEFORE any edit.",
+    "MEASURE THE PYTHON CASE AND REPORT IT EXPLICITLY, whichever way it falls. A claim that Python is fine, without an executed case, is the exact shape of the gap being closed.",
+    "RUST MUST NOT CHANGE. It already binds at method granularity; assert its existing cases still pass unchanged, so the widening is scoped to the language that needs it.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: revert the span contribution and confirm the TypeScript case returns to coarse attribution while Rust stays green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "by": "planner",
+      "basis": "Planner estimate attributed to real call sites; build-QA re-derives and no count is a cap.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 45,
+        "test_loc": 120,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 120
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

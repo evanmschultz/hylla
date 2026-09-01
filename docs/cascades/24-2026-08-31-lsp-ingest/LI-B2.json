@@ -1,0 +1,76 @@
+{
+  "id": "LI-B2",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an async ingest drives the blocking client, and no query runs before the server can answer",
+  "objective": "BRIDGE THE BLOCKING LSP CLIENT INTO ASYNC INGEST, AND GATE EVERY QUERY ON READINESS. THE READINESS GATE IS NOT OPTIONAL AND ITS SHAPE IS MEASURED, NOT CHOSEN. Answers are deterministic; READINESS IS NOT, and cold-versus-warm is TOTAL rather than a drift - ten of ten queries came back empty with no gate. NO PROGRESS TOKEN IS A VALID SIGNAL: the cache-priming token is neither necessary, since a query was already correct before priming began, nor sufficient, since the query was still empty at its first end; and the indexing token does not exist at all, a wait on that name timing out after two minutes. Probe-until-answered is the only mechanism that worked. THE SERIALIZATION COST IS STRUCTURAL AND MUST BE PLANNED FOR RATHER THAN DISCOVERED. The pool runs its closure under a per-server lock, so every concurrent caller on the same root and language serializes onto ONE server, and effective concurrency is the number of registered LANGUAGES regardless of how wide ingest fans out. THEREFORE THE PASS RUNS AFTER THE PER-FILE FAN-OUT, NOT INSIDE IT - running it inside would put every worker on one mutex for no gain. AN EMPTY ANSWER IS NOT A RESOLVED-NOTHING ANSWER. The client's own contract used to claim it was; that claim was refuted by execution and corrected upstream, and the readiness gate is what makes the distinction reachable. A build layer that reads empty as resolved-nothing will silently downgrade to a lower-recall graph and present it as complete. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/lsp.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "Against a real registered server on a FRESH process, the first outgoing-calls query after the gate returns a non-empty callee set, and two fresh-process runs return IDENTICAL sets. One observable: set equality across the two runs. The falsifier is known to reach red - without a gate the measured result was ten of ten empty."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. The real-server tier MUST report SKIP naming the absent server if it cannot reach one - never a false PASS and never a false FAIL.",
+    "ASSERT THE PASS IS NOT INSIDE THE FAN-OUT. The placement is the performance contract and it is invisible to a green suite, so lock it structurally rather than trusting it.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: delete the readiness call and confirm the determinism case REDS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "by": "planner",
+      "basis": "Planner estimate attributed to real call sites; build-QA re-derives and no count is a cap.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 140,
+        "test_loc": 160,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 140
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 160
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "id": "LI-B1",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ingest owns its own LSP declaration type and refuses an incomplete one",
+  "objective": "GIVE INGEST AN LSP RUNTIME BUILT FROM CALLER-SUPPLIED DECLARATIONS, and refuse an incomplete declaration loudly. THE INGEST CRATE MUST NOT GAIN A SETTINGS DEPENDENCY. It has none today, and the precedent for injection is exact and already shipped in the same file: a with-runtime setter over a plain owned struct. Ingest declares its OWN declaration type; the ASSEMBLY SITES map the settings row into it, and both production assembly crates already carry both dependencies. THE ROOT-MARKER RULING IS THIS DROPLET'S OTHER HALF, and it is a conformance fix rather than a convenience. Absent root markers mean an INCOMPLETE DECLARATION: report and refuse that language. An explicitly EMPTY list means no markers and anchors at the ingest repo root, which is the operator's own argument. The registry type currently documents a null as licensing the consumer to pick its own default anchor - that is a compiled default reached by the back door, which the hardcodes-nothing rule forbids even when the value is the one we want. THE REFUSAL COSTS NO REAL USER ANYTHING: the CLI writer always supplies a list, so a null can only arrive from a raw insert. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B0"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/lsp.rs",
+    "crates/hylla-ingest/src/lib.rs",
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "Resolving a declaration whose root markers are ABSENT returns a typed incomplete-declaration error NAMING that field, while one carrying an EXPLICITLY EMPTY list resolves and anchors at the supplied repo root. One observable: the returned value across the two declarations. An inert implementation, which silently picks an anchor and proceeds, fails."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest. Re-derive the baseline first.",
+    "ASSERT THE DEPENDENCY IS NOT ADDED: hylla-ingest's manifest must still carry no hylla-settings entry. That is the structural half of the clause and a grep is the cheapest possible lock on it.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: make an absent marker list fall back to a default anchor and confirm the refusal case REDS while the explicitly-empty case stays GREEN - that pairing is what shows the red is about the ABSENT case and not about refusing declarations generally."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "by": "planner",
+      "basis": "Planner estimate attributed to real call sites; build-QA re-derives and no count is a cap.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 130,
+        "test_loc": 110,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 130
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 110
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 3
+        }
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@
   "risky": false,
   "blocked_by": [
     "TDP-plan-qa-proof",
-    "TDP-plan-qa-falsification"
+    "TDP-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],

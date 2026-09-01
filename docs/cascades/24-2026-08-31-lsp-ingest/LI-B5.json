@@ -1,0 +1,77 @@
+{
+  "id": "LI-B5",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an absent language server is reported, never silent",
+  "objective": "CARRY A PER-LANGUAGE LSP DISPOSITION IN THE INGEST REPORT. THIS IS THE FIELD THE CASCADE'S SECOND ACCEPTANCE CLAUSE NEEDS AND NOTHING CARRIES TODAY - the report has entries for skipped files, ignored configs, lockfile outcomes and embeddings, and NOTHING for a language server. Until it exists, a reported absence cannot be graded and the clause is unfalsifiable. THE DISPOSITION MUST DISTINGUISH THE SHAPES THAT WERE ACTUALLY MEASURED, because collapsing them is how a silent downgrade happens: resolved; not registered; an incomplete declaration naming its field; a spawn failure; NOT READY within the deadline; and a server that died. Not-ready and died are distinct outcomes and were measured as such - death arrives instantly as a typed transport break, while not-ready is a deadline. AN ABSENCE MUST BE REPORTED RATHER THAN INFERRED FROM A ZERO. A caller cannot tell no-edges-because-nothing-called from no-edges-because-no-server by counting rows, and presenting the second as a complete graph is exactly the silent downgrade the clause forbids. THE FE INGEST PATH GETS NO REGISTRY, and that is correct-and-reported rather than a defect: its crate carries the settings dependency only behind the devserver feature, so every language there reports as not registered. State it in the report; do not special-case it. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B4"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/report.rs",
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "An ingest over a fixture with one language registered and one not yields EXACTLY one resolved entry and one not-registered entry NAMING the unregistered language. One observable: the deserialized report. An inert change yields a default report and fails."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest.",
+    "THE NEW FIELD MUST BE NON-BREAKING: every out-of-crate construction site is a TEST using struct-update syntax, so a defaulted field costs them nothing. VERIFY that rather than assuming it, and run a workspace check with all features - the devserver holds the only exhaustive match over some of these types and is invisible to a per-crate command.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: report an unregistered language as resolved-with-zero-edges and confirm the case REDS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "by": "planner",
+      "basis": "Planner estimate attributed to real call sites; build-QA re-derives and no count is a cap.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 110,
+        "test_loc": 120,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 110
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 120
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

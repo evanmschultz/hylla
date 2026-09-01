@@ -1,0 +1,77 @@
+{
+  "id": "LI-B3",
+  "cascade": "lsp-ingest",
+  "parent": "LI-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the resolution pass turns a call hierarchy answer into a located callee",
+  "objective": "RESOLVE CALLS: for every candidate function declaration in a registered language, prepare the call hierarchy AT THE ENCLOSING FUNCTION'S NAME, request outgoing calls, and resolve each callee to a node id through the decl-span index. THE SEQUENCE IS RULED AND THE REASONS ARE MEASURED, NOT PREFERENCES. It is the only request returning the caller-side call span TOGETHER with the callee, and an edge needs both - a plain definition query returns a callee with no call site. It is one pair per FUNCTION rather than one query per identifier. It is priming-independent on the TypeScript server where definition is not. And it never returned a wrong callee: on an unresolvable case it OMITTED that callee and still returned the resolvable one. NOT AT THE CALL-SITE TOKEN. The client's own contract notes that call hierarchy operates on the containing function when a call-site position is unavailable, so applying it at the token tests the wrong input shape. ANCHOR THE TARGET ON THE CALLEE'S SELECTION RANGE. The caller-side range width DIFFERS BY SERVER - one gives the method name, the other the whole member expression - so the caller side is not a stable anchor and the callee side is. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "LI-SEAL",
+    "LI-F",
+    "LI-B2"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/calls.rs",
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "On a fixture whose callee never arrived through a named import, the pass returns one resolution whose target is the callee declaration's node id; with no server registered it returns none. One observable: the resolution set, accept-vs-control."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest, real-server tier, SKIP loudly if the server is absent.",
+    "DEDUPE IS REQUIRED AND IS MEASURED, NOT DEFENSIVE: the TypeScript server emitted the same caller-side range TWICE for one call. Assert the duplicate collapses.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: anchor on the caller-side range instead of the callee's selection range and confirm the cross-language case REDS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-31T00:00:00Z",
+      "by": "planner",
+      "basis": "Planner estimate attributed to real call sites; build-QA re-derives and no count is a cap.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 180,
+        "test_loc": 200,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 180
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 200
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}
