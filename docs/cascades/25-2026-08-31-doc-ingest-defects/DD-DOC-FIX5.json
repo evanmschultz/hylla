@@ -1,0 +1,47 @@
+{
+  "id": "DD-DOC-FIX5",
+  "cascade": "doc-ingest-defects",
+  "parent": "DD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the doc-lock stops re-implementing rustdoc and claims only what it can decide",
+  "objective": "RETIRE THE POSITIONAL AFFIRMATIVE HALF. Replace it with a whole-file PRESENCE check carrying NO positional claim: the canonical guarantee sentence must appear somewhere in the file's comments, and that is all it asserts. THIS IS A RULING AFTER SEVEN ROUNDS, NOT AN EIGHTH ATTEMPT. Rounds one through four each refined a word list and each fell to a sentence the previous vocabulary had not anticipated, ending in one rule that produced BOTH a false positive and a false negative - that class was abandoned because whether prose AFFIRMS a claim is a natural-language question. Rounds five through seven asked the apparently mechanical question of WHERE the sentence sits, and each fell to a different LEGAL Rust documentation form: presence-anywhere to cross-item assembly, the module-doc block to a preamble that hid it, and the preamble skip to an attribute-form module doc it silently walks past plus a Markdown hard line break that splits a sentence rustdoc renders whole. THE PATTERN IS THE FINDING. Every one of those rounds re-implemented rustdoc's own notion of the module documentation in a line scanner. rustdoc admits four doc forms and then applies Markdown, which can interpose formatting anywhere inside a sentence; a substring rule over source text cannot decide that, and each round bought one more form at the price of a new blind spot. THE DECISIVE ARGUMENT IS NOT THE MISSES BUT THE FALSE REDS. The current rule BREAKS THE BUILD ON LEGAL RUST: a crate-level attribute, a block comment ahead of the docs, or an attribute-form module doc each fail on files whose documentation is perfectly fine. A check that punishes correct work is strictly worse than a weaker check that never lies, and a lock claiming a property it cannot decide gives the false confidence that let the original defect through review. WHAT MUST NOT CHANGE: the DENIAL half is UNREFUTED ACROSS ALL SEVEN ROUNDS and is decidable because it names the exact wrong sentences that were actually shipped. It stays WIDE, over every comment including the test module. It guards the defect that ACTUALLY HAPPENED, while the affirmative half only ever guarded a hypothetical deletion. The withdrawn-spellings guard also stays, with its honest four-name bound. STATE THE BOUND IN THE TEST'S OWN WORDS: this detects the sentence being deleted or reworded away wholesale; it does NOT establish that the sentence sits in reader-visible documentation, and no substring rule can. Say why in one line - rustdoc's own JSON output would decide it and is nightly-only, so the correct implementation is out of reach rather than merely unbuilt. That line is what stops a future reader rebuilding the last three rounds. DELETE THE MACHINERY, DO NOT LEAVE IT DEAD: the preamble scanner, the paragraph splitter and the two-cause message helper all go with the positional rule. Extend the withdrawn-spellings guard to cover whichever of their names are removed, so a later reader cannot mistake the file for one that still decides position. EVERY LINE NUMBER IS A HINT TO RE-DERIVE, NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DD-DOC-FIX4",
+    "DD-DOC-FIX4-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "THE GUARANTEE'S ABSENCE FROM A FILE REDS, AND NO LEGAL DOCUMENTATION FORM FALSE-REDS. Accept-vs-control in one run: synthetic sources carrying the sentence with a crate-level attribute, a block comment ahead of the docs, an attribute-form module doc, and a Markdown hard line break each PASS - every one of those is a shape the retired rule rejected - while the same sources with the sentence removed each FAIL. The three real files continue to PASS.",
+    "GUARD, and labelled one: the DENIAL half still REDS on a false ordering claim in an ordinary comment inside the test module, and the withdrawn negation spellings remain absent. Retiring the affirmative half must not touch either."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-doc -p hylla-config. Re-derive the baseline BEFORE any edit - it is 188 passed and 1 skipped at HEAD. THE TOTAL WILL LEGITIMATELY FALL as positional cases retire; report the delta and name every test removed and why, because a shrinking suite is normally a smell and here it is the point.",
+    "THE FOUR PREVIOUSLY-REJECTED SHAPES ARE THE ACCEPTANCE, one assertion each. A fix that handles the attribute but not the block comment must be visible rather than averaged into a total.",
+    "NO PRODUCTION PROSE CHANGES. All three files already carry the sentence.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE SOURCE UNDER TEST AND NEVER AN ASSERTION: remove the sentence from one file's comments entirely and confirm the affirmative half REDS; separately place a false ordering claim in an ordinary test-module comment and confirm the DENIAL half REDS. RETAIN THE VERBATIM OUTPUT **AND THE MUTATION DIFF ITSELF** - the previous artifact evidenced its mutations by section label rather than by inspectable bytes, and a lens said so.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-doc --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
