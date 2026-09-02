@@ -1,0 +1,41 @@
+{
+  "id": "PT-S0-SPLIT-SCOPE-build-qa-falsification-r2",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "PT-S0-SPLIT-SCOPE build-QA falsification",
+  "objective": "Executed attack on the stated boundary.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-SPLIT-SCOPE-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "Executed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Executed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-SPLIT-SCOPE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

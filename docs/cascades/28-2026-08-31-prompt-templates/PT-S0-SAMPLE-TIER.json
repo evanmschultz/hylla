@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PT-S0-SPLIT-SCOPE-build-qa-falsification",
+    "PT-S0-SPLIT-SCOPE-build-qa-falsification-r2",
     "PT-S0-FIX-build-qa-proof",
     "PT-S0-FIX3-build-qa-proof",
     "PT-S0-FIX5-DOC-build-qa-falsification",

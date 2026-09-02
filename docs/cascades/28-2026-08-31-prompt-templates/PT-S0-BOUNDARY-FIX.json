@@ -7,10 +7,10 @@
   "lens": null,
   "title": "State the real boundary: any edit that moves both in-repo sources in step",
   "objective": "THE DOCUMENTED BOUNDARY IS INACCURATE IN THE DIRECTION THAT MATTERS - IT UNDERSTATES THE WEAKNESS, AND AN UNDERSTATED BOUNDARY CARRIES AUTHORITY IT HAS NOT EARNED. The docstring says one-site and two-site edits are CAUGHT and a THREE-SITE coordinated edit defeats the oracle. Executed, TWO two-site edits defeat it. FIRST, AND IT PRODUCES REAL WRONG BEHAVIOUR: move U+11A7 from Medial to Trailing in jamo_position and flip its JAMO_NAME_TABLE cell from V to T. NO CONJOINING_JAMO EDIT IS NEEDED because the Medial-union-Trailing set is unchanged. Both guards pass, 144/144 green - and U+11A7 is HANGUL JUNGSEONG O-YAE with Hangul_Syllable_Type V at both UCD revisions, so the classification is FALSE, and filler-led U+115F U+11A7 stops being recognised as an incomplete syllable. That is precisely the over-refusal PT-S0-FIX7 exists to prevent, reachable in two edits. SECOND: add U+D7C8..=U+D7CA as LEADING and flip the name cells from dot to C. Again no CONJOINING_JAMO edit, because Leading and None BOTH produce false in the agreement guard. THE THREE-SITE FRAMING WAS WRONG BECAUSE IT ASSUMED CONJOINING_JAMO MUST MOVE. It must not. THE TRUE BOUNDARY IS NOT A SITE COUNT: the oracle catches an edit to ONE in-repo source, and is blind to ANY edit that moves the spans and the name table IN STEP - two sites is enough whenever the change does not disturb the Medial-union-Trailing set or crosses the Leading-versus-None collapse. Restate it that way. THE CODE REMAINS CORRECT; this droplet repairs a DOCSTRING that a proof lens graded accurate analytically and an executed lens then refuted.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
-    "PT-S0-SPLIT-SCOPE-build-qa-falsification",
+    "PT-S0-SPLIT-SCOPE-build-qa-falsification-r2",
     "PT-S0"
   ],
   "paths": [
@@ -44,5 +44,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Doc-only restatement of the jamo boundary as a PROPERTY rather than a site count, committed 7f8dc364. BOTH DL-213 twins passed: build-qa-proof SUPPORTED (opus, 0 BLOCKING/MAJOR, 1 MINOR); build-qa-falsification SUPPORTED by EXECUTED Sol lens, 0 BLOCKING / 0 MAJOR / 0 MINOR, evidence docs/evidence/PT_S0_BOUNDARY_SOL_FALSIFICATION.txt. Sol independently re-derived the UCD counts at both 16.0 and 17.0 (L=125 V=95 T=137, mismatches=0) from the official UnicodeData.txt and HangulSyllableType.txt rather than from the repo table under test. This is the FIRST falsification round this seam has survived after seven consecutive refutations. Orchestrator byte-verified the diff independently: 38 changed lines, 0 non-doc."
+    ],
+    "ts": "2026-09-02T13:00:00Z"
+  }
 }
