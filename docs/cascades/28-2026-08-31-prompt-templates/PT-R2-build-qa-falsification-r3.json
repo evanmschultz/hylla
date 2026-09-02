@@ -1,0 +1,55 @@
+{
+  "id": "PT-R2-build-qa-falsification-r3",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification lens by execution on the checked render refusal",
+  "objective": "REFUTE, BY EXECUTION, PT-R2 at commit 054fbf0f. SCOPE FRAMING SO IT IS NOT MISREAD: these delimiters are a TEMPLATE STRUCTURE convention keeping our own generated prompts well-formed; SPEC states prompt-injection resistance is explicitly NOT defended and that the convention reduces the surface without closing it. This is ordinary correctness review of a registry component, not a security control, and you are not asked to defeat one.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "PT-R2"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/render.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "THE ENCLOSURE VERDICT IS POSITIONAL. Weaken it to a presence test - both markers appear anywhere - and confirm a named assertion reddens on a body whose slot sits OUTSIDE the fence. If a presence test passes the suite, the droplet grades nothing.",
+    "EVERY OCCURRENCE IS CHECKED. Make the verdict return after validating the FIRST slot occurrence only and confirm a named assertion reddens. The builder reports this required a five-token arrangement (clause, open, slot, close, slot) and that its first grid at depth 4 MISSED IT - verify the shipped grid is deep enough, and if you can find a still-deeper arrangement the grid misses, that is a real finding.",
+    "IT NEVER REPAIRS. Confirm by execution that no input causes checked_render to emit a marker or clause region the body did not carry. Per DL-272 production may never synthesise bytes an editor cannot see; a renderer that quietly fixes a malformed body is the defect this node exists to prevent.",
+    "THE ZERO-SLOT ARM IS ITS OWN REGION. Make a zero-slot body render instead of refusing and confirm a named assertion reddens WITHOUT the other arms absorbing it - the builder observed one mutation short-circuiting into the zero-slot region and had to refine it, so check the regions are genuinely independent.",
+    "GUARD, LABELLED: 57 passed / 2 skipped and 3 doctests at baseline; no unrelated test moved."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm. Re-derive the clean baseline before mutating. Also cargo test --doc -p hylla-llm - nextest does NOT run doctests.",
+    "EVERY mutation MUST be restored. Report before/after counts and finish with git status --porcelain -- crates/hylla-llm EMPTY.",
+    "READ-ONLY on git. Do NOT write under docs/. Scratch OUTSIDE the repository. Another builder is active in crates/hylla-config - do NOT touch it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-R2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "docs/evidence/PTR2_R3_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/PTR2r3.jsonl",
+      "VERDICT: SUPPORTED\n\nBLOCKING\n\nNone\n\nMAJOR\n\nNone\n\nMINOR\n\nNone\n\n1. Full mutation table\n\nExecuted focused command for every mutant:\n\n```text\nCARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm a_sole_offender_at_every_occurrence_position_is_refused\n```\n\n| Mutation | Executed result | Witness |\n|---|---|---|\n| `take(1)` | `1 test run: 0 passed, 1 failed` | `n=2`, offender 1 |\n| `take(2)` | `1 test run: 0 passed, 1 failed` | `n=3`, offender 2 |\n| `take(3)` | `1 test run: 0 passed, 1 failed` | `n=4`, offender 3 |\n| first-and-last-only | `1 test run: 0 passed, 1 failed` | `n=3`, offender 1 |\n| `step_by(2)` | `1 test run: 0 passed, 1 failed` | `n=2`, offender 1 |\n| skip-middle | `1 test run: 0 passed, 1 failed` | `n=3`, offender 1 |\n| early-return-on-first-clean | `1 test run: 0 passed, 1 failed` | `n=2`, offender 1 |\n\nEvery failure named:\n\n```text\nprompts::render::tests::a_sole_offender_at_every_occurrence_position_is_refused\nassertion `left == right` failed:\nverdict disagrees with the enclosure specification\nleft: true\nright: false\n```\n\nThe restored assertion is at [render.rs:252](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-llm/src/prompts/render.rs:252), not hinted line 245. Mutation scaffolding shifted it to lines 253\u2013257 during some runs.\n\nCritically, first-and-last-only is RED with the exact round-three witness:\n\n```text\n[Clause, Open, Slot, Close, Close, Slot, Open, Slot, Close]\n```\n\nThat is `n=3`, sole offender at zero-based index 1.\n\n2. Declared gap boundary\n\nSkip zero-based index 11:\n\n```text\nSummary: 1 test run: 0 passed, 1 failed, 59 skipped\n```\n\nThe witness contained 12 occurrences, with the final occurrence solely unfenced.\n\nSkip zero-based index 12:\n\n```text\nSummary: 58 tests run: 58 passed, 2 skipped\n```\n\nAfter:\n\n```text\nCARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clean -p hylla-llm\nRemoved 2941 files, 229.3MiB total\n```\n\nthe full rerun again produced:\n\n```text\nSummary: 58 tests run: 58 passed, 2 skipped\n```\n\nAdditional below-bound probes:\n\n- Skip non-adjacent interior indices 2 and 7 for `n>=9`: RED, `n=9`, offender 2.\n- Skip contiguous interior run 3\u20135 for `n>=7`: RED, `n=7`, offender 3.\n- Inspect only zero-based prime indices 2, 3, 5, 7, 11: RED, `n=1`, offender 0.\n\nAll failed the same named verdict/specification assertion. The stated gap is accurate: any omitted index below 12 has a family member making precisely that index the sole offender; index 12 is not generated.\n\n3. \u00a72.9 tier\n\nHONEST GUARD is the correct tier.\n\n`checked_render` accepts arbitrary `&str`, so its occurrence domain is unbounded. A property-based generator would remain sampled, not a true \u00a72.9 RANGE. Deriving a bound from the shipped registry would currently derive one occurrence, but would range only over shipped defaults\u2014not the public function\u2019s arbitrary body domain\u2014and would not observe these multi-occurrence mutations.\n\nThe limitation is visible beside `POSITION_BOUND` at [render.rs:140](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-llm/src/prompts/render.rs:140):\n\n```text\nThe production walk is unbounded...\nstated as a policy choice...\nUNCOVERED... a walk that inspects every position below this bound\nand skips one at or beyond it.\n```\n\nThe later phrase \u201cRanges over POSITION\u201d is explicitly bounded by that text and does not claim \u00a72.9 production-set RANGE.\n\n4. Expected verdict independence\n\nConfirmed independent.\n\n- `slot_enclosed` specifies enclosure directly over the generated `Tok` arrangement.\n- `expected_ok` independently requires at least one slot and all slots enclosed.\n- `expected_offset` independently identifies the first offending arrangement position, then maps its ordinal to the constructed body\u2019s byte offset.\n- `unfenced_fault` or its output is never consulted to calculate expectations.\n- `checked_render` supplies only the observed verdict being graded.\n\nNo circular oracle was introduced.\n\n5. Production unchanged and mutations restored\n\nInitial state:\n\n```text\nbe4892e9b3d2b4ac8c9ec5747caa9ab4b8b75884\n M crates/hylla-llm/src/prompts/render.rs\n```\n\nFinal state:\n\n```text\nbe4892e9b3d2b4ac8c9ec5747caa9ab4b8b75884\n M crates/hylla-llm/src/prompts/render.rs\n```\n\nThus every mutation was restored byte-for-byte to the working-tree state found, not HEAD.\n\n`git diff --unified=0` reports exactly five hunks:\n\n```text\n@@ -139,0 +140,52 @@ mod tests {\n@@ -193,12 +245,13 @@ mod tests {\n@@ -213 +266 @@ mod tests {\n@@ -216,6 +269,12 @@ mod tests {\n@@ -229,0 +289,22 @@ mod tests {\n```\n\n`mod tests` opens at [render.rs:92](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-llm/src/prompts/render.rs:92); production ends at line 89. No production hunk exists. `git diff --name-only` listed only `crates/hylla-llm/src/prompts/render.rs`, with `100` additions and `19` deletions, all test-side. `git diff --check` produced no output.\n\nI did not execute `cat`, `head`, `sed`, heredoc writes, or shell-based file rewrites; controlled mutations/restorations used patch application only.\n\n6. Regression results\n\nBefore mutations:\n\n```text\nnextest: 58 tests run: 58 passed, 2 skipped\ndoctests: 3 passed, 0 failed\n```\n\nAfter exact restoration:\n\n```text\nnextest: 58 tests run: 58 passed, 2 skipped\ndoctests: 3 passed, 0 failed\n```\n\nFinal required status:\n\n```text\n M crates/hylla-llm/src/prompts/render.rs\n```\n\nNo unrelated test or crate file moved.\n\n\u00a72.9 TIER: HONEST GUARD"
+    ],
+    "ts": "2026-09-02T16:15:58Z"
+  }
+}

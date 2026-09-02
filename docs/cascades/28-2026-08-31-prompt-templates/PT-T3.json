@@ -11,7 +11,9 @@
   "risky": true,
   "blocked_by": [
     "PT-R2",
-    "PT-T"
+    "PT-T",
+    "PT-S1V",
+    "PT-S2"
   ],
   "paths": [
     "crates/hylla-llm/src/prompts/taxonomy.rs",

@@ -1,0 +1,47 @@
+{
+  "id": "CM-10-build-qa-falsification-r2",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for CM-10",
+  "objective": "Attack CM-10 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. MCP-CANNOT-MINT IS ASSERTED AS A REACHABILITY FACT THAT NO RENAME CAN EVADE: hylla-mcp does not depend on the crate that mints. REFUTING OBSERVATION: adding a tool under ANY name whose handler reaches mint_and_record_root while the assertion stays green -- hylla_issue_token is the concrete case, and it must go red.\n  2. GUARD, may only say NO: the assertion still fires for the ORIGINAL spelling, so the existing control arm is not lost while generalising. REFUTING OBSERVATION: adding hylla_capability_mint no longer reddening anything -- trading a narrow true oracle for a broad vacuous one is worse than leaving it alone.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CM-10"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MCP-CANNOT-MINT IS ASSERTED AS A REACHABILITY FACT THAT NO RENAME CAN EVADE: hylla-mcp does not depend on the crate that mints. REFUTING OBSERVATION: adding a tool under ANY name whose handler reaches mint_and_record_root while the assertion stays green -- hylla_issue_token is the concrete case, and it must go red.",
+    "GUARD, may only say NO: the assertion still fires for the ORIGINAL spelling, so the existing control arm is not lost while generalising. REFUTING OBSERVATION: adding hylla_capability_mint no longer reddening anything -- trading a narrow true oracle for a broad vacuous one is worse than leaving it alone."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Report the SELECTED test names -- nextest test() is a SUBSTRING match on the full test name and selects nothing silently when it matches nothing, so a run selecting zero is a failed run. THE DEPENDENCY EDGE IS THE INSTRUMENT: assert it from the manifest or the build graph, not from a name list. A compile-time or manifest-level fact cannot be evaded by spelling, which is the whole point. FALSIFIER, MUST BE RUN AND GO RED TWICE: first add hylla_issue_token wired to the mint and confirm the new assertion reddens -- that exact input is green today. Then add hylla_capability_mint and confirm it ALSO reddens, proving the original control survived. One red is not enough; the finding is that one spelling stood in for all of them."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/CM10_R2_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/CM10r2.jsonl",
+      "VERDICT: REFUTED\n\n## BLOCKING\n\nNone.\n\n## MAJOR\n\n1. The new oracle is independent of the live lockfile, but it does not range under \u00a72.9. It enumerates one literal `dupe` fixture. A mutant retaining `(name, version)` only for `\"dupe\"` while using name-only identity for every real package passed the entire suite twice:\n\n   ```text\n   Summary [...] 479 tests run: 479 passed, 0 skipped\n   ```\n\n   After the mandated clean, it again reported:\n\n   ```text\n   Summary [...] 479 tests run: 479 passed, 0 skipped\n   ```\n\n   Thus the real lockfile\u2019s duplicated packages can still collapse while the purported oracle remains green.\n\n## MINOR\n\n1. The ambiguous-versionless fail-loud branch is executable but has no permanent test. The real lockfile contains zero such entries, and source search found no synthetic ambiguity test in the repair.\n\n2. The working-tree comment\u2019s duplicate telemetry is stale. Executed parsing found:\n\n   ```text\n   packages=580 unique_names=548 duplicated_names=29 excess_version_entries=32\n   ```\n\n   This refutes \u201c28 names at two versions each\u201d: there are currently 29 duplicated names, including `getrandom` at three versions and `hashbrown` at four.\n\n## Per-item results\n\n1. **New oracle grades a coherent name-only revert \u2014 SUPPORTED.**\n\n   Re-derived location: [lib.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1366).\n\n   With `PackageId` equality and ordering coherently restored to name-only semantics:\n\n   ```text\n   assertion `left == right` failed:\n   one package at two versions collapsed to\n   [PackageId { name: \"dupe\", version: \"2.0.0\" }]\n   left: 1\n   right: 2\n   ```\n\n   Exhaustive mutant run:\n\n   ```text\n   Summary [...] 479 tests run: 478 passed, 1 failed, 0 skipped\n   FAIL tests::two_versions_of_one_package_keep_separate_dependency_lists\n   ```\n\n   No other tests reddened. Both pre-existing tests explicitly stayed green:\n\n   ```text\n   PASS tests::no_dependency_path_reaches_the_minting_crate\n   PASS tests::mint_is_not_reachable_through_the_advertised_tool_surface\n   ```\n\n   This faithfully reproduces the original five-blocks-to-four-entries collision and lost-v1 dependency list.\n\n2. **Oracle does not use the live lockfile \u2014 SUPPORTED; \u201cranges\u201d \u2014 REFUTED.**\n\n   The test constructs a five-package inline fixture and calls `parse_locked_dependency_graph(lock)` directly. It does not depend on the workspace\u2019s current duplicate count.\n\n   Nevertheless, the `\"dupe\"`-only cheating mutant passed `479/479/0`, including after `cargo clean -p hylla-mcp`. Therefore the check enumerates its fixture rather than deriving cases from the production set.\n\n3. **Fail-loud behavior \u2014 REACHABLE, UNTESTED IN THE REPAIR.**\n\n   Real-lock execution found:\n\n   ```text\n   ambiguous_versionless_entries=0 []\n   ```\n\n   A temporary synthetic ambiguity probe triggered and captured the exact branch:\n\n   ```text\n   root's dependency dupe is versionless but the name resolves to several packages\n   AMBIGUITY_PROBE=root's dependency dupe is versionless but the name resolves to several packages\n   Summary [...] 1 test run: 1 passed, 479 skipped\n   ```\n\n   Therefore it is a real parser guard for malformed synthetic input, not dead code. For Cargo-generated real input it is unreachable by construction, and the committed repair does not test it.\n\n4. **Downstream graph answers remain collision-confined \u2014 SUPPORTED.**\n\n   Independent old-versus-repaired parsing of the real lockfile reported:\n\n   ```text\n   new_package_keys=580 old_name_keys=548 duplicate_names=29\n   unique_package_direct_dependency_mismatches=0 []\n   adjacency_changes_outside_duplicate_names=[]\n   reachability_changed_roots=89\n   reachability_changes_without_any_collision_on_path=[]\n   ```\n\n   All 519 uniquely named packages retained identical direct dependency lists. Reachability changed for 89 of 548 root names\u2014including 75 uniquely named roots whose paths encounter a duplicated dependency\u2014but every difference was downstream of a genuine collision.\n\n   For the actual `hylla-mcp` root:\n\n   ```text\n   hylla_mcp_old_reachable_names=507 new=521\n   hylla_mcp_removed=[]\n   ```\n\n   The repair recovered 14 lost reachable names and removed none.\n\n5. **Regression and scope \u2014 SUPPORTED.**\n\n   Before mutation:\n\n   ```text\n   Summary [...] 479 tests run: 479 passed, 0 skipped\n   ```\n\n   After restoration, including a clean rerun and the final run:\n\n   ```text\n   Summary [...] 479 tests run: 479 passed, 0 skipped\n   ```\n\n   The source restored byte-identically:\n\n   ```text\n   745819976f28be7e0df8afa75914f3652ebf4458301623ef38d9619580c8f5ac\n   RESTORE_BYTE_IDENTICAL=yes\n   ```\n\n   `git diff` is one file, `+179/-26`; every hunk begins within `#[cfg(test)] mod tests` (module begins at line 765, first hunk at 1179). No changed line contains a `pub` signature or enum declaration/variant. The workspace devserver check is therefore not owed. `git diff --check` was clean.\n\n   Shell-file-I/O preference was refused: no `cat`, `head`, `sed`, or heredoc writes were used.\n\n   Final required status:\n\n   ```text\n    M crates/hylla-mcp/src/lib.rs\n   ```\n\n\u00a72.9 TIER: ENUMERATES \u2014 rejected."
+    ],
+    "ts": "2026-09-02T16:13:52Z"
+  }
+}

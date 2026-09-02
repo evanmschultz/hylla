@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TDP-SEAL"
+    "TDP-SEAL2"
   ],
   "paths": [
     "crates/hylla-mcp/src/registry.rs",

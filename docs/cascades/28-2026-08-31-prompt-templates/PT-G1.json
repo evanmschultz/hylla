@@ -12,7 +12,9 @@
   "blocked_by": [
     "PT-R3",
     "PT-G7",
-    "PT-R6"
+    "PT-R6",
+    "PT-S1V",
+    "PT-S2"
   ],
   "paths": [
     "crates/hylla-llm/tests/gate_fence.rs",

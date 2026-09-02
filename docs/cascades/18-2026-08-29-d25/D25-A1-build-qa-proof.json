@@ -1,0 +1,67 @@
+{
+  "id": "D25-A1-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof lens on the refusal of an unminted capability",
+  "objective": "Grade D25-A1, landed at commit 7cb7a318: AdmissionError plus admit in crates/hylla-runtime/src/admission.rs. THE CLAIM: admit hashes the presented token with the already-shipped capability_hash, calls AuditDb::admission_by_capability_hash, and returns the AdmissionRecord ONLY on Unique - Absent and Ambiguous are typed refusals. You are the PROOF half. YOU HOLD NO WRITE TOOL: do not claim an executed mutation; REPORT any clause you cannot discharge by reading. TWO THINGS ARE ALREADY KNOWN AND MUST NOT BE RE-REPORTED AS NEW: scope and ancestry comparison are deliberately NOT in this droplet - a Unique lineage is returned unchecked and D25-A2 and D25-A3 narrow it; and the record's stays-GREEN tuple in validation_plan OVER-CLAIMS, which is recorded in the node comments. YOUR JOB ON THAT SECOND POINT IS TO CORRECT IT PRECISELY: re-derive by reading which assertions share the refusal precondition and state the correct stays-GREEN set.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A1"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE IS REAL AND NOT VACUOUS: admit against a real on-disk audit.db, presented a uuid never minted, returns Err(AdmissionError::NotAdmitted), and the positive control in the same test mints through mint_and_record_root and gets the AdmissionRecord back. Verify BOTH halves exist; a refusal test with no positive control passes on an admit that refuses everything.",
+    "THE TOKEN-ABSENCE GUARD IS CHECKABLE BY TYPE, NOT BY MUTATION. Read AdmissionError and confirm NO variant has a field able to hold the presented token, and that refusal arms are constructed from workflow id and column names only. State the variant list you read.",
+    "admit PERFORMS NO WRITE: it opens no run row, mints nothing, and takes AuditDb by SHARED reference. Confirm from the signature and body.",
+    "THE AdmissionLineage MATCH IS EXHAUSTIVE WITH NO WILDCARD. Confirm by reading that Ambiguous is matched EXPLICITLY. A wildcard would make a future lineage arm a silent ADMIT instead of a compile error - that is the whole point of the clause.",
+    "CORRECT THE RECORD'S STAYS-GREEN TUPLE. The validation_plan predicts the no-write guard stays GREEN under the Absent-arm mutation. RE-DERIVE BY READING which assertions reach their subject only through a refusal PRECONDITION (expect_err) that the mutation removes, and state the CORRECT stays-GREEN set with the reason for each. Do not merely restate the comment; verify it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A1",
+  "qa_phase": "build",
+  "comments": [
+    {
+      "ts": "2026-09-02T00:00:00Z",
+      "author": "qa-proof",
+      "body": "CLAUSE 5 RE-DERIVED BY READING THE FOUR TESTS, NOT BY RESTATING THE NODE COMMENT. Mutation under grade: the Err AdmissionError NotAdmitted construction at admission.rs:167 replaced by Ok of a placeholder AdmissionRecord literal. IT REDDENS 3 OF 4. 1. admit_refuses_a_capability_nobody_minted admission.rs:207-225 REDDENS at :215-218 - the match takes the Ok arm and panics admitted a capability nobody minted. That is the observing assertion AND the only path to the positive control at :221-224, so the record entry claiming the positive control stays GREEN is not evaluable: the control is not a separate test, it is the tail of the reddened one and never executes. 2. admit_refusal_never_carries_the_presented_token :229-237 REDDENS at :232 - expect_err panics on Ok; the token-absence assertions at :234 and :236 sit downstream of that refusal PRECONDITION and never run. 3. admit_writes_nothing_when_it_refuses :241-268 REDDENS at :253 - expect_err panics on Ok; the row-equality assertions at :256-267 never run even though the mutation adds no write and they would have held. 4. STAYS GREEN, sole member: admit_refuses_an_ambiguous_lineage_rather_than_picking_one :272-298 - it plants two rows sharing one capability_hash so admission_by_capability_hash returns Ambiguous at hylla-audit/src/lib.rs:896-899, and control lands in the UNTOUCHED arm at admission.rs:168-170. CORRECT STAYS-GREEN SET equals exactly that one test. The record tuple's third member, the exhaustive-match guard, is NOT a test: exhaustiveness is a COMPILE property of admission.rs:166-170 over the three AdmissionLineage variants at hylla-audit/src/model.rs:245-256, unobservable at runtime, so it cannot appear in a stays-GREEN tuple in either direction. VERDICT ON THE NODE COMMENT: its 3-of-4 count CONFIRMED, its naming of the two shared-precondition guards CONFIRMED, and it UNDER-STATES by one - the positive-control entry is unreachable, not green. NOT EXECUTED IN THIS LANE: I hold no write tool, so the mutation was not run here; the derivation is from bytes and expect_err semantics are determinate. Execution belongs to the falsification twin."
+    },
+    {
+      "ts": "2026-09-02T00:01:00Z",
+      "author": "qa-proof",
+      "body": "SIZING RE-DERIVED FROM THE REAL DIFF, plus an OWED NON-WRITABLE FIELD EDIT. git show 7cb7a318 --numstat on crates/hylla-runtime/src/admission.rs gives 158 added / 2 deleted, one file. Split by hunk: hunk 1 adds the AdmissionLineage import, 1 line. Hunk 2 header covers old 11 new 71 and contributes 61 additions - 56 of them prod, being admission.rs:118-172 plus one blank at :173, and 5 of them test, being the reformatted use block at :176-179 plus use uuid Uuid at :182. Hunk 3 header old 6 new 102 contributes 96 additions, all test, being admission.rs:204-298 plus one blank. TOTALS: prod_symbols 2 - AdmissionError enum at :126 and admit at :159 - MATCHES the record. prod_files 1 MATCHES. prod_loc 57 added lines versus the record's 45: DRIFT plus 12; of those 57 roughly 26 are non-doc code and 31 are rustdoc and two why-comments at :160-161, so the planner's 45 is plausibly a code-plus-partial-doc count rather than an error. test_loc 101 versus the record's 70: DRIFT plus 31, driven by the fourth test - the Ambiguous-arm coverage the builder added and declared, which the record authored no clause for. DRIFT IS REPORTED TELEMETRY, NOT A FINDING per DL-241. OWED NON-WRITABLE FIELD EDIT, for the orchestrator to apply - I decline to write a field on the node I am grading: python3 -B .claude/skills/cascade/node.py sizing docs/cascades/18-2026-08-29-d25 --id D25-A1 --prod-symbols 2 --prod-loc 57 --test-loc 101 --prod-files 1 --by build-qa-proof --why re-derived from git show 7cb7a318 numstat plus per-hunk split --ts 2026-09-02T00:00:00Z"
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "C1 ORACLE REAL AND NON-VACUOUS: refusal at admission.rs:212-219 on a fresh Uuid asserted distinct from the minted token at :213; POSITIVE CONTROL in the SAME test on the SAME on-disk TempDir AuditDb :208, minted via mint_and_record_root :209, admit returns the record and assert_eq against minted.record at :221-224. Both halves present. PASS",
+      "C2 TOKEN-ABSENCE CHECKABLE BY TYPE: AdmissionError admission.rs:126-142 has exactly THREE variants - NotAdmitted :130 unit, no fields; AmbiguousLineage :135-138 one field workflow_run_ids Vec of String; Audit :141 newtype over AuditError via from. workflow_run_ids is sourced from the DB rows: hylla-audit/src/lib.rs:882-898 builds AdmissionRecord from columns 0-10 of workflow_admissions and maps to r.workflow_run_id - column data, never token-derived. The only value admit hands the driver is capability_hash of the token bytes, admission.rs:163, bound as a parameter at lib.rs:877. AuditError's 17 variants carry run ids, counts, a CorruptRow column string and libsql Backend - none can hold a presented token. PASS",
+      "C3 NO WRITE: signature admission.rs:159 takes audit by shared reference; body :162-171 is one call, admission_by_capability_hash, whose implementation lib.rs:866-905 is a single SELECT with a drained cursor and no LIMIT. Empirically locked by admit_writes_nothing_when_it_refuses :241-268 comparing admission_cells before and after and asserting Absent. PASS",
+      "C4 EXHAUSTIVE MATCH NO WILDCARD: admission.rs:166-170 names Unique, Absent, Ambiguous explicitly; AdmissionLineage hylla-audit/src/model.rs:245-256 has exactly those three variants and no non_exhaustive attribute, so a future arm is E0004 here rather than a silent admit. PASS",
+      "C5 STAYS-GREEN TUPLE CORRECTED - see the qa-proof comment on this node. Mutation reddens 3 of 4; correct stays-GREEN set is the single test admit_refuses_an_ambiguous_lineage_rather_than_picking_one admission.rs:272-298. The record's positive-control member is UNREACHABLE not green, and its exhaustive-match member is a compile property, not a runtime assertion. Node comment CONFIRMED and extended. PASS",
+      "GATE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime = 24 tests run, 24 passed, 0 skipped, 0.082s. Matches the expected 24/0.",
+      "SIZING: 2 / 57 / 101 / 1 re-derived versus the record's 2 / 45 / 70 / 1. DRIFT on prod_loc plus 12 and test_loc plus 31, reported telemetry only per DL-241. Owed sizing write handed to the orchestrator in the qa-proof comment.",
+      "NO shell-file-IO instruction was received in this session; none to refuse. Read-only on git and on source throughout; no mutation run, as declared."
+    ],
+    "ts": "2026-09-02T00:02:00Z"
+  }
+}

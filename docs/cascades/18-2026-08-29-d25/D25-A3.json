@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-A2c"
+    "D25-A2c",
+    "D25-A1-build-qa-proof",
+    "D25-A1-build-qa-falsification-r2"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"

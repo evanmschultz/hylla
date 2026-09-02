@@ -13,7 +13,9 @@
     "PT-R3",
     "PT-SEAL",
     "PT-R5",
-    "PT-R6"
+    "PT-R6",
+    "PT-S1V",
+    "PT-S2"
   ],
   "paths": [
     "crates/hylla-llm/src/prompts/mod.rs"

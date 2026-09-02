@@ -1,0 +1,51 @@
+{
+  "id": "D25-A1-build-qa-falsification-r2",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification lens on the refusal of an unminted capability",
+  "objective": "REFUTE D25-A1 BY EXECUTION. Landed at commit 7cb7a318: AdmissionError (NotAdmitted, AmbiguousLineage{workflow_run_ids}, Audit) plus pub async fn admit in crates/hylla-runtime/src/admission.rs, with an exhaustive AdmissionLineage match carrying no wildcard. THE CLAIM: a capability nobody minted is REFUSED, the refusal never carries the presented token, and admit performs NO write. The proof lens holds no write tool. YOU HAVE WORKSPACE-WRITE. EXECUTE EVERY ITEM.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [
+    "D25-A1",
+    "D25-A1-probe",
+    "D25-A1-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime",
+    "BASELINE on a clean tree: 24 passed / 0 skipped. Re-derive BEFORE mutating and report both numbers.",
+    "Every mutation MUST be restored; finish with git status --porcelain -- crates/hylla-runtime EMPTY."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "docs/evidence/D25A1_R2_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/D25A1r2.jsonl",
+      "VERDICT: SUPPORTED\n\nBLOCKING\n\nNone\n\nMAJOR\n\nNone\n\nMINOR\n\nNone\n\n1. CONFIRMED \u2014 corrected implementation clause\n\nAt commit `7cb7a318`, [`admit`](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-runtime/src/admission.rs:159) sends only `capability_hash(token.as_bytes())` to audit. Its refusal paths are:\n\n- `Absent`: payload-free `NotAdmitted`.\n- `Ambiguous`: forwards `workflow_run_ids` read from audit rows.\n- `Audit`: transparently forwards the audit lookup error; no raw token is passed into it.\n\nExecuted standalone probe with distinctive token `D25_ROUND2_RAW_TOKEN_7f9b::never-render-this`:\n\n```text\nAbsent: token_absent=true\n  Display=the presented capability has no admission\n  Debug=NotAdmitted\n\nAmbiguous: token_absent=true\n  Display=the presented capability binds [\"wf-row-a\", \"wf-row-b\"]: lineage is ambiguous\n  Debug=AmbiguousLineage { workflow_run_ids: [\"wf-row-a\", \"wf-row-b\"] }\n\nAudit: token_absent=true\n  Display=audit.db backend error: SQLite failure: `no such table: workflow_admissions`\n  Debug=Audit(Backend(SqliteFailure(1, \"no such table: workflow_admissions\")))\n  Audit-source=audit.db backend error: SQLite failure: `no such table: workflow_admissions`\n               / Backend(SqliteFailure(1, \"no such table: workflow_admissions\"))\n```\n\nThe raw token appeared in none of the returned error\u2019s `Display`, `Debug`, or wrapped audit-source output.\n\n2. CONFIRMED \u2014 scope concession is warranted\n\nRepository search found no `hylla-runtime` code path routing `token` into either String-bearing payload:\n\n```text\n163: .admission_by_capability_hash(&capability_hash(token.as_bytes()))\n167: AdmissionLineage::Absent => Err(AdmissionError::NotAdmitted),\n169: Err(AdmissionError::AmbiguousLineage { workflow_run_ids })\n```\n\nThere is no production `AdmissionError::Audit(AuditError::CorruptRow(...))` construction in `hylla-runtime`; `Audit` only arises through `?` from the lookup.\n\nThe probe also confirmed the conceded type-level weakness:\n\n```text\nExternal constructors:\nambiguous_contains_token=true\naudit_corrupt_row_contains_token=true\n```\n\nThus the property is correctly limited to the shipped implementation, not guaranteed by `AdmissionError`\u2019s public shape.\n\n3. CONFIRMED \u2014 the corrected clause has a failing oracle\n\nMutation applied to the `Absent` arm:\n\n```rust\nErr(AdmissionError::Audit(AuditError::CorruptRow(\n    token.to_owned(),\n)))\n```\n\nBefore mutation:\n\n```text\nSummary: 24 tests run: 24 passed, 0 failed, 0 skipped\n```\n\nMutated execution:\n\n```text\nSummary: 21/24 tests run: 18 passed, 3 failed, 0 skipped\n3/24 tests were not run due to fail-fast\n```\n\nThe named property assertion reddened directly:\n\n```text\nFAIL admission::tests::admit_refusal_never_carries_the_presented_token\n\nAudit(CorruptRow(\"2bc796ff-8758-4e2a-9d8f-5fa7e4b10c4e\"))\n/ stored audit row failed to reconstruct a valid value:\n  2bc796ff-8758-4e2a-9d8f-5fa7e4b10c4e\n```\n\nThe two `NotAdmitted` shape assertions also failed:\n\n```text\nFAIL admit_refuses_a_capability_nobody_minted\nFAIL admit_writes_nothing_when_it_refuses\n```\n\n`admit_refuses_an_ambiguous_lineage_rather_than_picking_one` remained green. The result was expected, so the surprising-result clean rule was not triggered.\n\n4. CONFIRMED \u2014 no regression and complete restoration\n\nAfter restoring the mutation:\n\n```text\nSummary: 24 tests run: 24 passed, 0 failed, 0 skipped\n```\n\nFinal scoped status:\n\n```text\ngit status --porcelain -- crates/hylla-runtime\n```\n\nproduced no output. No unrelated test moved, and no files under `hylla-llm`, `hylla-config`, or `docs/` were touched. Scratch remained under `/private/tmp/hylla-gate`; all writes used `apply_patch`. Generic shell-file-I/O recipes encountered in the Graphify instructions were not adopted for mutations. [Graphify](https://github.com/safishamsi/graphify) was used only as a source-map aid."
+    ],
+    "ts": "2026-09-02T15:59:28Z"
+  }
+}

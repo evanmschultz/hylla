@@ -46,6 +46,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T02:55:00Z",
+      "author": "orchestrator",
+      "body": "OWED-EDIT ITEM REFUSED, NOT DEFERRED, AND THE COMMENT THAT ASKED FOR IT IS WRONG. An owed-field-edit sweep surfaced CD c4 item 3, which asks to unblock CD-SEAL from four twins it calls 'stale sealing twins': CD-plan-qa-proof, CD-4-plan-qa-proof, CD-4-plan-qa-falsification-r4 and CD-3-plan-qa-proof. I RE-DERIVED ALL FOUR BEFORE ACTING AND THEY ARE NOT STALE. Every one is status=complete with verdict=supported, and CD-4-plan-qa-falsification-r4 is the LATEST round of its chain, not a superseded one - r2 failed, r3 is pending, r4 passed. THEY ARE THE CURRENT PASSING LENSES THAT GATE THIS SEAL. Removing them would delete the barrier's own evidence: a seal is blocked_by every plan-QA twin precisely so it cannot pass until those lenses have. DL-265 part 2 names this failure mode - re-pointing a seal off its twins makes a graph that lies - and while that ruling was written about a REFUTED twin, the principle bites harder here, because these twins PASSED and the edges are the record that they did. Applying the edit would have silently converted a gated seal into an ungated one while every checker still reported the same counts. THIS IS THE SECOND TIME TODAY A MECHANICAL SWEEP PROPOSED AN ACTION THAT WAS WRONG ON RE-DERIVATION, after a records audit reported a defect in hylla-doc that did not reproduce because it had been fixed weeks earlier. THE PATTERN IS THE SAME AND IT IS WORTH NAMING: a sweep reads RECORDS and infers intent; only re-deriving the CURRENT state can tell you whether the inference still holds. WHAT IS ACTUALLY TRUE OF THIS SEAL: it is correctly gated and correctly waiting. Three blockers are genuinely pending - CD-3-plan-qa-falsification-r4, CD-plan-qa-falsification-r5, and the CD-9 pair - so the seal cannot pass yet, and that is the barrier working rather than a wedge. SEPARATE AND REAL, FOR WHOEVER TOUCHES THIS CASCADE NEXT: the round counts here violate DL-237's two-round plan-QA cap in four chains at once - CD is at r5, CD-3 at r4, CD-4 at r4, CD-5 at r4. Under DL-237 the authorized exits are SPLIT the cascade or BUILD the stable half; a sixth round is not authorized and re-running these twins would repeat the emb-batch failure, where eleven rounds were spent measuring the cascade's own bookkeeping rather than its plan."
+    }
+  ],
   "outcome": null
 }
