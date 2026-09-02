@@ -20,8 +20,8 @@ const SEED_CAPTURE_LIMIT_BYTES = 8 * 1024 * 1024;
  * Runs the `kanban_demo` seeder against `settingsDb`, out-of-process.
  *
  * ONE implementation for both seed sites — globalSetup's base seed and the
- * spec's mid-test re-seed — because a per-site copy is how the missing bound
- * survived two rounds of repair.
+ * spec's mid-test re-seed — so the capture bound and its truncation notice
+ * cannot drift apart between them; a per-site copy drops the bound on one side.
  *
  * Captures the child's streams so a FAILURE carries what the child actually
  * said: a discarded stderr is unrecoverable afterwards, and without it a red
@@ -66,7 +66,7 @@ export function runSeeder(label: string, settingsDb: string, cwd: string): void 
 
 /**
  * Playwright globalSetup — seeds the kanban corpus EXACTLY ONCE, before any
- * project spawns (k8 falsifier MAJOR). WHY here and not per-test: `kanban_demo`
+ * project spawns. WHY here and not per-test: `kanban_demo`
  * mints deterministic `EventId`s (ms + per-generator counter, ZERO entropy —
  * `event.rs:221-248`) and the log's append-only PK collides if two seeders
  * writing the SAME `settings.db` mint in the same millisecond

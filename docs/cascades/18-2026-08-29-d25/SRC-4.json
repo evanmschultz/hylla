@@ -13,7 +13,8 @@
     "SRC-3"
   ],
   "paths": [
-    "crates/hylla-config/src/secrets.rs"
+    "crates/hylla-config/src/secrets.rs",
+    "crates/hylla-config/src/lib.rs"
   ],
   "crates": [
     "hylla-config"

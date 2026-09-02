@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SRC-4"
+    "SRC-4",
+    "SRC-5"
   ],
   "paths": [
     "crates/hylla-config/src/providers.rs",

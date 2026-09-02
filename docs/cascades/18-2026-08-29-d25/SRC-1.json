@@ -20,7 +20,7 @@
   "acceptance": [
     "ORACLE. A declaration listing N sources parses to exactly those N, in DECLARED ORDER, kinds preserved. REFUTING OBSERVATION: a parse result whose order differs from the declared sequence, or that drops or adds an element.",
     "GUARD, may only say NO: a declaration naming a kind OUTSIDE the registry is a typed refusal NAMING the offending kind token. REFUTING OBSERVATION: an unknown kind that parses, or a refusal that renders the whole declaration body -- the body may hold a pasted secret.",
-    "GUARD, may only say NO: an EMPTY chain is refused and NO constructor produces a chain from nothing. No Default, no impl Default, no fallback element -- a defaulted chain would be a compiled precedence, which the first rule of HYLLA.md section 1 forbids. REFUTING OBSERVATION: SecretSourceChain::default() compiling, or a zero-length chain parsing.",
+    "GUARD, may only say NO: an EMPTY chain is refused. A defaulted chain would be a compiled precedence, which the first rule of HYLLA.md section 1 forbids. REFUTING OBSERVATION, RUNTIME AND SUFFICIENT ON ITS OWN: a zero-length chain that parses. SEPARATELY, the no-Default property is a COMPILE claim and needs a COMPILE instrument -- a compile_fail doctest asserting SecretSourceChain::default() does not resolve. NOTE nextest DOES NOT RUN DOCTESTS, so that lock is INVISIBLE to the per-crate command and runs only under cargo test --doc; the validation plan carries it explicitly. Do not grade the compile half with a runtime test.",
     "GUARD, may only say NO: an env source carries a NAME validated by the EXISTING EnvVarName::parse, so the HYLLA-prefix refusal and the paste-shaped-name refusals apply unchanged rather than being reimplemented. REFUTING OBSERVATION: a HYLLA-prefixed name accepted as an env source."
   ],
   "context_blocks": [],
@@ -32,6 +32,7 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(secrets)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test --doc -p hylla-config. REQUIRED AND SEPARATE: nextest does NOT run doctests, so the compile_fail lock proving no Default exists is INVISIBLE to the command above. A compile_fail doctest compiles as an EXTERNAL crate, which is exactly why it is the right instrument for this property and exactly why it needs its own step.",
     "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE NOT A TEST: make the parse preserve set membership rather than order, and confirm the order clause reddens. Restore and confirm.",
     "cargo check --workspace --all-targets --all-features -- a new pub enum is exactly what a per-crate command is blind to, and the devserver bin compiles only under --all-features. Capture the exit status on its own line with NOTHING after the command."
   ],

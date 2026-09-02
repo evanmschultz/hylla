@@ -32,7 +32,9 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(config)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE: make the all-miss path return success and confirm the empty-environment clause reddens. Restore and confirm."
+    "cargo check --workspace --all-targets --all-features. REQUIRED: this droplet adds a clap Subcommand variant, and HYLLA.md section 2.1 records that a per-crate command is BLIND to the devserver bin, which is gated behind a feature and holds the workspace only exhaustive match over one settings enum. A variant added without this check has landed a compile break on whoever next ran --all-features. Capture the exit status on its own line with NOTHING after the command.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE: make the all-miss path return success and confirm the empty-environment clause reddens. Restore and confirm.",
+    "SCHEDULING, AND IT IS A HARD SERIALIZER: hylla-cli is the SINK of the dependency chain and path-depends on hylla-config, hylla-ingest, hylla-settings AND hylla-runtime -- exactly the crates the SRC-6 and SRC-7 descendants mutate. This droplet must be GATED BEFORE those children run, or every one of them must carry a blocked_by against it. Do not co-schedule."
   ],
   "unknowns": [],
   "seams": [],

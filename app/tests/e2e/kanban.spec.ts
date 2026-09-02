@@ -6,27 +6,21 @@ import { runSeeder } from "../global-setup";
 
 /**
  * K8 — kanban board UI vs the LIVE devserver (never a fixture/binding-less
- * build; HYLLA.md §9). Drives the real `/kanban.html` window against the K5-seeded
- * `settings.db` served on http://127.0.0.1:4952 (`GET /workflow_events`).
+ * build; HYLLA.md §9). Drives the real `/kanban.html` window against the
+ * seeded `settings.db` served on http://127.0.0.1:4952 (`GET /workflow_events`).
  *
- * SEED CONTRACT (orch runs before this spec — QA recipe in the K8 unit spec):
+ * SEED CONTRACT — the corpus these assertions read:
  *   cargo run -p hylla-workflow --example kanban_demo -- <settings.db>
  * seeds ≥3 runs: `wf-complete` (completed, 4 done steps), `wf-failed` (failed,
  * tail in `failed`), `wf-inflight` (running + waiting_on_human + blocked).
+ * `global-setup.ts` owns that seed when `HYLLA_SETTINGS_DB` is set; unset means
+ * the db was seeded out-of-band and the live-update leg self-skips.
  *
  * CORS NOTE (mirrors graph-data.spec.ts): the devserver sends no ACAO header, so
  * a cross-origin browser fetch (:1420 → :4952) is blocked. The PRODUCT path is
  * Tauri `invoke` (no CORS); this browser+devserver combo is a dev/test harness.
  * {@link allowCors} performs the REAL backend request server-side (`route.fetch`)
  * and only ADDS the ACAO header — bytes are 100% live-devserver, no mock.
- *
- * Acceptance:
- *  (1) selector lists ≥3 runs; completed→[data-column=done] cards, failed→
- *      [data-column=failed] card (data-tone=error), inflight→running+
- *      waiting_on_human+blocked; 0 console errors per viewport;
- *  (2) live-update: re-seed mid-test → board grows within ~2 poll cycles, no reload;
- *  (3) backend unreachable (route.abort) → [role=alert][data-tone=error], no crash;
- *  (4) 375: columns horizontally scrollable, no horizontal BODY overflow.
  */
 
 // The devserver origin is PINNED to :4952 ({@link DEFAULT_FE_API_URL}); the
@@ -146,7 +140,7 @@ test.describe("kanban board (live devserver)", () => {
 
   test("375: columns scroll horizontally with no body overflow", async ({ page }, testInfo) => {
     // Column strip is the only horizontal scroller; the page body must not grow a
-    // horizontal scrollbar (acceptance 4). Assert at every viewport (strongest at 375).
+    // horizontal scrollbar. Asserted at every viewport, strongest at 375.
     await allowCors(page);
     await page.goto(KANBAN_URL);
     await expect(page.getByTestId("kanban-board")).toBeVisible({ timeout: 30_000 });
@@ -189,7 +183,7 @@ test.describe("kanban board (live devserver)", () => {
   });
 
   test("live-update: re-seed grows the board within ~2 poll cycles", async ({ page }, testInfo) => {
-    // SEEDER-CONCURRENCY GUARD (k8 falsifier MAJOR): kanban_demo mints deterministic
+    // SEEDER-CONCURRENCY GUARD: kanban_demo mints deterministic
     // EventIds (ms + counter, no entropy), so two seeders writing the SAME
     // settings.db in the same ms collide on the append-only PK (event.rs:386-391).
     // The base corpus is seeded ONCE in global-setup.ts (single process, pre-fork);
@@ -226,7 +220,7 @@ test.describe("kanban board (live devserver)", () => {
       .toBeGreaterThan(beforeRuns);
     expect(await footerEventCount(page)).toBeGreaterThan(beforeEvents);
 
-    // PLACEMENT assertion (falsifier MINOR): the freshly-arrived events must FOLD
+    // PLACEMENT assertion: the freshly-arrived events must FOLD
     // into real card placements, not merely bump counts — a dropped-placement fold
     // bug or partial tail fails HERE. A completed run places its 4 steps in `done`.
     await pickRun(page, "completed");
