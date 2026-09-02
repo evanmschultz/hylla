@@ -65,18 +65,11 @@
       "label": "INV-102 ONE CARVE-OUT as amended by DL-263 - condition 2 is VISIBLE AT EVERY SURFACE, rendering REPORTS UNFENCED and the editor shows it"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9859",
-      "anchor_state": "existing",
-      "kind": "ruling",
-      "importance": "critical",
-      "label": "DL-263 - the four required conditions; this droplet grades condition 2 at the editor"
-    },
-    {
       "ref": "docs/MVP_DECISIONS_LOG.md:9886",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-263 THE FOUR CONDITIONS :9886 to :9898, the entry beginning at :9870 - this droplet grades condition 2 at the editor for the SAVE response; the reload half is PT-W11, PT-W13 and PT-W12. The earlier :9859 citation was stale and sat inside DL-262."
+      "label": "DL-263 RE-DERIVED against real bytes 2026-09-02. The entry heading is :9886; the ruling sentence is :9902 and the FOUR conditions run :9902 to :9914. The earlier :9859 block is STRUCK - it sat blank inside DL-262 - and the former :9886-to-:9898 and :9870 spans in this label were themselves stale. This droplet grades condition 2 at the editor for the SAVE response; the reload half is PT-W11, PT-W13 and PT-W12 and the desktop derivation is PT-W14"
     }
   ],
   "sizing": {

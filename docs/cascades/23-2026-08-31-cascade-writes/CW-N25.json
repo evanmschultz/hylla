@@ -46,7 +46,31 @@
       "ts": "2026-09-01T23:59:00Z",
       "author": "orchestrator",
       "body": "BUILD LANDED, NOT ACCEPTED - DL-213 twins owed. Orchestrator-audited: 12 tool calls, no git mutation, no docs write, no node.py, scope held to .claude/skills/cascade/node_test.py. Byte-verified independently: the recogniser grep -nE for a digit-slash-or-of-digit pair returns NOTHING (rc=1), grep for the literal 119 returns nothing anywhere in the file including code, and the suite re-runs at 119/119 passed - the same total as before, re-derived by running rather than read from a comment. COMMIT-ATTRIBUTION DEFECT, MINE, RECORDED BECAUSE IT IS NOT VISIBLE ANYWHERE ELSE: I ran git add -A while this builder was still in flight, so its four prose lines were swept into commit 325b081f, whose subject is docs(hylla): locate the shell-io injection block in the instruction bundle. The bytes are correct and committed; the SUBJECT DOES NOT DESCRIBE THIS FILE. History rewriting is forbidden here, so the commit stands and this comment is the record. THE RULE THAT FOLLOWS: never git add -A with a builder in flight - stage explicit paths."
+    },
+    {
+      "ts": "2026-09-02T06:50:00Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR. Falsification twin owed. THE LENS GRADED THE RECOGNISER RATHER THAN JUST RUNNING IT, which is what the clause asked and what usually gets skipped. It ran three recognisers plus a widened one, all clean, and then established the clean result is a GENUINE negative rather than a filtered one: dates in this file are dash-spelled and anchors are dash RANGES, and a dash range does not match the pair-form pattern, so there was nothing to hide behind. IT THEN NAMED THE BLIND SPOTS AGAINST BYTES IN THE SAME FILE rather than in the abstract - a thousands separator is missed and node_test.py:624 already carries 5,002 in prose so that style is in live use here; a bare total with no pair form is invisible and the corroborating grep for 119 is VALUE-PINNED so it dies the moment the count moves; and A COUNT SPLIT ACROSS A WRAPPED COMMENT LINE IS MISSED, WHICH MATTERS BECAUSE ALL THREE REPAIRED PASSAGES ARE WRAPPED COMMENTS - a regression would most likely land exactly in the blind spot. Its conclusion is the honest one: no regex can be total here because the property is semantic, so GUARD is the correct label and the droplet own clause labels it that way. THE MEASUREMENT SURVIVED IN ALL THREE PASSAGES, verified line by line: each keeps TRIED plus GREEN, and the two that carry a RED control arm still carry it - the red is what makes them discriminating. The failure mode I was most worried about, deleting the number and the reason together, did not occur. ONE HONEST LABELLING I WANT KEPT: the post-change count of 119 is VERIFIED by running, but the pre-change equality is marked SUSPECTED-BY-CONSTRUCTION rather than verified, because the lens holds no write tool to materialise the parent blob. It argued the construction well - the suite self-inspection is AST-based and never reads its own source text, so comment bytes structurally cannot move the case count - but it did not promote a strong argument into an executed fact."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T06:50:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from the diff of 325b081f: four comment lines changed, four insertions against four deletions; planner recorded 6",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 4,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 6,
+          "measured": 4
+        }
+      }
+    }
+  ]
 }

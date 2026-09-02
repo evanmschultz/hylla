@@ -76,11 +76,11 @@
       "label": "INV-078 - ingest is crash-recoverable and a partially published ingest is never left addressable"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "ref": "docs/MVP_DECISIONS_LOG.md:9768",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-262 re-derived from 9739 - the worked failure this droplet is graded on is stated in the ruling itself"
+      "label": "DL-262 heading RE-DERIVED against real bytes 2026-09-02 - the entry begins at :9768 and its correction block at :9804. The prior :9757 citation was STALE and sat inside DL-261, whose heading is :9677. The worked failure this droplet is graded on is stated in the ruling itself"
     }
   ],
   "sizing": {

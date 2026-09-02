@@ -55,11 +55,25 @@
       "label": "section 5 - RISKY units require an executed probe and a cross-family lens"
     },
     {
-      "ref": "docs/MVP_DECISIONS_LOG.md:9757",
+      "ref": "docs/MVP_DECISIONS_LOG.md:9768",
       "anchor_state": "existing",
       "kind": "ruling",
       "importance": "critical",
-      "label": "DL-262 - the builtin is a LAYER every profile reaches and the correction at :9793 removes the config layer from the prompt path"
+      "label": "DL-262 heading RE-DERIVED against real bytes 2026-09-02 - the entry begins at :9768 and its correction block at :9804. The prior :9757 citation was STALE and sat inside DL-261, whose heading is :9677. The builtin is a LAYER every profile reaches and the correction removes the config layer from the prompt path"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:143",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "PromptKind::ALL - RE-DERIVED 2026-09-02, nineteen closed variants; with lookup at :197 exhaustive and returning Ok for every one of them, the builtin registry is TOTAL, which is why the all-layers-miss state is UNCONSTRUCTIBLE and is not captured by this probe"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:197",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "lookup - RE-DERIVED 2026-09-02: an exhaustive match over PromptKind whose every arm binds a static task string and returns Ok, so PromptError::Unregistered has no reachable construction from a taxonomy-admitted key"
     }
   ],
   "sizing": {

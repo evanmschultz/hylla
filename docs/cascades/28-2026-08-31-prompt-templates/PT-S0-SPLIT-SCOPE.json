@@ -42,6 +42,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T06:40:00Z",
+      "author": "orchestrator",
+      "body": "BUILT, NOT ACCEPTED - twins owed. Orchestrator-verified: 43 insertions and 16 deletions, and a diff filtered to NON-doc changed lines returns EMPTY, so no executable line, table or span moved; fmt clean; 144/144 and test(profile_name) 21, unchanged. THE COUNTS WERE RE-DERIVED INDEPENDENTLY AND AGREE, which is what I asked for after passing my own figures downstream as fact twice today: C=125 V=95 T=137 total 357 from the JAMO_NAME_TABLE bytes, cross-checked cell by cell against this machine unicodedata over all 0x110000 scalars with 0 mismatches, 0 ambiguous names - none carries two of the three name parts - and 0 name parts outside the three blocks. THE BOUNDARY IS WRITTEN WHERE A READER WILL HIT IT and it does not degenerate into a hedge: it names the three escapes closed, names the concrete three-site edit that defeats it, and explains WHY that is structural - the expected value lives in the same repository as the code, so one commit reaches both sides of the comparison and a fourth in-repo table only adds a fourth site. Closing it would require the UCD at build time, trading silent-drift risk for a data dependency in the test. It ends on the value rather than the caveat: one-site and two-site edits are plausible refactors and are caught. ONE EDIT BEYOND THE TWO TEST DOCSTRINGS, FLAGGED BY THE BUILDER RATHER THAN SLIPPED IN: the jamo_position production docstring asserted the union guard means the split cannot drift from the table it partitions, which the three-site escape falsifies. Leaving it would have left a direct contradiction inside the same file. I accept the widening on that reasoning. A SCOPE CONFUSION TO RESOLVE BEFORE IT READS AS A CONTRADICTION: the builder reports finding ZERO inert-satisfied clauses in this FILE and says it cannot confirm the plan lens eight unlabelled guards. THE TWO ARE TALKING ABOUT DIFFERENT OBJECTS. The plan lens counted acceptance clauses on CASCADE RECORDS - PT-S0-FIX a[3], PT-S0-FIX2 a[5] and so on - not test docstrings in the crate. Both are right about their own object and neither refutes the other; the record-side labelling remains owed to the planner repair in flight. The builder did surface a genuinely separate finding: eleven SAMPLE-tier guards in this file whose docstrings state a class-wide property while the body enumerates three to ten scalars. That is section 2.9 tier one and is worth its own droplet rather than being folded here."
+    }
+  ],
   "outcome": null
 }

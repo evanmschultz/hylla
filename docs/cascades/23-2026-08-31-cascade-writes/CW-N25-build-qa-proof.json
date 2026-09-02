@@ -7,7 +7,7 @@
   "lens": null,
   "title": "CW-N25 build-QA proof: did the counts go and the justification stay",
   "objective": "IS CW-N25 SUPPORTED? It removed three hardcoded suite-count literals from prose in node_test.py. THE EASY FAILURE IS DELETING THE NUMBER AND THE REASON TOGETHER: each passage explained WHY a boundary constant sits where it does - the boundary was TRIED and the suite stayed GREEN - and that justification is the only thing standing between a future reader and a bare unexplained constant. Verify BOTH halves: the unverifiable arithmetic is gone AND the measurement survives.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N25"
@@ -39,5 +39,9 @@
   "target_id": "CW-N25",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T06:50:00Z"
+  }
 }

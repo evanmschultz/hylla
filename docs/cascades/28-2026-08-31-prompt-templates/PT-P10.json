@@ -32,11 +32,11 @@
       "label": "the file PT-P3 creates and PT-P6 and PT-P9 extend; this droplet adds the head-taking public resolution read"
     },
     {
-      "ref": "crates/hylla-settings/src/lib.rs:123",
+      "ref": "crates/hylla-settings/src/lib.rs:125",
       "anchor_state": "existing",
       "kind": "code",
       "importance": "critical",
-      "label": "SettingsDb::conn is pub(crate) - re-derive; half of why no out-of-crate caller can reach the raw column"
+      "label": "SettingsDb::conn is pub(crate) - RE-DERIVED against real bytes 2026-09-02 at :125; the prior :123 citation was blank. Half of why no out-of-crate caller can reach the raw column"
     },
     {
       "ref": "crates/hylla-settings/src/profile.rs",
