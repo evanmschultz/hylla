@@ -11244,3 +11244,41 @@ builder failure to route around.
 
 *Falsifiable: a production construction of `AgentRoute` outside `cfg(test)` and outside `tests/`; a
 production caller of `Engine::new`; a reachable path from a CLI or MCP surface to `prepare_with_credentials`.*
+
+## DL-284 · A CLEAN NATURAL EXPERIMENT ON THE SAME-FAMILY BLIND SPOT — 7 FINDINGS TO 0 ACROSS TWO ROUNDS ON ONE PLAN (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**MEASURED, not argued.** One plan (`D25-SRC`), two full rounds, both lenses run on both rounds, same
+records, overlapping briefs:
+
+- **Round 1** — same-family Opus proof: `SUPPORTED`, 0 BLOCKING, and it did excellent work (32/32 cited
+  symbols resolved, zero fabrications). Cross-family Sol falsification: `REFUTED`, **5 BLOCKING**.
+- **Round 2**, after repair — Opus proof: `SUPPORTED`, 0 BLOCKING, correctly confirming all five closed
+  at the clause bytes. Sol: `REFUTED`, **1 BLOCKING + 1 MAJOR**, including a defect the REPAIR
+  introduced.
+
+**7 substantive findings to 0.** This is not a failure of the proof lens — it verified what it was
+asked to verify and did it well. It is the blind spot DL-140 exists to route around, observed twice on
+one artifact under near-identical conditions. **A same-family verdict is not an independent lens, and
+"the proof twin passed" is not evidence the plan is sound.**
+
+**THE ROUND-2 BLOCKING IS THE MOST INSTRUCTIVE, BECAUSE I CAUSED IT.** Round 1 refuted a single
+exit-status failure variant, correctly, because spawn failure and timeout carry no exit status. I
+repaired it by requiring FOUR distinct outcomes including `KILL` — **and specified no trigger for
+`KILL`.** A timeout-triggered kill reports `TIMEOUT`, so nothing in the plan could construct it: I fixed
+an enumeration defect **by adding an unreachable enumeration member**. The re-cut drops `KILL` and adds
+spawn failure to the EXECUTED fixture, because a nonexistent program is genuinely constructible.
+**A repair round is where new defects enter, and the repairer is the worst-placed party to see them.**
+
+**THE ROUND-2 MAJOR IS A SECOND LEVEL OF THE SAME SHAPE.** The repaired doctor clause proved
+SCOPE-category completeness via an enumerated constant — correct, and Sol explicitly ruled it creates no
+rival source of truth — but it **stopped one level too early**: it does not prove ROUTE completeness
+INSIDE a populated scope, so an implementation could enumerate both scopes, report one route, silently
+drop a second, and pass every written clause. **Completeness at one level is routinely mistaken for
+completeness at the level below it.**
+
+**OPERATIONAL CONSEQUENCE:** when a same-family proof returns SUPPORTED and the cross-family arm has not
+run or has not returned, the node is NOT graded. Do not land it. Do not let a clean proof twin shorten
+the wait for the falsification arm — on this plan it would have shipped seven defects twice.
+
+*Falsifiable: a plan where the cross-family falsification finds nothing the same-family proof missed
+across two rounds; a same-family proof lens that surfaces a BLOCKING its cross-family sibling does not.*
