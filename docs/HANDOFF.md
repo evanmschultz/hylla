@@ -32,17 +32,22 @@
 >   **PROVEN (proof lens + cross-family Sol falsification, both SUPPORTED):** `D25-A1` (`admit`
 >   refuses an unminted capability; PLUS an executed probe), `D25-A1b` (every colliding lineage named
 >   at each collision count), `PT-T` (declared node-type taxonomy), `PT-R2` (positional enclosure
->   verdict). **THE §2.1 GATE RAN ON A QUIET TREE AND RETURNED `GATE_RESULT: FAIL` — 27 COMMITS ARE
->   UNPUSHED AND PUSH IS CORRECTLY WITHHELD.** Every Rust step PASSED: env-guard, fmt, clippy
->   `-D warnings`, discovery, all six nextest partitions, doctests, coverage, size (with the slim
->   sidecar a NAMED skip), tauri-check and tauri-test. **The sole failure is `step e2e`:**
->   `artifacts.spec.ts:48` at `mobile-375x667` expected ≥2 artifact rows and saw 1 — 1 failed, 68
->   skipped, 114 passed. **It is PRE-EXISTING, not a regression: `git log origin/main..HEAD -- app/`
->   is EMPTY, so nothing in this wave touched the FE.** Under diagnosis; the leading hypothesis is a
->   MISSING CORPUS GUARD — the assertion's own comment wants the dogfood corpus while a default run
->   seeds one artifact, and `search.spec.ts:98` guards for exactly that with
->   `skipUnlessDogfoodCorpus`, which this test lacks. **That hypothesis has an unclosed hole and is
->   NOT yet a finding:** a one-artifact corpus should fail at every viewport, and only mobile failed.
+>   verdict). **THE §2.1 GATE RAN ON A QUIET TREE AND RETURNED `GATE_RESULT: FAIL`. PUSH IS CORRECTLY
+>   WITHHELD — re-derive the unpushed count with `git rev-list --count origin/main..HEAD`; it moves
+>   every commit and no figure written here stays true.** Every Rust step PASSED: env-guard, fmt,
+>   clippy `-D warnings`, discovery, all six nextest partitions, doctests, coverage, size (with the
+>   slim sidecar a NAMED skip), tauri-check and tauri-test. **The sole failure is `step e2e`:**
+>   `artifacts.spec.ts:82` expected ≥2 artifact rows and saw 1 — 1 failed, 68 skipped, 114 passed.
+>   **It is PRE-EXISTING, not a regression: `git log origin/main..HEAD -- app/` is EMPTY.**
+>   **CAUSE, ESTABLISHED BY EXECUTION AND OWNED BY CASCADE 31 — a cross-spec shared-corpus ordering
+>   race, not a corpus guard and not a responsive defect; both of those were REFUTED.**
+>   `crates/hylla-fe-api/src/bin/devserver.rs:215` seeds exactly ONE artifact. The second,
+>   `graph-e2e-growth@main`, is a SIDE EFFECT of sibling specs POSTing `/ingest`, and under
+>   `fullyParallel` with six workers whether `artifacts.spec.ts` observes it is scheduling luck.
+>   Measured both ways on one machine: **isolated → 3 failed at 1 row each, at EVERY viewport; full
+>   suite → 115 passed, 0 failed.** **Intermittent and viewport-independent — it will recur and can
+>   hit any arm.** A skip is REFUSED as the remedy: it would surrender the whole artifact-pane e2e
+>   surface on every default run, trading an intermittent red for permanent zero coverage.
 >   **⚠ READ THE VERDICT AS THE `GATE_RESULT` TOKEN, NEVER AS AN EXIT CODE.** This run's wrapper ended
 >   in `; echo "gate exit=$?"`, so the task reported **exit 0** over a FAILing gate. Push is
 >   standing-authorized behind a passing gate, so trusting that status would have pushed over red.
