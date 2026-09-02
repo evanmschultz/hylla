@@ -1,0 +1,48 @@
+{
+  "id": "D25-SRC-plan-qa-proof",
+  "cascade": "D25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the secret-source chain decomposition",
+  "objective": "Verify the D25-SRC decomposition is buildable as written. Seven children: a serial spine SRC-1 through SRC-4 all on one new file and all validating the same command, then SRC-5, SRC-6 and SRC-7 fanning out. RE-DERIVE EVERY CITED SYMBOL AND LINE -- the planner named many and every one is a CLAIM.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/18-2026-08-29-d25"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-settings",
+    "hylla-runtime",
+    "hylla-cli",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE. Every symbol the plan marks anchor_state existing RESOLVES against real bytes, and every symbol marked new is genuinely ABSENT. The plan cites a second secret consumer in hylla-ingest content_runtime.rs that the original framing missed -- VERIFY IT, because the whole crate-placement argument rests on it. REFUTING OBSERVATION: an existing symbol that does not resolve, or a new symbol that already exists.",
+    "GUARD, may only say NO: the serialization is REAL and not over-cautious. SRC-1 through SRC-4 are ordered serial because they share ONE FILE and ONE validation command. Confirm that is true rather than assumed, and confirm SRC-5, SRC-6 and SRC-7 are genuinely pairwise-disjoint in files AND commands as claimed. REFUTING OBSERVATION: two nodes ordered serial that touch nothing in common, or two parallel nodes that collide.",
+    "GUARD, may only say NO: every acceptance clause carries a REFUTING OBSERVATION that a run could actually produce. REFUTING OBSERVATION: a clause no execution can contradict, or one an INERT change would satisfy.",
+    "GUARD, may only say NO: the layering claims hold. hylla-config is the only crate that may read the environment per xtask env-guard, and hylla-ingest cannot depend on hylla-runtime. VERIFY BOTH -- they are why the resolver is placed in hylla-config. REFUTING OBSERVATION: either claim false, which would move the whole seam."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read the seven child records and re-derive every cited symbol with rg and Read. Use rg, NEVER grep -- grep here is ugrep and rejects --no-ignore, so a suppressed search prints nothing and reads exactly like a clean zero-hit result.",
+    "Re-derive sizing where measurable. The planner figures are ESTIMATES calibrated against two existing files and it said so; check the calibration is honest rather than decorative.",
+    "READ-ONLY. No cargo mutation. Another lane may be live in hylla-config."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-SRC",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,42 @@
+{
+  "id": "ECR-12",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "strip repair-history narrative from the seeder comment",
+  "objective": "HYLLA.md section 8 VIOLATION, found by the ECR-11 proof lens. A comment in app/tests/global-setup.ts narrates repair history, saying the missing bound survived two rounds of repair. Section 8 bans decision history, round references and prior-version narrative in EVERY comment and docstring, TS included. THE REASON IS NOT STYLE AND MUST NOT BE TREATED AS ONE: Hylla INGESTS this repository and agents generate summaries from these bytes, so a history-laden comment poisons the summary it feeds and teaches the graph our changelog instead of our system. Provenance belongs in the decisions log and in git history; state belongs in the handoff; never in the source. RE-DERIVE THE LINE NUMBERS. KEEP THE ADJACENT JUSTIFICATION: the line recording that the default was MEASURED on the Node in use and that a 3 MiB child lost its tail with no notice is a WHY for the constant, not history, and the lens explicitly recommended keeping it. Cutting it would remove the only reason a reader has for that number. SWEEP THE WHOLE FILE AND ITS SIBLING kanban.spec.ts rather than only the flagged line -- section 8 requires that when a droplet touches a file, the whole file docstrings are swept against the code, and this project has shipped false-guarantee and history-laden comments repeatedly.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/global-setup.ts",
+    "app/tests/e2e/kanban.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. No comment in either file names a round, a date, a prior version of the code, or a DL number as narrative. Every surviving comment states WHY the code is as it is, in the present tense. REFUTING OBSERVATION: any comment containing round-count narrative, a survived-N-rounds phrasing, a was-X-now-Y construction, or a dated provenance note.",
+    "GUARD, may only say NO: the MEASURED justification for the capture constant SURVIVES. A reader must still learn from the source why that number and not another. REFUTING OBSERVATION: the constant left with no stated reason, which would trade one section 8 defect for a worse one.",
+    "GUARD, may only say NO: behaviour is byte-identical. Comments only -- no executable line changes. REFUTING OBSERVATION: any change outside a comment."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cd app and run pnpm exec tsc --noEmit -p tsconfig.e2e.json, then biome lint via the DIRECT binary. Capture each exit status on its own line with NOTHING after the command -- PIPESTATUS is empty in this shell, so never pipe to tail.",
+    "Run the kanban spec and confirm the suite still passes. Comments only, so behaviour MUST be unchanged.",
+    "NO FALSIFIER IS CLAIMED AND THAT IS DELIBERATE, NOT AN OMISSION: a comment carries no runtime observable, so no mutation can redden a test. This is a GUARD-ONLY unit under DL-241, falsifiable BY REVIEW OF THE DIFF and by a shape-search for the banned constructions. Saying so plainly is required rather than dressing a review check as an oracle."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
