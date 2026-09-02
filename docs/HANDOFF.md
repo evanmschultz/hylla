@@ -1022,7 +1022,26 @@ clean zero-hit result.** A twin that is `failed` is NOT in that set: it is TERMI
 **Cascades `00`, `03`, `14`, `16`, `18`, `19`, `27` and `31` sit PAST DL-237's two-round cap**; they
 may NOT take another lens round and need a SPLIT or BUILD-THE-STABLE-HALF ruling instead.
 **18, 27 and 31 have TAKEN their exits** and are therefore RED BY CONSTRUCTION (DL-280) — do not
-"fix" their checker failures and do not mint replacement seals. **The split needs `parent` writable, which is
+"fix" their checker failures and do not mint replacement seals.
+
+**SPLIT-VERDICT BACKLOG — the routing surface is 131 DISTINCT TARGETS, and the intuitive query
+OVERSTATES IT BY ~2×.** A node marked `complete` under a twin that REFUTED it is not done: one lens
+refuting IS the verdict. Re-derive by matching twins to targets WITHIN a cascade dir, and **match on
+`verdict == "refuted"`, NOT on the verdict CONTAINING "refut"** — 23 PROOF twins carry
+`supported (SUPERSEDED by the paired refutation)` and are swept in by the loose match. Also collapse
+per-target: up to four `-r2`/`-r3` twins can stand against ONE target. Cascade 10 is **26** targets,
+not the 73 twins a naive count reports.
+**THE CHEAP NEXT STEP, NOT YET DONE:** a mechanical supersession pass asking *"does a later `-rN`
+target under a SUPPORTED twin cover this one?"* — hit incidentally several times and likely to retire a
+further slice for almost no cost. **Do that BEFORE triaging further.**
+**A SAMPLING WARNING THAT MATTERS MORE THAN THE COUNT:** a 16-target byte-verified sample skewed
+heavily ALREADY-FIXED, and that is an ARTIFACT — the items cheap to settle are exactly those whose
+defect is a single byte-checkable predicate, which correlates with having been fixed. **The
+cheap-to-check bucket is not a random draw from the expensive one; do NOT extrapolate that rate onto
+cascades 23 and 25**, which are almost entirely UNDECIDABLE-CHEAPLY and whose claims are all
+*a checker fails to range* — the dominant defect class here, settleable only by executed mutants.
+Cascade 15 (9 targets, `admission`/token-dense) is the next to triage; 49 targets across 15, 03, 12,
+01, 07, 28 and 09 have had no read at all. **The split needs `parent` writable, which is
 `23-cascade-writes/CW-N6`. That is why cascade 23 is the critical path for the other five.**
 `CW-N3` SHIPPED and is the rung below it: `node.py replace --field context_blocks` now rewrites a
 whole block set through `_parse_blocks`, so `anchor_state` survives by construction and a stale
