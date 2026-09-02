@@ -1,0 +1,43 @@
+{
+  "id": "D25-SEED",
+  "cascade": "D25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "probe whether a generated adapter config can carry a secret value",
+  "objective": "FOUND BY THE D25-REDACT PROOF LENS AND CORRECTLY ROUTED RATHER THAN GRADED THERE. An adapter writes an env table into a generated TOML file from the user-authored mcp_seed. That is a DISTINCT SECRET SURFACE, outside Debug scope entirely and therefore untouched by the redaction work: a value in the seed would be written to DISK in the spawned agent RunDir. THE MODULE DOC ALREADY STATES THE INTENDED CONTRACT -- that the seed must reference secrets BY NAME ONLY -- SO THE QUESTION IS WHETHER ANYTHING ENFORCES IT. A docstring stating a contract that nothing checks is the false-guarantee pattern this project has shipped repeatedly, and it is worse than no docstring because it stops the search for the defect it names. THIS IS A PROBE, NOT A FIX. Establish by EXECUTION whether a seed carrying a literal value reaches disk, and report. Do not repair anything -- if the answer is that it is enforced, that is a valuable negative result and the droplet closes. RE-DERIVE every coordinate; the lens cited a line and lines drift.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/adapters/codex.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE. An EXECUTED accept-versus-control experiment: seed a synthetic value into the env table and observe whether it appears in the generated file on disk, versus a seed referencing a name only. Search the RAW BYTES of the generated file. REFUTING OBSERVATION: the synthetic value present on disk with no refusal -- which would mean the stated contract is unenforced.",
+    "GUARD, may only say NO: the worktree is left byte-identical and no real credential is used or printed. Use an obviously synthetic value. REFUTING OBSERVATION: any modified repository file, or a real key in any output.",
+    "GUARD, may only say NO: report the NEGATIVE result as clearly as a positive one. If a refusal already fires, say so plainly and close -- an unenforced-contract hunt that finds enforcement has done its job. REFUTING OBSERVATION: a finding manufactured from an absence of evidence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness for a baseline. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "Search the generated file RAW BYTES with rg, NEVER grep -- grep here is ugrep and rejects --no-ignore, so a suppressed search prints nothing and reads exactly like a clean zero-hit result. A zero-hit result here would otherwise be the finding.",
+    "Include a POSITIVE CONTROL: assert something that SHOULD be on disk actually is, so a zero-hit search for the value cannot pass vacuously because the file was never written or never read."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
