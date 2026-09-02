@@ -13,7 +13,10 @@
     "ECR-1",
     "ECR-1-build-qa-proof"
   ],
-  "paths": [],
+  "paths": [
+    "app/tests/e2e/artifacts.spec.ts",
+    "app/tests/e2e/graph-data.spec.ts"
+  ],
   "crates": [],
   "acceptance": [
     "The isolated run - env -C app pnpm exec playwright test tests/e2e/artifacts.spec.ts - passes at all three viewports, and the builder's reproduction of the PRE-EDIT red is verified from its reported output rather than assumed.",
