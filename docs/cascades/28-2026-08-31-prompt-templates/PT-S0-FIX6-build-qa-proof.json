@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-FIX6-build-qa-proof",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PT-S0-FIX6 build-QA proof: is the narrowed contract true and the jamo set a CLASS",
+  "objective": "IS PT-S0-FIX6 SUPPORTED? DL-267 narrowed the ProfileName contract because six rounds of exclusion proved that rendered visibility cannot be decided per scalar. Two things must now hold that did not before: the DOCSTRING must promise only what the code delivers, and the new jamo table must be the CLASS rather than a sample. The builder reports the brief own hint was INCOMPLETE - it cited U+1161..U+11FF, 159 scalars, and the real set is 232 across three blocks including Hangul Jamo Extended-B. VERIFY THAT INDEPENDENTLY; if the builder is right the orchestrator shipped a sample in the brief, and if the builder is wrong the table over-refuses.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-FIX6"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "CLAUSE 1: CONJOINING_JAMO is scalar-set-EQUAL to the set of scalars whose Unicode name contains JUNGSEONG or JONGSEONG, at the pinned revision. Derive it YOURSELF from the UCD and report count, missing and extra. The builder reports 232 scalars over U+1160..U+11FF, U+D7B0..U+D7C6 and U+D7CB..U+D7FB. Confirm the unassigned gap U+D7C7..U+D7CA is genuinely excluded and that CHOSEONG is genuinely absent - a syllable-initial opens a cluster rather than attaching to one, so including it would over-refuse.",
+    "CLAUSE 2, THE CONTRACT: the docstring states the guarantee the code keeps AND states that an accepted name is NOT guaranteed to render at non-zero width. Verify BOTH halves are present and that NEITHER overclaims. A DECLARED SCOPE WIDER THAN THE RECOGNISER is the defect DL-267 exists to remove - if any sentence still promises visibility, the ruling was not implemented.",
+    "CLAUSE 3, THE USER-FACING SURFACE: the Blank error Display no longer claims the name carries no VISIBLE character, because that is the same rendering claim on the surface a user actually reads. Confirm the message states class membership instead, and that no caller anywhere in the workspace string-matches the old text.",
+    "CLAUSE 4, OVER-REFUSAL: legitimate Korean still works. A composed syllable, precomposed Hangul plus a jamo, and a jamo beside other content are all ACCEPTED. Confirm the guard test asserts these and that it discriminates.",
+    "CLAUSE 5: NO WIDTH ORACLE. No test asserts acceptance or refusal on wcwidth or any rendered measurement anywhere in the file. Width motivated the rule; it must never decide it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "READ-ONLY on git and code. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status.",
+    "RE-DERIVE EVERY LINE NUMBER. They are hints, not facts."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

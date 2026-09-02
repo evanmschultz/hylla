@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-FIX6-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "PT-S0-FIX6 build-QA falsification: is the narrowed contract now HONEST",
+  "objective": "CAN PT-S0-FIX6 BE REFUTED? The previous five rounds were each refuted by finding one more accepted invisible scalar. THAT IS NO LONGER THE REFUTATION CONDITION - DL-267 narrowed the contract precisely so that a further zero-width class is a DOCUMENTED RESIDUAL rather than a defect. So do not merely find another zero-width name; find one the DOCSTRING DOES NOT COVER, or show the contract still overclaims, or show the jamo table is a sample of its class, or show a legitimate name is now refused.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-FIX6-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE HONESTY OF THE NARROWED CLAIM: read the docstring as a contract and try to find an accepted input that CONTRADICTS it. A zero-width accepted name is NOT a refutation if the docstring says accepted names are not guaranteed to render - but a name the docstring implies is REFUSED and which is in fact ACCEPTED is.",
+    "ATTACK 2, THE JAMO TABLE AS A CLASS: derive the JUNGSEONG/JONGSEONG set independently at both pinned revisions and report missing or extra. Report separately whether CHOSEONG being excluded is defensible or an inconsistency, given the stated base-less rationale.",
+    "ATTACK 3, OVER-REFUSAL: find a legitimate name a real Korean user would choose that is now refused. This is the direction that would make the fix worse than the defect.",
+    "ATTACK 4, THE OVERLAP: U+1160 is in BOTH DEFAULT_IGNORABLE and CONJOINING_JAMO, and the builder reports this makes its inclusion NOT independently test-observable. Confirm that, and say whether an unobservable table member is acceptable here or is a latent coupling defect.",
+    "ATTACK 5, RESIDUALS AS A LOCK: the guard test asserts unassigned scalars U+D7C7 and U+1200 are ACCEPTED, deliberately locking in a residual. Is that lock correct, or does it freeze behaviour that a future UCD assignment should change? State what fires first if U+D7C7 is later assigned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "Every mutation MUST be to PRODUCTION SOURCE and MUST be restored. Report run/pass/fail before and after; git status --porcelain -- crates/hylla-settings must be empty at the end.",
+    "BASELINE: 140 passed / 0 skipped for the package; 17 passed for the test(profile_name) filter."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
