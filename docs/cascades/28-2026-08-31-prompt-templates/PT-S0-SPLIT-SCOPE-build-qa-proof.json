@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PT-S0-SPLIT-SCOPE build-QA proof: is the stated boundary true and useful",
   "objective": "IS PT-S0-SPLIT-SCOPE SUPPORTED? It answers a refutation by NAMING a limit rather than closing it - HYLLA.md section 2.9 tier three. That exit is only legitimate if the stated boundary is ACCURATE and USEFUL. An inaccurate boundary is worse than the over-claim it replaced, because it now carries authority; a vague one - this may not catch everything - is worthless. Grade both.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "PT-S0-SPLIT-SCOPE"
@@ -44,5 +44,9 @@
   "target_id": "PT-S0-SPLIT-SCOPE",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T07:05:00Z"
+  }
 }

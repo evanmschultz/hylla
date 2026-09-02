@@ -21,7 +21,8 @@
   "acceptance": [
     "THE PROVENANCE DOCSTRING NAMES THE PROPERTY THE CITED SOURCE ACTUALLY EXPOSES, and states that the two properties coincide inside the three Hangul blocks while differing outside them - which is why the cross-check is valid despite the mismatch. A reader must be able to reproduce the check from what the docstring says.",
     "THE REVISION IS STATED CORRECTLY for each source: which revision the name table was generated at, and which revision the corroborating crate reports. If they now agree, say so rather than carrying a caveat that is no longer owed.",
-    "NO BEHAVIOUR CHANGE AND NO TABLE CHANGE: comment and docstring lines only. Confirm by git diff that no executable line moved and that the suite count is unchanged, re-derived by running before and after."
+    "THE CONJOINING-JAMO SENSE IS PRECISE. The docstring near profile_name.rs:727 says the three blocks that carry conjoining jamo, but Hangul Jamo Extended-A carries only CHOSEONG and this file CONJOINING_JAMO constant deliberately EXCLUDES choseong - so the sentence uses the broad Unicode sense of a term the file has narrowed one screen earlier. Say which sense is meant where it is used. RE-DERIVE THE LINE; it is a hint. No guard or count is affected, so an inert change satisfies this and it is a GUARD.",
+    "NO BEHAVIOUR CHANGE AND NO TABLE CHANGE: comment and docstring lines only. Confirm by git diff that no executable line moved and that the suite count is unchanged, re-derived by running before and after. GUARD."
   ],
   "context_blocks": [],
   "sizing": {
