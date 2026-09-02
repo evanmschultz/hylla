@@ -1,0 +1,44 @@
+{
+  "id": "SZ-WIRE2-build-qa-falsification",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification twin over the operand privacy seal",
+  "objective": "Can SZ-WIRE2's UNCONSTRUCTIBLE claim be FALSE. Its predecessor made exactly this claim and it was refuted: distinct newtypes declared in the SAME module as the call site left the tuple constructors in scope, so a one-word rewrap re-inverted the size gate and compiled. SZ-WIRE2 moves both operand types into a private submodule exposing only two named constructors, and puts the comparator INSIDE that submodule so no raw accessor has to exist. The orchestrator independently verified the module spans and the absence of an accessor. THE JOB HERE IS TO FIND THE ROUTE BOTH OF US MISSED. This runs on Sol under workspace-write because it must actually attempt to compile the escapes; an Opus QA persona holds no Edit and cannot.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-WIRE2"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. Either a route is found by which the production call site can construct or transpose the two operand types, or none is found after a genuine hunt. REFUTING OBSERVATION for the droplet: ANY edit at or reachable from the call site that pairs a budget with a measurement and COMPILES. Report every escape attempted and whether it compiled, in BOTH directions -- including attempts that correctly failed, since a hunt that only reports successes proves nothing about coverage."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask, expect 36 of 36, and cargo xtask size expecting PASS. Report SELECTED names.",
+    "THE HUNT, and attempt each as a real compile rather than by reading: re-declare a same-named type at the call site; add a From or Into or Deref impl to reach the inner value; add a pub accessor and use it; move or re-export the types; construct via struct-update syntax or Default or transmute; call the comparator from inside the submodule's own test child where construction IS legal and check whether that path can reach production behaviour; and exploit any pub(super) surface the seal exposes. Report the compiler outcome for each.",
+    "CHECK THE DOCSTRINGS AGAINST THE CODE, because this exact droplet family has produced FOUR false-guarantee docstrings in one day and the predecessor's were the load-bearing argument for a tier that turned out wrong. Every sentence claiming a guarantee must be falsifiable from the file and must survive the attempt.",
+    "Every mutation MUST be restored; finish with git status --porcelain -- xtask EMPTY and state it. Touch ONLY xtask; do not run a workspace-wide cargo command."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ-WIRE2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
