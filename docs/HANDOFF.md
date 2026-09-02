@@ -32,13 +32,17 @@
 >   **PROVEN (proof lens + cross-family Sol falsification, both SUPPORTED):** `D25-A1` (`admit`
 >   refuses an unminted capability; PLUS an executed probe), `D25-A1b` (every colliding lineage named
 >   at each collision count), `PT-T` (declared node-type taxonomy), `PT-R2` (positional enclosure
->   verdict). **THE §2.1 GATE RAN ON A QUIET TREE AND RETURNED `GATE_RESULT: FAIL`. PUSH IS CORRECTLY
->   WITHHELD — re-derive the unpushed count with `git rev-list --count origin/main..HEAD`; it moves
->   every commit and no figure written here stays true.** Every Rust step PASSED: env-guard, fmt,
->   clippy `-D warnings`, discovery, all six nextest partitions, doctests, coverage, size (with the
->   slim sidecar a NAMED skip), tauri-check and tauri-test. **The sole failure is `step e2e`:**
->   `artifacts.spec.ts:82` expected ≥2 artifact rows and saw 1 — 1 failed, 68 skipped, 114 passed.
->   **It is PRE-EXISTING, not a regression: `git log origin/main..HEAD -- app/` is EMPTY.**
+>   verdict). **✅ THE §2.1 GATE PASSED ON A QUIET TREE AND THE WAVE IS PUSHED — `GATE_RESULT: PASS`,
+>   gated at `035b9b9e`, pushed as `8197db6d` (`9ae88740..8197db6d`).** The only delta between gated
+>   and pushed SHA is `docs/HANDOFF.md`; `git diff --name-only 035b9b9e..HEAD -- crates app xtask` is
+>   EMPTY, which §2.1 permits. Every step passed: env-guard, fmt, clippy `-D warnings`, discovery, all
+>   six nextest partitions, doctests, **coverage 3043 passed / 17 skipped / 0 failed**, size
+>   (**full CLI PASS 37.85 MiB / 38 MiB, 0.15 MiB headroom**; slim sidecar a NAMED skip), tauri-check,
+>   **tauri-test 363 passed**, and **e2e 115 passed / 0 failed**.
+>   **⚠ 0.15 MiB OF HEADROOM MAKES `SZ-BUMP` URGENT** — it raises `xtask/src/size.rs`'s
+>   `MAX_CLI_MIB` from 38 to the 40 DL-252 ruled, and it is wedged on `SZ-SEAL2`.
+>   **THE PRIOR RUN FAILED ON ONE PRE-EXISTING e2e TEST** — `artifacts.spec.ts` expected ≥2 artifact
+>   rows and saw 1 — **and that is now FIXED and verified at all three viewports.**
 >   **CAUSE, ESTABLISHED BY EXECUTION AND OWNED BY CASCADE 31 — a cross-spec shared-corpus ordering
 >   race, not a corpus guard and not a responsive defect; both of those were REFUTED.**
 >   `crates/hylla-fe-api/src/bin/devserver.rs:215` seeds exactly ONE artifact. The second,

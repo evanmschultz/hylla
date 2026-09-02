@@ -10934,8 +10934,16 @@ removed; `SZ-BUMP` shipping while `size.rs` still enforces 38.*
 > reasoning. It came from `SZ-SEAL2.json:69`, whose elided tail reads *"mirroring the supersession
 > rerun already implements for lenses. (b) preserves the record."*
 >
-> **ALSO CORRECTED:** `~37.85 MiB` at `:10881` has no source in the tree. The measured figure is
-> **37.82** (`docs/HANDOFF.md:22`, `docs/DEPENDENCIES.md:381`, `docs/MVP_EXECUTION_PLAN.md:280`).
+> **~~ALSO CORRECTED: `~37.85 MiB` at `:10881` has no source in the tree.~~ THAT CORRECTION WAS
+> ITSELF WRONG AND IS WITHDRAWN — the §2.1 gate measured `full CLI: PASS 37.85 MiB / current goal
+> 38 MiB (0.15 MiB headroom)` on 2026-09-02.** The original figure was a LIVE MEASUREMENT, not a
+> fabrication. My check searched the DOCS for the string, found only 37.82, and concluded the number
+> had no source — **confusing "no document records it" with "it is not true."** The 37.82 figures
+> (`docs/HANDOFF.md:22`, `docs/DEPENDENCIES.md:381`, `docs/MVP_EXECUTION_PLAN.md:280`) are an EARLIER
+> run; the binary has grown since. **A measured value's source is the measurement, and a doc search
+> cannot refute one — re-measure instead.** Headroom against the enforced 38 is now **0.15 MiB**,
+> which makes `SZ-BUMP` (38 → the 40 DL-252 ruled) materially more urgent than "the gate can fail on
+> a superseded number" conveyed.
 > `size.rs:35` = `const MAX_CLI_MIB: u64 = 38` and `SZ-BUMP.blocked_by = ["SZ-SEAL2"]` both verified
 > unchanged.
 >
