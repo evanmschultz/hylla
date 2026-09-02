@@ -22,6 +22,8 @@ use thiserror::Error;
 
 use crate::fence::render_body;
 
+pub mod render;
+
 /// Failure resolving or looking up a prompt template — always fail-loud, never a
 /// silent generic fallback (dev ruling 2026-07-12).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -39,6 +41,22 @@ pub enum PromptError {
     /// as a distinct typed variant so it never masquerades as bad input.
     #[error("prompt registry has no template registered for {0:?} (registry bug)")]
     Unregistered(PromptKind),
+
+    /// A body would place untrusted content outside the fence, or declares no
+    /// slot to fence at all. Refused by [`render::checked_render`] before any
+    /// string reaches a model; a body is never repaired into shape, so the
+    /// offending occurrence is reported by BYTE OFFSET — two occurrences of the
+    /// same slot are otherwise indistinguishable. `offset` is absent only when
+    /// the body carries no occurrence to point at.
+    #[error(
+        "untrusted slot {slot} is not enclosed by the declared fence markers (first offending byte offset {offset:?})"
+    )]
+    UnfencedContent {
+        /// The slot token left unfenced.
+        slot: &'static str,
+        /// Byte offset of the first offending occurrence in the body.
+        offset: Option<usize>,
+    },
 }
 
 /// A code BLOCK KIND — the per-block-kind axis of the code templates. Fixed by
