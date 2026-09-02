@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RE-DERIVATION AT THE BYTES, INDEPENDENT OF THE LENS THAT REPORTED IT. The finding is REAL. Exact trace of the keyword form, with a function declared by keyword whose body performs a shell write. Command-word generation starts with command position OPEN. The keyword itself is in SHELL_KEYWORDS so the loop advances past it with command position still open. The function NAME is then not punctuation and not a keyword, so it is YIELDED as the command word and command position is CLOSED. The next token is the opening brace: it IS in SHELL_KEYWORDS but the reopen test consults ONLY CMD_POS_PUNCT, which holds exactly the two parentheses. So command position never reopens, and every token in the body -- including the write -- is walked past by the not-at-command branch and NEVER YIELDED. The body is never examined. THE PAREN FORM SURVIVES BY ACCIDENT RATHER THAN BY DESIGN, and this is the part worth understanding before repairing: the word-splitter breaks the name-plus-parens into three tokens, the open paren IS in the punctuation set, so command position reopens, the closing paren and then the brace are both skipped as punctuation-or-keyword, and the write IS yielded. So the existing passing test proves the SPLITTER works, not that the keyword logic does. A repair that reworks command-position tracking could break it while every current test still passes -- which is why the guard demands that test stay UNMODIFIED and still green. THE FIX SHAPE, NOT THE FIX: the reopen test must consult the KEYWORD SET as well, but NOT every keyword opens a command position -- the closing brace and the loop and case terminators close constructs rather than opening them. Distinguish OPENING keywords from CLOSING ones and range over the opening set, so a keyword added later cannot silently reopen the hole. Enumerating two spellings would be the sample-instead-of-range defect committed inside the fix for it."
+    }
+  ],
   "outcome": null
 }

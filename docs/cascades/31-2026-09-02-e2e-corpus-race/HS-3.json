@@ -1,0 +1,45 @@
+{
+  "id": "HS-3",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the harness storage path retries a busy database",
+  "objective": "A PRODUCTION DEFECT ESTABLISHED CAUSALLY BY THE ECR-13 PROBE, AND IT CONTRADICTS OUR OWN CONSTITUTION. hylla-settings harness_upsert, harness_delete and harness_list issue BARE execute and query calls with NO busy timeout and NO retry. When a second process writes settings.db concurrently -- which happens in production whenever anything else holds the database -- these return a locked-database error that reaches the caller as a 500. HYLLA.md section 9 records a bounded EIGHT-EXECUTION BUSY-RETRY BUDGET as the storage boundary behaviour, retrying ONLY non-negative primary-code families and then failing loud. THAT RETRY EXISTS ONLY ON THE SETTINGS-CREATE PATH. So section 9 describes coverage the harness path does not have -- the false-guarantee pattern that stops the search for the defect it names, and this project has shipped it repeatedly. THE PROBE PROVED CAUSATION RATHER THAN CORRELATION: a pure-HTTP control ran 12000 cycles at suite concurrency with ZERO failures, and the same control with an injected second-process writer produced 289 failures carrying BYTE-IDENTICAL error text to a captured trace. FIRST ESTABLISH TWO THINGS THE PROBE DELIBERATELY LEFT OPEN, because the right fix depends on them: whether the local database builder sets any busy timeout at all, and whether journal mode is WAL. A busy timeout or WAL may be the correct remedy rather than a retry loop, and choosing a retry without checking would be building the wrong thing carefully.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE. A harness write that races a concurrent second-process writer SUCCEEDS rather than returning a locked-database error, within a BOUNDED budget. REFUTING OBSERVATION, MUST BE RUN AND GO RED FIRST: reproduce the locked-database error today under a concurrent writer and observe it. Observe it; do not cite this record for it.",
+    "GUARD, may only say NO: the budget is BOUNDED and the failure past it is LOUD. Retrying forever converts a visible error into a hang, which is worse. Reuse the EXISTING settings-create retry contract rather than inventing a second one -- two rival retry policies on one database is the defect this fix would otherwise create. REFUTING OBSERVATION: an unbounded retry, or a second independent policy.",
+    "GUARD, may only say NO: ONLY the retryable error families are retried. An unrelated failure must NOT be retried and must NOT be converted into a success. REFUTING OBSERVATION: any non-lock error swallowed or retried.",
+    "GUARD, may only say NO: HYLLA.md section 9 and the harness path AGREE when this lands. If the remedy is a busy timeout or WAL rather than a retry, section 9 wording must be corrected to match what is actually enforced. REFUTING OBSERVATION: a shipped fix leaving the constitution describing coverage the code does not have."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "REPRODUCE WITH A REAL SECOND PROCESS, not a mocked lock: a second connection or process writing the same on-disk database. A simulated lock proves nothing about the real error family.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE NOT A TEST: remove the retry and confirm the race reddens again. Restore and confirm.",
+    "The permanent on-disk secret CI lock must stay green UNMODIFIED -- it asserts journal mode, and a WAL change would touch exactly that. If your remedy changes journal mode, that assertion is a DESIGN CONVERSATION and you report BLOCKED rather than editing it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
