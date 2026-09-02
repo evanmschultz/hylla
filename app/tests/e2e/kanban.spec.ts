@@ -72,6 +72,31 @@ async function footerRunCount(page: Page): Promise<number> {
   return Number(/runs:\s*(\d+)/.exec(text)?.[1] ?? "NaN");
 }
 
+/**
+ * Re-seeds `settingsDb` through the kanban_demo example, out-of-process.
+ *
+ * Captures the child's streams so a FAILURE carries what the child actually
+ * said: a discarded stderr is unrecoverable afterwards — no Playwright trace can
+ * reconstruct bytes nobody read — and without it a red here cannot distinguish a
+ * build error from a panic from a timeout. Captured, NEVER printed: a green run
+ * stays as quiet as it was.
+ */
+function reseed(settingsDb: string, cwd: string): void {
+  const argv = ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb];
+  try {
+    execFileSync("cargo", argv, { cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+  } catch (cause) {
+    // Only the child's OWN streams — never the environment it ran with, which
+    // carries the devserver's declaration and may carry a key.
+    const failed = cause as { status?: number | null; stdout?: Buffer | null; stderr?: Buffer | null };
+    const said = `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
+    throw new Error(
+      `kanban_demo re-seed failed (exit ${failed.status ?? "none"}); subprocess said:\n${said}`,
+      { cause },
+    );
+  }
+}
+
 test.describe("kanban board (live devserver)", () => {
   // Drain in-flight CORS-passthrough routes before teardown: the ~1s poll keeps
   // firing, so a `route.fetch()` can race the page close (see graph-data.spec.ts).
@@ -208,11 +233,7 @@ test.describe("kanban board (live devserver)", () => {
     // Re-seed the SAME settings.db out-of-process (appends 3 more runs / ≥30
     // events). cwd = workspace root (parent of app/) so cargo resolves the crate.
     const workspaceRoot = path.resolve(process.cwd(), "..");
-    execFileSync(
-      "cargo",
-      ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb!],
-      { cwd: workspaceRoot, stdio: "ignore", timeout: 300_000 },
-    );
+    reseed(settingsDb!, workspaceRoot);
 
     // Poll cadence is 1000ms. Assert a BOARD-LEVEL change (new runs land), not just
     // the raw event counter — a partial tail would bump events without new runs.
