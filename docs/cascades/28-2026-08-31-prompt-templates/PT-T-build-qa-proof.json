@@ -1,0 +1,47 @@
+{
+  "id": "PT-T-build-qa-proof",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof lens on the declared node-type taxonomy",
+  "objective": "Grade PT-T, landed at commit 4486d523: crates/hylla-config/src/prompts.rs (new) plus two ConfigError variants and re-exports in lib.rs. THE CLAIM: a raw-to-semantic node-type taxonomy shipped as an EDITABLE DECLARATION, not a compiled table, resolved per RAW KIND through resolve_layered - which this droplet gives its FIRST production caller. You are the PROOF half. YOU HOLD NO WRITE TOOL: do not claim an executed mutation; REPORT any clause you cannot discharge by reading.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-T"
+  ],
+  "paths": [
+    "crates/hylla-config/src/prompts.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "IT IS A DECLARATION, NOT A COMPILED TABLE. HYLLA.md section 1 forbids a compiled constant a user cannot override by declaration EVEN WHEN ITS VALUE IS THE ONE WE WANT, and DL-195 requires node-type coverage be defined over USER-DECLARED semantic kinds. Confirm from bytes that PROMPT_TAXONOMY_DEFAULTS_TOML is a defaults LAYER a host pushes - mirroring INGEST_DEFAULTS_TOML - and that an operator declaration overrides it per raw kind. If any kind is reachable ONLY from compiled bytes with no declaration path, that is the first-rule violation and it is BLOCKING.",
+    "IT ROUTES THROUGH resolve_layered AND WRITES NO SECOND LADDER. Confirm the call at prompts.rs:188 and that the ONLY precedence logic in this file is per-raw-kind selection delegated to resolve_layered. A second settings-then-declaration-then-builtin chain here would defeat the reason PT-M was built once.",
+    "LAYERING IS PER RAW KIND, NOT PER TABLE, AND THAT CHOICE IS LOAD-BEARING. The builder argues whole-table precedence would mean redeclaring ONE kind silently DELETES every other - a silent-shadowing violation of section 1. Verify the shipped resolution really is per-kind and rule whether the argument holds.",
+    "THE ARRAY-LEAF SHAPE IS JUSTIFIED BY REAL BYTES. The builder reports layers.rs flatten stores only LEAVES, so a TOML TABLE at prompts.node_types never yields an entry and an empty table is INDISTINGUISHABLE FROM ABSENT - hence an array leaf, making empty resolve to EmptyInventory and absence to MissingKey. RE-DERIVE the flatten behaviour and rule whether the reasoning is sound. This is the clause that decides whether the fail-loud distinction is real or cosmetic.",
+    "GRADE THE UNGRADED ADDITION, LABELLED HONESTLY. The builder added a DuplicateNodeType guard that NO acceptance clause required, arguing an array-shaped declaration cannot rely on TOML's own duplicate-key rejection so without it the second entry for a raw kind SILENTLY WINS. Rule whether it is a legitimate GUARD (inert-satisfied, can only say NO) or a second ORACLE that should have split under DL-242.",
+    "GUARD, LABELLED AND NOT THE ORACLE: -p hylla-config is green at 175 and the workspace check passes. An INERT change satisfies this too."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config. Baseline before this droplet was 166; after is 175. Report verbatim.",
+    "READ-ONLY on git. Do NOT write under docs/. Scratch OUTSIDE the repository. Sibling agents are active in crates/hylla-llm and crates/hylla-runtime - do NOT touch either."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-T",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
