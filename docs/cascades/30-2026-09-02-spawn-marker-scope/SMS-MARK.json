@@ -10,8 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SMS-SPLIT",
-    "SMS-SEAL2"
+    "SMS-SEAL2",
+    "SMS-REAP",
+    "SMS-REAP-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-harness/src/spawn.rs"
@@ -22,8 +23,8 @@
   "acceptance": [
     "ONE OBSERVABLE: two CONCURRENT instances of the semaphore concurrency test both PASS. This is the exact fault the probe injected and it is currently 2 of 2 RED, so the accept arm is not satisfied by an inert tree. REFUTING OBSERVATION: either instance reporting a child count it did not spawn.",
     "GUARD, may only say NO: the upper-bound assertion is NOT loosened and the semaphore limit is NOT raised. REFUTING OBSERVATION by review of the diff - any change that buys green by weakening what the assertion claims rather than by scoping what it observes.",
-    "GUARD, may only say NO: the cleanup assertion that the marker count returns to zero keeps its meaning under the new marker. REFUTING OBSERVATION: a scoped marker that no longer matches the spawned children at all, which would make the cleanup check pass vacuously.",
-    "GUARD, may only say NO, AND IT EXISTS BECAUSE SMS-SPLIT RUNS FIRST: this droplet's oracle is stated against whatever assertion names SMS-SPLIT produces, not against a name assumed to survive. SMS-SPLIT is ordered ahead of this node and is licensed to restructure the very test this oracle observes, so a clause pinned to the pre-split name concurrency_is_bounded_by_the_semaphore would be graded against a symbol that no longer exists. REFUTING OBSERVATION: a builder unable to locate the named assertion, which means this clause was written against a stale name and the droplet must be re-stated rather than forced through."
+    "GUARD, may only say NO, AND IT IS AN EXECUTED POSITIVE CONTROL RATHER THAN REVIEW PROSE - A CROSS-FAMILY LENS REFUTED THE EARLIER WORDING FOR BEING EXACTLY THAT. A marker matching NOTHING satisfies both the bound and the cleanup assertions, because both are satisfied by zero. So the droplet MUST execute a control showing the scoped marker STILL MATCHES this process's own children while they are demonstrably live, and that the count returns to zero only after they exit. REFUTING OBSERVATION: a count of zero taken while the process provably has live children - green for the worst possible reason.",
+    "GUARD, may only say NO: this droplet's oracle is stated against the assertion names present when it runs. SMS-SPLIT is now ordered AFTER this node precisely so the names it observes are stable, but they are still a HINT to RE-DERIVE. REFUTING OBSERVATION: a builder unable to locate the named assertion, which means the clause was written against a stale name and the droplet must be re-stated rather than forced through."
   ],
   "context_blocks": [],
   "sizing": {

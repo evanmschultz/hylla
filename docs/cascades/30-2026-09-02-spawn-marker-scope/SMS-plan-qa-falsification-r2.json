@@ -1,0 +1,36 @@
+{
+  "id": "SMS-plan-qa-falsification-r2",
+  "cascade": "sms",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification twin on the SMS decomposition",
+  "objective": "Can the SMS decomposition be false? Attack it. The specific hypotheses to break: that the nine sibling sites are really nine; that splitting the three oracles before the marker repair is really necessary rather than an ordering the seal asserted; that SMS-MARK and SMS-LIVE are really separable rather than one defect in two files; and that the probe's production-innocent verdict holds.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Names any sibling call site the inventory misses, or shows the count is wrong in either direction.",
+    "Attacks the ordering ruling directly: if SMS-SPLIT need NOT precede SMS-MARK, say so and show why the entanglement argument fails."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only records review plus read-only source verification; no cargo"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SMS",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

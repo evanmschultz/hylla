@@ -1,0 +1,45 @@
+{
+  "id": "ECR-1",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the artifact-pane spec provisions its own second artifact",
+  "objective": "ONE SEAM: app/tests/e2e/artifacts.spec.ts:48, the test lists every ingested artifact + switches scope. It asserts at least 2 artifact rows at :82 and needs a second, INACTIVE row for the scope switch at :101-103 - and the harness seeds ONE. Take the request fixture and POST one idempotent ingest into a SPEC-OWNED artifact before page.goto, mirroring the existing pattern in graph-data.spec.ts. Upsert semantics make it safe at all three viewports. TWO FALSE COMMENTS SHIP WITH THIS and are in scope because they assert the very coupling that is wrong: artifacts.spec.ts:77-78 claims the real corpus tracks the artifacts it needs, describing a corpus the default harness does not serve and which app/tests/e2e/README.md:34 contradicts; and graph-data.spec.ts:112-114 claims its growth ingest never touches the shared corpus, which is false - it mutates the shared ARTIFACT LIST that artifacts.spec reads. REJECTED ALTERNATIVES, both measured: lowering :82 to at-least-1 breaks :101 because no inactive row exists and it times out; --workers=1 does not fix it because file order still puts artifacts before graph.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-SEAL"
+  ],
+  "paths": [
+    "app/tests/e2e/artifacts.spec.ts",
+    "app/tests/e2e/graph-data.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE OBSERVABLE: the spec passes IN ISOLATION at all three viewports, which it currently does NOT - measured 3 failed, 1 row each. That is the accept arm and an inert tree fails it, because today the isolated run is red. REFUTING OBSERVATION: a pass that still depends on another spec having run first.",
+    "GUARD, may only say NO: no assertion is weakened. REFUTING OBSERVATION by review of the diff - the at-least-2 count at :82 lowered, the scope-switch arm at :101-103 removed or relaxed, or any test.skip added. A skip is REFUSED outright per the root contract.",
+    "GUARD, may only say NO: the two false comments are corrected to state what is true now, and neither is replaced with correction narrative - HYLLA.md section 8 bans was-X-now-Y in every .md and in every comment. REFUTING OBSERVATION by review of the diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 12,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "THE DISCRIMINATING RUN, and it must be run FIRST to reproduce the red: env -C app pnpm exec playwright test tests/e2e/artifacts.spec.ts. Baseline measured 3 failed / 2 skipped / 1 passed with Expected >= 2 Received 1 at every viewport. If it does NOT reproduce, STOP and report - the diagnosis would be wrong and the repair unmotivated.",
+    "THEN THE FULL SUITE: env -C app pnpm test:e2e. Measured 115 passed / 68 skipped / 0 failed when the race is won; it must stay green, and this run is NOT evidence on its own because it is the run that hides the defect.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, MUTATING THE SPEC'S OWN PROVISIONING AND NEVER THE ASSERTION: remove the provisioning ingest and confirm the ISOLATED run reddens again at :82. Restore and confirm green. A red obtained by weakening an assertion is not evidence.",
+    "PLAYWRIGHT IS EXCLUSIVE - port 4952 and one corpus, one agent at a time. No other FE agent may run concurrently."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

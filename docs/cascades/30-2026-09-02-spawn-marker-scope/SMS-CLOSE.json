@@ -1,0 +1,53 @@
+{
+  "id": "SMS-CLOSE",
+  "cascade": "sms",
+  "parent": "SMS",
+  "structural_type": "confluence",
+  "kind": "closeout",
+  "lens": null,
+  "title": "post-build confluence: the cross-file family repair landed as ONE unit",
+  "objective": "The round-1 seal refuted this cascade for being a repair-one-leave-the-twins plan, and a cross-family lens then found the tree could still reproduce that mode: SMS-SEAL2 runs BEFORE builders, root require_children_complete is false, and root acceptance names only the original target. So nothing proved the FAMILY repair landed together. This node is that proof and it runs AFTER every builder.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SMS-MARK",
+    "SMS-SPLIT",
+    "SMS-SIB",
+    "SMS-LIVE",
+    "SMS-REAP",
+    "SMS-REAP-build-qa-proof",
+    "SMS-REAP-build-qa-falsification",
+    "SMS-MARK-build-qa-proof",
+    "SMS-MARK-build-qa-falsification",
+    "SMS-SPLIT-build-qa-proof",
+    "SMS-SPLIT-build-qa-falsification",
+    "SMS-SIB-build-qa-proof",
+    "SMS-SIB-build-qa-falsification",
+    "SMS-LIVE-build-qa-proof",
+    "SMS-LIVE-build-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every one of the eleven machine-global observation sites is scoped: two in the target test (SMS-MARK), five siblings in spawn.rs (SMS-SIB), four in workflow_spawn_live.rs (SMS-LIVE). REFUTING OBSERVATION: any remaining unscoped pgrep_count call, re-derived by search rather than taken from this list.",
+    "TWO CONCURRENT whole -p hylla-harness suites both pass. This is the family-level oracle no single droplet can carry, and it is the exact fault the probe injected.",
+    "The wider family is dispositioned, not silently dropped: app/src-tauri/src/modules/git/utils.rs:183 deletes a fixed shared temp path before and after its test, so concurrent instances destroy each other's fixture. Same cross-process attribution family via a shared PATH rather than pgrep. It is either fixed or recorded as an owned follow-on with a named owner - never left unmentioned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, run TWICE CONCURRENTLY, both must pass"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -12,7 +12,8 @@
   "blocked_by": [
     "SMS-MARK",
     "SMS-SEAL2",
-    "SMS-SIB"
+    "SMS-SIB",
+    "SMS-SIB-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-harness/tests/workflow_spawn_live.rs"
@@ -22,6 +23,7 @@
   ],
   "acceptance": [
     "ONE OBSERVABLE: two CONCURRENT runs of the live-spawn integration tests both pass. REFUTING OBSERVATION: either run observing a process count it did not create.",
+    "GUARD, may only say NO, EXECUTED POSITIVE CONTROL: every assertion in this file expects zero, so a marker matching NOTHING passes all of them. The droplet MUST execute a control showing the scoped marker still matches its own live children before the zero-expecting assertions are trusted. REFUTING OBSERVATION: a zero count taken while the process provably has live children.",
     "GUARD, may only say NO: no assertion is weakened to buy green. REFUTING OBSERVATION by review of the diff - a loosened bound, a raised tolerance, or a removed cleanup check."
   ],
   "context_blocks": [],

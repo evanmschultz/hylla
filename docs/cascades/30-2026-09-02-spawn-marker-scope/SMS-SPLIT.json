@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SMS-SEAL2"
+    "SMS-SEAL2",
+    "SMS-MARK",
+    "SMS-MARK-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-harness/src/spawn.rs"
@@ -31,8 +33,9 @@
   },
   "validation_plan": [
     "NARROWEST: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness -E 'test(concurrency)'. Report SELECTED names AND count - nextest test() selects nothing SILENTLY, so a zero-selection run is a FAILED run.",
-    "FALSIFIER, MUTATE CODE NOT THE ASSERTION, RUN IT: raise the semaphore limit so the upper bound alone is violated, and confirm EXACTLY ONE of the three reddens. Restore. Then a second perturbation breaking only cleanup, again exactly one red. Two mutations, ONE observable - the separation itself.",
-    "RUN THE TEST ALONE, NEVER CONCURRENTLY WITH ANOTHER INSTANCE - a second instance is the machine-global perturbation SMS-MARK exists to fix and it is not fixed yet."
+    "FALSIFIER ONE, MUST BE RUN AND MUST GO RED, MUTATING CODE NEVER AN ASSERTION, AND THE OBVIOUS FORM IS BACKWARDS: do NOT raise limit. The value feeds BOTH SpawnEngine::new(limit) AND the bound assertion, so raising it RELAXES what is asserted and can never redden. CORRECT MUTATION: raise the ENGINE's permit count while holding the ASSERTED limit fixed, so real concurrency exceeds the bound. Confirm EXACTLY ONE of the three separated assertions reddens. Restore.",
+    "FALSIFIER TWO, SAME OBSERVABLE, DIFFERENT PROPERTY: perturb only the cleanup path so the marker count does not return to zero, and confirm EXACTLY ONE assertion reddens - a different one. Two mutations reddening one assertion each IS the separation; a mutation reddening two shows they are still entangled and the split has not happened.",
+    "RUN THE TEST ALONE, NEVER CONCURRENTLY WITH ANOTHER INSTANCE. SMS-MARK now lands BEFORE this node, so the marker is already process-scoped and a sibling lane no longer perturbs it - but a leaked sleep from a killed earlier run still can. Check pgrep for the marker is empty before trusting a count."
   ],
   "unknowns": [],
   "seams": [],

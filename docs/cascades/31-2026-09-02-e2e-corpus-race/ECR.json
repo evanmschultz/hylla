@@ -1,0 +1,36 @@
+{
+  "id": "ECR",
+  "cascade": "ecr",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "the artifact-pane e2e test passes on a corpus a sibling spec happens to have mutated",
+  "objective": "THIS IS THE ONLY THING BLOCKING A PUSH OF 32 COMMITS. A full HYLLA.md section 2.1 gate passed every Rust step - env-guard, fmt, clippy -D warnings, discovery, six nextest partitions, doctests, coverage, size, tauri-check, tauri-test - and returned GATE_RESULT: FAIL on step e2e alone: app/tests/e2e/artifacts.spec.ts:82 expected at least 2 artifact rows and saw 1. AN EXECUTED DIAGNOSIS REFUTED BOTH OBVIOUS EXPLANATIONS. It is NOT a responsive defect: run in isolation the test fails IDENTICALLY at all three viewports, and the mobile toggle contract at :58-70 passes. It is NOT a missing dogfood-corpus guard: the test does not want hylla@main at all. THE ACTUAL CAUSE IS A CROSS-SPEC SHARED-MUTABLE-CORPUS ORDERING RACE. crates/hylla-fe-api/src/bin/devserver.rs:215 seeds EXACTLY ONE artifact, hylla-fixture/hylla-model@main. The second artifact graph-e2e-growth@main is a SIDE EFFECT of sibling specs POSTing /ingest - graph-data.spec.ts and graph.spec.ts - and under fullyParallel with six workers whether artifacts.spec observes it is pure scheduling luck. Measured both ways on one machine: isolated, 3 failed at 1 row each; full suite, 115 passed 0 failed. INTERMITTENT AND VIEWPORT-INDEPENDENT - it will recur and can hit any arm. This is the tests-resting-on-unowned-state class: the assertion passes for a reason the test never establishes. Every line number is a HINT to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The artifact-pane spec establishes its own precondition, so it passes or fails on its own subject and never on whether a sibling spec ran first.",
+    "COVERAGE IS NOT TRADED AWAY. A skip is REFUSED as the remedy: it would surrender the whole FE3 artifact-pane surface - the two-artifact listing, the scope switch at :101-103, the mobile toggle contract at :58-70 and the NaN-free coverage sweep - on every default run, trading an intermittent red for permanent zero."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e, plus the spec in ISOLATION at all three viewports - isolation is the discriminating run, because the full suite is what hides the defect"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

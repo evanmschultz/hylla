@@ -1,0 +1,36 @@
+{
+  "id": "ECR-plan-qa-falsification",
+  "cascade": "ecr",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification twin on the ECR decomposition",
+  "objective": "Grade a one-droplet cascade whose diagnosis was executed but whose repair has not been. The load-bearing claims to check: that the harness seeds exactly ONE artifact; that the second is a side effect of sibling specs; that the isolated run is red at all three viewports while the full suite is green; and that the proposed self-provisioning fixes the scope-switch arm at :101-103 and not merely the count at :82.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every cited file:line resolves at HEAD, and the seed-of-one claim is verified in devserver.rs rather than taken from the record.",
+    "The repair is shown to fix BOTH arms - the count and the scope switch - or shown not to, in which case the droplet is under-specified."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only records and source review; the FE lane is exclusive so do NOT run Playwright"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,44 @@
+{
+  "id": "SMS-REAP",
+  "cascade": "sms",
+  "parent": "SMS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the one terminal path that skips group teardown and leaks descendants",
+  "objective": "PRODUCTION DEFECT, established by a cross-family lens and adjudicated by the orchestrator against the bytes. crates/hylla-harness/src/spawn.rs:389 is TermReason::Exited(status.map_err(...)?) and that ? sits INSIDE the tokio::select! arm inside the let reason initializer at :380-394. On an Err from child.wait() it propagates out of run IMMEDIATELY, so the match reason teardown at :399-431 NEVER RUNS - signal_group(pgid, libc::SIGKILL) at :406 is skipped, the semaphore permit drops by RAII and the slot is released, and child's kill_on_drop(true) reaps ONLY the direct child, never the process group. THE CODE'S OWN COMMENT AT :396-398 CLAIMS TEARDOWN HAPPENS ON EVERY TERMINAL PATH and names exactly what leaks otherwise - a background MCP server, a sleep & - so the invariant is already stated and this path is the exception. THREE OPUS LENSES ASSERTED PRODUCTION WAS INNOCENT AND ALL THREE WERE WRONG; one cross-family lens found it. NOT IN SCOPE: ReapTimeout at :419-427, which returns Err at :427 but only AFTER tree_kill(pgid) at :412, so the group WAS killed and only the leader's reap is unconfirmed - that is a documented bound, not a leak. Every line number is a HINT to RE-DERIVE.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SMS-SEAL2"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE OBSERVABLE: when child.wait() yields an Err, the process GROUP is torn down before run returns, so no descendant outlives the released permit. REFUTING OBSERVATION: a descendant still live after run returns on that path - which is the state the surrounding comment at :396-398 says must never occur.",
+    "GUARD, may only say NO: the three other terminal paths keep their current behaviour exactly. REFUTING OBSERVATION by review of the diff - any change to the Exited, TimedOut or Cancelled arms, or to bounded_reap's contract.",
+    "GUARD, may only say NO: the error is still propagated and never swallowed. REFUTING OBSERVATION: an Err from child.wait() that no longer reaches the caller, or is downgraded to Ok - HYLLA.md section 1 fail-loud."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "test_loc": 25,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness. Report SELECTED names AND count.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, MUTATING PRODUCTION NEVER AN ASSERTION: with the repair in place, re-introduce the early return by restoring the bare ? at :389, and confirm the new assertion REDS by observing a surviving descendant. Restore and confirm green. INJECTING THE Err IS THE HARD PART AND IT IS THE POINT: child.wait() rarely fails naturally, so the droplet must construct the condition rather than wait for it - if it cannot be constructed, report BLOCKED and say so rather than shipping an assertion that never executes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
