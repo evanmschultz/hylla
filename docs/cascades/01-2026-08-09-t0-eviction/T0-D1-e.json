@@ -1,0 +1,172 @@
+{
+  "id": "T0-D1-e",
+  "cascade": "t0-eviction",
+  "parent": "T0-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Port-level lock: eviction rejects a LOCATOR-LESS live working row reached by a CHILD-RANGE id arm",
+  "objective": "DL-270 owed lock (docs/MVP_DECISIONS_LOG.md:10321-10328). SEAM: the AF7(h)/DL-70(b) evict clobber guard as a PORT contract on the NodeId arms. crates/hylla-storage-libsql/src/apply.rs:1701-1711 is OPEN_IN_SCOPE (no band filter) UNIONed across the locator arm plus four NodeId arms, dispatched crates/hylla-storage-libsql/src/apply.rs:1719-1746; reject_working_clobber fires per drained row at crates/hylla-storage-libsql/src/apply.rs:1757 for BOTH query shapes (body crates/hylla-storage-libsql/src/apply.rs:683-695, band test is_gdd_working_band crates/hylla-storage-libsql/src/apply.rs:662-665). A locator-less working row carries no file_path, so it is invisible to the locator arm and visible ONLY to the NodeId arms. THE PORT CONTRACT COVERS ONLY THE LOCATOR ARM: crates/hylla-test-support/src/contract.rs:7099 builds with make_located_node at crates/hylla-test-support/src/contract.rs:7113 and :7121. RE-DERIVED CORRECTION TO DL-270: its NOTHING IN THE TREE claim is REFUTED at the ADAPTER level - crates/hylla-storage-libsql/src/apply.rs:7508-7548 already pairs a non-empty evict_file_paths with a locator-less working row and asserts CasDrift plus survival. That test rides the exact_primary arm only. The residual gap this node closes is therefore TWO-FOLD and narrower than the ruling states: the PORT has no locator-less case at all, and NOTHING anywhere covers the two CHILD-RANGE arms (crates/hylla-storage-libsql/src/apply.rs:1708 and crates/hylla-storage-libsql/src/apply.rs:1710). Band-filtering those two would leave every existing test green.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/contract.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "THE ONE ORACLE. A new fn in crates/hylla-test-support/src/contract.rs, sibling of crates/hylla-test-support/src/contract.rs:7099 and registered in the suite body beside crates/hylla-test-support/src/contract.rs:139, seeds a COMMITTED LOCATOR-LESS node with make_node(artifact, \"src/lib.rs/anchor\", Snapshot::committed(2).value()) - make_node sets locator None (crates/hylla-test-support/src/fixtures.rs:33-45) and NodeIdBuilder concatenates segments with / verbatim (crates/hylla-model/src/ids.rs:63-76), so the id is <artifact>/src/lib.rs/anchor, strictly inside evict_id_bounds(artifact, \"src/lib.rs\").primary_children whose bounds are <exact_primary>/ .. <exact_primary>0 (crates/hylla-model/src/scope.rs:97-119). It then advances that node into the GDD working band through the REAL advance_working port using expected_region_hash = seed.core.content_fingerprint() - the locator-less content-hash CAS the adapter gates at crates/hylla-storage-libsql/src/advance.rs:460-467 and the shape crates/hylla-storage-libsql/src/advance.rs:3943-3973 exercises. It then applies a ChangeSet carrying evict_file_paths = [\"src/lib.rs\"] and one committed sibling at a DISTINCT file_path to establish the batch version (the crates/hylla-test-support/src/contract.rs:7135-7147 idiom). THE SINGLE OBSERVABLE, one fail-loud-zero-mutation claim and not two: that apply returns StorageError::CasDrift naming the locator-less node id AND get_node still reports head.version.version_start.is_working().",
+    "GUARD (can only say NO). The case early-returns on Err(StorageError::WorkingAdvanceUnsupported) exactly as crates/hylla-test-support/src/contract.rs:7127 does, so the InMemoryStorage double SKIPS it. This is load-bearing and re-derived: the double implements NO advance_working - it rides the trait defaults, locked Unsupported by crates/hylla-test-support/tests/self_test.rs:2264-2338 - and its evict mirror matches on locator.file_path ALONE at crates/hylla-test-support/tests/self_test.rs:675-678. THIS NODE CHANGES ZERO BYTES OF crates/hylla-test-support/tests/self_test.rs. Failing case: the new case reaches its apply on the double and forces the locator-only mirror to be rewritten, which is a different droplet (the re-cut T0-D1-c1 the T0-D1-c outcome recommends) and not this one.",
+    "FALSIFIER, RUN and RED, and it MUST DISCRIMINATE. MUTATION: append a committed-band filter (AND version_start % 1000000 = 0) to ONLY the two CHILD-RANGE arms of the UNION at crates/hylla-storage-libsql/src/apply.rs:1708 and crates/hylla-storage-libsql/src/apply.rs:1710, leaving the locator arm and the two exact arms untouched. STATE IT LEAVES: the locator-less working row is no longer returned by the drain at crates/hylla-storage-libsql/src/apply.rs:1729-1751, so reject_working_clobber (crates/hylla-storage-libsql/src/apply.rs:1757, band test crates/hylla-storage-libsql/src/apply.rs:662-665) never sees it and the committed apply SUCCEEDS. WHICH ASSERTION OBSERVES IT: the new case expect_err on that apply. WHY IT IS REACHED: advance_working returned Ok against the real libsql adapter, so the clause-2 Unsupported early return is NOT taken, and evict_file_paths is non-empty so the loop at crates/hylla-storage-libsql/src/apply.rs:1716 runs at least once. WHICH ASSERTIONS STAY GREEN UNDER THE SAME MUTATION: crates/hylla-test-support/src/contract.rs:7099 (locator arm), crates/hylla-storage-libsql/src/apply.rs:7508-7548 (exact_primary arm), crates/hylla-test-support/src/contract.rs:5160-5246 (committed-band id-RANGE selectivity, band-agnostic). A mutation that also reddens any of those is NOT accepted as the falsifier - it proves responsiveness, not new coverage.",
+    "GUARD (can only say NO). crates/hylla-test-support/src/contract.rs:7099 and crates/hylla-storage-libsql/src/apply.rs:7508-7548 are UNCHANGED and still green. The new case ADDS the port-level and child-range coverage; it does not restate either.",
+    "GUARD on the provenance of the gap, so the node cannot be satisfied by duplicating what ships. The new case must sit under a CHILD-RANGE arm (primary_children or content_anchor_children), NOT under exact_primary. Failing case: the fixture uses segment \"src/lib.rs\" so its id equals exact_primary, which is the arm crates/hylla-storage-libsql/src/apply.rs:7514 already locks - the suite goes green and the clause-3 falsifier goes green with it, proving zero added coverage."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:10270-10344",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "importance": "critical",
+      "label": "DL-270 the ruling that owes this lock"
+    },
+    {
+      "ref": "crates/hylla-test-support/src/contract.rs:7095-7166",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "evict_rejects_committed_over_working_node_through_the_port - the LOCATOR-ARM-ONLY sibling to copy"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1696-1751",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "OPEN_IN_SCOPE plus the five-arm UNION and its dispatch - the two child-range arms are :1708 and :1710"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:662-695",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "is_gdd_working_band and reject_working_clobber - the guard the oracle observes, called at :1757"
+    },
+    {
+      "ref": "crates/hylla-model/src/scope.rs:88-119",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "evict_id_bounds - primary_children is <exact_primary>/ .. <exact_primary>0"
+    },
+    {
+      "ref": "crates/hylla-model/src/ids.rs:40-77",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "NodeIdBuilder concatenates segments with / verbatim - why segment \"src/lib.rs/anchor\" lands inside primary_children"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs:440-475",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "locator-less content-hash CAS branch - expected_region_hash carries the content fingerprint"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs:3936-3973",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "locator_less_node_advances_via_content_hash_cas - the working seed shape to mirror"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:7508-7548",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "eviction_over_a_live_working_locatorless_file_node_is_rejected - the SHIPPED adapter lock on the exact_primary arm that refutes DL-270 NOTHING IN THE TREE"
+    },
+    {
+      "ref": "crates/hylla-test-support/tests/self_test.rs:668-681",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the double evict mirror matches locator.file_path ALONE - untouched by this node because the case early-returns"
+    },
+    {
+      "ref": "crates/hylla-test-support/tests/self_test.rs:2254-2338",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the double rides the trait-default advance_working - WorkingAdvanceUnsupported is what makes the early return correct"
+    },
+    {
+      "ref": "crates/hylla-test-support/src/fixtures.rs:26-70",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "make_node is locator-less; make_located_node pins file_path src/lib.rs which is the evict target"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/contract.rs:23-25",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "libsql_storage_passes_the_full_storage_contract_suite - the narrowest command target"
+    },
+    {
+      "ref": "docs/cascades/01-2026-08-09-t0-eviction/T0-D1-c.json",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "importance": "high",
+      "label": "FAILED sibling - its BLOCKED outcome carries fixture findings this node must not relearn (src/lib.rs.bak sorts BELOW primary_children.start because . < /)"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 60,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND COVERING THIS CHANGE - the real-adapter oracle: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E \"test(libsql_storage_passes_the_full_storage_contract_suite)\". The suite is invoked against real embedded libsql at crates/hylla-storage-libsql/tests/contract.rs:24-25; a new contract fn runs ONLY through that entry point.",
+    "GUARD command, second and narrowest: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E \"test(storage_contract_suite_passes_against_a_real_in_memory_storage)\" - self_test.rs:2254-2255. Proves the double still passes via the WorkingAdvanceUnsupported early return with zero edits to tests/self_test.rs.",
+    "FALSIFIER RUN, same first command on the mutated tree, must go RED on the new case only: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E \"test(libsql_storage_passes_the_full_storage_contract_suite)\". Then re-run the guard command and confirm it is still GREEN, and separately confirm apply.rs:7514 and contract.rs:7099 are still GREEN, before reverting the mutation.",
+    "NOT cargo xtask ci and NOT a bare -p run. The orchestrator owns the workspace gate once, on a quiet tree."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-opus",
+      "body": "SERIALIZER ANALYSIS, blocked_by DELIBERATELY EMPTY and here is the check. FILE overlap: crates/hylla-test-support/src/contract.rs is named by cascade.json, T0-B0, T0-R1, T0-P1, T0-FORK and the T0/T0-D1 plan-QA records as a CONTEXT citation only, and as an editable path only by T0-D1-b (status complete) and T0-D1-c (status failed, outcome BLOCKED). No PENDING node owns it. COMMAND overlap: the two commands this droplet names, -p hylla-storage-libsql -E test(libsql_storage_passes_the_full_storage_contract_suite) and -p hylla-test-support -E test(storage_contract_suite_passes_against_a_real_in_memory_storage), appear in NO pending record. The pending build set is T0-A0 (docs), T0-B0 (crates/hylla-model/src/changeset.rs, xtask ci), T0-C3 (read-only), T0-C4 (docs), T0-D2-e2/e3 (hylla-ingest evict_inventory.rs), T0-D2-f and T0-D2-g (hylla-ingest pipeline.rs/report.rs) - all disjoint from both files and both commands. T0-D1-e is therefore genuinely concurrent with the whole T0-D2 chain and with T0-P3. It remains subject to the DL-212 planning/building barrier and to T0-SEAL, which the orchestrator owns; those are not sibling blocked_by edges. RELATIONSHIP TO THE FAILED T0-D1-c: DIFFERENT ORACLE, no overlap. T0-D1-c is about COMMITTED locator-less rows being REACHED by the id arms and forcing the InMemoryStorage double to mirror the predicate. T0-D1-e is about a WORKING-band locator-less row being REJECTED, and it deliberately does NOT touch the double (acceptance clause 2). Its re-cut recommendation T0-D1-c1/c2 is still owed and is NOT this node."
+    },
+    {
+      "ts": "2026-09-01T00:00:01Z",
+      "author": "planner-opus",
+      "body": "OWED NON-WRITABLE FIELD EDITS, both on nodes I do not own. (1) check_nodes.py now RED on T0-C4: add \"T0-D1-e-build-qa-proof\" and \"T0-D1-e-build-qa-falsification\" to T0-C4.blocked_by once the orchestrator mints those twins (section 4.6 - the planner does not author its own QA). (2) node.py exposes no unknowns writer, so set T0-D1-e.unknowns to EXACTLY: \"The suite fn ordering is a real coupling: crates/hylla-test-support/src/contract.rs:139 already runs evict_rejects_committed_over_working_node_through_the_port against a store the mk closure makes FRESH per case, so the new fn is order-independent by construction - RE-DERIVE that mk_fresh_store is per-call before relying on it.\" and \"The committed seed for the working row is a code.Function kind (crates/hylla-test-support/src/fixtures.rs:38), not a code.File. That is deliberate - the arm is selected by ID RANGE, not by kind - but a reviewer expecting the apply.rs:7514 code.File shape must not read it as a defect.\""
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "by": "planner",
+      "basis": "Measured against the sibling it copies: crates/hylla-test-support/src/contract.rs:7099-7166 is 68 lines for the locator-arm case; the locator-less variant drops the sibling locator rewrite at :7143-7146 and adds the content_fingerprint anchor line, so ~60 plus 1 registration line beside :139. test_loc 0 because contract.rs IS the crate lib - the fn is a production symbol of hylla-test-support, exercised by two existing runners.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 60,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {}
+    }
+  ]
+}

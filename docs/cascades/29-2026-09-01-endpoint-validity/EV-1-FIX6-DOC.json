@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Remove the prior-version narrative from the overlap-refusal docstring",
   "objective": "HYLLA.md section 8 bans comments describing a prior version of the code, and the rule is HARD rather than stylistic because Hylla INGESTS this repository and agents generate summaries from these bytes - a history-laden comment teaches the graph our changelog instead of our system. The docstring introduced by EV-1-FIX6 says the unconditional insert USED TO commit an overlap. State the present invariant instead, keeping the WHY that makes the refusal defensible.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-1-FIX6-build-qa-falsification"
@@ -40,5 +40,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "5 sites rewritten in crates/hylla-storage-libsql/src/apply.rs (:3824-3827, :293, :1016, :3671, :7508-7512). Orchestrator byte-verified INDEPENDENTLY of the builder report: 25 changed lines, 0 non-comment changed lines, residual grep for 'used to|formerly|previously|no longer|corrected on|round N' returns 0. nextest -p hylla-storage-libsql --no-fail-fast = 412 run / 412 passed, identical before and after. cargo test --doc = 0 tests (crate ships none). ~54 DL-NN references remain as AUTHORITY CITATIONS for ratified rulings rather than prior-version narrative; left in place, RM24 territory, flagged for a possible sweep droplet."
+    ],
+    "ts": "2026-09-02T12:00:00Z"
+  }
 }

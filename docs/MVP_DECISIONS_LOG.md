@@ -10342,3 +10342,56 @@ predicate does not fix it and bundling them would let one hide behind the other.
 while `contract.rs` still covers only the locator arm; the reconcile-skip fixed inside the FK-1 node
 rather than its own; any record citing DL-269's re-plan sentence as evidence arm (c) is unbuilt; a
 claim that checkpoint-replay reachability was established by execution.*
+
+## DL-271 · DL-270's COVERAGE CLAIM WAS BYTE-FALSE — the real gap is the PORT and the two CHILD-RANGE arms (orchestrator correction 2026-09-02, flagged for developer review)
+
+**WHAT DL-270 GOT WRONG.** It asserted, in capitals, that **"NOTHING IN THE TREE PAIRS A NON-EMPTY
+`evict_file_paths` WITH A LOCATOR-LESS WORKING ROW."** That is FALSE and was refuted by a planner
+re-deriving it, then byte-verified by the orchestrator against the file itself.
+`crates/hylla-storage-libsql/src/apply.rs:7515-7549`,
+`eviction_over_a_live_working_locatorless_file_node_is_rejected`, does exactly that pairing: it seeds a
+locator-less `code.File` into the GDD working band, applies a `ChangeSet` carrying
+`evict_file_paths: vec!["src/a".into()]`, and asserts BOTH the typed `CasDrift` naming the node AND
+that the working row stays open. The behaviour DL-270 said was unlocked **is locked** — at the
+ADAPTER level.
+
+**THE GAP IS REAL BUT NARROWER AND SHARPER, and stating it correctly is what makes it actionable:**
+1. **The adapter test rides the `exact_primary` arm ONLY.** Its node id is the evicted path itself,
+   so it exercises `node_id = ?5` and touches NEITHER child-range arm.
+2. **NOTHING ANYWHERE COVERS THE TWO CHILD-RANGE ARMS** (`apply.rs:1708`, `:1710`) against a
+   locator-less working row. Those are the arms whose bounds come from `evict_id_bounds`, and they are
+   the ones a future band filter would most plausibly touch.
+3. **The PORT has no locator-less case at all.** `crates/hylla-test-support/src/contract.rs:7095-7166`
+   builds with `make_located_node`, so the contract suite — the thing that binds EVERY adapter — still
+   only knows the locator arm.
+
+**A SECOND DL-270 CLAIM IS ALSO REFUTED: `self_test.rs` DOES NOT NEED TO MIRROR IT.** `InMemoryStorage`
+implements no `advance_working` — the trait default is locked to Unsupported at
+`self_test.rs:2264-2338` — so a locator-less working case early-returns there exactly as
+`contract.rs:7127` does. **Zero bytes of `self_test.rs` change**, and its locator-only evict mirror
+stays as-is. DL-270 implied a mirroring obligation that does not exist; acting on it would have
+produced a change with no oracle behind it.
+
+**ONE DL-270 CLAIM IS NOW EXACT RATHER THAN VAGUE.** DL-270 said a checkpoint "in another state" does
+not block a GDD advance. `IngestCheckpointState` has exactly TWO variants
+(`crates/hylla-storage/src/traits.rs:1275-1281`), so "another state" is precisely **`Finalized`**, and
+the interleaving is the finalized-recovery re-run branch at `pipeline.rs:826-829`. Naming the variant
+turns an unfalsifiable hedge into something a probe can go after.
+
+**WHAT THIS CHANGES ABOUT THE RULING: NOTHING IN THE DECISION, EVERYTHING IN THE SCOPE OF THE OWED
+TEST.** DL-270's ruling — ratify the reject, option (1) — STANDS; the adapter test is evidence FOR
+that behaviour, not against it. What changes is the deliverable: the owed lock is **not** "a
+locator-less working-row test", which already exists, but **a PORT-level case whose node id sits inside
+a CHILD RANGE**, so the falsifier discriminates the arms the existing test cannot reach. That is what
+`T0-D1-e` is cut against.
+
+**WHY THIS CORRECTION EXISTS AT ALL, stated because the pattern matters more than the instance.**
+DL-270's false clause was a CAPABILITY-ABSENCE claim — "nothing in the tree does X" — and HYLLA.md §12
+BLOCKS those from any document until an accept-vs-control probe plus a second independent lens have
+attempted refutation. I wrote it from a single agent's report without running that gate. **The claim
+was refuted within the hour by the first agent that looked.** The rule is not bureaucratic: an absence
+claim is the one kind of statement that a narrow search can confirm and only a broad one can falsify.
+
+*Falsifiable: any record still citing DL-270's "nothing in the tree" sentence as current; a `T0-D1-e`
+whose oracle rides `exact_primary` rather than a child range; a change to `self_test.rs` justified by
+DL-270's mirroring sentence; a probe of the replay branch that does not target `Finalized`.*

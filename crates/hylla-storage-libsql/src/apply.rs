@@ -290,8 +290,8 @@ impl LibsqlStorage {
             // and, worse, `graft_open_carryforward` would then compute
             // `keep_caller_veracity = false` for the gated root and SILENTLY
             // REVERT it to the open row's value. Both are caller bugs, rejected
-            // LOUD before any transaction opens (mis-keyed map can no longer
-            // silently revert the gated root's veracity).
+            // LOUD before any transaction opens, so a mis-keyed map cannot
+            // silently revert the gated root's veracity.
             if anchors.is_empty() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
@@ -1013,8 +1013,8 @@ async fn reject_structural_working_band_authority(
 ///
 /// A duplicate identity in ONE batch is therefore ALWAYS a deterministic caller
 /// bug on BOTH write paths — the `apply_cas` gate anchors one lineage, and plain
-/// `apply`'s outcome would otherwise depend on batch order (no longer a benign
-/// last-wins). The two callers wrap this into their own typed variant
+/// `apply`'s outcome would otherwise depend on batch order, which is not a
+/// benign last-wins. The two callers wrap this into their own typed variant
 /// ([`LibsqlError::CasDrift`] for CAS, [`LibsqlError::DuplicateBatchIdentity`] for
 /// plain apply); both check it BEFORE any transaction opens, so a rejection
 /// guarantees zero writes.
@@ -3668,7 +3668,7 @@ mod tests {
     /// closes into a GDD working band (committed `version_start`, working-band
     /// `version_end`) — the shape `reconcile` would resurrect. Rejected LOUD and
     /// typed carrying the offending END snapshot, with ZERO writes: the
-    /// resurrection is no longer constructible through `apply`.
+    /// resurrection stays unconstructible through `apply`.
     #[tokio::test]
     async fn apply_rejects_a_working_band_version_end() {
         let storage = store().await;
@@ -3823,9 +3823,9 @@ mod tests {
 
     /// THE ORACLE: a committed apply landing INSIDE an identity's already-closed
     /// window is refused. `close_open_node_window` reads only open rows, so the
-    /// closed `[1,5)` is invisible to it and the unconditional insert used to
-    /// commit `[(1,Some(5)), (3,None)]` — an overlap produced by production
-    /// through the public `apply` route, with no error.
+    /// closed `[1,5)` is invisible to it and only this refusal stops the
+    /// unconditional insert committing `[(1,Some(5)), (3,None)]` — an overlap
+    /// reachable from production through the public `apply` route.
     #[tokio::test]
     async fn apply_overlapping_a_closed_window_is_refused_and_commits_nothing() {
         let storage = store().await;
@@ -7505,11 +7505,12 @@ mod tests {
         }
     }
 
-    /// DL-232 ACCEPT-THE-TRIP: the id arms now reach a locator-less `code.File`
-    /// that a live GDD session holds in the working band, so an eviction over
-    /// that path trips [`reject_working_clobber`] where it previously could not.
+    /// ACCEPT-THE-TRIP: the id arms reach a locator-less `code.File` that a live
+    /// GDD session holds in the working band, so an eviction over that path
+    /// trips [`reject_working_clobber`].
     /// Wanted: fail loud, typed, zero mutation — quietly evicting the committed
-    /// base out from under an in-flight edit is the corruption this leg fixes.
+    /// base out from under an in-flight edit is the corruption this refusal
+    /// prevents.
     #[tokio::test]
     async fn eviction_over_a_live_working_locatorless_file_node_is_rejected() {
         let storage = store().await;
