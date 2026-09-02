@@ -1,0 +1,44 @@
+{
+  "id": "SZ-DOC",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "match the size-gate docstrings to the guard tier",
+  "objective": "FIVE DOCSTRINGS IN size.rs ASSERT A GUARANTEE THE CODE DOES NOT PROVIDE, AND THIS TIME THEY ARE SENTENCES THE ORCHESTRATOR RATIFIED. An independent lens refuted the UNCONSTRUCTIBLE tier for the operand seal by composing an inversion out of ONLY the two sanctioned constructors -- sizing a scratch file to the goal and measuring THAT, then converting the real measurement to MiB and passing it as the budget. It compiled and inverted the real gate, and reproduced after a clean. THE NEWTYPES BRAND THE TYPE, NOT THE PROVENANCE: a measurement constructor taking any file's metadata cannot tell the release binary from a scratch file, and a budget constructor taking an unbranded integer cannot tell the declared constant from a converted measurement. Three further escapes are each independently sufficient -- the result types launder operands back out through their pub(super) fields and through what the comparator returns; derived Debug exposes both private integers and safe From, Into, Deref and AsRef adapters built on it compile; and transmute compiles at the call site. THE TIER CEILING FOR THIS SEAM IS A GUARD AND NO FURTHER STRUCTURAL WORK IS AUTHORIZED -- the production call site must be able to name both quantities, so anything it can construct legitimately it can construct illegitimately, which makes UNCONSTRUCTIBLE a contradiction here rather than an unmet goal. THIS DROPLET IS PROSE ONLY.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-WIRE2-build-qa-falsification"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. Every docstring in xtask/src/size.rs states only what the code actually guarantees at the GUARD tier, and the seal's docs NAME WHAT THE GUARD MISSES: safe composition through the sanctioned constructors, Debug-based adapters, result-field laundering, boundary-widening edits, and unsafe transmutation. The five overclaiming sentences must go -- those asserting that neither type accepts the other's quantity, that either constructor admits only its intended source, that the comparator is the only effective source of raw material, and that operand pairing is held by the seal. REFUTING OBSERVATION: any surviving sentence a reader could falsify from this same file, or any new sentence claiming a property the guard does not hold. State the guard's REAL value plainly rather than deleting the docs -- it closes bare transposition, direct field access, tuple construction and destructuring from outside, and a same-named impostor, which is the realistic accident of someone editing this file and swapping two arguments."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask. Expect 36 of 36. Report SELECTED names -- nextest test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "THIS IS A PROSE-ONLY DROPLET. No behaviour may change: git diff must show comment and docstring lines ONLY, with zero executable lines touched. Say so explicitly and show the diffstat. If you believe a code change is needed, report BLOCKED rather than making one -- the tier exit is ruled and structural work is not authorized.",
+    "READ EVERY REMAINING DOCSTRING IN THE FILE against the code, not only the five named, and confirm none of the survivors asserts a falsifiable guarantee. This defect class has now appeared six times in one day in this repository, twice in this very file, so a targeted fix is not sufficient -- audit the whole file.",
+    "LINT SOLO per DL-241: clippy -p xtask --all-targets --all-features -- -D warnings, and cargo fmt --all -- --check. Finish with git status --porcelain -- xtask showing ONLY xtask/src/size.rs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
