@@ -31,7 +31,13 @@
   "require_children_complete": false,
   "target_id": "ECR",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "PROVENANCE LIMIT ON THIS VERDICT, recorded because the outcome is write-once and reads SUPPORTED without it. THIS TWIN GRADED THE PRE-REPAIR CONTRACT. Its four MAJOR were all accepted and acted on, and the acting CHANGED the thing it graded: ECR-1's objective was rewritten (the false idempotence claim and the wrong upsert safety mechanism removed, the inactive-row mechanism named), its acceptance went from three clauses to five (the by-name scope-switch requirement and the not-a-fifth-participant guard added by the cross-family round-1 falsification), ECR-2 was minted, and ECR-2's paths were corrected. SO THE SEALING HALF HERE IS GRADING BYTES THAT NO LONGER EXIST - the same class the cascade-18 seal advisory named, where every satisfied blocker had graded a record its target then outran. node.py rerun REFUSES this node because it is complete rather than failed, and that refusal is correct: a live twin is amended in place, never replaced. This comment is that amendment. THE CHECKER'S SPLIT-VERDICT FAIL IS THEREFORE ACCURATE AND EXPECTED, not noise: one lens refuted the contract and the agreeing half is not a pass. It clears when ECR-plan-qa-falsification-r2 lands SUPPORTED over the repaired tree. IF R2 REFUTES, DL-237's CAP BINDS - two rounds is the limit, a third is not authorized, and I take the exit: SPLIT the cascade or BUILD THE STABLE HALF, which is ECR-1 alone with ECR-2 deferred. ONE HONEST GAP THIS TWIN DECLARED AND I AM CARRYING FORWARD RATHER THAN CLOSING: it did NOT execute the isolated-run measurement - the FE lane is exclusive and no retained artifact of that run exists - so the isolated-red baseline is confirmed BY DERIVATION only. ECR-1's validation_plan already orders the builder to reproduce it FIRST and to STOP if it does not."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
