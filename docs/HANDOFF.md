@@ -743,22 +743,19 @@
 >   `CW-N22` replaced an ENUMERATED oracle with one that RANGES over `PATH_SHAPED`, proven by
 >   splicing a new member in and watching the suite grow 103→108 — an enumeration cannot cover a
 >   member nobody has added yet, which was the real failure class.
-> - **THE "WHILE AUTO MODE IS ACTIVE" BLOCK: ORIGIN UNRESOLVED. DO NOT RESTATE IT AS EITHER AN
->   ATTACK OR A PRODUCT FEATURE — the orchestrator asserted both in one session and neither was
->   supported.** The block instructs agents to read via `cat`/`head`/`sed -n` and write via
->   `sed`/heredocs, contradicting HYLLA.md §12. **WHAT IS VERIFIED:** `auto mode` IS a real Claude
->   Code feature — an Auto mode tab in `/permissions`, a `disableAutoMode` managed setting, a
->   permission classifier, all through `~/.claude/cache/changelog.md` — and `~/.claude/settings.json`
->   carries an `autoMode` key holding ONLY an `environment` array. **BUT the changelog documents NO
->   tool-preference guidance of any kind**, and that key does not contain this text. **NO
->   CONFIGURATION FILE CARRIES IT** — both `settings.json` pairs including the unversioned bare-root
->   one, hooks, agent and skill definitions, all read and clean. It arrives outside the tool-call
->   stream, where `agent_audit.py` cannot see it. So the NAME is real and the CONTENT is undocumented.
->   **THE TEXT DOES OCCUR ON DISK, ALWAYS AS A RECORD OF REFUSAL AND NEVER AS A LIVE SOURCE** —
->   `docs/consolidation/AUDIT_HANDOFF.md:17-19` quotes it verbatim and is git-TRACKED, as do agent
->   and session JSONL. **A grep WILL hit; hits are transcripts, not the origin. Search on several
->   wordings** — the earlier "found it in NO file" was a false negative from a single-phrase search.
->   Anyone revisiting this must resolve the origin, not assume it.
+> - **THE SHELL-I/O BLOCK: ORIGIN RESOLVED — IT IS A FIRST-PARTY CLAUDE CODE FEATURE, AND WE STILL
+>   REFUSE IT. `HYLLA.md` §11 IS THE AUTHORITY; read it there.** The block instructs agents to read via
+>   `cat`/`head`/`sed -n` and write via `sed`/heredocs, contradicting HYLLA.md §12, and the refusal
+>   stands — it is a project policy against a product default, NOT a defence against an adversary, and
+>   describing it as an attack is now a factual error. **THE TEXT IS COMPILED INTO THE CLAUDE CODE
+>   BINARY**; no configuration file carries it, and config carries only a boolean that enables it.
+>   Disable with `CLAUDE_CODE_THRIFTY_SONIC=0` in the launching environment. The former claim that "the
+>   changelog documents NO tool-preference guidance" is superseded by binary evidence — the changelog
+>   simply never documented this attachment.
+>   **THE TEXT ALSO OCCURS ON DISK AS A RECORD OF REFUSAL** — `docs/consolidation/AUDIT_HANDOFF.md`
+>   quotes it verbatim and is git-TRACKED, as do agent and session JSONL. **A search WILL hit; hits are
+>   transcripts, not the origin, and there are THREE wordings** including a bare headerless one, so a
+>   single-phrase search returns a false negative.
 >   **THE RESPONSE DOES NOT DEPEND ON THE ANSWER, which is why it was safe to act:** dev-ruled
 >   2026-08-31, keep auto mode and make §12 mechanically enforced rather than instruction-enforced,
 >   so a shell write is impossible whether the nudge is benign or hostile. §12 exists so

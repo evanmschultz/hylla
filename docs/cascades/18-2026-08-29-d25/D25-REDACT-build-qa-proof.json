@@ -1,0 +1,45 @@
+{
+  "id": "D25-REDACT-build-qa-proof",
+  "cascade": "D25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the Debug redaction of credential-bearing env",
+  "objective": "D25-REDACT replaced derived Debug on HarnessProfile and SpawnRequest with manual impls rendering env as sorted KEYS with redacted values. The builder reported reproducing the leak in BOTH compact and alternate forms for BOTH types before repairing, and reddening a falsifier by re-adding the derive. Verify by re-deriving, not by reading the report.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/profile.rs",
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE. A synthetic value placed in env is absent from BOTH the compact and the ALTERNATE pretty render of BOTH types, while every other field still renders. CHECK THE ALTERNATE FORM SEPARATELY -- a debug_struct fix that forgets debug_map passes a compact-only check, and that distinction is the difference between fixing a formatter and fixing a type. REFUTING OBSERVATION: the value visible in any render form of either type.",
+    "GUARD, may only say NO: redaction is NOT key-name-selective. Every env VALUE is replaced, including non-secret ones, so the property is values-are-never-rendered rather than values-under-known-key-names-are-never-rendered. A key-name allowlist would be the enumerate-instead-of-range defect and would leak the first credential stored under an unpredicted name. REFUTING OBSERVATION: any value surviving because its key was not recognised.",
+    "GUARD, may only say NO: serde behaviour is unchanged and DL-164 is untouched. The pre-existing round-trip test asserting env is not persisted must still pass, and no serde attribute may have moved. REFUTING OBSERVATION: a changed serde attribute, or env reaching a serialized form.",
+    "GUARD, may only say NO: the docstring claims ONLY Debug scope. A secret-safe-type claim would be false -- the value is still in memory and still reachable by any code that reads the map. REFUTING OBSERVATION: a docstring promising coverage the impl does not have."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness. Report SELECTED names -- nextest test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "Render both types with a synthetic value in env, in BOTH {:?} and {:#?}, and read the output. Use an obviously synthetic value; never a real credential.",
+    "cargo clippy -p hylla-harness --all-targets --all-features -- -D warnings, and cargo fmt --all -- --check. Capture each exit status on its own line with NOTHING after the command."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

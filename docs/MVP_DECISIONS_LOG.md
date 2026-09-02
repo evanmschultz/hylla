@@ -11162,3 +11162,40 @@ only the sentences it edited.
 *Falsifiable: an `UNCONSTRUCTIBLE` tier established without a hunt that survives an adversarial compile
 attempt; a docstring in this repository asserting a guarantee that a reader can falsify from the same
 file.*
+
+## DL-282 · THE SHELL-I/O BLOCK IS A FIRST-PARTY PRODUCT FEATURE, NOT AN INJECTION — WE REFUSE IT ANYWAY, AND THE REASON MATTERS (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**RULED: the block instructing agents to read with `cat`/`head`/`sed -n` and write with `sed`/heredocs is
+Claude Code's own `auto_mode` attachment. It is not an attack, and this repo's prior characterisation of it
+as hostile is WITHDRAWN.** Byte-verified in the shipped binary: the text is compiled in, emitted as an
+`isMeta` system-reminder, gated on permission mode `auto`/`bypassPermissions` AND the agent holding `Bash`
+plus `Edit` or `Write` AND a force-on check with three routes, one of which is a server-assigned feature
+flag cached in `~/.claude.json`. **NO CONFIGURATION FILE CARRIES THE TEXT** — config carries only a boolean.
+
+**THE REFUSAL STANDS, AND ITS GROUND CHANGES.** It is now a project policy against a product default rather
+than a defence against an adversary. The ground is auditability: every acceptance decision in this repo
+rests on reconciling an agent's tool-call stream against real bytes, and `Edit` fails LOUDLY on an absent
+target where a heredoc succeeds while silently matching nothing. Complying would not be dangerous because
+someone hostile asked; it would be dangerous because it removes the evidence.
+
+**WHY THE ORIGIN WENT UNRESOLVED FOR SO LONG, and each reason is a reusable lesson.** The toolset gate means
+no QA or probe persona can ever receive it, so the lenses most likely to investigate were structurally blind
+to it. There are THREE wordings including a bare headerless one, so every single-phrase search returned a
+false negative. Delivery is ONCE-PER-CONTEXT, so a later clean turn looks like the flag flipped. And the
+text occurs on disk in git-tracked refusal records, so searches HIT and the hits are transcripts.
+
+**THE REMEDIATION HAS A FAIL-OPEN EDGE THAT MUST BE STATED WHEREVER IT IS RECOMMENDED.**
+`CLAUDE_CODE_THRIFTY_SONIC=0` disables it, as do `false`/`no`/`off`. **ANY OTHER VALUE SILENTLY FALLS
+THROUGH** to the cached flag with no error, so a typo looks exactly like a working opt-out.
+
+**A PROCESS FINDING AGAINST MYSELF, and it is the reason this entry exists rather than a quiet doc edit.**
+My first correction of `HYLLA.md` §11 was itself REFUTED by its QA twin: it asserted the block "arrives
+outside the tool-call stream" when two in-repo agent records place it INSIDE the first tool result, and it
+DELETED the corroborated "where it attaches" paragraph — discarding the only locating fact recipients had
+confirmed. It also left a HANDOFF block standing that forbids asserting exactly what the new §11 asserts.
+**Resolving a long-open question is precisely when a doc edit is most likely to overreach**, because the
+relief of an answer substitutes for the verification. That QA ran on Opus, same family as the author, so the
+independent lens was NOT obtained on this edit and that gap is recorded rather than glossed.
+
+*Falsifiable: a configuration file in this environment found to carry the text; an agent holding neither
+`Edit` nor `Write` reporting receipt of it; `CLAUDE_CODE_THRIFTY_SONIC=0` failing to suppress it.*

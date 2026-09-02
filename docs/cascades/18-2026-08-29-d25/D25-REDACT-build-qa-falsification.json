@@ -1,0 +1,44 @@
+{
+  "id": "D25-REDACT-build-qa-falsification",
+  "cascade": "D25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification twin over the Debug redaction",
+  "objective": "ATTACK D25-REDACT. Find a rendering path that still emits an env VALUE. This is a RISKY unit and this arm must be CROSS-FAMILY per the model policy -- an Opus-vs-Opus verdict does not close it and must be declared if taken as a fallback.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/profile.rs",
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE. Find any reachable render that emits a value: a Display impl, a nested type embedding HarnessProfile or SpawnRequest whose own derived Debug re-exposes the map, a tracing or anyhow context call, a panic payload, a test-only helper, or any other type in the crate carrying an env-shaped map that was NOT covered. THE SIBLING TYPE SWEEP IS THE HIGHEST-VALUE ATTACK: two types were fixed because two were known; confirm no third exists. REFUTING OBSERVATION: any path rendering a value.",
+    "GUARD, may only say NO: confirm the redaction is not key-name-selective and that keys remain visible in a stable order, since an operator debugging a missing variable needs them. REFUTING OBSERVATION: values surviving by unrecognised key, or key order that is nondeterministic."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Execute. Construct the types with a synthetic value and render them in both forms. Do NOT claim a leak you have not rendered.",
+    "Restore every mutation and finish with git status --porcelain -- crates showing only what the droplet legitimately changed. State it explicitly."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

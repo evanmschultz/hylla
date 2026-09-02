@@ -1,0 +1,42 @@
+{
+  "id": "ECR-9",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "surface the global-setup seeder subprocess error",
+  "objective": "app/tests/global-setup.ts runs the SAME cargo seeder as the kanban spec with stdio ignore and no catch, so the subprocess real error is DESTROYED. Found by the ECR-8 proof lens and correctly NOT fixed there, because ECR-8 declared paths named the spec alone. THIS SITE IS WORSE THAN THE ONE ECR-8 FIXED: global-setup seeds the base corpus for EVERY project, so a failure here fails the whole run with no diagnostic, and no Playwright trace can recover it because the bytes are gone before Playwright exists. ECR-8 is the precedent -- pipe stdout and stderr, throw on non-zero with the child own text, keep the success path silent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/global-setup.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. Force the seeder subprocess to fail for real -- a genuinely bad argument, not a stubbed throw -- and observe the subprocess OWN error text reaching the setup failure. Show the BEFORE arm first: the same forced failure with the current code, showing the text ABSENT. REFUTING OBSERVATION: the child diagnostic still missing after the change.",
+    "GUARD, may only say NO: capturing is not printing. A SUCCEEDING seeder must leave no child output in the run log. REFUTING OBSERVATION: seeder output on the success path.",
+    "GUARD, may only say NO: no environment or process value is rendered into the surfaced error -- only the child two streams and its exit status. REFUTING OBSERVATION: any wider interpolation.",
+    "GUARD, may only say NO: setup timing, cwd, timeout and argv are otherwise unchanged. This is an error-reporting fix, not a rewrite. REFUTING OBSERVATION: a changed argv or timeout."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cd app and run the full e2e suite against the live self-started backend; global-setup runs on every invocation so it is exercised unconditionally. Capture the exit status on its own line with NOTHING after the command.",
+    "pnpm exec tsc --noEmit -p tsconfig.e2e.json, and biome lint. NOTE: pnpm lint through the rtk hook MIS-ROUTES to ESLint and returns a bogus exit 2 naming a missing config; run biome directly. Do not report that false RED as a finding.",
+    "CONSIDER whether the same defect exists at further sites and REPORT them rather than fixing them -- ECR-8 and ECR-9 were each found from the other, so a third is plausible. Use rg, never grep."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
