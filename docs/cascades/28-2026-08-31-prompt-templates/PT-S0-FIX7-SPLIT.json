@@ -1,0 +1,46 @@
+{
+  "id": "PT-S0-FIX7-SPLIT",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Lock the Medial/Trailing split point, not just their union",
+  "objective": "THE RANGING GUARD LOCKS THE UNION AND NOT THE BOUNDARY, AND THAT IS A HOLE OF EXACTLY THE KIND THIS FILE KEEPS PRODUCING. hangul_position_spans_agree_with_the_conjoining_jamo_table iterates the whole scalar space and asserts that a scalar is in the conjoining-jamo table if and only if it has a Hangul position - which pins Medial UNION Trailing against the table. It does NOT pin where Medial ENDS and Trailing BEGINS. Moving the boundary to Medial 1160..=11A6 and Trailing 11A7..=11FF leaves the union byte-identical, passes the ranging guard and every enumerated test, and silently reclassifies U+11A7 - a JUNGSEONG - as a trailing consonant. The consequence is a ONE-SCALAR OVER-REFUSAL at U+115F U+11A7, which is the precise direction PT-S0-FIX7 exists to fix, reintroduced one scalar at a time. U+11A7 appears in no test literal anywhere in the crate. THE UNION IS A WEAKER PROPERTY THAN THE PARTITION, and asserting the weaker one while the code depends on the stronger one is a DECLARED SCOPE WIDER THAN THE RECOGNISER.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX7-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE SPLIT POINT IS PINNED BY A RANGING PROPERTY, NOT BY LITERALS. Every scalar in the conjoining-jamo table is classified into the SAME position the Unicode data assigns it - JUNGSEONG to Medial, JONGSEONG to Trailing - across the whole table rather than at sampled points. ORACLE: moving the Medial/Trailing boundary by ONE scalar in either direction turns this red. A test that only enumerates U+11A7 and U+11A8 satisfies the letter and misses the class, which is the defect being repaired.",
+    "THE EXISTING UNION GUARD STILL PASSES AND IS NOT REPLACED. Both properties are wanted: the union pins membership, the partition pins position. Removing either must go red on its own falsifier.",
+    "NO BEHAVIOUR CHANGE FOR ANY CURRENTLY ACCEPTED OR REFUSED NAME. The spans as shipped are correct; this droplet locks them, it does not move them. Confirm the -p hylla-settings count is unchanged apart from the tests this droplet adds, re-derived by running before and after."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "BASELINE: 143 passed / 0 skipped; test(profile_name) 20 passed.",
+    "A DERIVATION SOURCE IS REQUIRED: the position of each jamo must come from Unicode data - the scalar name carrying JUNGSEONG or JONGSEONG, or an equivalent generated table read as DATA - never from the spans under test, which would make the assertion circular and unfalsifiable by construction.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

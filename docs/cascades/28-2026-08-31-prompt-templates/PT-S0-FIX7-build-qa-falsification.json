@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-FIX7-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "PT-S0-FIX7 build-QA falsification: does the second acceptance path open a hole",
+  "objective": "CAN PT-S0-FIX7 BE REFUTED? Seven rounds on this predicate. Rounds one to six found names wrongly ACCEPTED; round seven found legitimate Hangul wrongly REFUSED and this droplet repairs it by ORing a SECOND ACCEPTANCE PATH into the predicate. That shape is how an empty name gets through. A proof lens has argued structurally that it cannot - the only Leading-position scalar in any refused class is U+115F, so every newly accepted name contains a real jamo. ATTACK THAT ARGUMENT, not just its examples.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-FIX7-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE HOLE: construct a name that PARSES through the new incomplete-syllable path and carries no usable content. The proof lens claims the new acceptance surface is exactly U+115F plus a non-filler medial, or U+115F U+1160 plus a trailing. Test that claim rather than assuming it - try every combination of fillers, invalid orderings, repeated blocks, jamo interleaved with other refused classes, and long sequences that open and abandon blocks.",
+    "ATTACK 2, THE PARTITION: the position spans must classify every jamo the way Unicode does. A known gap is already owned by PT-S0-FIX7-SPLIT - the ranging guard pins Medial UNION Trailing but not the split point. Look for OTHER properties the guard pins weakly, and say for each whether the code depends on the stronger property.",
+    "ATTACK 3, OVER-REFUSAL, the direction this droplet exists to fix: find legitimate Hangul still refused. Old Korean clusters, Extended-A and Extended-B combinations, compatibility jamo, and sequences a real Korean user would type.",
+    "ATTACK 4, THE FIRST SIX ROUNDS: confirm none reopened. All five invisible classes and jamo-only names must still be refused, and the acceptance path must be unreachable for a name containing no Leading element.",
+    "ATTACK 5, NFC INTERACTION: the fix rests on U+115F lying outside the composable leading range so it never composes. Attack the normalisation boundary - sequences that compose partially, that compose into a syllable plus a stray jamo, or where NFC changes block structure between the check and the stored value."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "BASELINE: 143 passed / 0 skipped; test(profile_name) 20 passed.",
+    "Every mutation MUST be to PRODUCTION SOURCE and MUST be restored; git status --porcelain -- crates/hylla-settings empty at the end."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

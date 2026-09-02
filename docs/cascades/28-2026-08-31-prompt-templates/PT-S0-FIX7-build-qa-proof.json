@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PT-S0-FIX7 build-QA proof: does the over-refusal fix hold without opening a hole",
   "objective": "IS PT-S0-FIX7 SUPPORTED? It repairs the FIRST over-refusal in seven rounds: legitimate incomplete Hangul syllables that HarfBuzz shapes to real width were being refused because every scalar sat in a refused class. The danger of this repair is the OPPOSITE of the six before it - a second acceptance path ORed into the predicate is exactly the shape that lets an empty name through. Verify the hole is not open.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "PT-S0-FIX7"
@@ -43,5 +43,9 @@
   "target_id": "PT-S0-FIX7",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T03:55:00Z"
+  }
 }

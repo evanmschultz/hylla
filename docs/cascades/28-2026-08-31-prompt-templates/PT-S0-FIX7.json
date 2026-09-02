@@ -47,7 +47,43 @@
       "ts": "2026-09-02T03:35:00Z",
       "author": "orchestrator",
       "body": "BUILT, NOT ACCEPTED - twins owed. Orchestrator-verified independently: -p hylla-settings 143 passed / 0 skipped (was 140), test(profile_name) 20 (was 17), clippy -D warnings clean, scope held to profile_name.rs. I RAN cargo fmt -p hylla-settings MYSELF: the builder left the file rustfmt-dirty at the new parse guard because my brief told it fmt was the orchestrator row, and a dirty tree BLOCKS ALL COMMITS repo-wide. Scoped to the one crate deliberately - a concurrent Sol lens had vector.rs mid-mutation and cargo fmt --all would have rewritten another agent in-flight work. THE RULE IS A CHARACTER-PROPERTY RULE, WHICH IS WHAT DL-267 REQUIRES: carries_incomplete_syllable classifies each scalar by Hangul position - Leading U+1100..U+115F and U+A960..U+A97C, Medial U+1160..U+11A7 and U+D7B0..U+D7C6, Trailing U+11A8..U+11FF and U+D7CB..U+D7FB - and accepts a block that has BOTH an L-V structure AND at least one non-filler element. No shaper, no font, no width, no wcwidth anywhere in the diff. HarfBuzz motivated the clause and did not become its oracle. THE BUILDER RE-DERIVED WHY ONLY FILLER-LED CASES FAILED: U+115F sits outside the composable leading range U+1100..U+1112, so NFC never composes it, whereas U+110B U+1161 composes to U+C544 and was already accepted. That is exactly where the narrowest fix sits. FALSIFIER 4 IS THE ONE WORTH KEEPING: narrowing the Trailing span by a single scalar, U+11FF to U+11FE, was caught by NO acceptance or refusal test - only by hangul_position_spans_agree_with_the_conjoining_jamo_table, which RANGES over 0..=0x10FFFF instead of sampling. That is the oracles-must-range principle catching a defect the enumerated tests structurally could not."
+    },
+    {
+      "ts": "2026-09-02T03:55:00Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR. Cross-family falsification owed. THE LENS DID NOT SAMPLE THE HOLE-CLOSING CLAUSE, IT PROVED IT STRUCTURALLY, and that is the right instrument for an OR added to an acceptance predicate. The second path is reached ONLY when every scalar already sits in a refused class; the ONLY Leading-position scalar in any refused class is U+115F, because U+1100..=U+115E and U+A960..=U+A97C are outside every class and were already accepted by the first path. So the entire NEW acceptance surface is U+115F plus a non-filler medial, or U+115F U+1160 plus a trailing - and trailing has no filler by construction. EVERY newly accepted name therefore contains a real jamo, and no filler-only name can reach true. That is a proof over the construction rather than six passing literals. It also EXECUTED the NFC claim in both directions rather than taking it on my word: U+115F U+1161 survives NFC unchanged while U+1100 U+1161 U+11A8 composes to U+AC01. And it confirmed the ranging guard genuinely iterates 0..=0x10FFFF with a surrogate skip rather than sampling. MINOR-1 IS A REAL GAP AND IS NOW OWNED BY PT-S0-FIX7-SPLIT: the ranging test locks Medial UNION Trailing against the table but NOT the SPLIT POINT between them, so moving the boundary to Medial 1160..=11A6 and Trailing 11A7..=11FF leaves the union identical, passes every test, and produces a one-scalar OVER-REFUSAL at U+115F U+11A7 - the exact direction this droplet exists to fix. U+11A7 appears in no test literal. MINOR-2, the Leading span having no ranging lock, is a stated residual: narrowing it is caught, and widening it admits nothing new because unassigned scalars already pass the first path."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T03:55:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show 46f8dd4f; six new production symbols including the two filler constants and the position enum",
+      "derived": {
+        "prod_symbols": 6,
+        "prod_loc": 111,
+        "test_loc": 79,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 6
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 111
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 79
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
