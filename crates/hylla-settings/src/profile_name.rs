@@ -193,8 +193,10 @@ const JUNGSEONG_FILLER: char = '\u{1160}';
 /// boundaries, plus Extended-A leading and the Extended-B medial and trailing
 /// spans. `hangul_position_spans_agree_with_the_conjoining_jamo_table` locks
 /// [`JamoPosition::Medial`] ∪ [`JamoPosition::Trailing`] against
-/// [`CONJOINING_JAMO`] over every scalar, so the split cannot drift from the
-/// table it partitions.
+/// [`CONJOINING_JAMO`] over every scalar, and
+/// `hangul_position_spans_match_the_unicode_name_of_every_scalar` decides each
+/// position from the scalars' Unicode names independently of both. Both are
+/// GUARDS against drift, and the second states the boundary neither reaches.
 ///
 /// Leading reaches `U+A97C` and stops: `U+A97D..U+A97F` are unassigned.
 fn jamo_position(c: char) -> Option<JamoPosition> {
@@ -693,11 +695,17 @@ mod tests {
         }
     }
 
-    /// The position split partitions exactly the table it splits, over EVERY
-    /// scalar rather than a sample: a medial or trailing position and
+    /// **GUARD.** The position split partitions exactly the table it splits, over
+    /// EVERY scalar rather than a sample: a medial or trailing position and
     /// [`super::CONJOINING_JAMO`] membership are the same predicate. Without this
     /// the two transcriptions could drift apart silently, opening either a hole
     /// in the refusal or an over-refusal on the other side.
+    ///
+    /// It proves only that the two AGREE. It is blind to a change moving both in
+    /// step, and blind to the LEADING arm entirely, since a leading jamo and an
+    /// unclassified scalar are both `false` here.
+    /// `hangul_position_spans_match_the_unicode_name_of_every_scalar` covers both,
+    /// and states its own boundary.
     #[test]
     fn hangul_position_spans_agree_with_the_conjoining_jamo_table() {
         for scalar in 0..=0x10_FFFF_u32 {
@@ -723,17 +731,19 @@ mod tests {
     /// **A SECOND, INDEPENDENT DERIVATION — that is the whole point.** An
     /// assertion that reads positions out of [`super::jamo_position`] or
     /// [`super::CONJOINING_JAMO`] can only prove those two agree with EACH OTHER,
-    /// which a change moving both in step satisfies. This table is generated from
-    /// `unicodedata.name` at UCD 16.0 and cross-checked against
-    /// `unicode-segmentation` 1.13.3's generated `Hangul_Syllable_Type` L/V/T
-    /// ranges, so it moves only when Unicode does.
+    /// which a change moving both in step satisfies. Deriving from the NAME moves
+    /// only when Unicode does.
     ///
     /// PER SCALAR, not per range: a range encoding would let a boundary shift by
     /// one scalar be re-expressed here as easily as in the code under test.
     ///
-    /// A scan of the whole scalar space at generation found NO scalar carrying
-    /// one of the three name parts outside these blocks, so anything not covered
-    /// here occupies no syllable position.
+    /// VERIFIED against UCD `UnicodeData.txt` and cross-checked against
+    /// `HangulSyllableType.txt`, at BOTH 16.0 and 17.0, with identical results:
+    /// `CHOSEONG` 125, `JUNGSEONG` 95, `JONGSEONG` 137, 357 positioned scalars,
+    /// missing 0, extra 0. No scalar ANYWHERE carries one of the three name parts
+    /// outside these three blocks, and none carries two of them — so a scalar this
+    /// table does not cover occupies no syllable position, and every cell has one
+    /// unambiguous answer.
     const JAMO_NAME_TABLE: &[(u32, &str)] = &[
         (
             0x1100,
@@ -788,16 +798,33 @@ mod tests {
         }
     }
 
-    /// Every jamo sits in the position UNICODE assigns it, ABSOLUTELY — not
-    /// merely consistently with the other transcribed table.
+    /// **GUARD.** Every jamo sits in the position [`JAMO_NAME_TABLE`] reads off
+    /// its Unicode name — a THIRD derivation, not merely consistency with the
+    /// other transcribed table.
     ///
     /// The union guard above pins membership and cannot pin the SPLIT: moving the
     /// medial/trailing boundary one scalar leaves the union byte-identical, and
     /// `U+11A7` — a JUNGSEONG — would silently become a trailing consonant,
     /// over-refusing `U+115F U+11A7`. Adding a scalar to BOTH tables at once
-    /// escapes it the same way. Deciding each position from
-    /// [`JAMO_NAME_TABLE`] instead closes both, over EVERY scalar rather than
-    /// sampled points, so no enumeration of the interesting scalars stands in.
+    /// escapes it the same way. NARROWING the leading arm escapes it
+    /// STRUCTURALLY: it matches only `Some(Medial | Trailing)`, so a leading jamo
+    /// and an unclassified scalar are the same `false` to it. Deciding each
+    /// position from [`JAMO_NAME_TABLE`] closes all three, over EVERY scalar
+    /// rather than sampled points, so no enumeration of the interesting scalars
+    /// stands in.
+    ///
+    /// **WHAT DEFEATS IT, AND WHY NO IN-REPO ORACLE CAN CLOSE THAT.** An edit
+    /// moving the [`super::jamo_position`] arms, [`super::CONJOINING_JAMO`] AND
+    /// [`JAMO_NAME_TABLE`] IN STEP — adding the unassigned `U+D7C8..=U+D7CA` to
+    /// all three — leaves both guards green over a false classification. The
+    /// expected value lives in the same repository as the code, so ONE commit
+    /// reaches both sides of the comparison; a fourth in-repo table would only add
+    /// a fourth site. Closing it needs the UCD itself at build time, and that
+    /// trades a silent-drift risk for a data dependency in the test.
+    ///
+    /// **THE BAR IT RAISES IS THE VALUE.** A one-site split-point move and a
+    /// two-site table drift are PLAUSIBLE REFACTORS and are caught here; a
+    /// three-site coordinated edit is not reachable by accident.
     #[test]
     fn hangul_position_spans_match_the_unicode_name_of_every_scalar() {
         for scalar in 0..=0x10_FFFF_u32 {
