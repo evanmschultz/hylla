@@ -1694,16 +1694,126 @@ mod tests {
     const RENDERED_WARNING_SPAN: &str = "WARNING: ingestion runs language servers, \
          which EXECUTE code from the ingested source. Ingest only trusted code";
 
-    /// Reports `label` when the help clap actually renders for `command` does
-    /// not carry [`RENDERED_WARNING_SPAN`] whole.
+    /// Clap renders a command's help exactly TWO ways and an operator reaches
+    /// both: `-h` takes the short render, `--help` and the `help` subcommand
+    /// take the long one.
     ///
-    /// Whitespace is flattened first so the span stays contiguous across clap's
-    /// own line breaking; DL-250 makes the warning the entire control, so half
-    /// of it reaching the operator is the failure this reports.
-    fn help_surface_missing_warning(label: &str, mut command: clap::Command) -> Option<String> {
-        let rendered = command.render_long_help().to_string();
-        let flattened = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!flattened.contains(RENDERED_WARNING_SPAN)).then(|| label.to_owned())
+    /// Enumerating the two RENDERS is what makes the invocation list derivable
+    /// instead of hand-kept — every operator spelling selects one of these two.
+    #[derive(Clone, Copy)]
+    enum HelpRender {
+        /// `-h`.
+        Short,
+        /// `--help` and `help <path>`.
+        Long,
+    }
+
+    /// Operator spellings of every help invocation of `path`, each paired with
+    /// the render clap performs for it.
+    ///
+    /// The `help` form is spelled from the ROOT (`hylla help ingest repo`)
+    /// because a leaf taking a positional swallows a trailing `help` as an
+    /// argument; equivalent nested spellings (`hylla ingest help repo`) select
+    /// the same long render, so they are labels for a render already checked,
+    /// never an unchecked surface.
+    fn help_invocations(path: &str) -> Vec<(String, HelpRender)> {
+        let help_form = match path.split_once(' ') {
+            Some((root, rest)) => format!("{root} help {rest}"),
+            None => format!("{path} help"),
+        };
+        vec![
+            (format!("{path} -h"), HelpRender::Short),
+            (format!("{path} --help"), HelpRender::Long),
+            (help_form, HelpRender::Long),
+        ]
+    }
+
+    /// Command paths whose help must carry the warning, WALKED OUT OF CLAP'S
+    /// OWN TREE: the `ingest` root — whose subcommand list is where an operator
+    /// first meets `repo` — plus every command in the `repo` subtree, each
+    /// spelled once per name it answers to.
+    ///
+    /// Derived rather than listed, so a subcommand or alias added under `repo`
+    /// later is covered without touching this test. Bounded deliberately: the
+    /// `retractions` and `abandon` legs start no language server and claim no
+    /// such warning. WHAT IT MISSES: anything clap does not parse — a README, a
+    /// man page, an MCP tool definition — is outside this walk, and a warning
+    /// there is not evidence from here.
+    fn warning_bearing_surfaces(root: &clap::Command) -> Vec<(String, clap::Command)> {
+        let ingest = root
+            .find_subcommand("ingest")
+            .expect("`hylla ingest` is a subcommand of `hylla`");
+        let repo = ingest
+            .find_subcommand("repo")
+            .expect("`repo` is a subcommand of `hylla ingest`");
+        let mut surfaces = Vec::new();
+        push_command(&mut surfaces, "hylla", ingest, false);
+        push_command(&mut surfaces, "hylla ingest", repo, true);
+        surfaces
+    }
+
+    /// Appends `command` under `parent_path` once per name it answers to, and
+    /// its whole subtree when `recurse`.
+    ///
+    /// Clap's generated `help` subcommand is skipped: it renders its PARENT's
+    /// help, already covered as that parent's long render.
+    fn push_command(
+        surfaces: &mut Vec<(String, clap::Command)>,
+        parent_path: &str,
+        command: &clap::Command,
+        recurse: bool,
+    ) {
+        for name in std::iter::once(command.get_name()).chain(command.get_all_aliases()) {
+            surfaces.push((format!("{parent_path} {name}"), command.clone()));
+        }
+        if !recurse {
+            return;
+        }
+        let path = format!("{parent_path} {}", command.get_name());
+        for child in command
+            .get_subcommands()
+            .filter(|child| child.get_name() != "help")
+        {
+            push_command(surfaces, &path, child, true);
+        }
+    }
+
+    /// Reports `invocation` when the help clap actually renders for it does not
+    /// carry [`RENDERED_WARNING_SPAN`] whole.
+    ///
+    /// The warning is the whole trust control, so half of it reaching the
+    /// operator is the failure this reports. Naming the INVOCATION is what
+    /// attributes a short-versus-long or parent-versus-child divergence to the
+    /// surface that lost the text.
+    ///
+    /// A BLANK LINE ENDS A CANDIDATE SPAN; a line break inside a block does
+    /// not. Clap wraps to terminal width, so folding intra-block whitespace is
+    /// what keeps rewrapped source from reading as an absence — but a blank
+    /// line is authored prose structure the operator sees as two separate
+    /// paragraphs, so a span may not be reassembled across one.
+    ///
+    /// Insensitive to indentation, wrap column, and block ORDER: it asks only
+    /// whether SOME single block carries the span, never where.
+    fn help_surface_missing_warning(
+        invocation: &str,
+        render: HelpRender,
+        command: &mut clap::Command,
+    ) -> Option<String> {
+        let rendered = match render {
+            HelpRender::Short => command.render_help(),
+            HelpRender::Long => command.render_long_help(),
+        }
+        .to_string();
+        let lines: Vec<&str> = rendered.lines().collect();
+        let carried = lines.split(|line| line.trim().is_empty()).any(|block| {
+            let flattened = block
+                .iter()
+                .flat_map(|line| line.split_whitespace())
+                .collect::<Vec<_>>()
+                .join(" ");
+            flattened.contains(RENDERED_WARNING_SPAN)
+        });
+        (!carried).then(|| invocation.to_owned())
     }
 
     // Control surface for the assertion below. Both real renders are already
@@ -1718,35 +1828,51 @@ mod tests {
     struct ControlWarningWithoutImperative {}
 
     #[test]
-    fn ingest_help_renders_the_whole_untrusted_code_warning() {
+    fn every_reachable_ingest_help_invocation_renders_the_whole_untrusted_code_warning() {
         use clap::CommandFactory;
 
         let root = crate::cmd::Cli::command();
-        let ingest = root
-            .find_subcommand("ingest")
-            .expect("`hylla ingest` is a subcommand of `hylla`")
-            .clone();
-        let repo = ingest
-            .find_subcommand("repo")
-            .expect("`repo` is a subcommand of `hylla ingest`")
-            .clone();
+        let surfaces = warning_bearing_surfaces(&root);
+        // Guard, never the oracle: a walk that reached nothing would report
+        // nothing missing and read as a pass.
+        assert!(
+            surfaces.iter().any(|(path, _)| path == "hylla ingest repo"),
+            "the walk must reach the repo-ingest leg, found: {:?}",
+            surfaces.iter().map(|(path, _)| path).collect::<Vec<_>>()
+        );
 
-        let reported: Vec<String> = [
-            help_surface_missing_warning("hylla ingest", ingest.clone()),
-            help_surface_missing_warning("hylla ingest repo --help", repo),
-            help_surface_missing_warning(
-                "control: warning sentence without the imperative",
-                ControlWarningWithoutImperative::command(),
-            ),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        // The span is observable only if some surface CAN report: both real
+        // renders are green today, so an accept-only check is an armed guard an
+        // inert tree satisfies.
+        let mut control = ControlWarningWithoutImperative::command();
+        let control_reports: Vec<String> = [HelpRender::Short, HelpRender::Long]
+            .into_iter()
+            .filter_map(|render| {
+                help_surface_missing_warning("control: no imperative", render, &mut control)
+            })
+            .collect();
+        assert_eq!(
+            control_reports.len(),
+            2,
+            "the control drops the imperative, so BOTH its renders must report"
+        );
+
+        let reported: Vec<String> = surfaces
+            .into_iter()
+            .flat_map(|(path, mut command)| {
+                help_invocations(&path)
+                    .into_iter()
+                    .filter_map(|(invocation, render)| {
+                        help_surface_missing_warning(&invocation, render, &mut command)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
 
         assert_eq!(
             reported,
-            vec!["control: warning sentence without the imperative".to_owned()],
-            "only the control surface may be missing the span; both real renders carry it"
+            Vec::<String>::new(),
+            "these help invocations lost the untrusted-code warning"
         );
     }
 }
