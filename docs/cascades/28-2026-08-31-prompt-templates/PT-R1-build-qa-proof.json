@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof lens on the fenced template body",
   "objective": "Grade PT-R1, landed at commit 3b8df390 in crates/hylla-llm/src/fence.rs and src/prompts/mod.rs. THE CLAIM: every registered template BODY carries, in the bytes an editor sees, an editor-facing WHY, a positional CLAUSE_MARKER, the HYLLA_DATA fence pair, and exactly ONE untrusted content slot. PromptKind::ALL was DELETED rather than rebuilt, and enumeration is now forced by rustc through per-enum FIRST/next chains. You are the PROOF half. YOU HOLD NO WRITE TOOL: do not claim an executed mutation; REPORT any clause you cannot discharge by reading.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "PT-R1"
@@ -42,5 +42,19 @@
   "target_id": "PT-R1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "C1 ORACLE RANGES: every_registered_body_carries_the_fence_clause_and_one_untrusted_slot at crates/hylla-llm/src/prompts/mod.rs:397 iterates PromptKind::all() at :401; all() at :230 = std::iter::successors(Some(FIRST), next) at :231, FIRST :198, next :207-224. NO literal list anywhere. Cardinality pin REGISTERED=19 at :374 asserted SEPARATELY at :436 (post-loop) and :390 - pin, not range. SUPPORTED.",
+      "C2 COMPILER-ENFORCED, from bytes: exhaustive next chains with ZERO wildcard and ZERO rest pattern - CodeBlockKind::next :107-120 (10 arms), PaperLevel::next :142-149 (4), ConceptPhase::next :170-176 (3), PromptKind::next :207-224 (5, delegating to sub-enum next at :209/:213/:217). rg over prompts/mod.rs + fence.rs for wildcard-or-rest returns exactly THREE hits: mod.rs:93 (from_bage_kind string mapper, NOT the enumeration), fence.rs:49 and :114 (slice ranges). lookup :298 also exhaustive. No non_exhaustive attribute, no allow. SUPPORTED BY BYTES; the E0004 compile-fail falsifier is NOT executed here (no write tool) - Sol lane owns execution.",
+      "C3 PromptKind::ALL DELETED, NOT REBUILT. SEARCH STATED: (a) git show 3b8df390 -- prompts/mod.rs | grep for removed ALL shows removal of the decl 'pub const ALL: &static [PromptKind] = &[' (old :120) and its 3 consumers (old :377,:389,:396). (b) rg 'const ALL|ALL:|ALL =' crates/hylla-llm = ZERO. (c) rg 'PromptKind::ALL' over crates/app/xtask/packaging source = ZERO (only hits are docs/evidence transcripts of the pre-fix finding). (d) SECOND-INVENTORY hunt by CONTENT not by name: rg EmbedInput over crates+app+app/src-tauri+xtask+packaging returns ONLY prompts/mod.rs:191,219,221,354,460; rg 'CodeBlockKind|PaperLevel|ConceptPhase' excluding prompts/mod.rs returns ONLY the lib.rs:32 re-export; rg for PromptKind array/slice literals returns only unrelated hylla-mcp/src/tools/search.rs:258 and gdd.rs:102,:140 ALL consts on other enums. ONE inventory. SUPPORTED.",
+      "C4 WHY IS IN THE STORED BODY; ONLY RENDER STRIPS. shipped_body macro prompts/mod.rs:266-286 emits the 6-line WHY at :269-274 BEFORE CLAUSE_MARKER at :275, then clause, fence, one slot :276-283 - so Template.body (:245) bytes an FE editor loads CARRY the WHY. fence::render_body :47-53 drops only the span before CLAUSE_MARKER at :48-49. Both directions test-locked by editor_facing_why_never_reaches_the_model :458-463 (asserts body contains 'WHY THE FENCE' AND render does not) - PASS. HYLLA.md section 1 'fence lives IN the body where an editor will see it, carrying a short WHY' = SATISFIED, not broken. RULING: the strip is CORRECT - INV-100 (SPEC.md:344, re-derived) forbids filler in PROMPTS, and the WHY never enters a prompt.",
+      "C5 GUARD GREEN, re-run at HEAD with CARGO_TARGET_DIR=/private/tmp/hylla-gate: 'cargo nextest run -p hylla-llm' -> 'Summary [7.710s] 56 tests run: 56 passed, 2 skipped'; 'cargo test --doc -p hylla-llm' -> 'test result: ok. 2 passed; 0 failed; 0 ignored'. Matches stated baseline exactly. LABELLED inert-satisfiable.",
+      "SIZING re-derived from git show 3b8df390 --numstat: fence.rs +42/-8, prompts/mod.rs +266/-92; prod_files 2 (planner 2 OK). Test-region added lines in prompts/mod.rs (hunks at new-start >=370) = 5+1+1+4+70+3 = 84, so prod_loc ~183 in mod.rs + ~40 in fence.rs = ~223 vs planner 130; test_loc ~87 vs planner 80. prod_symbols re-derived ~11 new items (CLAUSE_MARKER, UNTRUSTED_SLOT, render_body, shipped_body, PromptKind::all, 4x FIRST, 4x next) vs planner 3. DRIFT REPORTED, not a finding (DL-241); ~180 of the prod lines are the 19 one-per-arm body literal rewrites the acceptance mandates.",
+      "MINOR-1 fence.rs:44-45 rustdoc asserts 'Bodies whose shape is broken are rejected upstream, not repaired here' - NO upstream rejector exists at HEAD. render_body:48-51 falls back to the WHOLE body when CLAUSE_MARKER is absent and :52 is a no-op when UNTRUSTED_SLOT is absent, so a shapeless custom body renders to unfenced bytes with no error. PT-R1 objective explicitly scopes enforcement to PT-R2, so this is IN SCOPE FOR PT-R2 and not a PT-R1 defect - but SPEC.md:363 DL-272 requires a TYPED REFUSAL RETURNING NO PROMPT BYTES for a fence-marker-less stored body, and render_body's None branch is exactly that shape. OWED to PT-R2.",
+      "MINOR-2 lib.rs:28 re-exports HYLLA_DATA_OPEN/CLOSE/fence_untrusted but NOT the new CLAUSE_MARKER, UNTRUSTED_SLOT, render_body. Reachable via pub mod fence (lib.rs:15) so not a break; asymmetric root surface for the PT-R2/PT-G consumers that must check a stored body.",
+      "PROCESS: no shell-I/O instruction block received this session. One command using awk was refused by the permission gate (correct); no sed/heredoc/cat read or write was attempted. READ-ONLY git throughout; no writes under docs/ except this outcome via node.py."
+    ],
+    "ts": "2026-09-01T00:00:00Z"
+  }
 }
