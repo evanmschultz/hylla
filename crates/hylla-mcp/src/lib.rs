@@ -1179,18 +1179,68 @@ mod tests {
     /// reaches this crate — at ANY depth, under any tool name.
     const MINTING_CRATE: &str = "hylla-runtime";
 
+    /// Package identity as the lockfile itself spells it in a dependency entry:
+    /// name AND version. The name alone is not an identity — this lock resolves
+    /// 29 names at more than one version, 32 entries beyond one per name — and
+    /// two versions of one package carry DIFFERENT dependency lists, so a
+    /// name-keyed map drops one of them and the edges only it had.
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    struct PackageId {
+        name: String,
+        version: String,
+    }
+
+    /// A dependency entry: `"name"` when the name resolves to exactly one
+    /// package, `"name version (source)"` when it does not. Cargo omits the
+    /// version ONLY in the unambiguous case, which is what makes the versionless
+    /// form resolvable rather than a guess.
+    struct DepRef {
+        name: String,
+        version: Option<String>,
+    }
+
     /// Resolved package -> direct dependencies, read from the workspace lockfile.
     /// Lockfile over manifest: names are post-resolution, so a `package = "…"`
     /// alias cannot hide an edge, and dev/build edges are carried too.
-    fn locked_dependency_graph() -> std::collections::BTreeMap<String, Vec<String>> {
-        let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
-        let text = std::fs::read_to_string(&lock)
-            .unwrap_or_else(|e| panic!("read {}: {e}", lock.display()));
+    fn locked_dependency_graph() -> std::collections::BTreeMap<PackageId, Vec<PackageId>> {
+        parse_locked_dependency_graph(&lockfile_text())
+    }
 
-        let mut graph = std::collections::BTreeMap::new();
-        let mut package: Option<String> = None;
-        let mut deps: Vec<String> = Vec::new();
+    /// The workspace lockfile as bytes, so a test can grade the parsed graph
+    /// against the same text a second, independent reader tallies.
+    fn lockfile_text() -> String {
+        let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+        std::fs::read_to_string(&lock).unwrap_or_else(|e| panic!("read {}: {e}", lock.display()))
+    }
+
+    /// Parse split from the read so the keying is gradable against a lockfile
+    /// holding one package at two versions, which is otherwise only observable
+    /// through whatever the workspace happens to resolve.
+    ///
+    /// Fails loud on an unresolvable dependency entry: a silently dropped edge is
+    /// exactly the miss this graph exists to rule out.
+    fn parse_locked_dependency_graph(
+        text: &str,
+    ) -> std::collections::BTreeMap<PackageId, Vec<PackageId>> {
+        let mut packages: Vec<(PackageId, Vec<DepRef>)> = Vec::new();
+        let mut name: Option<String> = None;
+        let mut version: Option<String> = None;
+        let mut deps: Vec<DepRef> = Vec::new();
         let mut in_deps = false;
+
+        let flush = |name: &mut Option<String>,
+                     version: &mut Option<String>,
+                     deps: &mut Vec<DepRef>,
+                     packages: &mut Vec<(PackageId, Vec<DepRef>)>| {
+            if let Some(name) = name.take() {
+                let version = version
+                    .take()
+                    .unwrap_or_else(|| panic!("lockfile package {name} carries no version"));
+                packages.push((PackageId { name, version }, std::mem::take(deps)));
+            }
+            deps.clear();
+        };
+
         for line in text.lines() {
             let line = line.trim_end();
             if in_deps {
@@ -1198,43 +1248,81 @@ mod tests {
                     in_deps = false;
                     continue;
                 }
-                // `"name"` or `"name version (source)"`.
                 let entry = line.trim().trim_matches(|c| c == '"' || c == ',');
-                if let Some(name) = entry.split_whitespace().next() {
-                    deps.push(name.to_string());
+                let mut parts = entry.split_whitespace();
+                if let Some(name) = parts.next() {
+                    deps.push(DepRef {
+                        name: name.to_string(),
+                        version: parts.next().map(str::to_string),
+                    });
                 }
             } else if line == "[[package]]" {
-                if let Some(name) = package.take() {
-                    graph.insert(name, std::mem::take(&mut deps));
-                }
-                deps.clear();
+                flush(&mut name, &mut version, &mut deps, &mut packages);
             } else if let Some(rest) = line.strip_prefix("name = \"") {
-                package = rest.strip_suffix('"').map(str::to_string);
+                name = rest.strip_suffix('"').map(str::to_string);
+            } else if let Some(rest) = line.strip_prefix("version = \"") {
+                version = rest.strip_suffix('"').map(str::to_string);
             } else if line == "dependencies = [" {
                 in_deps = true;
             }
         }
-        if let Some(name) = package {
-            graph.insert(name, deps);
-        }
-        graph
+        flush(&mut name, &mut version, &mut deps, &mut packages);
+
+        let ids: Vec<PackageId> = packages.iter().map(|(id, _)| id.clone()).collect();
+        packages
+            .into_iter()
+            .map(|(id, refs)| {
+                let resolved = refs
+                    .into_iter()
+                    .map(|dep| resolve_dep(&ids, &id, &dep))
+                    .collect();
+                (id, resolved)
+            })
+            .collect()
     }
 
-    /// Transitive closure of `root` over `graph`.
+    /// Versioned entry resolves exactly; a versionless one resolves only when the
+    /// name is unique, which is the condition under which cargo omitted it.
+    fn resolve_dep(ids: &[PackageId], from: &PackageId, dep: &DepRef) -> PackageId {
+        let mut candidates = ids.iter().filter(|id| {
+            id.name == dep.name && dep.version.as_ref().is_none_or(|v| *v == id.version)
+        });
+        let first = candidates.next().unwrap_or_else(|| {
+            panic!(
+                "{}'s dependency {} {:?} names no package in the lockfile",
+                from.name, dep.name, dep.version
+            )
+        });
+        assert!(
+            candidates.next().is_none(),
+            "{}'s dependency {} is versionless but the name resolves to several packages",
+            from.name,
+            dep.name
+        );
+        first.clone()
+    }
+
+    /// Transitive closure over every package named `root`, at any version.
     fn crates_reachable_from(
-        graph: &std::collections::BTreeMap<String, Vec<String>>,
+        graph: &std::collections::BTreeMap<PackageId, Vec<PackageId>>,
         root: &str,
-    ) -> std::collections::BTreeSet<String> {
+    ) -> std::collections::BTreeSet<PackageId> {
         let mut seen = std::collections::BTreeSet::new();
-        let mut queue = std::collections::VecDeque::from([root.to_string()]);
-        while let Some(name) = queue.pop_front() {
-            for dep in graph.get(&name).into_iter().flatten() {
+        let mut queue: std::collections::VecDeque<PackageId> =
+            graph.keys().filter(|id| id.name == root).cloned().collect();
+        while let Some(id) = queue.pop_front() {
+            for dep in graph.get(&id).into_iter().flatten() {
                 if seen.insert(dep.clone()) {
                     queue.push_back(dep.clone());
                 }
             }
         }
         seen
+    }
+
+    /// Any version of `name` reached.
+    fn reaches(reachable: &std::collections::BTreeSet<PackageId>, name: &str) -> bool {
+        reachable.iter().any(|id| id.name == name)
     }
 
     /// MCP-cannot-mint stated as the fact that makes it true: no path in the
@@ -1249,24 +1337,294 @@ mod tests {
     fn no_dependency_path_reaches_the_minting_crate() {
         let graph = locked_dependency_graph();
         assert!(
-            graph.contains_key(MINTING_CRATE),
+            graph.keys().any(|id| id.name == MINTING_CRATE),
             "{MINTING_CRATE} absent from the lockfile: oracle dead, re-point it at the mint's crate"
         );
 
         let reachable = crates_reachable_from(&graph, "hylla-mcp");
         assert!(
-            reachable.contains("hylla-model"),
+            reaches(&reachable, "hylla-model"),
             "lockfile parse or BFS broken: a direct dependency is not reached"
         );
         assert!(
-            reachable.contains("bage"),
+            reaches(&reachable, "bage"),
             "BFS stops at depth one: a transitive dependency is not reached"
         );
 
         assert!(
-            !reachable.contains(MINTING_CRATE),
+            !reaches(&reachable, MINTING_CRATE),
             "hylla-mcp reaches {MINTING_CRATE}: a tool can now call the mint under ANY name"
         );
+    }
+
+    /// Package blocks and per-name block counts read straight off the lockfile
+    /// text. Deliberately NOT the graph builder: the graph must be graded
+    /// against the file, and a tally sharing the builder's keying could not see
+    /// the builder losing a package.
+    fn lockfile_package_tally(text: &str) -> (usize, std::collections::BTreeMap<String, usize>) {
+        let mut blocks = 0usize;
+        let mut per_name: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for line in text.lines() {
+            let line = line.trim_end();
+            if line == "[[package]]" {
+                blocks += 1;
+            } else if let Some(name) = line
+                .strip_prefix("name = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            {
+                *per_name.entry(name.to_string()).or_default() += 1;
+            }
+        }
+        (blocks, per_name)
+    }
+
+    /// Names resolving at more than one version, below which the range below has
+    /// too few real subjects to be grading anything. Set well under what the
+    /// lock currently resolves so ordinary bumps do not trip it — a drop past
+    /// this is a lock that stopped exercising the property, and the assertion
+    /// must SAY SO rather than pass over an empty set.
+    const DUPLICATE_NAME_FLOOR: usize = 12;
+
+    /// Of those, names whose versions carry DIFFERENT dependency lists. These
+    /// are the only entries where collapsing the key actually loses edges, so
+    /// they, not the raw duplicate count, are what keeps the range live.
+    const DIVERGENT_DUPLICATE_FLOOR: usize = 5;
+
+    /// Dependency entries carrying an explicit version. Only these state which
+    /// version an edge points at, so below this the lock stops witnessing
+    /// whether edges are routed or merely name-matched.
+    const VERSIONED_DEP_ENTRY_FLOOR: usize = 80;
+
+    /// The reachability oracle above is only as sound as its package identity.
+    /// Keyed on the name alone, one package at two versions collapses to a
+    /// single entry and the losing version's edges vanish — so a path from
+    /// `hylla-mcp` to the mint running through the dropped version would read as
+    /// absent.
+    ///
+    /// Ranges over EVERY package the workspace actually resolves rather than a
+    /// fixture, so an identity that is correct only for chosen names cannot
+    /// satisfy it.
+    #[test]
+    fn every_locked_package_keeps_its_own_identity_and_dependency_list() {
+        let text = lockfile_text();
+        let (blocks, per_name) = lockfile_package_tally(&text);
+        let graph = parse_locked_dependency_graph(&text);
+
+        assert_eq!(
+            graph.len(),
+            blocks,
+            "lockfile holds {blocks} packages but the graph holds {}: keys collapsed",
+            graph.len()
+        );
+
+        for (name, blocks_for_name) in &per_name {
+            let keys = graph.keys().filter(|id| &id.name == name).count();
+            assert_eq!(
+                keys, *blocks_for_name,
+                "{name} is locked at {blocks_for_name} versions but keys {keys} entries"
+            );
+        }
+
+        let duplicated: Vec<&String> = per_name
+            .iter()
+            .filter(|(_, count)| **count > 1)
+            .map(|(name, _)| name)
+            .collect();
+        assert!(
+            duplicated.len() >= DUPLICATE_NAME_FLOOR,
+            "only {} names resolve at several versions, under the {DUPLICATE_NAME_FLOOR} floor: \
+             this check no longer ranges over the property it grades",
+            duplicated.len()
+        );
+
+        let divergent = duplicated
+            .iter()
+            .filter(|name| {
+                let lists: std::collections::BTreeSet<&Vec<PackageId>> = graph
+                    .iter()
+                    .filter(|(id, _)| &&id.name == *name)
+                    .map(|(_, deps)| deps)
+                    .collect();
+                lists.len() > 1
+            })
+            .count();
+        assert!(
+            divergent >= DIVERGENT_DUPLICATE_FLOOR,
+            "only {divergent} duplicated names carry differing dependency lists, under the \
+             {DIVERGENT_DUPLICATE_FLOOR} floor: collapsing a key would now lose almost no edges, \
+             so a green run here is not evidence"
+        );
+
+        let versioned = lockfile_versioned_dep_entries(&text);
+        assert!(
+            versioned.len() >= VERSIONED_DEP_ENTRY_FLOOR,
+            "only {} dependency entries name a version, under the {VERSIONED_DEP_ENTRY_FLOOR} \
+             floor: the lock no longer distinguishes which version an edge points at",
+            versioned.len()
+        );
+        for (from, dep) in &versioned {
+            let deps = graph
+                .get(from)
+                .unwrap_or_else(|| panic!("{from:?} is locked but absent from the graph"));
+            assert!(
+                deps.contains(dep),
+                "{}'s edge to {} resolved away from the version the lock names: {dep:?} not in \
+                 {deps:?}",
+                from.name,
+                dep.name
+            );
+        }
+    }
+
+    /// Dependency entries that spell a version, paired with the package holding
+    /// them, read off the text rather than through the graph. The lock states
+    /// exactly which package each of these edges points at, so it — not the
+    /// resolver — is what says whether an edge was routed to the right version.
+    fn lockfile_versioned_dep_entries(text: &str) -> Vec<(PackageId, PackageId)> {
+        let mut entries = Vec::new();
+        let mut name: Option<String> = None;
+        let mut version: Option<String> = None;
+        let mut in_deps = false;
+        for line in text.lines() {
+            let line = line.trim_end();
+            if in_deps {
+                if line == "]" {
+                    in_deps = false;
+                    continue;
+                }
+                let mut parts = line
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == ',')
+                    .split(' ');
+                if let (Some(dep_name), Some(dep_version), Some(from), Some(from_version)) =
+                    (parts.next(), parts.next(), name.as_ref(), version.as_ref())
+                {
+                    entries.push((
+                        PackageId {
+                            name: from.clone(),
+                            version: from_version.clone(),
+                        },
+                        PackageId {
+                            name: dep_name.to_string(),
+                            version: dep_version.to_string(),
+                        },
+                    ));
+                }
+            } else if let Some(rest) = line
+                .strip_prefix("name = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            {
+                name = Some(rest.to_string());
+            } else if let Some(rest) = line
+                .strip_prefix("version = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            {
+                version = Some(rest.to_string());
+            } else if line == "dependencies = [" {
+                in_deps = true;
+            }
+        }
+        entries
+    }
+
+    /// Fixture package names are BUILT, not spelled, and there are several of
+    /// them, so an identity special-cased on a literal name cannot satisfy this.
+    fn generated_duplicate_names() -> Vec<String> {
+        (0..4u32).map(|i| format!("p{i}q{}", i * 7 + 3)).collect()
+    }
+
+    /// Leaf reachable ONLY through one version of its parent, so a collapsed key
+    /// strands it.
+    fn generated_leaf_name(pkg: &str, version: &str) -> String {
+        format!("{pkg}_only_via_{}", version.replace('.', "_"))
+    }
+
+    fn synthetic_lock_with_duplicates(names: &[String], versions: &[&str]) -> String {
+        use std::fmt::Write as _;
+        let mut lock =
+            String::from("[[package]]\nname = \"root\"\nversion = \"0.1.0\"\ndependencies = [\n");
+        for name in names {
+            for version in versions {
+                let _ = writeln!(lock, " \"{name} {version}\",");
+            }
+        }
+        lock.push_str("]\n\n");
+        for name in names {
+            for version in versions {
+                let _ = write!(
+                    lock,
+                    "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\ndependencies = [\n \"{}\",\n]\n\n",
+                    generated_leaf_name(name, version)
+                );
+            }
+        }
+        for name in names {
+            for version in versions {
+                let _ = write!(
+                    lock,
+                    "[[package]]\nname = \"{}\"\nversion = \"0.1.0\"\n\n",
+                    generated_leaf_name(name, version)
+                );
+            }
+        }
+        lock
+    }
+
+    /// Same property as the range above, on input the workspace cannot supply:
+    /// three versions of one name, each holding an edge no other version holds.
+    #[test]
+    fn generated_multi_version_packages_keep_separate_dependency_lists() {
+        let names = generated_duplicate_names();
+        let versions = ["1.0.0", "2.0.0", "3.0.0"];
+        let graph =
+            parse_locked_dependency_graph(&synthetic_lock_with_duplicates(&names, &versions));
+        let reachable = crates_reachable_from(&graph, "root");
+
+        for name in &names {
+            let keys: Vec<&PackageId> = graph.keys().filter(|id| &id.name == name).collect();
+            assert_eq!(
+                keys.len(),
+                versions.len(),
+                "{name} at {} versions collapsed to {keys:?}: the key is not an identity",
+                versions.len()
+            );
+            for version in versions {
+                let deps = graph
+                    .get(&PackageId {
+                        name: name.clone(),
+                        version: version.to_string(),
+                    })
+                    .map(|deps| deps.iter().map(|id| id.name.clone()).collect::<Vec<_>>());
+                assert_eq!(deps, Some(vec![generated_leaf_name(name, version)]));
+                assert!(
+                    reaches(&reachable, &generated_leaf_name(name, version)),
+                    "an edge held only by {name} {version} is unreachable"
+                );
+            }
+        }
+    }
+
+    /// Cargo omits a dependency's version ONLY where the name resolves
+    /// uniquely, so a versionless entry naming several packages is malformed
+    /// input the parser cannot resolve. It must say so: guessing a candidate
+    /// would route an edge to the wrong package, which is the same lost-edge
+    /// failure the versioned key exists to prevent. Real cargo output never
+    /// reaches this branch, so nothing but a built lock can exercise it.
+    #[test]
+    #[should_panic(expected = "is versionless but the name resolves to several packages")]
+    fn a_versionless_entry_naming_several_packages_fails_loud() {
+        let names = generated_duplicate_names();
+        let ambiguous = &names[0];
+        let mut lock =
+            String::from("[[package]]\nname = \"root\"\nversion = \"0.1.0\"\ndependencies = [\n");
+        lock.push_str(&format!(" \"{ambiguous}\",\n]\n\n"));
+        for version in ["1.0.0", "2.0.0"] {
+            lock.push_str(&format!(
+                "[[package]]\nname = \"{ambiguous}\"\nversion = \"{version}\"\n\n"
+            ));
+        }
+        parse_locked_dependency_graph(&lock);
     }
 
     /// The other half of the tool-identity gate: even a caller that knows a
