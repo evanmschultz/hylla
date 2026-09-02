@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Remove the prior-version narrative from the overlap-refusal docstring",
   "objective": "HYLLA.md section 8 bans comments describing a prior version of the code, and the rule is HARD rather than stylistic because Hylla INGESTS this repository and agents generate summaries from these bytes - a history-laden comment teaches the graph our changelog instead of our system. The docstring introduced by EV-1-FIX6 says the unconditional insert USED TO commit an overlap. State the present invariant instead, keeping the WHY that makes the refusal defensible.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-1-FIX6-build-qa-falsification"

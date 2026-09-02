@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-SEAL"
+    "PT-SEAL",
+    "PT-S"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs",

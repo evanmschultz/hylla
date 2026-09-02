@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Grade the embedding-to-node correlation, not just the caller-scope gates",
   "objective": "THE FIXTURE GRADES THREE OF FIVE SCOPE-COMPARISON GROUPS, AND THE TWO IT MISSES ARE A DIFFERENT KIND. A cross-family lens enumerated the sweep and found FIVE groups, fifteen comparisons: the candidate embedding-to-node CORRELATION, the candidate CALLER-SCOPE gate, the verification caller-scope gate, the verification embedding-to-node CORRELATION, and the retirement update gate. The three this fixture grades are the CALLER-SCOPE gates. The two CORRELATION groups are the ones that decide which node bounds which embedding, and neutralising artifact_id in BOTH of them - rewriting n.artifact_id = e.artifact_id to n.artifact_id = n.artifact_id - left the suite at 411/411. THE REASON IS STRUCTURAL AND IS THE WHOLE DESIGN PROBLEM: every bystander in the fixture has a DIFFERENT node_id, so no bystander can ever notice that the correlation stopped matching embedding scope to node scope. A correlation defect needs an identity that EXISTS IN TWO SCOPES AT ONCE - the same node_id under two different triples, one open and one closed - so that a broken correlation binds the embedding to the WRONG scope node rather than to none.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "EV-2-SCOPE-AXES-build-qa-proof"

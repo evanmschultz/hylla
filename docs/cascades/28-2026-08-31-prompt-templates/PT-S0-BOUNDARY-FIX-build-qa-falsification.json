@@ -1,0 +1,48 @@
+{
+  "id": "PT-S0-BOUNDARY-FIX-build-qa-falsification",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification lens by execution on the restated jamo boundary",
+  "objective": "REFUTE, BY EXECUTION, the restated boundary in PT-S0-BOUNDARY-FIX at commit 7f8dc364 (doc-only, crates/hylla-settings/src/profile_name.rs). THIS IS THE SECOND BOUNDARY STATEMENT ON THIS SEAM - the FIRST was refuted by execution for claiming a three-site minimum when two sites suffice, so an inaccurate boundary here is a REPEAT of a known defect and is BLOCKING. The restated claim is a PROPERTY, not a count: the expected value lives in-repo, so ONE commit reaches both sides, and ANY edit moving the jamo_position arms and JAMO_NAME_TABLE IN STEP passes; CONJOINING_JAMO need not follow whenever the edit leaves Medial-union-Trailing undisturbed OR stays on the leading side where the union guard collapses Leading and None to the same false. A boundary is a legitimate exit ONLY if it is ACCURATE and USEFUL - attack BOTH. An UNDERSTATED boundary is also a defect: it invites paying for a fix that is not needed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-BOUNDARY-FIX"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE PROPERTY IS COMPLETE, NOT MERELY TRUE. Find an edit that leaves BOTH guards green over a genuinely FALSE Unicode classification and that the stated property does NOT describe. The property claims the defeating condition is the two in-repo sources agreeing after the edit. If you find a green-over-false edit where they do NOT agree, or one needing FEWER sites than the property implies, the boundary is INACCURATE and that is BLOCKING.",
+    "THE BUILDER'S OWN DISAGREEMENT, EXECUTED. The builder reported - derived from bytes, NOT executed - that the previous claim 'a U+D7C7-inclusive variant goes red on a fourth site' holds ONLY for a variant that ALSO edits CONJOINING_JAMO, because refusal is decided by is_outside_refused_classes which consults CONJOINING_JAMO and NEVER jamo_position; so a two-site LEADING escape spanning U+D7C7..=U+D7CA leaves hangul_syllables_and_jamo_beside_content_stay_valid green and U+D7C7 is NOT a forced start. EXECUTE THAT. Report CONFIRMED or REFUTED with the actual panic text or the actual green summary. The docstring deliberately makes NO claim about U+D7C7 - decide whether that silence is honest or evasive.",
+    "THE NAMED DEFEATS REALLY DEFEAT. Run BOTH concrete defeats the docstring names: U+11A7 Medial-to-Trailing plus its name-table cell V-to-T; and U+D7C8..=U+D7CA added as Leading with name-table cells dot-to-C. Each should leave all 144 tests GREEN over a false classification. IF EITHER ACTUALLY GOES RED, the docstring admits a weakness it does not have - an UNDERSTATED boundary, a real defect of its own.",
+    "THE SURVIVING CLAIM REALLY SURVIVES. The docstring claims it still closes EVERY single-source edit, including the leading-arm narrowing the union guard is structurally blind to. Try to find a ONE-SITE edit that produces a false classification and stays green. Success REFUTES the surviving half.",
+    "GUARD, LABELLED: no executable line moved and the suite is unchanged. 144 passed / 0 skipped for the package, 21 passed for test(profile_name). An inert change satisfies this too."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings. BASELINE on a clean tree: 144 passed / 0 skipped; test(profile_name) filter 21 passed.",
+    "EVERY mutation MUST be restored. Report run/passed/failed BEFORE and AFTER. Finish with git status --porcelain -- crates/hylla-settings EMPTY.",
+    "Ground every Unicode claim in the OFFICIAL UCD - UnicodeData.txt and HangulSyllableType.txt at 16.0 AND 17.0 - never in the repo's own table, which is the thing under test. A verifier reusing the finder's source shares its blind spot.",
+    "READ-ONLY on git. Do NOT write under docs/. Keep scratch OUTSIDE the repository. Other agents are working in crates/hylla-storage-libsql and app/ - do NOT touch either; scope cleanliness to crates/hylla-settings."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-BOUNDARY-FIX",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

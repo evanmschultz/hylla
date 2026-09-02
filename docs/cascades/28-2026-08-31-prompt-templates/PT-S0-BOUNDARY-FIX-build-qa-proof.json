@@ -1,0 +1,62 @@
+{
+  "id": "PT-S0-BOUNDARY-FIX-build-qa-proof",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof lens on the jamo boundary restated as a property",
+  "objective": "Grade PT-S0-BOUNDARY-FIX, landed at commit 7f8dc364 as a DOC-ONLY change to crates/hylla-settings/src/profile_name.rs. THE CLAIM: the docstring on hangul_position_spans_match_the_unicode_name_of_every_scalar no longer states a SITE COUNT as its boundary; it states a PROPERTY - the expected value lives in-repo, so ONE commit reaches both sides, and ANY edit moving the jamo_position arms and JAMO_NAME_TABLE IN STEP passes. CONJOINING_JAMO need not follow whenever the edit either leaves Medial-union-Trailing undisturbed, or stays on the leading side where the union guard collapses Leading and None into the same false. This replaced a boundary Sol REFUTED by execution for claiming three coordinated sites were required when two suffice. You are the PROOF half. YOU HOLD NO WRITE TOOL - do not claim an executed mutation, and REPORT any clause you cannot discharge by reading rather than proving it analytically and letting SUPPORTED imply it ran.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-BOUNDARY-FIX"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE DIFF IS DOC-ONLY, RE-DERIVED NOT ACCEPTED. Verify at commit 7f8dc364 that every changed line in crates/hylla-settings/src/profile_name.rs is a /// doc comment and that no executable line, table cell, range bound or test body moved. The orchestrator measured 38 changed lines with 0 non-doc; re-derive independently and report YOUR numbers. If they disagree, YOUR NUMBER IS THE FINDING.",
+    "THE PROPERTY AS WRITTEN IS ACCURATE. Confirm from real bytes: (a) jamo_position's Medial arm and the JAMO_NAME_TABLE cell for U+11A7 are the two sites of the named V-to-T defeat; (b) Medial-union-Trailing under that move is byte-identical to CONJOINING_JAMO, so the agreement guard is structurally blind to it; (c) the union guard's matches! really collapses Leading and None to the same false. Cite file:line for each, RE-DERIVED - every line number in this brief is a HINT.",
+    "THE CONSEQUENCE IT CLAIMS IS REAL. The docstring states that under the U+11A7 V-to-T move, filler-led U+115F U+11A7 stops reading as an incomplete syllable and the name is refused as Blank. Trace that by reading carries_incomplete_syllable and parse. Confirm NO existing test fixture uses U+11A7, which is what lets the mutant stay green. This clause is what makes the defeat a REAL over-refusal rather than a bookkeeping curiosity.",
+    "GUARD, LABELLED AS SUCH AND IT CANNOT SERVE AS THE ORACLE: the suite is unchanged - -p hylla-settings reports 144 passed / 0 skipped and -E 'test(profile_name)' reports 21 passed. An INERT change also satisfies this, so it can only say NO."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings, and again with -E 'test(profile_name)'. Report run/passed/skipped verbatim.",
+    "git show --stat 7f8dc364 and git diff 7f8dc364~1 7f8dc364 -- crates/hylla-settings, READ-ONLY. Count changed and non-doc-changed lines yourself.",
+    "READ-ONLY on git. Do NOT write under docs/. Keep scratch OUTSIDE the repository - a rustfmt-dirty stray file under a crate's tests directory blocks all commits repo-wide."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-BOUNDARY-FIX",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "C1 DIFF DOC-ONLY re-derived: git diff 7f8dc364~1 7f8dc364 -- crates/hylla-settings/src/profile_name.rs = 40 +/- lines minus 2 file headers = 38 changed; non-'///' changed lines = 0. Matches orchestrator's 38/0. numstat 27+/11-. git status --porcelain -- crates/hylla-settings = empty.",
+      "C2a two sites of the V-to-T defeat: jamo_position Medial arm profile_name.rs:205 (1160..=11a7); JAMO_NAME_TABLE row (0x1180,...) profile_name.rs:757-758, offset 0x11A7-0x1180=39 = 'V' (40 V then 24 T). Read via position_from_unicode_names:774-788.",
+      "C2b union blind: Medial u Trailing = 1160..=11FF u D7B0..=D7C6 u D7CB..=D7FB (arms :205,:206) byte-identical to CONJOINING_JAMO :165-169; moving 11A7 arm-to-arm leaves union unchanged, so agreement guard :710-724 cannot see it.",
+      "C2c Leading/None collapse: matches!(jamo_position(c), Some(Medial|Trailing)) at profile_name.rs:718-721 -> Leading and None both false. D7C8..=D7CA sits in the D7C7..D7CA gap between the Medial and Trailing arms, in_table false, so adding it as Leading + flipping cells (row 0xD7B0 offsets 24,25,26 = '.', :766-767) leaves both guards green.",
+      "C3 consequence real: parse:358-368 refuses Blank when !any(is_outside_refused_classes) && !carries_incomplete_syllable. U+115F in DEFAULT_IGNORABLE :85, U+11A7 in CONJOINING_JAMO :166 -> both refused-class. carries_incomplete_syllable:245-276 today: 115F Leading -> block{medial:false,content:false}; 11A7 Medial :255-259 -> content false, c != JUNGSEONG_FILLER -> return true -> accepted. Under V-to-T: 11A7 hits Trailing :266-271, open.medial false -> block=None -> false -> Blank. REAL over-refusal.",
+      "C3 no fixture at U+11A7: rg 11a7 profile_name.rs -> only arm :205 and docstring :807,:808,:827,:829. Fixtures use 11A8/1161/119E/11F9/115F/1160/D7CB (:598-682). transcribed_tables_are_pinned_to_the_reviewed_unicode_version:888-901 asserts only UNICODE_VERSION == PINNED_UCD, insensitive to the move. No fourth guard catches it.",
+      "UCD grounding OUTSIDE the repo table: U+11A7 = HANGUL JUNGSEONG O-YAE, Hangul_Syllable_Type=Vowel_Jamo (compart.com/en/unicode/U+11A7, codepoints.net/U+11A7); Extended-B jungseong D7B0..D7C6, jongseong D7CB..D7FB, D7C7..D7CA unassigned (unicode.org/faq/korean, wikipedia Hangul_Jamo_Extended-B). curl DENIED by persona gate so raw UnicodeData.txt/HangulSyllableType.txt not fetched; grounding is unicode.org-derived third-party, NOT the raw UCD files.",
+      "C4 GUARD (can only say NO): CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -> 'Summary [0.362s] 144 tests run: 144 passed, 0 skipped'; -E test(profile_name) -> 'Summary [0.025s] 21 tests run: 21 passed, 123 skipped'. Matches baseline.",
+      "COULD NOT DISCHARGE BY EXECUTION: neither two-site defeat was MUTATED AND RUN - no write tool by design. Both proven ANALYTICALLY from bytes only; executed red/green belongs to the sibling Sol lens.",
+      "MINOR: commit 7f8dc364 also adds 62 lines to docs/MVP_DECISIONS_LOG.md, outside this node's paths[]. Governance record, not shipped code; no Rust byte outside profile_name.rs moved.",
+      "No shell-I/O injection block received this session."
+    ],
+    "ts": "2026-09-01T00:00:00Z"
+  }
+}

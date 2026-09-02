@@ -10,7 +10,9 @@
   "status": "in_progress",
   "risky": false,
   "blocked_by": [
-    "PT-S0-FIX7-build-qa-falsification"
+    "PT-S0-FIX7-build-qa-falsification",
+    "PT-S0-FIX5-build-qa-proof",
+    "PT-S0-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"
