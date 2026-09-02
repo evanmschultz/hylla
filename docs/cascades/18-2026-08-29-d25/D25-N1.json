@@ -22,9 +22,9 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "THE ORACLE: a WorkflowDef whose definition column is well-formed JSON but not a workflow - the object 1 colon 2 shape - is refused with a typed RuntimeError variant naming the workflow ID, and hylla_workflow validate is never reached. A valid definition in the same test decodes to a WorkflowDefinition whose id round-trips, so the refusal is not vacuous. The test asserts Err; a panic is a failure, not a pass.",
+    "THE ORACLE: a WorkflowDef whose definition column is well-formed JSON but not a workflow - the object 1 colon 2 shape - is refused with a typed variant of the error type OWNED BY THE DECODING SEAM - hylla_runtime::run::RunError, minted new in crates/hylla-runtime/src/run.rs by this droplet - naming the workflow ID, and hylla_workflow validate is never reached. A valid definition in the same test decodes to a WorkflowDefinition whose id round-trips, so the refusal is not vacuous. The test asserts Err; a panic is a failure, not a pass.",
     "GUARD: decode is the ONLY thing this droplet does. It composes no Engine, opens no run dir, and touches no audit row - a caller that only decodes must not need an AuditDb.",
-    "GUARD: pub mod run stops being empty braces at crates/hylla-runtime/src/lib.rs:39 and becomes a file module. No other module declaration in lib.rs changes.",
+    "GUARD: pub mod run stops being empty braces at crates/hylla-runtime/src/lib.rs:39 and becomes a file module. The ONLY other lib.rs change is one new RuntimeError variant, error(transparent) with from over hylla_runtime::run::RunError - transparent, so the transparent-only contract documented at crates/hylla-runtime/src/lib.rs:41-45 is preserved INTACT and that docstring is NOT amended. No other module declaration in lib.rs changes.",
     "The secret-discipline half - that the refusal carries no serde_json source and no fragment of the declaration body - is D25-N1b. It has its own falsifier, because a refusal that leaks its input still satisfies this droplet oracle."
   ],
   "context_blocks": [
@@ -67,7 +67,7 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(decode)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING. MUTATION: replace the typed error mapping on the serde_json decode with .expect(\"decode\"), so a malformed declaration panics instead of returning Err. RESULTING STATE: the decode entry point has no failure return at all on this path; a well-formed declaration still decodes and returns the WorkflowDefinition unchanged. REACHED, and here is why it is not absorbed: this mutation is chosen precisely because it COMPILES - the obvious alternative, unwrap_or_default, is a TYPE ERROR that would never reach any assertion, since WorkflowDefinition (crates/hylla-workflow/src/def.rs:42) has no derived Default and re-derived grep for Default across crates/hylla-workflow/src/def.rs returns ZERO, so no impl exists to satisfy the bound. OBSERVATION, stated exactly because the assertion is NOT the thing reached: the malformed case FAILS by panicking inside the decode, so the assert on Err(RuntimeError::...) is never evaluated and the RED signal is nextest reporting that test as failed on a panic. That is a genuine red and it is the only red this mutation can produce; a plan claiming the Err assertion observes it would be claiming something false. nextest runs each test in its own process, so the panic is contained to the malformed case and does not abort the file. STAYS GREEN, with reasons: the valid-definition control, because it never enters the failure branch and still round-trips its id; the pub-mod-run-is-a-file-module guard, because the mutation edits a function body and no module declaration; and the composes-nothing guard, because the mutation constructs no Engine, no run dir and no AuditDb."
+    "FALSIFIER, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING. MUTATION: replace the typed error mapping on the serde_json decode with .expect(\"decode\"), so a malformed declaration panics instead of returning Err. RESULTING STATE: the decode entry point has no failure return at all on this path; a well-formed declaration still decodes and returns the WorkflowDefinition unchanged. REACHED, and here is why it is not absorbed: this mutation is chosen precisely because it COMPILES - the obvious alternative, unwrap_or_default, is a TYPE ERROR that would never reach any assertion, since WorkflowDefinition (crates/hylla-workflow/src/def.rs:42) has no derived Default and re-derived grep for Default across crates/hylla-workflow/src/def.rs returns ZERO, so no impl exists to satisfy the bound. OBSERVATION, stated exactly because the assertion is NOT the thing reached: the malformed case FAILS by panicking inside the decode, so the assert on Err(RunError::...) is never evaluated and the RED signal is nextest reporting that test as failed on a panic. That is a genuine red and it is the only red this mutation can produce; a plan claiming the Err assertion observes it would be claiming something false. nextest runs each test in its own process, so the panic is contained to the malformed case and does not abort the file. STAYS GREEN, with reasons: the valid-definition control, because it never enters the failure branch and still round-trips its id; the pub-mod-run-is-a-file-module guard, because the mutation edits a function body and no module declaration; and the composes-nothing guard, because the mutation constructs no Engine, no run dir and no AuditDb."
   ],
   "unknowns": [],
   "seams": [],
@@ -84,7 +84,35 @@
       "ts": "2026-09-01T18:00:00Z",
       "author": "cas_rs_plan_repair",
       "body": "DESIGN FORK, REPORTED FOR THE ORCHESTRATOR, re-derived from real bytes. RuntimeError at crates/hylla-runtime/src/lib.rs:41-45 documents itself TRANSPARENT-ONLY - every variant carries the ORIGINATING crate error unchanged - and all five present variants are error(transparent) with from at :49-62. This node acceptance[0] requires a variant NAMING THE WORKFLOW ID, and D25-N1b requires that variant to carry NO serde_json source. Such a variant is neither transparent nor a from, so it contradicts the enum own docstring. Either the docstring is amended by ruling or the decode refusal lives on a different error type. Not resolved here: it changes what the clause grades."
+    },
+    {
+      "ts": "2026-09-01T21:05:00Z",
+      "author": "cas_rs_plan_repair2",
+      "body": "ORCHESTRATOR RULING APPLIED - RULING 2. The decode refusal does NOT become a bare RuntimeError variant; it becomes a variant of RunError, the error type OWNED BY THE DECODING SEAM, and RuntimeError wraps RunError error(transparent) with from. The 2026-09-01T18:00:00Z DESIGN FORK comment above is RESOLVED by this, not by amending the docstring. WHERE DECODE ACTUALLY LIVES, RE-DERIVED: crates/hylla-runtime/src/lib.rs:39 is literally 'pub mod run {}' - empty braces - so this droplet MINTS the seam, and its error type does not exist yet. RunError is therefore a NEW type and it belongs in crate hylla-runtime, file crates/hylla-runtime/src/run.rs, both already in paths. FIELDS WRITTEN: acceptance REPLACED (4 clauses; [0] retargeted to RunError, [2] now states the only other lib.rs change is the transparent from variant and that the docstring is NOT amended, [1]/[3] byte-verbatim); validation_plan REPLACED (2 entries; the falsifier OBSERVATION now names Err(RunError::...) - every other word byte-verbatim); sizing re-derived 2->3 symbols, 40->55 prod_loc. THE SINGLE ORACLE, NAMED because prod_symbols is now 3: the return of the ONE decode entry point in run.rs on a well-formed-JSON-but-not-a-workflow column. RunError and the RuntimeError variant are the TYPE that return is spelled in - neither is separately observable, and an inert change to either cannot satisfy the oracle, which requires the malformed column to produce Err and a valid one to round-trip its id. RULING PREMISE PARTLY CONTRADICTED BY BYTES - SEE THE COMMENT ON D25-N1b FOR THE FULL RE-DERIVATION; the ruling still applies and is the better design, but the orchestrator should know the enum already admits non-transparent variants."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T21:05:00Z",
+      "by": "planner",
+      "basis": "RULING 2 moves the decode refusal onto RunError, a NEW error enum in crates/hylla-runtime/src/run.rs, and adds one transparent from variant on RuntimeError. That is three production symbols (RunError, the decode entry point, the RuntimeError variant) rather than two, and roughly 15 more production LOC for the enum body and its rustdoc. Counts are telemetry per DL-241/DL-242, not a gate; test_loc and prod_files are unchanged because the assertions and the two files are the same.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 55,
+        "test_loc": 60,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 55
+        }
+      }
+    }
+  ]
 }
