@@ -13,8 +13,7 @@
     "D25-W2"
   ],
   "paths": [
-    "crates/hylla-enrich/src",
-    "crates/hylla-runtime/src"
+    "crates/hylla-cli/src/cmd/enrich.rs"
   ],
   "crates": [
     "hylla-enrich",
@@ -84,6 +83,11 @@
       "ts": "2026-08-30T15:00:00Z",
       "author": "cas_rs_plan_repair",
       "body": "ROUND-4 REFUTATION SETTLED. The profile-decoy repair had been recorded in a comment and NOT in the graded fields: D25-S3c's acceptance clause 2 still asserted that harness.rs:253 seeds default_profiles rows into every migrated settings.db. Byte-verified false -- seed_default_harness_profiles is an explicitly called method at :250 whose only production callers are devserver.rs:517 and app/src-tauri/src/hylla.rs:344; no migration and no cmd/common.rs open_settings_db invokes it. The clause now states the FIXTURE OBLIGATION and names the vacuity it prevents, its :253 anchor label is corrected, and this node's validation_plan carries the same precondition as a step rather than as prose. Objective rewritten to the LIVE decomposition -- S0, S1c, S2c, S3c, with S1/S2/S3 named as failed and superseded. Acceptance trimmed from seven clauses to five: the two escalation-and-fork clauses were satisfiable by an inert change and are now scope in the objective, enforced by blocked_by on D25-S0. RESIDUAL, tooling: this node's paths and crates still name hylla-enrich and hylla-runtime while all three live children write crates/hylla-cli/src/cmd/enrich.rs; node.py exposes no write for those fields and the objective and plan both say so."
+    },
+    {
+      "ts": "2026-09-01T12:00:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "STALE SCOPE MADE WRITABLE AND WRITTEN. Two prior comments recorded that this node's paths named crates/hylla-enrich/src and crates/hylla-runtime/src while all three live children write crates/hylla-cli/src/cmd/enrich.rs, and both said node.py exposed no writer for the field. It does -- replace --field paths. paths is now the single entry crates/hylla-cli/src/cmd/enrich.rs, which is what D25-S1c, D25-S2c and D25-S3c actually write and what the objective and validation_plan already assert. This also clears two DIRECTORY-as-write-scope failures: the two crate src directories matched no sibling file entry, so every file beneath them was invisible to the overlap check. NO NEW COLLISION: the three writers of that file are this node's own CHILDREN and check_nodes.py excludes ancestor/descendant pairs. The crates field still names hylla-enrich and hylla-runtime and remains STALE -- OWED NON-WRITABLE FIELD EDIT, replacement text: [\"hylla-cli\"]."
     }
   ],
   "outcome": null

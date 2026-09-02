@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-A3c"
+    "D25-A3c",
+    "D25-A"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs",
@@ -70,6 +71,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T12:00:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "ORDERED BEHIND D25-A. This droplet and the D25-A drop both declare crates/hylla-runtime/src/admission.rs as write scope with no blocker between them, so they could dispatch concurrently onto the same bytes. SERIALIZER, named: same file crates/hylla-runtime/src/admission.rs, and same narrowest command -- this node runs cargo nextest run -p hylla-runtime -E test(mint) while every D25-A child runs -p hylla-runtime under the ONE /private/tmp/hylla-gate target dir, so the pair is serial on the crate suite as well as on the file. DIRECTION established from the records, not id order: D25-A delivers admit and the five typed AdmissionError variants, and this node's acceptance requires admit to ACCEPT each freshly-minted token, so D25-A is genuinely upstream. It was already blocked_by D25-A3c, a CHILD of D25-A; blocking on the parent is the correct edge because D25-A carries require_children_complete, which check_nodes.py treats as a JOIN over the whole subtree. D25-A has an empty blocked_by, so the edge cannot close a cycle, and check_nodes.py reports no CYCLE line after the batch."
+    }
+  ],
   "outcome": null
 }

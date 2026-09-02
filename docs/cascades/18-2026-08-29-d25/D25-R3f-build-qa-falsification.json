@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-R3f"
+    "D25-R3f",
+    "D25-R3f-build-qa-proof"
   ],
   "paths": [],
   "crates": [],
@@ -53,6 +54,11 @@
       "ts": "2026-08-30T04:39:36Z",
       "author": "orchestrator",
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
+    },
+    {
+      "ts": "2026-09-01T12:00:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "SERIALIZED BEHIND THE PROOF TWIN. Both build-QA twins of D25-R3f inherit their target's write scope -- crates/hylla-mcp/src/view.rs, lib.rs, registry.rs and crates/hylla-cli/src/cmd/mod.rs -- and both carry TARGET PLAN STEP 3, a falsifier that MUST BE RUN AND GO RED by adding a tool to the router and not to the public producer. A required RED mutates PRODUCTION with the assertion fixed, so each twin is a WRITER of those four files, not a reader; ordering both merely behind D25-R3f left two writers concurrent. SERIALIZER, named twice over: the four shared files, and the shared narrowest command CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --all-features -E 'test(view) + test(registry)', which both twins run verbatim from the target's plan. DIRECTION: falsification behind proof, which is check_nodes.py's own prescription and the only order that lets the refuting lens grade a tree the proof lens has already left clean. Both twins are parented on D25-R and blocked_by D25-R3f only, so the edge cannot close a cycle; no CYCLE line after the batch."
     }
   ],
   "outcome": null

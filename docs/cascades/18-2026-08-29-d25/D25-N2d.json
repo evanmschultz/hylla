@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-N2c"
+    "D25-N2c",
+    "D25-A"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs",
@@ -55,6 +56,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T12:00:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "ORDERED BEHIND D25-A. This droplet and the D25-A drop both declare crates/hylla-runtime/src/admission.rs as write scope with no blocker between them. Its existing chain D25-N2c -> D25-N2b -> D25-N2a -> D25-R3/R3d/R3e never reaches D25-A, and blocked_by does not transit through the parent, so D25-N2 being downstream of anything buys this child nothing. SERIALIZER, named: same file crates/hylla-runtime/src/admission.rs, and same narrowest command -- this node runs cargo nextest run -p hylla-runtime -E test(admit) plus cargo test --doc -p hylla-runtime, and every D25-A child runs -p hylla-runtime on the one gate target dir. DIRECTION from the records: this droplet replaces the AdmissionRecord argument with an opaque proof type whose ONLY constructor is admit, and admit is what D25-A delivers, so D25-A is upstream and the reverse edge would be the cycle. D25-A has empty blocked_by; no CYCLE line after the batch."
+    }
+  ],
   "outcome": null
 }
