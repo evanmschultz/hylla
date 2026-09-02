@@ -11,7 +11,7 @@
   "risky": false,
   "blocked_by": [
     "DD-DOC-FIX2",
-    "DD-DOC-FIX2-build-qa-falsification-r2"
+    "DD-DOC-FIX2-build-qa-falsification-r3"
   ],
   "paths": [
     "crates/hylla-doc/src/gate.rs",
