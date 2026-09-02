@@ -11131,11 +11131,30 @@ docstrings now say exactly that.
 DOES NOT PROVIDE.** In this file the test's docstring claimed it "catches an inverted operand order" — it
 did not, and **that false sentence is why the gap survived three prior adversarial passes**: every reader
 was told the property was already held. The round-1 repair then ADDED TWO MORE of the same class, and
-those were the load-bearing argument for the tier I ratified. Sibling instances: `hylla-mcp`'s fixture
-docstring claiming built names are "non-special-caseable" when `generated_duplicate_names()` is callable;
-`MD-39`'s `validation_plan` asserting both production search paths rank through `search_weighted` when
-MCP vector mode never enters the blend; and a size-goal docstring predicting that one dependency bump
-"cannot" turn the goal into a veto — an absolute claim about future measurements no code can guarantee.
+those were the load-bearing argument for the tier I ratified. Sibling instances: `MD-39`'s
+`validation_plan` asserting both production search paths rank through `search_weighted` when MCP vector
+mode never enters the blend — **since REPAIRED, and the record now states the correction**; and a
+size-goal docstring predicting that one dependency bump "cannot" turn the goal into a veto — an absolute
+claim about future measurements no code can guarantee.
+
+> **CORRECTION, same day, and it is an instance of the very defect this entry rules on.** The paragraph
+> above originally listed a third sibling instance: `hylla-mcp`'s fixture docstring "claiming built names
+> are `non-special-caseable`". **THAT QUOTATION IS FABRICATED AND THE INSTANCE IS WITHDRAWN.** The string
+> `non-special-caseable` does not occur anywhere under `crates/` and never has — `rg` exits 1, and
+> `git log -S` over `crates/` returns empty. The real bytes at `crates/hylla-mcp/src/lib.rs:1590-1591`
+> read: *"Fixture package names are BUILT, not spelled, and there are several of them, so an identity
+> special-cased on a literal name cannot satisfy this."* **That sentence does not assert the guarantee I
+> attributed to it** — `generated_duplicate_names()` being callable is not a *literal-name* special-case,
+> so it does not falsify from its own file the way the other instances do. **PROVENANCE OF THE ERROR:**
+> the phrase originated as a LENS'S PARAPHRASE, was carried forward through `CM-10`'s node comments, and
+> I then promoted it into QUOTATION MARKS in an append-only ratified record without reading the source
+> bytes. That is a false guarantee about a false guarantee, and it is exactly the compression defect this
+> project keeps producing: **a restatement of a verified finding is where the defect enters, so paste the
+> bytes rather than paraphrase them.** The instance count in the header therefore overstates by one.
+> **A CONTRIBUTING HAZARD, worth knowing before trusting any search output here:** the QA pass that caught
+> this reported that `rtk`-rendered `rg` output ABBREVIATED the identifier `generated_duplicate_names` to
+> `n` in displayed lines while exit codes stayed truthful. **Rendered search text is not evidence; the
+> exit status and a `Read` of the hit are.**
 **A false guarantee is worse than no comment, because it TERMINATES THE SEARCH for exactly the defect
 that is present.** When a droplet touches a file, sweep the WHOLE file's docstrings against the code, not
 only the sentences it edited.

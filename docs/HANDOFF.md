@@ -88,7 +88,16 @@
 >   **THERE ARE AT LEAST THREE DISTINCT e2e FLAKES, not one**: the `graph.spec.ts` timeout above;
 >   `settings-harness.spec.ts:197` at 2/16, failing in OPPOSITE directions (a row missing after a
 >   write, a row surviving a delete — both non-durable under load); and `graph-data.spec.ts:85` at
->   1/16 reporting `renderer: missing`. **None is owned by any cascade node.**
+>   1/16 reporting `renderer: missing`. **The latter two are unowned. THE FIRST IS ALREADY OWNED BY
+>   `MD-42`, WHICH SHIPPED — and the actionable gap is that its mitigation was applied to only ONE of
+>   the specs that needs it.** `MD-42` diagnosed exactly this mechanism (the grid sweep costing ~12s
+>   serially and inflating to ~29s under six workers against a 30s budget) and mitigated
+>   `graph-canvas.spec.ts` with `test.setTimeout(90_000)` plus `describe.configure({ mode: "serial" })`.
+>   **`graph.spec.ts` received the serial mode and NO timeout bump**, so its own copy of `scanForNode`
+>   still runs against Playwright's DEFAULT 30s — `playwright.config.ts` sets no top-level `timeout`.
+>   **`scanForNode` is duplicated in THREE specs** (`graph.spec.ts`, `graph-canvas.spec.ts`,
+>   `graph-scale.spec.ts`), which is why a per-spec mitigation missed one. Raising `graph.spec.ts`'s
+>   budget is the obvious next step and is NOT yet done; de-duplicating the helper is the durable fix.
 >   **⚠ NO PLAYWRIGHT TRACE IS OBTAINABLE FROM THE STANDARD COMMAND, AND THIS IS WHY THE ABOVE WENT
 >   UNDIAGNOSED FOR SO LONG.** `playwright.config.ts` sets `trace: "on-first-retry"` while local
 >   `retries` is 0, so ZERO trace archives are ever written, and `error-context.md` is wiped by the
@@ -110,9 +119,12 @@
 >   fake an absence, but it also erased PARAGRAPH boundaries, so splitting the two warning sentences
 >   into separate paragraphs reconstructed the span and `repo --help` escaped unreported. Both halves
 >   are now repaired — a paragraph ends a candidate span, and the surface set is DERIVED FROM CLAP'S
->   COMMAND TREE rather than enumerating two objects, so a future subcommand or alias is covered
->   without editing the test. · `ECR-1`'s twins ran: proof SUPPORTED, falsification REFUTED (see the
->   identity-oracle note above).
+>   COMMAND TREE (`get_subcommands`/`get_all_aliases`) rather than enumerating two objects. **BOUNDED,
+>   and the code's own docstring says so where this prose once did not: the walk is rooted at `ingest`
+>   and the `repo` SUBTREE, and `ingest` itself is pushed with `recurse = false` — so a NEW
+>   LSP-running sibling of `repo` under `ingest` would NOT be walked.** Aliases and anything under
+>   `repo` are covered without editing the test; a new sibling is not. · `ECR-1`'s twins ran: proof
+>   SUPPORTED, falsification REFUTED (see the identity-oracle note above).
 >   **STILL OPEN AND UNRUN: `MD-38-build-qa-falsification-r2` and the three UNRUN proof twins in
 >   cascade 17 (`MD-39`, `MD-41`, `MD-42`) — all DL-213 gaps.** `MD-39`'s record has been repaired (its
 >   `paths`/`crates` were empty and its `validation_plan` asserted a FALSE parity claim) but its
@@ -624,8 +636,10 @@
 >   one-seal check. The structural violation is the DOWNSTREAM SYMPTOM of the tooling gap, so do not
 >   try to repair it inside the affected cascade: `kind` and `structural_type` are unsettable (gap 6)
 >   and retiring the surplus record would need a deletion, which requires developer approval nobody
->   has sought. Cascade 27 is the worked example — both its seals are now `failed`, `SZ-BUMP` is
->   terminally wedged behind the second one, and its own seal verdict's single owed orchestrator
+>   has sought. Cascade 27 is the worked example — both its seals are still `failed`, and `SZ-BUMP` WAS
+>   terminally wedged behind the second one until a DL-237 exit was taken and the edge removed; **it has
+>   since SHIPPED, so the two-seal defect persists while the wedge it caused does not.** Its seal
+>   verdict's single owed orchestrator
 >   command was STALE: executed this session `node.py` returned *"REFUSED: SZ-BUMP is not blocked_by
 >   'SZ-SEAL' — nothing to remove"*, the edge having already been migrated. **The refusal is the
 >   guard working**, and it is recorded because applying that command as written would have changed
@@ -1114,8 +1128,11 @@ passed / 0 skipped; Playwright 115 passed / 68 skipped.** Hosted `ci` concluded 
 `4837f570`**, the exact pushed SHA.
 **THE SKIPPED TIERS, NAMED — a reported SKIP is not a false pass, but it is not a pass either.**
 (1) **slim-sidecar size check SKIPPED** — "pending Q4 feature matrix"; the full-CLI check PASSED at
-**37.83 MiB against a 38 MiB goal, 0.17 MiB of headroom**, which is tight enough that the next
-sizeable feature trips it (DL-111: a measured goal, so that is a rebaseline conversation, never a
+**37.83 MiB against the 38 MiB goal in force AT THAT TIME, 0.17 MiB of headroom.** ⚠ **BOTH FIGURES
+ARE SUPERSEDED — the goal is now 40 MiB (DL-252, landed in `xtask/src/size.rs`) and the current
+headroom is 2.15 MiB. Re-derive from `cargo xtask size`; do not read a size figure out of this
+paragraph.** The tightness concern below was real at 0.17 MiB and is what motivated the bump
+(DL-111: a measured goal, so that is a rebaseline conversation, never a
 veto). (2) **Playwright's 68 skips are the documented default-run skips** — `search.spec.ts` and
 `graph-scale.spec.ts` need the devserver run with `--db` on the DL-104 fixture, so **a green e2e
 tier is NOT evidence for FE2 search or FE3b scale**. (3) 17 env-gated workspace skips.
@@ -1178,7 +1195,8 @@ click never arrives.
 Cosmos's own pick does not resolve to the ids it names — desktop measured `hoverHits 3, idMatches 0`,
 every candidate resolving to that node's childless child. Tablet mis-resolves identically and passes
 only by coincidence, so `graph-canvas.spec.ts:511` is not exercising what it claims AT ANY VIEWPORT.
-Owned by `MD-41`, **and it is the ONE remaining e2e failure** — the oracle is `idMatches`, never a
+Owned by `MD-41`. ⚠ **THE "ONE REMAINING e2e FAILURE" CLAIM THAT STOOD HERE IS SUPERSEDED — §0-START
+now records AT LEAST THREE distinct intermittent e2e failures.** — the oracle is `idMatches`, never a
 green spec, because the spec already passes at two viewports without measuring anything.
 **AND ONE GENUINE FLAKE, worth separating precisely because its neighbours are not flake:**
 `scanForNode` costs ~12s serial and ~29s under six workers against a 30s budget — passes landed at
