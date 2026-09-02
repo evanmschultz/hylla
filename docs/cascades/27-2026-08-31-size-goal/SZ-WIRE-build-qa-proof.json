@@ -1,0 +1,45 @@
+{
+  "id": "SZ-WIRE-build-qa-proof",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the operand-type lock",
+  "objective": "Is SZ-WIRE's claim SUPPORTED. It claims the UNCONSTRUCTIBLE tier: two distinct newtypes make a size-gate operand swap a COMPILE ERROR rather than a silent behaviour inversion, and -- the stronger half of the claim -- that RAW u64 NO LONGER REACHES THE CALL SITE AT ALL, so even the weaker mutant of wrapping the correct value in the wrong newtype cannot be written there. It further claims the change is a PURE REFACTOR at runtime. THIS LENS HOLDS NO Edit AND NO Write, so every clause here is executable READ-ONLY or by compiling unmodified code.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-WIRE"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. The UNCONSTRUCTIBLE claim holds in the sense that matters: re-derive every route by which a value can reach check_budget's two parameters and confirm that NO raw u64 constructor is in scope at the call site -- the measured value must come only from filesystem metadata and the budget only from the MiB constructor. REFUTING OBSERVATION: any public or in-module path that lets a caller build either newtype from an arbitrary u64 at the call site, which would reduce the lock from unconstructible to a one-word edit and make the recorded tier WRONG. Audit the builder's compile-error observation against its recorded tool-call stream rather than re-applying the mutant; this persona cannot mutate.",
+    "GUARD, may only say NO: the change is a PURE REFACTOR at runtime. cargo xtask size still reports PASS at the real measured size against the 40 MiB goal with correct headroom, the overage arithmetic is unchanged, and the two pre-existing exact-overage tests still lock it at 4096 and 1 bytes. REFUTING OBSERVATION: any change in reported figures or in the breach message."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask. Expect 36 of 36. Report SELECTED names -- nextest test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size, exit status captured on its own line with NOTHING after the command. Confirm PASS and re-derive the measured figure and headroom rather than copying them.",
+    "AUDIT, NOT MUTATION, AND THIS IS DELIBERATE. The compile-error observation was produced by the builder, which holds Edit. Reconcile it against the recorded tool-call stream and the real bytes. NOTE the audit streams record TRUNCATED tool INPUTS and NO results, so state plainly what they can and cannot corroborate.",
+    "SECTION 8 CHECK ON THE ONE DOCSTRING SZ-WIRE EDITED: it previously claimed the test catches an inverted operand order, which was FALSE and is why the gap survived three prior passes. Confirm the replacement states only what is true -- the test holds the comparison DIRECTION, the signature holds the operand ORDER -- and that no dated provenance or round narrative was introduced."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ-WIRE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
