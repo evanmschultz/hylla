@@ -1,0 +1,46 @@
+{
+  "id": "ECR-2",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the never-shared-corpus claims outside the artifact spec's reach",
+  "objective": "A cross-family lens found the false-comment inventory incomplete. Beyond the block ECR-1 owns at app/tests/e2e/graph-data.spec.ts:112-114, equivalent false never-shared-corpus / no-pollution claims live at graph-data.spec.ts:41-43 and :128-130, at graph.spec.ts:32-34 and :318-319, and in production at app/src/.../useGraphData.ts:68-69. ECR-1's paths cannot reach the last two files. EVERY ONE OF THESE ASSERTS THE COUPLING THAT IS ACTUALLY WRONG: the specs DO mutate the shared artifact list, which artifacts.spec.ts reads - that is the whole defect this cascade exists for. Leaving them would leave the repo asserting in five places the thing the repair disproves. Every line number is a HINT to RE-DERIVE, and useGraphData.ts's path in particular was reported without a full prefix.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-SEAL",
+    "ECR-1"
+  ],
+  "paths": [
+    "app/tests/e2e/graph-data.spec.ts",
+    "app/tests/e2e/graph.spec.ts",
+    "app/src/modules/graph/lib/useGraphData.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE OBSERVABLE: no comment in the named files claims the e2e ingests do not touch the shared corpus. REFUTING OBSERVATION: any surviving never-shared / no-pollution claim, found by searching the claim's SHAPE rather than one phrasing - a search narrowed to a single wording is the sampling defect this cascade is about.",
+    "GUARD, may only say NO: no behaviour changes. This droplet edits COMMENTS only, including the production comment in useGraphData.ts. REFUTING OBSERVATION by review of the diff - any change to an assertion, a selector, or a code path.",
+    "GUARD, may only say NO: no correction narrative replaces them. HYLLA.md section 8 bans was-X-now-Y, dated provenance and round references in every .md AND every comment, and this repo INGESTS its own source, so a changelog comment poisons the summary generated from it. REFUTING OBSERVATION: any replacement naming a date, a round, or a prior wording."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST: env -C app pnpm exec playwright test tests/e2e/graph-data.spec.ts tests/e2e/graph.spec.ts. Comments only, so behaviour must be unchanged; report SELECTED names AND count.",
+    "NO FALSIFIER IS CLAIMED AND THAT IS DELIBERATE, NOT AN OMISSION: a comment carries no runtime observable, so there is no mutation that can redden a test. Under DL-241 this droplet is a GUARD-ONLY unit whose acceptance is falsifiable BY REVIEW OF THE DIFF and by the shape-search above. Saying so plainly is required rather than dressing a review check as an oracle.",
+    "PLAYWRIGHT IS EXCLUSIVE - one agent at a time on port 4952."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
