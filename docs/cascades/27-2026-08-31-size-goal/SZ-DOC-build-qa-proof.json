@@ -1,0 +1,45 @@
+{
+  "id": "SZ-DOC-build-qa-proof",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the size-gate docstring tier correction",
+  "objective": "DL-213 DEBT CARRIED BY THE CASCADE-27 DL-237 EXIT, NOT CANCELLED BY IT. SZ-DOC removed five docstring sentences in xtask/src/size.rs that asserted a guarantee the code does not provide, and restated the seal at the honestly-labelled GUARD tier naming what it MISSES. The overclaims were ratified by the orchestrator TWICE before an independent lens refuted the UNCONSTRUCTIBLE tier by composing an inversion out of ONLY the two sanctioned constructors. THIS LENS RUNS NO CARGO -- the claim is entirely about whether prose matches code, and the size task builds the release CLI which would collide with a live lane.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. Every docstring in the file states only what the code guarantees, and the seal docs NAME WHAT THE GUARD MISSES rather than asserting coverage. The five overclaiming sentences are GONE: that neither type accepts the other quantity, that either constructor admits only its intended source, that the comparator is the only effective source of raw material, and that operand pairing is held by the seal. REFUTING OBSERVATION: any surviving sentence a reader could falsify FROM THIS SAME FILE, or any new sentence claiming a property the guard does not hold.",
+    "GUARD, may only say NO: the guard REAL value is stated plainly rather than the docs being merely deleted. It closes bare transposition, direct field access, tuple construction from outside, and destructuring -- that is the realistic ACCIDENT and it is genuinely closed. A reader must learn what protection exists, not just that it is imperfect. REFUTING OBSERVATION: docs stripped to silence, leaving a reader unable to tell what the seal buys.",
+    "GUARD, may only say NO: the named escapes are ACCURATE. Safe composition through the sanctioned constructors, Debug-based adapters, result-field laundering, boundary-widening edits and transmutation are each independently sufficient. VERIFY EACH IS REALLY OPEN rather than accepting the list -- a docstring naming a false escape is as bad as one hiding a real one. REFUTING OBSERVATION: a listed escape that is actually closed, or an open escape the list omits.",
+    "GUARD, may only say NO: no comment carries decision history, a date, a round reference or a DL number as narrative. Section 8 bans it in every comment, and Hylla INGESTS this repository -- a history-laden comment teaches the graph our changelog instead of our system. REFUTING OBSERVATION: any such construction surviving."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY AND NO CARGO. The claim is prose-versus-code; run neither the xtask suite nor the size task, because the size task builds the release CLI through hylla-settings and a builder is live in that crate.",
+    "Read the WHOLE file docstring set against the code, not only the sentences the droplet edited. Section 8 requires the whole-file sweep when a droplet touches a file, and this project has shipped false-guarantee docstrings three times in one day.",
+    "ATTEMPT TO CONSTRUCT each named escape by reading the type definitions and their visibility. Do not compile -- reason from the bytes and say plainly which you could not settle without compiling.",
+    "Use rg, NEVER grep -- grep here is ugrep and rejects --no-ignore, so a suppressed search prints nothing and reads exactly like a clean zero-hit result."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ-DOC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

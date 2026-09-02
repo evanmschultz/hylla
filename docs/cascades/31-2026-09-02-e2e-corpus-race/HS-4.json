@@ -1,0 +1,51 @@
+{
+  "id": "HS-4",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the harness write paths reuse the database busy-retry contract",
+  "objective": "RE-CUT OF HS-3, WHICH WAS BLOCKED ON A PLANNER PATHS UNDER-CUT -- MINE, AND THE THIRD THIS SESSION. Same seam, same oracle, paths widened to the files the fix actually touches. READ THE HS-3 OUTCOME; it did real work you must not repeat. THE DEFECT: hylla-settings harness WRITE paths issue bare calls with no busy timeout and no retry, so a concurrent second-process writer makes them return a locked-database error that reaches the caller as a 500. HYLLA.md section 9 records a bounded eight-execution BUSY-retry budget as the storage boundary behaviour; that retry exists ONLY on the settings-create path, so section 9 describes coverage the harness path lacks. THE TWO OPEN QUESTIONS ARE ANSWERED -- DO NOT RE-LITIGATE THEM. There is NO busy timeout anywhere in hylla-settings; the precedent exists one crate over in hylla-audit. Journal mode is DELETE, not WAL, and the permanent DL-164 CI lock ASSERTS delete because a WAL switch would relocate bytes into sidecars and make its secret scan VACUOUS. So WAL is doubly excluded. THE REMEDY IS SETTLED ON A POSITIVE ARGUMENT: extend the EXISTING settings-create retry rather than adding a busy timeout, because it satisfies the no-rival-policy guard by construction and makes section 9 TRUE of the harness path -- needing no constitution edit. SCOPE CORRECTED FROM HS-3 FINDINGS: harness_list did NOT reproduce under a real second connection and READS ARE NOT PROVEN VULNERABLE by that arm -- do NOT assert a read-path oracle you cannot observe. And seed_default_harness_profiles issues the same bare call in a loop and IS exposed; HS-3 objective omitted it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/settings.rs",
+    "crates/hylla-settings/src/retry.rs",
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE, AND HS-3 HANDED YOU A PROVEN RED -- USE IT RATHER THAN INVENTING ONE. A harness WRITE contending with a REAL second connection holding an uncommitted immediate transaction SUCCEEDS once the holder commits, rather than returning the locked-database error. HS-3 observed that error today on upsert and on delete at primary code 5. Reproduce the RED FIRST, then repair, then promote the probe to a PERMANENT test. REFUTING OBSERVATION: the contender still failing after the holder commits.",
+    "GUARD, may only say NO: ONE retry policy, not two. The contract moves to a SHARED crate-internal home and settings-create calls the SAME code path unchanged, so its existing classification and bound tests stay green AS THE CONTRACT LOCK. Two rival retry policies over one database is the defect this fix would otherwise create. REFUTING OBSERVATION: a duplicated bound, classifier or backoff; or a settings-create test needing modification.",
+    "GUARD, may only say NO: the budget is BOUNDED and failure past it is LOUD. Retrying forever converts a visible error into a hang, which is worse. REFUTING OBSERVATION: an unbounded retry, or a swallowed terminal failure.",
+    "GUARD, may only say NO: ONLY the retryable family is retried. An unrelated error must NOT be retried and must NEVER become a success. REFUTING OBSERVATION: any non-lock error retried or swallowed.",
+    "GUARD, may only say NO: NO read-path oracle is asserted. HS-3 showed list and get return Ok under a reserved lock, so a read clause here would be one no run can fail. REFUTING OBSERVATION: an acceptance clause about a read path that cannot be observed to fail.",
+    "GUARD, may only say NO: journal mode is UNCHANGED and the permanent DL-164 CI lock stays green UNMODIFIED. It asserts delete mode, and that assertion is what keeps its secret scan non-vacuous. REFUTING OBSERVATION: a journal-mode change, or any edit to that test file -- if your remedy needs one, report BLOCKED."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings. Expect 144 passed. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "REPRODUCE WITH A REAL SECOND CONNECTION, not a mocked lock -- an existing real-lock test in this crate shows the technique. A simulated lock proves nothing about the real error family, and the family is exactly what must not be over-matched.",
+    "FALSIFIER, MUST GO RED, MUST MUTATE PRODUCTION CODE NOT A TEST: remove the retry from one harness write path and confirm the contention test reddens. Restore and confirm.",
+    "cargo check --workspace --all-targets --all-features, and cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings. Capture each exit status on its own line with NOTHING after the command; PIPESTATUS is empty in this shell so never pipe to tail.",
+    "SCHEDULING: hylla-settings is a dependency of hylla-mcp, hylla-fe-api and the devserver, so this blocks every Playwright lane and any hylla-mcp or hylla-cli work. Do not co-schedule."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
