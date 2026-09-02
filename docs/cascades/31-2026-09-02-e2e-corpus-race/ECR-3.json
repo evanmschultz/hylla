@@ -1,0 +1,42 @@
+{
+  "id": "ECR-3",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "assert artifact-list identity, not row count",
+  "objective": "THE ACCEPTANCE CLAUSE CANNOT FAIL FOR THE REASON IT STATES. artifacts.spec.ts claims the seeded fixture AND the spec's own provisioned artifact BOTH list, and a comment restates that the picker must show every tracked artifact and NOT A SUBSET. No assertion checks either identity. The only oracles are a not-zero-rows check and toBeGreaterThanOrEqual(2). CONCRETE COUNTEREXAMPLE IN THE REAL CORPUS STATE, which now holds three artifacts: a picker that renders graph-e2e-growth and artifacts-e2e-scope while OMITTING the seeded fixture yields rowCount 2 and the spec passes GREEN while both the acceptance clause and the not-a-subset claim are FALSE. This is the count-versus-identity defect, a sibling of the substring-match and enumerate-instead-of-range failures already recorded against this project: the check samples a PROPERTY OF THE SET while claiming a property of its MEMBERS. THE FIX IS ONE CALL AWAY AND ECR-1 ITSELF PUT IT IN REACH by adding the request fixture to this test, and app/tests/e2e/corpus-scope.ts ALREADY DEMONSTRATES THE PATTERN of comparing rendered identities against the backend. This is inherited weakness, but ECR-1 rewrote the comment and minted the clause, so HYLLA section 8's new-and-touched-material-conforms-NOW rule makes it owed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/artifacts.spec.ts"
+  ],
+  "crates": [
+    "app"
+  ],
+  "acceptance": [
+    "ORACLE. The test compares the SET OF RENDERED ARTIFACT IDENTITIES against the set returned by GET /artifacts on the live devserver, and fails when the rendered set omits any artifact the backend reports. It must assert IDENTITY MEMBERSHIP, never a count, and never a mere superset-or-equal on size. REFUTING OBSERVATION, and it MUST BE RUN AND GO RED: with the assertion in place, filter one known artifact out of the rendered rows in the page and confirm the test fails NAMING THE MISSING ARTIFACT. A count-based check passes that mutation, which is precisely why the count is not the oracle."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: env -C app pnpm exec playwright test tests/e2e/artifacts.spec.ts. Report passed and skipped counts per viewport.",
+    "FALSIFIER, MUST BE RUN AND GO RED, AND IT MUST DISCRIMINATE RATHER THAN MERELY RESPOND. Drop ONE artifact from the rendered set the assertion reads -- not from the backend response -- so the rendered set becomes a strict SUBSET of the backend set while its SIZE STAYS AT OR ABOVE TWO. The old count oracle passes that mutation and the new identity oracle must FAIL it, naming the omitted artifact. A mutation that also drops the count below two proves only responsiveness and does NOT discriminate identity from count; do not accept one.",
+    "FULL SUITE: env -C app pnpm test:e2e, to confirm no neighbouring spec regressed. Report passed and skipped counts. NOTE the suite is currently known NOT to be deterministically green -- one red in five runs was measured on graph.spec.ts node-detail at desktop-1280x800, cause UNKNOWN and owned by ECR-4. If you observe that specific failure, report it and do NOT treat it as caused by this droplet.",
+    "Finish with git status --porcelain -- app showing ONLY app/tests/e2e/artifacts.spec.ts modified."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
