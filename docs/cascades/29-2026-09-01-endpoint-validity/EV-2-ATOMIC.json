@@ -1,0 +1,44 @@
+{
+  "id": "EV-2-ATOMIC",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Give the promotion atomicity a standing regression lock",
+  "objective": "ATOMICITY IS ASSERTED BY THE ACCEPTANCE AND ENFORCED BY NOTHING THAT SURVIVES THE ROUND. EV-2 acceptance clause 3 declares that the embedding retirement is ATOMIC with the promotion - it runs inside the same libsql transaction as the node re-stamp and residue delete, so a failure anywhere leaves both untouched. That is TRUE of the current code. But the fixture close-value read is a DIAGNOSTIC eprintln, not an assertion, so the property rests entirely on TRANSIENT falsifiers that a builder ran once and then restored. TWO INDEPENDENT LENSES FOUND THIS. The proof lens graded it MINOR because the clause is declared a GUARD; the cross-family lens graded it MAJOR and demonstrated it: moving the sweep UNCHANGED into a SECOND transaction after the promotion commit left all 411 tests green. So the one structural property that makes the retirement safe under failure can be removed without a single test noticing. A GUARD is still allowed to have a standing recogniser, and this one needs it, because the mutation that breaks it is a plausible refactor rather than an exotic construction.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2-ORPHAN-INVARIANT"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "MOVING THE SWEEP OUT OF THE PROMOTION TRANSACTION TURNS A STANDING TEST RED, with no hand-injected error required. ORACLE: relocate the sweep to its own transaction after the commit; a test in the permanent suite must fail. Executed today, that mutation is invisible.",
+    "THE FAILURE IS OBSERVED AS A STATE, NOT AS A PANIC ORDERING. Read the committed node rows and embedding rows BEFORE unwrapping any result, so the assertion is reached whether the promotion returns Ok or Err. FIVE false reachability records have been written on this seam, every one naming an assertion the mutation never reached because the test aborted earlier.",
+    "NO BEHAVIOUR CHANGE AND NO PRODUCTION EDIT: test file only. If locking this property genuinely requires a production seam - a test-only hook or an injectable failure point - report BLOCKED and say what it would cost, rather than adding production surface silently to make a test possible."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,45 @@
+{
+  "id": "EV-2-SCOPE-AXES",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Grade all THREE scope components, not just artifact_id",
+  "objective": "THE FIXTURE CLAIMS TO GRADE THE SCOPE TRIPLE AND GRADES ONE THIRD OF IT. promote_sweep_scope.rs seeds its two scopes as two ARTIFACTS on the SAME branch main, with the same scope_kind. So the only axis it varies is artifact_id, and that is the only axis it can detect overreach on. A cross-family lens removed branch from all three sweep predicates - the candidate query, the verification query and the retirement UPDATE - and the whole suite stayed green at 411/411. Removing scope_kind alone did the same. A branch-wide predicate can therefore retire an orphan in ANOTHER BRANCH OF THE SAME ARTIFACT with nothing noticing. THE PRODUCTION CODE IS CORRECT - all three components are bound at every site - so this droplet adds NO behaviour change and closes a VERIFICATION gap. THE DEFECT IS MINE: EV-2 acceptance clause 2 says THE SCOPE TRIPLE IS GRADED, which is a DECLARED SCOPE WIDER THAN THE ACTUAL RECOGNISER, the dominant defect class in this repository, written into the clause that was supposed to prevent it. A branch is a LINE OF DEVELOPMENT and the same-thing key is the (artifact_id, branch) PAIR per DL-257, so an ungraded branch axis is not a technicality.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-2-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "REMOVING ANY ONE OF THE THREE SCOPE COMPONENTS FROM THE SWEEP PREDICATES TURNS THE FIXTURE RED. Not artifact_id alone - branch alone and scope_kind alone must each be independently detected. ORACLE: three separate production mutations, each dropping exactly one component, each going red. Executed today, two of those three stay GREEN.",
+    "THE FIXTURE VARIES EACH AXIS INDEPENDENTLY. It is not enough to add a third scope that differs on two axes at once - a construction differing in artifact AND branch cannot tell you which one was detected. Each out-of-scope orphan must differ from the promoted scope on EXACTLY ONE component.",
+    "NO BEHAVIOUR CHANGE AND NO PRODUCTION EDIT. The sweep is already correct; this droplet touches the test file only. Confirm by git diff that no file under src/ changed, and that -p hylla-storage-libsql is unchanged apart from what this droplet adds."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast",
+    "BASELINE: 411 run / 411 passed / 0 failed. There is NO red-by-design test in this crate - anything red is a real regression.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,45 @@
+{
+  "id": "EV-2-ORPHAN-INVARIANT",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Reassert the out-of-scope orphan AFTER the promotion, not only before it",
+  "objective": "THE FIXTURE CHECKS ITS OWN PRECONDITION AND THEN STOPS CHECKING IT. promote_sweep_scope.rs asserts before the promotion that S2 has zero open node rows and one open embedding - so it is genuinely an orphan - and asserts after the promotion that the S2 EMBEDDING is still open. It never re-asserts after the promotion that S2 still has ZERO OPEN NODE ROWS. A cross-family lens exploited exactly that: a production mutation that REOPENED closed nodes outside the promoted artifact during the promotion made S2 stop being an orphan, and the whole suite stayed green at 411/411, because an embedding whose node is open is legitimately left alone. THE ASSERTION S2 REMAINS AN UNTOUCHED ORPHAN IS STRONGER THAN WHAT THE TEST EXECUTES. A fixture that verifies its precondition only at the start cannot distinguish the sweep correctly leaving an orphan alone from the sweep leaving a NON-orphan alone for a different reason - and the second case is a silent pass for the wrong reason, which is the failure mode this whole cascade exists to catch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2-SCOPE-AXES"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE ORPHAN PRECONDITION IS RE-ASSERTED AFTER THE PROMOTION: S2 still has ZERO open node rows AND its embedding is still open. ORACLE: a production mutation that reopens a closed node outside the promoted scope turns this red. Executed today it stays green.",
+    "THE TWO HALVES ARE DISTINGUISHABLE. The post-promotion failure message must say WHICH invariant broke - the orphan ceased to be an orphan, or the embedding was retired - because they have different causes and a single merged assertion sends the next reader to the wrong place.",
+    "NO BEHAVIOUR CHANGE AND NO PRODUCTION EDIT: test file only. Confirm by git diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast",
+    "BASELINE: 411 run / 411 passed / 0 failed plus whatever EV-2-SCOPE-AXES added.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
