@@ -715,6 +715,105 @@ mod tests {
         }
     }
 
+    /// Hangul syllable position PER SCALAR, read off the Unicode NAME of each
+    /// scalar in the three blocks that carry conjoining jamo: `C` for a name
+    /// carrying `CHOSEONG`, `V` for `JUNGSEONG`, `T` for `JONGSEONG`, `.` for a
+    /// scalar carrying none — unassigned or another script.
+    ///
+    /// **A SECOND, INDEPENDENT DERIVATION — that is the whole point.** An
+    /// assertion that reads positions out of [`super::jamo_position`] or
+    /// [`super::CONJOINING_JAMO`] can only prove those two agree with EACH OTHER,
+    /// which a change moving both in step satisfies. This table is generated from
+    /// `unicodedata.name` at UCD 16.0 and cross-checked against
+    /// `unicode-segmentation` 1.13.3's generated `Hangul_Syllable_Type` L/V/T
+    /// ranges, so it moves only when Unicode does.
+    ///
+    /// PER SCALAR, not per range: a range encoding would let a boundary shift by
+    /// one scalar be re-expressed here as easily as in the code under test.
+    ///
+    /// A scan of the whole scalar space at generation found NO scalar carrying
+    /// one of the three name parts outside these blocks, so anything not covered
+    /// here occupies no syllable position.
+    const JAMO_NAME_TABLE: &[(u32, &str)] = &[
+        (
+            0x1100,
+            "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        ),
+        (
+            0x1140,
+            "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV",
+        ),
+        (
+            0x1180,
+            "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTTTTTTTTTTTTTTTTTTTTTTTT",
+        ),
+        (
+            0x11C0,
+            "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+        ),
+        (0xA960, "CCCCCCCCCCCCCCCCCCCCCCCCCCCCC..."),
+        (
+            0xD7B0,
+            "VVVVVVVVVVVVVVVVVVVVVVV....TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+        ),
+        (0xD7F0, "TTTTTTTTTTTT...."),
+    ];
+
+    /// The position [`JAMO_NAME_TABLE`] assigns `c`, or `None` where its name
+    /// carries no syllable-position part.
+    fn position_from_unicode_names(c: char) -> Option<super::JamoPosition> {
+        let cp = c as u32;
+        for &(start, run) in JAMO_NAME_TABLE {
+            let offset = cp.wrapping_sub(start) as usize;
+            if cp >= start && offset < run.len() {
+                return match run.as_bytes()[offset] {
+                    b'C' => Some(super::JamoPosition::Leading),
+                    b'V' => Some(super::JamoPosition::Medial),
+                    b'T' => Some(super::JamoPosition::Trailing),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
+    /// Renders a position for a failure message; [`super::JamoPosition`] carries
+    /// no `Debug` and does not need one in production.
+    fn label(p: Option<super::JamoPosition>) -> &'static str {
+        match p {
+            Some(super::JamoPosition::Leading) => "Leading",
+            Some(super::JamoPosition::Medial) => "Medial",
+            Some(super::JamoPosition::Trailing) => "Trailing",
+            None => "None",
+        }
+    }
+
+    /// Every jamo sits in the position UNICODE assigns it, ABSOLUTELY — not
+    /// merely consistently with the other transcribed table.
+    ///
+    /// The union guard above pins membership and cannot pin the SPLIT: moving the
+    /// medial/trailing boundary one scalar leaves the union byte-identical, and
+    /// `U+11A7` — a JUNGSEONG — would silently become a trailing consonant,
+    /// over-refusing `U+115F U+11A7`. Adding a scalar to BOTH tables at once
+    /// escapes it the same way. Deciding each position from
+    /// [`JAMO_NAME_TABLE`] instead closes both, over EVERY scalar rather than
+    /// sampled points, so no enumeration of the interesting scalars stands in.
+    #[test]
+    fn hangul_position_spans_match_the_unicode_name_of_every_scalar() {
+        for scalar in 0..=0x10_FFFF_u32 {
+            let Some(c) = char::from_u32(scalar) else {
+                continue;
+            };
+            let expected = position_from_unicode_names(c);
+            assert!(
+                super::jamo_position(c) == expected,
+                "{c:?} is {} by Unicode name, {} by span",
+                label(expected),
+                label(super::jamo_position(c))
+            );
+        }
+    }
+
     /// NFC composes a choseong-medial-final sequence into ONE syllable, so a full
     /// Old Hangul cluster and its precomposed spelling are the same profile —
     /// the composition identity rule, on the script the jamo class touches.
