@@ -1,0 +1,41 @@
+{
+  "id": "ECR-9-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the global-setup error surfacing",
+  "objective": "ECR-9 made the global-setup seeder surface its subprocess error. NOTE THE ORDERING: ECR-11 subsequently REFACTORED both sites into one shared runSeeder, so grade ECR-9 property AT THE CURRENT BYTES rather than against the intermediate shape it originally shipped. The property to verify is behavioural and survives the refactor: a failing seeder in global-setup surfaces the child own diagnostic, and global-setup runs on EVERY invocation so it is exercised unconditionally.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-11"
+  ],
+  "paths": [
+    "app/tests/global-setup.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. Force the seeder to fail for real -- a genuinely unresolvable target, not a stubbed throw -- and observe the child own error text reaching the setup failure. The ECR-9 builder did this by running the real exported globalSetup from a scratch directory whose computed workspace root has no manifest, so cargo failed at exit 101 with its own could-not-find message. REFUTING OBSERVATION: the child diagnostic absent from the surfaced failure.",
+    "GUARD, may only say NO: the success path stays silent and no environment or process value is interpolated. REFUTING OBSERVATION: seeder output on the green path, or a wider interpolation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the full e2e suite; global-setup executes unconditionally. Capture the exit status on its own line with NOTHING after the command, and do not pipe -- PIPESTATUS is empty in this shell.",
+    "pnpm exec tsc --noEmit -p tsconfig.e2e.json and the DIRECT biome binary. Note a PRE-EXISTING biome check finding on import organisation at global-setup.ts that predates both droplets; confirm it is pre-existing rather than reporting it as new."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

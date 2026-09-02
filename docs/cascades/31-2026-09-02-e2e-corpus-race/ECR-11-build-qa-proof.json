@@ -1,0 +1,42 @@
+{
+  "id": "ECR-11-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the bounded seeder capture",
+  "objective": "ECR-11 unified the two seed sites into one runSeeder, set an explicit per-stream capture limit, and made truncation announce itself. The builder derived the Node default BY EXECUTION (1048576 bytes per stream, child SIGTERMed at overflow so the exit code is lost too), showed the final compiler error vanishing with no notice on the old shape, and showed it present plus an explicit truncation notice on the new one at 12 MiB. Verify by re-deriving, not by reading the report.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/global-setup.ts",
+    "app/tests/e2e/kanban.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. Re-derive that the two sites are ONE implementation and that the limit is an explicit named constant, then confirm by execution that a child exceeding it yields a usable diagnostic AND an announcement naming the limit. REFUTING OBSERVATION: two surviving copies of the capture logic, an implicit limit, or truncation without a notice.",
+    "GUARD, may only say NO: a SHORT failing run is byte-identical to the pre-change message and carries NO truncation notice. The builder claims byte equality; VERIFY IT rather than accepting it. REFUTING OBSERVATION: added noise on a normal failure, or a notice on output that was not truncated.",
+    "GUARD, may only say NO: the bound genuinely bites and is not merely nominal, and no environment or process value reaches the surfaced text. REFUTING OBSERVATION: an unbounded read, or any leak beyond the child two streams."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cd app and run the full e2e suite against the live self-started backend. Capture the exit status on its own line with NOTHING after the command. NOTE: PIPESTATUS is empty in this shell, so a piped invocation yields NO status -- redirect to a log and read it, never pipe to tail.",
+    "pnpm exec tsc --noEmit -p tsconfig.e2e.json, and run biome via the DIRECT binary at ./node_modules/.bin/biome. TWO MEASURED WRAPPER ARTIFACTS, NEITHER A FINDING: pnpm lint through the rtk hook mis-routes to ESLint and exits 2 naming a missing config; biome through pnpm exec has printed no-issues while returning exit 1.",
+    "KNOWN UNOWNED FLAKE, do NOT attribute it to this droplet: settings-harness.spec.ts fails intermittently on desktop under fullyParallel and passes when re-run alone. It did NOT appear in the builder run; absence on one run is not evidence it is fixed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-11",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

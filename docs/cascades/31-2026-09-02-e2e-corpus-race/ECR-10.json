@@ -28,9 +28,9 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "PROVE THE JOB CATCHES A REAL FAILURE, DO NOT MERELY ADD IT. Introduce a deliberate type error in a file inside tsconfig.e2e.json include set, run the SAME commands the job runs, and observe non-zero. Then remove it and observe zero. A job added without a demonstrated red is untested config.",
-    "Run the exact commands locally from app/ with a frozen lockfile install, capturing each exit status on its own line with NOTHING after the command.",
-    "NOTE: pnpm lint through the rtk hook MIS-ROUTES to ESLint and returns a bogus exit 2 naming a missing eslint config. Invoke biome directly and do NOT encode the rtk wrapper into the workflow.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, AND IT IS THE WHOLE POINT: a CI job added without a demonstrated red is UNTESTED CONFIG, and a green run is also what a job that checks nothing produces. Introduce a deliberate TYPE ERROR in a file inside the tsconfig.e2e.json include set, run the EXACT commands the new job runs, and observe NON-ZERO. Then introduce a deliberate LINT violation in a linted directory and observe NON-ZERO again -- two arms, because a job can wire one command and silently drop the other. Remove both and observe zero. Report the failing output, not just the status.",
+    "Run the exact commands locally from app/ with a FROZEN-LOCKFILE install, capturing each exit status on its own line with NOTHING after the command. NOTE: PIPESTATUS is empty in this shell, so a piped invocation yields NO status -- redirect to a log and read it, never pipe to tail.",
+    "NOTE: pnpm lint through the rtk hook MIS-ROUTES to ESLint and returns a bogus exit 2 naming a missing eslint config, and biome through pnpm exec has printed no-issues while returning exit 1. Invoke the DIRECT biome binary and do NOT encode the rtk wrapper into the workflow. Neither wrapper artifact is a finding.",
     "Validate the workflow YAML parses. Do NOT push and do NOT trigger a CI run -- the orchestrator owns git and will pin CI to an exact SHA after the wave gate."
   ],
   "unknowns": [],
