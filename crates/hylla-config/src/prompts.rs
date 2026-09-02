@@ -26,6 +26,10 @@ use crate::provenance::Resolved;
 /// whose parser mints other raw kinds redeclares `prompts.node_types` in TOML
 /// and wins over this layer, kind by kind.
 ///
+/// The map is MANY-TO-ONE by design: a walked document root is the same
+/// semantic thing whether it arrived as a Markdown file (`doc.File`) or as a
+/// paged document (`doc.Doc`), so both declare the same semantic kind.
+///
 /// The required entries carry the EXPECTED registry key rather than leaving a
 /// consumer to derive one. A gate that authors its own pair-to-key table can
 /// only prove a pair resolves to SOME registered key, never to the RIGHT one.
@@ -42,6 +46,7 @@ node_types = [
   { raw = "code.Macro", semantic = "macro", required = [{ action = "summarize", key = "code.macro" }] },
   { raw = "code.Test", semantic = "test", required = [{ action = "summarize", key = "code.test" }] },
   { raw = "code.ConfigBlock", semantic = "config_block", required = [{ action = "summarize", key = "code.config_block" }] },
+  { raw = "doc.File", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
   { raw = "doc.Chunk", semantic = "paper_chunk", required = [{ action = "summarize", key = "paper.chunk" }] },
   { raw = "doc.Section", semantic = "paper_section", required = [{ action = "summarize", key = "paper.section" }] },
   { raw = "doc.Page", semantic = "paper_page", required = [{ action = "summarize", key = "paper.page" }] },
@@ -267,6 +272,86 @@ mod tests {
         assert_eq!(
             got.provenance,
             Provenance::Settings("prompts.node_types.code.Function".to_owned())
+        );
+    }
+
+    /// Ranges over EVERY shipped kind, not a sample: one settings override must
+    /// leave each other kind resolving from its own layer, value AND
+    /// provenance. Whole-table precedence would let a user who redeclares one
+    /// kind silently delete all the rest while the call still reads as success.
+    ///
+    /// Provenance is asserted per kind alongside the value because this crate's
+    /// contract IS provenance — right bytes badged to the wrong layer is the
+    /// same defect as wrong bytes.
+    #[test]
+    fn prompts_taxonomy_settings_override_of_one_kind_leaves_every_other_kind_on_its_own_layer() {
+        let builtin = builtin_node_types().expect("the shipped declaration parses");
+        let redeclared = "code.Method";
+        let (_dir, path, cascade) = file_cascade(
+            "[prompts]\nnode_types = [{ raw = \"code.Method\", semantic = \"file-method\", \
+             required = [{ action = \"summarize\", key = \"code.method\" }] }]\n",
+        );
+        let stored = node_type("stored-fn", "summarize", "code.function");
+        let settings = BTreeMap::from([(RAW.to_owned(), stored.clone())]);
+
+        for (raw, builtin_value) in &builtin {
+            let got = resolve_node_type(raw, &cascade, &settings)
+                .unwrap_or_else(|err| panic!("overriding {RAW} deleted {raw}: {err:?}"));
+
+            let (want_value, want_provenance) = if raw == RAW {
+                (
+                    stored.clone(),
+                    Provenance::Settings(format!("{NODE_TYPES_KEY}.{raw}")),
+                )
+            } else if raw == redeclared {
+                (
+                    node_type("file-method", "summarize", "code.method"),
+                    Provenance::File(path.clone()),
+                )
+            } else {
+                (builtin_value.clone(), Provenance::Default)
+            };
+
+            assert_eq!(got.value, want_value, "{raw} resolved from the wrong layer");
+            assert_eq!(
+                got.provenance, want_provenance,
+                "{raw} badged the wrong layer"
+            );
+        }
+    }
+
+    /// Cross-declaration guard: a raw kind THIS CRATE's ingest declaration names
+    /// as a file root must resolve on the prompt path, or two shipped
+    /// declarations disagree and a corpus rooted on a kind we ourselves declare
+    /// dies at enrichment on a map we ourselves shipped.
+    ///
+    /// GAP, stated because a guard that hides its bound is worse than none: this
+    /// ranges over the file-root inventory ONLY. The minted universe is larger
+    /// and mostly unreachable from here — `code.ImportTarget`, the nine tier-2
+    /// `code.<Family>` kinds, `doc.Page`/`doc.Chunk`/`doc.Section`,
+    /// `registry.SlotAnchor`, `ci.Workflow`, `build.*` and
+    /// `external.RetractionNotice` are minted in `hylla-ingest` with no
+    /// declaration this crate can read, and `code.<ParsedBlock.kind>` is
+    /// grammar-derived and OPEN, so no closed range over it exists at all.
+    /// An omission outside the file-root set is INVISIBLE to this assertion.
+    #[test]
+    fn prompts_taxonomy_resolves_every_kind_the_ingest_declaration_calls_a_file_root() {
+        let mut ingest = Cascade::new();
+        ingest.push(Layer::defaults(crate::INGEST_DEFAULTS_TOML).expect("valid defaults toml"));
+        let roots = crate::resolve_file_root_kinds(&ingest)
+            .expect("the file-root inventory resolves")
+            .value;
+        let mut taxonomy = Cascade::new();
+        taxonomy.push(Layer::defaults(PROMPT_TAXONOMY_DEFAULTS_TOML).expect("valid defaults toml"));
+
+        let unmapped: Vec<&String> = roots
+            .iter()
+            .filter(|raw| resolve_node_type(raw, &taxonomy, &BTreeMap::new()).is_err())
+            .collect();
+
+        assert!(
+            unmapped.is_empty(),
+            "declared file roots with no declared semantic kind: {unmapped:?}"
         );
     }
 
