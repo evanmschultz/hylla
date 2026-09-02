@@ -25,8 +25,9 @@ use camino::Utf8Path;
 use hylla_storage::BlobStore;
 use pdfium_render::prelude::*;
 
-use crate::gate::{PdfGateCaps, PdfGateError, PdfGateWarning, gate};
+use crate::gate::{PdfGateCaps, PdfGateError, PdfGateWarning};
 use crate::render::{render_config, render_page_to_png};
+use crate::screened::screen_then_parse;
 use crate::text::extract_page_text;
 
 /// The bblanchon `pdfium-binaries` release this workspace targets
@@ -168,28 +169,26 @@ impl DocLoader for PdfiumDocLoader {
         bytes: Vec<u8>,
         blobs: &B,
     ) -> Result<LoadedDoc, DocLoadError> {
-        // Structural gate FIRST, on the raw bytes, before the parse and before
-        // even the Layer0 store: a hostile PDF is rejected by pure-Rust lopdf, so
-        // rejected bytes are never parsed and no blob is written for a doc we
-        // refuse (SPEC §12.24). The native library and its process-global are
-        // already live — they are set up in `bind_at` — and that residency is not
-        // the hazard; reaching pdfium's parser is. Non-fatal warnings ride along
-        // on `GateReport`.
-        let report = gate(&bytes, &PdfGateCaps::default())?;
-
-        // Layer0 next, before rendering: stores the document's original
-        // bytes unmodified. `put` only borrows `bytes`, so this happens
-        // before `bytes` is moved into pdfium below — no defensive clone.
-        let raw_ref = blobs.put(&bytes, "application/pdf").await?;
-
-        // Parse + render + extract entirely synchronously: `PdfDocument`/
-        // `PdfPage` are FFI-backed handles into pdfium's process-global
-        // library state, so nothing here crosses an `.await` boundary while
-        // holding one — every page's PNG bytes + text are collected as
-        // plain owned `Vec<u8>`/`String` first, and only THEN (after the
-        // document is dropped) do the per-page blob-store `.await`s run.
+        // Gate, Layer0 store and parse are ordered by `screen_then_parse` rather
+        // than here, so the order is held by that function's own tests instead
+        // of by this comment (SPEC §12.24). `bytes` moves in, so pdfium cannot be
+        // handed them ahead of the gate without an explicit clone. The native
+        // library and its process-global are already live — set up in `bind_at` —
+        // and that residency is not the hazard; reaching pdfium's parser is.
+        //
+        // Render + extract stay synchronous: `PdfDocument`/`PdfPage` are
+        // FFI-backed handles into pdfium's process-global library state, so
+        // nothing crosses an `.await` while holding one — every page's PNG bytes
+        // + text are collected as owned `Vec<u8>`/`String` first, and only THEN
+        // (after the document is dropped) do the per-page blob-store `.await`s run.
         let config = render_config();
-        let document = self.pdfium.load_pdf_from_byte_vec(bytes, None)?;
+        let screened = screen_then_parse(bytes, &PdfGateCaps::default(), blobs, |b| {
+            self.pdfium.load_pdf_from_byte_vec(b, None)
+        })
+        .await?;
+        let raw_ref = screened.raw;
+        let report = screened.report;
+        let document = screened.parsed;
         let mut rendered = Vec::new();
         for (index, page) in document.pages().iter().enumerate() {
             let png = render_page_to_png(&page, &config)?;
@@ -217,7 +216,7 @@ impl DocLoader for PdfiumDocLoader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use camino::Utf8PathBuf;
     use hylla_blob_fs::FsBlobStore;
     use pretty_assertions::assert_eq;
@@ -230,7 +229,7 @@ mod tests {
     /// its page content stream. Written by hand here rather than vendored
     /// as a binary fixture so the exact bytes under test are visible in
     /// the diff.
-    fn minimal_pdf_bytes(body_text: &str) -> Vec<u8> {
+    pub(crate) fn minimal_pdf_bytes(body_text: &str) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(b"%PDF-1.4\n");
 
