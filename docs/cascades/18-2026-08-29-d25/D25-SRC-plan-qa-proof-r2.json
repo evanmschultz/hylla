@@ -1,0 +1,46 @@
+{
+  "id": "D25-SRC-plan-qa-proof-r2",
+  "cascade": "D25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "round-2 proof twin over the repaired secret-source plan",
+  "objective": "ROUND TWO, AND IT IS THE LAST AUTHORIZED ROUND UNDER DL-237. Round one split: this proof lens returned SUPPORTED with 32 of 32 symbols resolved, while the cross-family Sol falsification returned REFUTED with FIVE BLOCKING findings THIS LENS MISSED ENTIRELY. That asymmetry is the point of the round -- do not re-verify the symbol table, which held; verify that the five repairs actually CLOSE what was found rather than merely mentioning it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/18-2026-08-29-d25"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-settings",
+    "hylla-runtime",
+    "hylla-cli",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE. Each of the five round-one BLOCKING findings is CLOSED at the record bytes. ONE: the CLI droplet paths now reach the human-rendering site, so it is buildable rather than a one-file droplet that cannot render. TWO: the command droplet now has an OBSERVED timeout clause that an implementation storing the value and never using it must FAIL, plus distinct typed outcomes for spawn failure, timeout and kill, which have no child exit status. THREE: the resolved-secret type now carries its OWN rendering oracle over both Debug forms -- without it a routine derive reintroduces exactly the leak D25-REDACT repaired, while every other clause still passed. FOUR: the doctor droplet now names an ENUMERATED scope set in code, so an invented empty scope cannot satisfy a completeness claim that previously had no completeness oracle. FIVE: the settings sub-plan no longer asserts no-value-by-any-route, which was FALSE because ordinary harness argv is already persisted verbatim. REFUTING OBSERVATION: any of the five still open, or closed only in prose while the acceptance clause is unchanged.",
+    "GUARD, may only say NO: no repair INTRODUCED a new defect. Re-read every clause that was edited and check it still carries a refuting observation a run could produce and is not satisfiable by an inert change. REFUTING OBSERVATION: an edited clause that no execution can contradict.",
+    "GUARD, may only say NO: the two CORRECTED factual claims in the parent objective are now true -- that the desktop secrets module IS actively consumed by the frontend, and that the crate-placement argument now rests only on the env-guard rather than on a dependency prohibition that does not exist. REFUTING OBSERVATION: either correction itself wrong."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read the repaired records and the cited production bytes. Use rg, NEVER grep -- grep here is ugrep and rejects --no-ignore, so a suppressed search prints nothing and reads exactly like a clean zero-hit result.",
+    "READ-ONLY. No cargo suites -- other lanes are live. Do not re-derive the full symbol table; round one resolved 32 of 32 and that result stands."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-SRC",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

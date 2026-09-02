@@ -910,6 +910,23 @@ pass as a variable name. **THE RESIDUAL, which the code's own docstring states:*
 runs all stay under 16 bytes remains indistinguishable from a name. Two lenses in two cascades
 converged on this family independently; do not read the closed legs as closing it.
 
+**⚠ DL-164 IS ENFORCED OVER THE `env` MAP ONLY, WHILE HYLLA.md §1 STATES IT AS A WHOLE-RECORD RULE —
+`argv` IS AN UNGUARDED ROUTE TO THE SAME OUTCOME.** Byte-verified 2026-09-02 by a cross-family lens and
+re-derived by the orchestrator: `crates/hylla-settings/src/harness.rs` serializes the declared `argv` to
+JSON and persists it VERBATIM at both the upsert and seed paths, with no content restriction. The
+permanent CI lock `crates/hylla-settings/tests/secret_on_disk.rs` places its sentinel ONLY in
+`profile.env`; its own `argv` is an innocuous fixed vector. **So a user who declares a harness `argv`
+containing a literal key stores it in plaintext today and nothing fires.** §1 says *every write path MUST
+reject before serialization* — that is NORMATIVE ARCHITECTURE, so this is a CONFORMANCE DEFECT tracked
+here, never a repeal of the rule.
+**THIS IS NOT AN EXPLOIT and must not be written up as one**: it is the operator's own secret, in their
+own local database, by their own declaration. **THE CONSEQUENCE THAT MATTERS IS FOR PLANNING:** any
+droplet asserting "no secret value reaches `settings.db` by ANY route" is asserting something FALSE, and
+refusing a future `command`-source argv would NOT make it true, because ordinary harness argv remains an
+equivalent route. A shape-based argv refusal is probably the WRONG remedy — argv legitimately carries
+model names, paths and flags, and the env-var-name paste-shape refusal has no honest analogue here.
+Owned by `D25-ARGV` (research + recommendation, not implementation).
+
 **A CAPABILITY BOUNDARY IN OUR OWN TOOLING WAS MEASURED OPEN, AND ONE LEG IS NOW CLOSED.**
 `.claude/hooks/subagent_gate.py` is what makes "git is orchestrator-only" and "planner and QA
 personas do not write files" true rather than merely stated. A lens EXECUTED five bypasses.
