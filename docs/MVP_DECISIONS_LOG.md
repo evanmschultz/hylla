@@ -10807,6 +10807,13 @@ BLOCKER stands; the 1314 non-proof `both write` FAILs turning out to be the same
 > **CASCADE 15's ACTIONABLE SET IS 11, NOT 9** — 81 − 70 = 11: 6 SPLIT VERDICTs, 3 TERMINAL BLOCKERs,
 > 2 others. The 81/70 figures re-derive exactly.
 >
+> **THE SHARPEST STATEMENT OF THIS ENTRY'S THESIS IS NOT A PERCENTAGE — IT IS THAT ONE CASCADE IN
+> THIRTY-TWO CAN REACH GREEN.** Measured 2026-09-02 by running the checker over every directory under
+> `docs/cascades/`: **GREEN=1, RED=31.** A gate that essentially no unit can pass is not a gate; it is
+> a constant. That is why `RESULT: RED` stopped being read, and why the SPLIT VERDICTs and TERMINAL
+> BLOCKERs — the failures that actually wedge droplets — sit invisible inside it. *Falsifiable: a
+> re-derivation finding materially more than one GREEN cascade without the `both write` rule changing.*
+>
 > **THE INSTRUMENT'S LATENT DEFECT IS WORSE THAN STATED, AND DID NOT FIRE.** All 30 dirs emit exactly
 > one `RESULT:` line, none errored, no timeout could trigger — so the totals are not undercounted for
 > this reason. But `writer_rule_impact.py` reads only `.stdout` and **never checks `returncode` and
