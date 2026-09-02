@@ -82,6 +82,11 @@
       "ts": "2026-09-02T02:45:00Z",
       "author": "orchestrator",
       "body": "BUILT AND THE LAST RED TEST IS GREEN. Orchestrator-verified INDEPENDENTLY on a quiet tree: cargo nextest run -p hylla-storage-libsql --no-fail-fast reports 411 tests run, 411 passed, 0 skipped, 0 FAILED. probe_gdd_commit_route_deleted_node_still_returned_by_top_k, red by design since f6f72cba and never previously green, now PASSES UNMODIFIED. Both probe blobs read their anchored ids after the work; vector.rs is BYTE-IDENTICAL to HEAD, so falsifier 2b transient mutation was fully restored; scope held to promote.rs plus the new test file. NOT ACCEPTED - DL-213 twins owed. A BYTE-FALSE CLAIM IN THIS RECORD, MINE, FOUND BY THE BUILDER AND CORRECTED IN acceptance[3]: I wrote that a working-band close snapshot is REJECTED BY THE HELPER FAIL-LOUD ARM and surfaces as a typed CasDrift rather than a silent skip. That is false. vector.rs:973-979 pushes a GDD-working-band bounding close onto deferred and CONTINUES, and vector.rs:1006 exempts exactly those rows from the verification read - so a mis-placed sweep returns promote=Ok(Snapshot(3000000)) with the orphan STILL OPEN. Executed by falsifier 3a. The wiring is still fully graded, by the oracle and by the S1 half, but by a DIFFERENT MECHANISM than I claimed, and a builder trusting my sentence would have looked for an error that never arrives. THE SAME CLAIM ALSO APPEARS IN THIS NODE objective, in the phrase which the EV-1 helper rejects loudly by design. IT IS SUPERSEDED BY THIS COMMENT AND BY acceptance[3]. It is corrected here rather than in the field because node.py set requires the entire objective inline and retyping sixteen hundred words to fix one clause is how paraphrase errors get introduced - the tradeoff is stated rather than hidden. FALSIFIER QUALITY WORTH KEEPING: 2a and 2b land on DIFFERENT assertions, and under 2b the ORACLE PROBE STAYED GREEN while the new fixture went red - the fixture catches what the probe cannot, which is the whole reason the scope clause exists. 3b-i versus 3b-ii is the discriminating pair for atomicity: the same injected error, differing only in whether the sweep sits inside the transaction, yields a rolled-back versus a committed node close."
+    },
+    {
+      "ts": "2026-09-02T03:00:00Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR. Cross-family falsification still owed. THE LENS ANSWERED THE QUESTION THAT ACTUALLY MATTERED - is the probe green for the RIGHT reason. Evidence: git diff --stat f6f72cba HEAD on both probe files is EMPTY, git log shows a single commit on each, neither carries an ignore attribute, the assertions are intact, and git show --stat 20a605ed does not touch a probe file at all. The pass comes from promote.rs:386, the only production byte added. IT ALSO CONFIRMED MY CORRECTION AGAINST THE BYTES: vector.rs:976-979 pushes a working-band bounding close onto deferred and CONTINUES with no error arm, and vector.rs:1005-1006 exempts deferred rows from the verification read, so the promotion returns Ok with the orphan open. My original rejects loudly by design was false and acceptance[3] is now byte-accurate. AND IT CONFIRMED THE BUILDER STRONGEST CLAIM BY READING RATHER THAN BY RE-RUNNING: the oracle probe creates exactly ONE artifact and no out-of-scope orphan, so an over-broad predicate is STRUCTURALLY INVISIBLE to it and it stays green - the two-scope fixture catches a defect the probe cannot, which is the entire justification for the scope clause. TWO MINOR, neither blocking. First, atomicity has no STANDING regression lock: the close diagnostic at promote_sweep_scope.rs:245 is eprintln-only, so a future move of the sweep outside the transaction goes red only under a hand-injected error. Clause 3 is declared a GUARD, so that is the stated grading rather than an acceptance miss - but it is exactly the residual EV-2b should weigh. Second, the objective still carries the superseded phrase. ONE HONEST LIMIT THE LENS DECLARED RATHER THAN INFERRED PAST: that no PASS-to-PASS test changed BEHAVIOUR is SUSPECTED, not verified, because confirming it needs a checkout of the parent commit and git mutation is forbidden to it."
     }
   ],
   "outcome": null,
@@ -100,6 +105,31 @@
         "test_loc": {
           "recorded": 0,
           "measured": 110
+        }
+      }
+    },
+    {
+      "ts": "2026-09-02T03:00:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show --stat 20a605ed: ONE executable production line at promote.rs:386 plus 13 comment lines; new test file 262 raw / 224 code. Drift on prod is DOWNWARD, consistent with calling the helper rather than reimplementing it",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 15,
+        "test_loc": 262,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 0
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 15
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 262
         }
       }
     }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EV-2 build-QA proof: is the promote-leg retirement claim supported by executed evidence",
   "objective": "IS EV-2 SUPPORTED? EV-2 wires the EV-1 invariant sweep into promote_working, the GDD-commit leg that hylla_gdd_commit actually reaches. Its oracle is a test that was RED BY DESIGN before this droplet: probe_gdd_commit_route_deleted_node_still_returned_by_top_k in crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs. RE-DERIVE EVERY LINE NUMBER - the objective cites crates/hylla-storage-libsql/src/promote.rs at :300-315, :342-357, :363-371 and :482, and the helper beside crates/hylla-storage-libsql/src/vector.rs:623; treat all of them as hints to verify, never facts. Note there is a SECOND promote.rs in this workspace, crates/hylla-harness/src/promote.rs, which is NOT the target - resolve every citation to the storage crate explicitly. THE TWO PROBE FILES ARE THIS CASCADE ORACLE AND ARE OFF LIMITS: probe_deleted_node_vector_leak.rs and probe_control_evict_retires_embedding.rs must be BYTE-UNCHANGED, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Verify with git ls-files -s and REPORT THE TWO IDS YOU OBSERVE. A proof lens has passed this invariant TWICE and been refuted TWICE by the falsification twin, so do not treat a green suite as the answer: the question is whether the CLAUSE is observed, not whether the crate compiles and passes.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "EV-2"
@@ -48,5 +48,9 @@
   "target_id": "EV-2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T03:00:00Z"
+  }
 }

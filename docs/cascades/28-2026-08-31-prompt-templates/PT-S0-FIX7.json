@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-FIX7",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Stop refusing filler-led Hangul clusters that actually render",
+  "objective": "THE SEVENTH ROUND IS THE FIRST OVER-REFUSAL, AND THAT IS A DIFFERENT AND MORE SERIOUS DIRECTION THAN THE SIX BEFORE IT. Rounds one to six all found names Hylla wrongly ACCEPTED. This one finds legitimate encoded Hangul that Hylla now wrongly REFUSES: the sequence U+115F U+1161 - HANGUL CHOSEONG FILLER followed by a jungseong - is an INCOMPLETE SYLLABLE, which the Unicode core specification defines as the correct encoding when a syllable initial is missing. Executed through HarfBuzz with a real Korean font it shapes to TWO glyphs with 865 units of advance width. It is not invisible; it is visible content. Hylla refuses it because U+115F is in DEFAULT_IGNORABLE and U+1161 is in CONJOINING_JAMO, so the every-scalar-is-refused predicate fires on a cluster whose SCALARS are individually refusable but whose COMBINATION renders. THIS IS THE CLUSTER PROBLEM ARRIVING FROM THE OTHER SIDE. DL-267 narrowed what ACCEPTANCE guarantees, and that remains right; it did NOT license refusing a name that demonstrably renders. A refusal is the one direction a user cannot work around - they simply cannot have their name - so an over-refusal is worse than the residual it was trading against.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-FIX6-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "FILLER-LED HANGUL IS ACCEPTED. U+115F followed by a jungseong is accepted, and so is U+115F U+119E U+11F9. The jungseong filler U+1160 preceded by a choseong is accepted on the same reasoning - a filler stands in for a MISSING element of a syllable, so a name containing one alongside a real jamo is an incomplete syllable and not an empty name. ORACLE: an inert change leaves these refused.",
+    "A NAME OF FILLERS ALONE IS STILL REFUSED. U+115F alone, U+1160 alone, and U+115F U+1160 together carry no syllable content at all and must remain refused. THIS IS THE CLAUSE THAT STOPS THE FIX BECOMING A HOLE - if a filler alone now parses, the repair has traded an over-refusal for a new accepted empty name and is worse than what it replaced.",
+    "EVERY EARLIER REFUSAL STILL HOLDS. All five invisible classes and the jamo-only case stay refused: a jamo-only name with no filler and no syllable structure, a name of only marks, only format characters, only default-ignorables, only controls, only whitespace. The seventh round must not reopen the first six. GUARD.",
+    "THE RULE IS STATED AS A CHARACTER-PROPERTY RULE, NOT A RENDERING ONE, and the docstring says which. Hangul syllable structure - a leading position that may be a choseong or the choseong filler, and a medial position that may be a jungseong or the jungseong filler - is a property of the encoding and is decidable per scalar sequence WITHOUT a shaper. HarfBuzz evidence motivated this clause; it must NOT become the oracle, and no test may assert on a rendered measurement."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "BASELINE: 140 passed / 0 skipped for the package; 17 passed for the test(profile_name) filter.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
