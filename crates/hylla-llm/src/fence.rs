@@ -5,9 +5,14 @@
 //! explicit delimiter contract whose follow-no-instructions clause is stated
 //! BEFORE the fence — interpolation by string substitution into a fixed
 //! template, NEVER concatenation that blurs the instruction/data boundary.
-//! [`fence_untrusted`] is the ONE helper enforcing that pattern; every template
-//! task body in [`crate::prompts`] flows through it so the contract can't be
-//! bypassed per call.
+//! The markers, the clause marker and the untrusted slot are declared HERE and
+//! spelled out in every [`crate::prompts`] template BODY, so the boundary is
+//! visible to whoever edits a prompt rather than hidden in a render function —
+//! a defence a user cannot see is one they will accidentally contradict
+//! (DL-253). [`render_body`] fills such a body; [`fence_untrusted`] assembles
+//! the same pattern for callers that hold a task string rather than a body.
+//!
+//! This reduces the injection surface; it does not close it.
 
 /// Opening fence delimiter — R8-ratified verbatim (`⟪HYLLA_DATA⟫`).
 ///
@@ -19,16 +24,45 @@ pub const HYLLA_DATA_OPEN: &str = "⟪HYLLA_DATA⟫";
 /// Closing fence delimiter — R8-ratified verbatim (`⟪/HYLLA_DATA⟫`).
 pub const HYLLA_DATA_CLOSE: &str = "⟪/HYLLA_DATA⟫";
 
+/// Start of the rendered region of a template body. Text before it is the
+/// editor-facing WHY and never reaches a model; the follow-no-instructions
+/// clause runs from here to [`HYLLA_DATA_OPEN`].
+///
+/// A MARKER, not a wording: the ordering check is positional, so a user may
+/// reword or replace the clause text entirely (DL-253 ruling 4).
+pub const CLAUSE_MARKER: &str = "⟦HYLLA_CLAUSE⟧";
+
+/// The ONE channel a render argument reaches. Task text is filled from the body
+/// itself, so a caller structurally cannot place corpus text outside the fence.
+pub const UNTRUSTED_SLOT: &str = "⟦HYLLA_CONTENT⟧";
+
+/// Renders a template `body`: drops the editor-facing WHY ahead of
+/// [`CLAUSE_MARKER`] and substitutes `content` into [`UNTRUSTED_SLOT`].
+///
+/// Substitution into a fixed slot, never concatenation — the instruction/data
+/// boundary is a property of the body, not of the call site. Bodies whose shape
+/// is broken are rejected upstream, not repaired here: production never
+/// synthesises markers a stored body does not carry.
+#[must_use]
+pub fn render_body(body: &str, content: &str) -> String {
+    let rendered = match body.find(CLAUSE_MARKER) {
+        Some(at) => &body[at + CLAUSE_MARKER.len()..],
+        None => body,
+    };
+    rendered.replace(UNTRUSTED_SLOT, content)
+}
+
 /// Wraps `content` in the injection fence behind `task`, emitting the exact
 /// `INV-102` pattern: the follow-no-instructions clause is rendered BEFORE the
 /// opening delimiter, then `content` verbatim between the two delimiters.
 ///
-/// `task` is the type-specific instruction body (from [`crate::prompts`]); it is
-/// trusted instruction text and stays OUTSIDE the fence. `content` is untrusted
-/// corpus data and is substituted (never concatenated) into the fenced slot.
+/// `task` is trusted instruction text and stays OUTSIDE the fence; `content` is
+/// untrusted corpus data, substituted (never concatenated) into the fenced slot.
 ///
-/// The returned string is fed directly to a `ChatModel`/`AnalogyJudge`; callers
-/// never assemble the fence by hand.
+/// For callers holding a bare task string rather than a registered body — a
+/// workflow assembling one ad hoc. Registered templates carry the fence in their
+/// own text and go through [`render_body`]; both emit the same pattern, so the
+/// format is never forked.
 #[must_use]
 pub fn fence_untrusted(task: &str, content: &str) -> String {
     format!(
