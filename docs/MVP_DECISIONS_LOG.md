@@ -11027,3 +11027,40 @@ result. Retyping kilobytes of prose IS the transcription-drift defect this repos
 *Falsifiable: a sweep applying A items without per-item re-verification and not corrupting a record;
 the queue draining without a strike verb; `WI-A1.paths` or `ES.unknowns` shown reachable through
 `node.py`.*
+
+## DL-280 · A CASCADE THAT TAKES A DL-237 EXIT IS RED BY CONSTRUCTION — the checker has no vocabulary for the exit, so it reports a RULED decision as four failures (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**MEASURED on cascade 31 `e2e-corpus-race`, immediately after taking the exit.** `check_nodes.py`
+reports FOUR failures, and **every one of them is TRUE**:
+
+1. **SPLIT VERDICT at plan-QA** — a lens refuted the contract and the agreeing half is not a pass.
+2. **A deferred droplet has no RED-able falsifier** — which is exactly WHY it was deferred.
+3. **The seal is `blocked_by` a FAILED terminal record and can never start** — true, because the exit
+   was taken INSTEAD of sealing, and minting a round-three lens to unblock it is the very thing
+   DL-237 forbids.
+4. **The build droplet is not transitively `blocked_by` the seal** — true, because it was unblocked
+   deliberately so the narrowed droplet could build.
+
+**DL-236 AND DL-237 ARE IN GENUINE TENSION WHENEVER AN EXIT IS TAKEN, AND NOTHING RESOLVES IT.**
+DL-236 says no builder dispatches before the seal. DL-237 says stop sealing after two rounds. **An
+exit is precisely the state where planning did NOT close and a builder is dispatched anyway** — that
+is the whole point of the mechanism. The checker models the barrier and does not model the exit, so
+it renders a ruled, deliberate decision as structural failure.
+
+**RULED, and the first part is the load-bearing one.** (1) **AN EXIT CASCADE'S RED IS THE HONEST
+RECORD AND MUST NOT BE CLEARED.** Making it green requires pretending a refutation passed, deleting a
+record, or minting a forbidden third round — each strictly worse than a RED that says what happened.
+**Do not "fix" it, and do not let a later sweep fix it.** (2) **The exit MUST be recorded in the
+cascade root's comments naming every expected failure**, because the comment history is the ONLY
+place the WHY survives — the records themselves cannot express it. (3) **This is a TOOLING GAP, not a
+records problem**, and it belongs with the missing `retired` status (DL-278) and the missing strike
+verb (DL-279) in the `cascade-writes` cascade. The shape of the fix is a recorded exit marker the
+checker understands, so an exit reads as a ruled state rather than as four defects.
+
+**WHY THIS MATTERS BEYOND TIDINESS:** DL-277 already measured that only ONE cascade in thirty-two
+reaches GREEN, so RED carries almost no signal. **Every exit taken adds four more meaningless
+failures to that pile**, and the failures that genuinely wedge droplets get harder to see. The exit
+mechanism is working as designed; the instrument reporting on it is not.
+
+*Falsifiable: a `check_nodes.py` path that distinguishes a ruled exit from an unclosed plan; an exit
+cascade reaching GREEN without a record being deleted or a verdict misrepresented.*
