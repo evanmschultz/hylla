@@ -933,50 +933,126 @@ mod tests {
         );
     }
 
-    /// GUARD. The rule may only say NO to pastes: every variable NAME this tree
-    /// declares or accepts must still parse. A refusal here is an outage, and
-    /// it is the likelier failure than a missed secret.
+    /// Call shapes that DECLARE an environment-variable NAME, each a literal
+    /// prefix of the quoted NAME it declares.
+    const DECLARATION_MARKERS: [&str; 5] = [
+        ".env(",
+        ".env_remove(",
+        "env::var(",
+        "env::var_os(",
+        "key_env_var",
+    ];
+
+    /// Source roots that declare NAMEs. `app/src-tauri` is outside the Cargo
+    /// workspace yet declares the git and shell variables the desktop shell
+    /// spawns with, so a workspace-only walk would miss a whole population.
+    const DECLARATION_ROOTS: [&str; 3] = ["crates", "xtask", "app/src-tauri/src"];
+
+    /// Repository root, resolved from this crate rather than a working
+    /// directory a test runner chooses. Absent markers are a LOUD failure: a
+    /// scan that quietly finds nothing reports green.
+    fn repo_root() -> std::path::PathBuf {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("crates/<crate> sits two levels under the repo root")
+            .to_owned();
+        assert!(
+            root.join("Cargo.toml").is_file() && root.join("crates").is_dir(),
+            "repo root not where this crate's path implies: {}",
+            root.display()
+        );
+        root
+    }
+
+    /// Quoted NAMEs at recognised declaration sites in every `.rs` file under
+    /// `dir`, accumulating the file count so an empty walk cannot pass unseen.
+    fn scan_declarations(
+        dir: &std::path::Path,
+        found: &mut std::collections::BTreeSet<String>,
+        files: &mut usize,
+    ) {
+        for entry in std::fs::read_dir(dir).expect("declaration root is readable") {
+            let path = entry.expect("directory entry is readable").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n == "target") {
+                    continue;
+                }
+                scan_declarations(&path, found, files);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                *files += 1;
+                let src = std::fs::read_to_string(&path).expect("source file is UTF-8");
+                for marker in DECLARATION_MARKERS {
+                    for (at, _) in src.match_indices(marker) {
+                        let mut rest = src[at + marker.len()..].chars();
+                        let opened = rest
+                            .by_ref()
+                            .find(|c| !matches!(c, ' ' | '(' | ':' | '=' | '\t'))
+                            .is_some_and(|c| c == '"');
+                        if !opened {
+                            continue;
+                        }
+                        let name: String = rest.take_while(|c| *c != '"' && *c != '\n').collect();
+                        found.insert(name);
+                    }
+                }
+            }
+        }
+    }
+
+    /// GUARD. The rule may only say NO to pastes, so a NAME this tree actually
+    /// declares must still parse — ranged over the declaration SITES rather
+    /// than a hand-list, which is a second inventory that drifts from them. A
+    /// refusal here is an outage, the likelier failure than a missed secret.
+    ///
+    /// SCOPE, stated because a claim wider than the check is the same defect as
+    /// the drifting list: a SYNTAX recogniser over [`DECLARATION_MARKERS`] in
+    /// `.rs` files under [`DECLARATION_ROOTS`]. A NAME assembled by `format!`,
+    /// held in a constant, reached through a helper, or declared into
+    /// settings.db at run time is INVISIBLE to it. Two populations are excluded
+    /// by construction and therefore ungraded here: reserved-prefix NAMEs and
+    /// NAMEs outside `[A-Z_][A-Z0-9_]*` — Windows' `ProgramFiles` among them —
+    /// both of which [`EnvVarName::parse`] refuses by design.
     #[test]
-    fn every_name_the_tree_declares_still_parses() {
-        for declared in [
-            "ANTHROPIC_API_KEY",
-            "OPENROUTER_API_KEY",
-            "CODEX_API_KEY",
-            "CODEX_HOME",
-            "DEFAULT_KEY",
-            "OVERRIDE_KEY",
-            "EMBEDDING_DIM",
-            "FALLBACK_POLICY",
-            "REASONING_EFFORT",
-            "MAX_INPUT_TOKENS",
-            "MAX_DECOMPRESSION_RATIO",
-            "MAX_TOTAL_DECOMPRESSED",
-            "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
-            "CLAUDE_CODE_SESSION_ID",
-            "FE_API_TEST_ABSENT_EMBED_KEY",
-            "CONTENT_RUNTIME_TEST_ABSENT_EMBED_KEY",
-            "THIS_KEY_DOES_NOT_NEED_TO_EXIST",
-            "GST_PLUGIN_SYSTEM_PATH_1_0",
-            "GDK_PIXBUF_MODULE_FILE",
-            "GSETTINGS_SCHEMA_DIR",
-            "FONTCONFIG_PATH",
-            "GCM_INTERACTIVE",
-            "GIT_TERMINAL_PROMPT",
-            "GIT_CONFIG_VALUE_0",
-            "CARGO_MANIFEST_DIR",
-            "CARGO_TARGET_DIR",
-            "CHERE_INVOKING",
-            "COMMIT",
-            "PATH",
-            "HOME",
-            "_LEADING_UNDERSCORE",
-            "FOO",
-            "BAR",
-            "BAZ",
-        ] {
+    fn every_declared_name_the_source_scan_finds_still_parses() {
+        let root = repo_root();
+        let mut declared = std::collections::BTreeSet::new();
+        let mut files = 0;
+        for relative in DECLARATION_ROOTS {
+            let mut per_root = std::collections::BTreeSet::new();
+            let mut per_root_files = 0;
+            scan_declarations(&root.join(relative), &mut per_root, &mut per_root_files);
             assert!(
-                EnvVarName::parse("claude_code", declared.to_owned()).is_ok(),
-                "a declared name must not be refused: {declared}"
+                per_root_files > 0 && !per_root.is_empty(),
+                "{relative} yielded {} names over {per_root_files} files; \
+                 a scan that finds nothing reports a false green",
+                per_root.len()
+            );
+            declared.extend(per_root);
+            files += per_root_files;
+        }
+
+        let canonical: Vec<&String> = declared
+            .iter()
+            .filter(|name| {
+                !name.starts_with(crate::layers::ENV_PREFIX)
+                    && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            })
+            .collect();
+        assert!(
+            canonical.len() >= 25,
+            "{} canonical names over {files} files is below the population this \
+             tree is known to declare",
+            canonical.len()
+        );
+
+        for name in canonical {
+            assert!(
+                EnvVarName::parse("claude_code", name.clone()).is_ok(),
+                "a declared name must not be refused: {name}"
             );
         }
     }
