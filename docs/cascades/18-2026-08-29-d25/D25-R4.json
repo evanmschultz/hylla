@@ -209,6 +209,11 @@
       "ts": "2026-09-02T14:30:00Z",
       "author": "orchestrator",
       "body": "ORCHESTRATOR DISPOSITION on the D25-N vs D25-R4 lib.rs pair, which the minting agent correctly declined to wire. D25-N is structural_type drop / kind plan carrying require_children_complete - it is NOT a build writer, and its paths are an AGGREGATE over its children rather than bytes it edits itself. Wiring D25-N behind D25-R4 would close the cycle D25-N -> D25-R4 -> D25-R3e -> D25-R -> D25-N1 -> D25-N, and an acyclic blocker graph is a SEAL precondition, so the wire is not available. The real writers under D25-N are its children and they ARE ordered. RULED: this pair is a checker FALSE POSITIVE arising from aggregate paths on a plan node, not an unordered write, and it is NOT to be 'fixed' by adding the edge. If a future round re-raises it, the answer is the same and the remedy - if one is wanted - is that plan nodes should not carry aggregated build paths at all, which is a check_nodes/FORMAT question and not a D25 question. The D25-N2a edge WAS applied, because N2a is a genuine build writer of the same file."
+    },
+    {
+      "ts": "2026-09-02T15:00:00Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT DISCHARGED. The blocked_by edge this node could not set itself - node.py block --id D25-N2a --on D25-R4 - WAS APPLIED by the orchestrator and is present in D25-N2a.json. Both stated reasons hold: the shared crates/hylla-runtime/src/lib.rs write, and the hylla-config manifest edge that D25-R4 lands and D25-N2a depends on. The D25-N vs D25-R4 pair is separately dispositioned in the comment above as a checker false positive on a plan node's aggregate paths, and that disposition was reached independently by two agents and the orchestrator. NOTE FOR FUTURE ROUNDS, because two agents got this wrong today: node.py CAN write 'crates' and 'paths' via replace --field. Comments in this cascade claiming otherwise are mistaken; the field set node.py cannot write is narrower than agents have assumed."
     }
   ],
   "outcome": null,
