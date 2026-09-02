@@ -42,6 +42,13 @@
 >   six nextest partitions, doctests, **coverage 3043 passed / 17 skipped / 0 failed**, size
 >   (**full CLI PASS 37.85 MiB / 38 MiB, 0.15 MiB headroom**; slim sidecar a NAMED skip), tauri-check,
 >   **tauri-test 363 passed**, and **e2e 115 passed / 0 failed**.
+>   **✅ HOSTED CI IS GREEN on that exact SHA** — run `33668776078`, both jobs `success`. **But CI is
+>   STRICTLY WEAKER than the gate and confirms only part of it**: `.github/workflows/ci.yml` runs
+>   exactly `xtask env-guard`, `cargo fmt --check`, `cargo clippy -D warnings`, and nextest
+>   (`--no-run` then `--no-fail-fast`). **It does NOT run doctests, coverage, `xtask size`,
+>   tauri-check, tauri-test or `pnpm test:e2e`** — so a `compile_fail` seam lock, a size regression, a
+>   Tauri arity break and every FE contract are invisible to it. The local gate is the only thing that
+>   covers those.
 >   **⚠ 0.15 MiB OF HEADROOM MAKES `SZ-BUMP` URGENT** — it raises `xtask/src/size.rs`'s
 >   `MAX_CLI_MIB` from 38 to the 40 DL-252 ruled, and it is wedged on `SZ-SEAL2`.
 >   **THE PRIOR RUN FAILED ON ONE PRE-EXISTING e2e TEST** — `artifacts.spec.ts` expected ≥2 artifact
