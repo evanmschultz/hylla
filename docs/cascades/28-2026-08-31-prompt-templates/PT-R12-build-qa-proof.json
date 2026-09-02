@@ -1,7 +1,7 @@
 {
   "id": "PT-R12-build-qa-proof",
   "cascade": "28-2026-08-31-prompt-templates",
-  "parent": "PT",
+  "parent": "PT-R",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,
