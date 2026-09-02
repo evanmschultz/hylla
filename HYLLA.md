@@ -454,7 +454,20 @@ devserver on `:4952`, and Vite on `:1420` — so the tier RUNS with no operator 
 corpus.** `search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
 SKIP, naming the absent scope, unless the devserver is run with `--db` on the DL-104 fixture
 (`docs/fixtures/FE3B_E4C0_FIXTURE.json`) and reused. **Those two specs guard nothing in a default
-run; a green `step e2e` is not evidence for FE2 search or FE3b scale.** The devserver seeds through the real ingest path BEFORE it
+run; a green `step e2e` is not evidence for FE2 search or FE3b scale.**
+**THE SEED IS ONE ARTIFACT, AND THE CORPUS IS SHARED AND MUTABLE — a spec that needs a second
+artifact MUST PROVISION ITS OWN.** `devserver.rs` mints exactly `hylla-fixture/hylla-model@main`;
+every further artifact is a SIDE EFFECT of a spec POSTing `/ingest`. Four do:
+`graph-data.spec.ts`, `graph.spec.ts`, `trust.spec.ts`, `trust-gate.spec.ts` — the last two through
+the product's own ingest launcher. Under `fullyParallel` an assertion about ANOTHER spec's artifact
+is decided by scheduling, which is intermittent and viewport-independent, and it failed a gate that
+otherwise passed every step. **Three rules follow, all measured.** A spec needing a second artifact
+POSTs its own with a LITERAL id, so "no other spec reads it" is searchable. It PINS its starting
+scope with `?artifact_id=&branch=`, because `useGraphData` otherwise picks the LARGEST artifact by
+`node_count` and the default moves as the corpus grows. And it ingests a target measurably SMALLER
+than the fixture, so it cannot capture that default — **and the version must be genuinely unique:
+`Date.now() % 100_000` REPEATS EVERY 100 SECONDS and a re-mapped snapshot fails
+`crates/hylla-fe-api/src/api.rs:217`.** The devserver seeds through the real ingest path BEFORE it
 binds, so the fixture must already answer and Vite must not be waited on first, or a devserver build
 stall reads as a Vite timeout. §9's "never a binding-less standalone Vite" is the hazard this
 ordering exists to prevent.
