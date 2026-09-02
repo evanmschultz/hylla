@@ -10266,3 +10266,79 @@ before any builder is dispatched.
 in two places; either test lock absent; an arm count other than four; a compiled kind allowlist
 satisfying FK-2; arm (ii) reached without an explicit ruling; the six/eight sets conflated in any
 record; a predicate that REPLACES rather than extends the `file_path` key.*
+
+## DL-270 · FK-1 ARM (c) IS ALREADY SHIPPED, and the working-row delta is RULED: RATIFY THE REJECT, ADD THE MISSING LOCK (orchestrator ruling 2026-09-02, flagged for developer review)
+
+**THIS CORRECTS DL-269 ON ONE POINT, WRITTEN HOURS EARLIER THE SAME DAY.** DL-269 closed by saying
+`T0-D1`/`T0-D2` would be re-planned FROM the ruling "before any builder is dispatched", which reads as
+though arm (c) were unbuilt. **IT IS BUILT AND COMMITTED AT HEAD.** Orchestrator byte-verified:
+`crates/hylla-storage-libsql/src/apply.rs:1701-1711` holds `OPEN_IN_SCOPE` plus a `UNION` of the
+locator arm and **exactly four NodeId arms** — `= exact_primary`, `>= primary_children.start AND <
+.end`, `= exact_content_anchor`, `>= content_anchor_children.start AND < .end` — dispatched at
+`:1719-1746`, with `Scope::Corpus` correctly falling back to the locator arm alone at `:1721-1724`
+because corpus carries no artifact id root. The bounds helper is single-sourced at
+`crates/hylla-model/src/scope.rs:97-119`. **DL-269's ARM RULINGS STAND AND ARE RATIFIED BY THE CODE;
+only its forward-looking sentence was wrong.**
+
+**THE WORKING-ROW DELTA IS NOT AN EVICTION QUESTION. IT IS A REJECT-SURFACE WIDENING.** This is the
+substantive finding and it inverts how the condition reads. `OPEN_IN_SCOPE` filters `version_end IS
+NULL` and carries **NO BAND FILTER**, so it selects GDD working rows — it always did, on the locator
+arm. What the four new arms change is WHICH working rows it reaches. Immediately after draining,
+`apply.rs:1757` runs `reject_working_clobber` **inside the per-row loop, so it applies to rows from
+either query shape** (body `:683-695`, band test `is_gdd_working_band` `:662-665`). Working rows carry
+`file_path` from the node locator (`advance.rs:634-638`), so a **LOCATOR-LESS** working row was
+invisible to the locator arm and is visible to the NodeId arms. **The delta is therefore: eviction now
+FAILS LOUD — typed `CasDrift`, zero writes for the whole batch — on a class of working row it
+previously walked straight past. Not "evicts them", not "strands them".** Locator-less working rows
+are a supported, exercised shape (`advance.rs:397`, `:440-460`, tests `:3943`, `:3980`).
+
+**RULED: OPTION (1) — RATIFY THE STATUS QUO.** A locator-less working row under an evicted path is a
+loud `CasDrift` identical to the locator case. This is coherent with HYLLA.md §1's *"Ingest REFUSES on
+stranded working rows (fail-loud report, NO auto-clean — DL-234)"*, and the direction of the change is
+the direction DL-234 already chose; "wrong" here could only mean louder than someone expected.
+
+**The alternatives, rejected with reasons.** **(2) band-filter only the four new arms** gives
+asymmetric semantics keyed on locator presence — locator-ed working row rejects, locator-less silently
+skipped — so a live edit is silently ignored by a destructive close and then deleted by the next
+reconcile. That violates NO-SILENT-ANYTHING and is rejected outright. **(3) band-filter all five arms**
+deletes the AF7(h)/DL-70(b) TOCTOU guard on the evict route; it is at least honest, and an existing
+test catches it (`contract.rs:7150-7157` expects the `CasDrift`), but it removes a guard to avoid
+writing a test. **(4) declare the condition vacuous** is REFUSED because the bytes contradict its
+premise — see below.
+
+**THE CONDITION IS NOT VACUOUS, AND THAT IS WHY (4) IS REFUSED.** On a normal ingest,
+`pipeline.rs:858-865` calls `reconcile_working_band` for the same `(artifact, branch)` inside the same
+function body that later builds `evict_file_paths`, and reconcile's deletes (`reconcile.rs:367-387`)
+are band-wide and path-agnostic, so no working row survives to `evict_paths`. **THE HOLE IS THE
+CHECKPOINT-REPLAY BRANCH: `pipeline.rs:858` skips reconcile when a same-candidate checkpoint is
+present.** The partial mitigation does not close it — `reject_applied_checkpoint`
+(`artifact_mutation.rs:49-92`) fires only on `state = 'applied'` (`:82`), so a checkpoint in any other
+state does not block a GDD advance between ingest attempts. **Reachability on that branch is
+VERIFIED-BY-READING control flow, NOT by execution, and this ruling does not claim otherwise.** It is
+ruled as *not provably unreachable*, which is sufficient to refuse a vacuity ruling and insufficient to
+assert a live defect.
+
+**THE LOCK IS MANDATORY AND IS THE REAL DELIVERABLE HERE.** `contract.rs:7095-7166`
+(`evict_rejects_committed_over_working_node_through_the_port`) locks this behaviour on the **LOCATOR
+ARM ONLY** — it builds its node with `make_located_node` at `:7112`. **NOTHING IN THE TREE PAIRS A
+NON-EMPTY `evict_file_paths` WITH A LOCATOR-LESS WORKING ROW**, so band-filtering arms 2-5 tomorrow
+would be an UNDETECTED regression and the whole suite would stay green. Owed: a sibling of `:7099`
+seeding a locator-less working row via the `advance.rs:3943` content-hash-CAS shape, whose id sits
+under `primary_children` or `content_anchor_children`. **Without that test this ruling is unenforced,
+so the lock is part of the ruling and not a follow-up.**
+
+**THE SURVIVES-EVICTION ASSERTION DOES NOT INTERACT, re-derived.** `contract.rs:5160-5246` is entirely
+committed-band — its survivor `ext` opens at `Snapshot::committed(1)` and eviction applies at
+`committed(2)`, with no `advance_working` in the function. It constrains the arms' **id-range**
+selectivity, never their **band** selectivity. Band-filtering would leave it green; changing the range
+bytes would break it. The two constraints must not be conflated.
+
+**SPLIT OFF AS ITS OWN DEFECT (option 5, adopted alongside option 1):** the `pipeline.rs:858`
+reconcile-skip on checkpoint replay is ORTHOGONAL to the arm count — a pre-existing hole the four arms
+merely make OBSERVABLE. It gets its own node rather than riding this ruling, because fixing the
+predicate does not fix it and bundling them would let one hide behind the other.
+
+*Falsifiable: a band filter appearing on any of the five arms without a new ruling; arms 2-5 changed
+while `contract.rs` still covers only the locator arm; the reconcile-skip fixed inside the FK-1 node
+rather than its own; any record citing DL-269's re-plan sentence as evidence arm (c) is unbuilt; a
+claim that checkpoint-replay reachability was established by execution.*
