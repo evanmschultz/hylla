@@ -4,6 +4,67 @@ import path from "node:path";
 import type { FullConfig } from "@playwright/test";
 
 /**
+ * Per-stream ceiling on the seeder's captured output.
+ *
+ * Node caps `execFileSync` capture PER STREAM and, on overflow, KILLS the child
+ * and hands back only the HEAD — so the final compiler error or panic, the one
+ * byte this capture exists to preserve, is exactly what is lost. Measured on the
+ * Node in use: the default is 1 MiB, and a 3 MiB child lost its tail with no
+ * notice. 8 MiB clears a verbose cargo run while staying a real bound: an
+ * unbounded capture lets a looping child exhaust the runner's memory.
+ * Overflow is ANNOUNCED by {@link runSeeder}; a silent cap is HYLLA.md §1.
+ */
+const SEED_CAPTURE_LIMIT_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Runs the `kanban_demo` seeder against `settingsDb`, out-of-process.
+ *
+ * ONE implementation for both seed sites — globalSetup's base seed and the
+ * spec's mid-test re-seed — because a per-site copy is how the missing bound
+ * survived two rounds of repair.
+ *
+ * Captures the child's streams so a FAILURE carries what the child actually
+ * said: a discarded stderr is unrecoverable afterwards, and without it a red
+ * cannot distinguish a build error from a panic from a timeout. Captured, NEVER
+ * printed: a green run stays as quiet as it was.
+ *
+ * @param label - failure-message prefix; the only caller-supplied text.
+ * @throws Error naming the exit status and the child's own bytes, plus an
+ * explicit truncation notice when — and only when — the bound bit.
+ */
+export function runSeeder(label: string, settingsDb: string, cwd: string): void {
+  const argv = ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb];
+  try {
+    execFileSync("cargo", argv, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 300_000,
+      maxBuffer: SEED_CAPTURE_LIMIT_BYTES,
+    });
+  } catch (cause) {
+    // Only the child's OWN streams — never the environment it ran with, which
+    // carries the devserver's declaration and may carry a key.
+    const failed = cause as {
+      status?: number | null;
+      code?: string;
+      stdout?: Buffer | null;
+      stderr?: Buffer | null;
+    };
+    const said = `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
+    // ENOBUFS is the ONLY overflow signal; every other failure keeps the message
+    // byte-identical, so a short cargo error gains no notice it has not earned.
+    const truncated =
+      failed.code === "ENOBUFS"
+        ? `\n[TRUNCATED: child exceeded the ${SEED_CAPTURE_LIMIT_BYTES}-byte per-stream capture limit and was killed; the TAIL, including any final error, is MISSING]`
+        : "";
+    throw new Error(
+      `${label} failed (exit ${failed.status ?? "none"}); subprocess said:\n${said}${truncated}`,
+      { cause },
+    );
+  }
+}
+
+/**
  * Playwright globalSetup — seeds the kanban corpus EXACTLY ONCE, before any
  * project spawns (k8 falsifier MAJOR). WHY here and not per-test: `kanban_demo`
  * mints deterministic `EventId`s (ms + per-generator counter, ZERO entropy —
@@ -19,31 +80,12 @@ import type { FullConfig } from "@playwright/test";
  * kanban live-update leg self-skips, so seeding here would be a no-op target.
  * `cwd` = workspace root (parent of `app/`) so cargo resolves the crate.
  *
- * The child's streams are CAPTURED so a failure carries what the child actually
- * said. This seeds the base corpus for EVERY project, so a discarded stderr
- * fails the whole run with no diagnostic and nothing can recover it — the bytes
- * are gone before Playwright exists, and a red here could not distinguish a
- * build error from a panic from a timeout. Captured, NEVER printed: a green run
- * stays as quiet as it was.
+ * This seeds the base corpus for EVERY project, so a discarded stderr fails the
+ * whole run with no diagnostic and nothing can recover it — {@link runSeeder}
+ * owns that capture and its bound.
  */
 export default function globalSetup(_config: FullConfig): void {
   const settingsDb = process.env.HYLLA_SETTINGS_DB;
   if (!settingsDb) return;
-  const workspaceRoot = path.resolve(process.cwd(), "..");
-  try {
-    execFileSync(
-      "cargo",
-      ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb],
-      { cwd: workspaceRoot, stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 },
-    );
-  } catch (cause) {
-    // Only the child's OWN streams — never the environment it ran with, which
-    // carries the devserver's declaration and may carry a key.
-    const failed = cause as { status?: number | null; stdout?: Buffer | null; stderr?: Buffer | null };
-    const said = `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
-    throw new Error(
-      `kanban_demo seed failed (exit ${failed.status ?? "none"}); subprocess said:\n${said}`,
-      { cause },
-    );
-  }
+  runSeeder("kanban_demo seed", settingsDb, path.resolve(process.cwd(), ".."));
 }

@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
+
+import { runSeeder } from "../global-setup";
 
 /**
  * K8 — kanban board UI vs the LIVE devserver (never a fixture/binding-less
@@ -73,28 +74,11 @@ async function footerRunCount(page: Page): Promise<number> {
 }
 
 /**
- * Re-seeds `settingsDb` through the kanban_demo example, out-of-process.
- *
- * Captures the child's streams so a FAILURE carries what the child actually
- * said: a discarded stderr is unrecoverable afterwards — no Playwright trace can
- * reconstruct bytes nobody read — and without it a red here cannot distinguish a
- * build error from a panic from a timeout. Captured, NEVER printed: a green run
- * stays as quiet as it was.
+ * Re-seeds `settingsDb` mid-test through the SAME seeder globalSetup uses, so
+ * the capture bound and its truncation notice cannot drift between the sites.
  */
 function reseed(settingsDb: string, cwd: string): void {
-  const argv = ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb];
-  try {
-    execFileSync("cargo", argv, { cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
-  } catch (cause) {
-    // Only the child's OWN streams — never the environment it ran with, which
-    // carries the devserver's declaration and may carry a key.
-    const failed = cause as { status?: number | null; stdout?: Buffer | null; stderr?: Buffer | null };
-    const said = `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
-    throw new Error(
-      `kanban_demo re-seed failed (exit ${failed.status ?? "none"}); subprocess said:\n${said}`,
-      { cause },
-    );
-  }
+  runSeeder("kanban_demo re-seed", settingsDb, cwd);
 }
 
 test.describe("kanban board (live devserver)", () => {
