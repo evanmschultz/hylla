@@ -983,22 +983,29 @@ refuting verdict lands, because a failed twin is a terminal blocker until its re
 rising number can mean the lenses are working, and only the per-directory BEFORE/AFTER delta around
 a specific edit tells you whether that edit helped.
 
-**SEAL CENSUS, re-derived by enumerating `kind: "seal"` records.** Every non-empty directory carries
-exactly one seal; none is missing. **15 of the 22 are UNPASSED** — 14 `pending` plus `CM-SEAL`
-`in_progress` — and DL-212 bars every builder behind them however finished the tree looks.
-**SEALED, and only these seven: `GF-SEAL` (06), `SE-SEAL` (07), `TG-SEAL` (09), `MV-SEAL` (10),
-`GR-SEAL` (11), `MD-SEAL` (17), `CW-SEAL` (23).** `GR-SEAL` passed under ruling R62 after round 2
+**SEAL CENSUS, re-derived by enumerating `kind: "seal"` records.** **36 seal records across 32
+directories — the "exactly one seal per directory" claim is FALSE**: cascade 26 carries FOUR, and 27
+and 30 carry two each. **SEALED = NINE: `GF-SEAL` (06), `SE-SEAL` (07), `TG-SEAL` (09), `MV-SEAL` (10),
+`GR-SEAL` (11), `MD-SEAL` (17), `CW-SEAL` (23), `DD-SEAL` (25), `EV-SEAL` (29).** **UNPASSED = 27: 19
+`pending`, 1 `in_progress` (`CM-SEAL`), and SEVEN `failed`.** **The `failed` bucket is the
+operationally important one and did not exist when this census was first written — a `failed` seal is
+TERMINAL and needs `node.py rerun`, not waiting on.** DL-212 bars builders behind a seal that can still
+pass; a seal blocked by a terminal record CANNOT pass, and building past it requires a recorded DL-237
+exit (DL-280). `GR-SEAL` passed under ruling R62 after round 2
 split proof-SUPPORTED against falsification-REFUTED: the refutation's BLOCKING was a stale twin
 `acceptance` field, not an invalid grading — both r2 twins were dispatched with `GR`'s live
 two-clause contract embedded verbatim in their prompts.
 **PENDING PLAN-QA TWINS — the predicate is `kind` starting `qa` AND `qa_phase == "plan"` AND
-`status == "pending"`, stated so the number is re-derivable rather than asserted: 41**, spread
-`00`=2 · `12`=1 · `13`=1 · `14`=10 · `16`=5 · `17`=2 · `18`=6 · `19`=11 · `22`=3. Re-derive with
-`grep -l '"status": "pending"' docs/cascades/*/*plan-qa*.json`. A twin that is `failed` is NOT in
-that set: it is TERMINAL and needs `node.py rerun <dir> --id <failed-twin>`, which mints the `-rN`
-and REPOINTS dependents. **Cascades `00`, `14`, `16`, `18` and `19` sit PAST DL-237's two-round cap**
-(r4 through r11); they may NOT take another lens round and need a SPLIT or a BUILD-THE-STABLE-HALF
-ruling instead. **The split needs `parent` writable, which is
+`status == "pending"`, stated so the number is re-derivable rather than asserted: 59**, spread
+`00`=2 · `02`=2 · `04`=2 · `10`=2 · `14`=11 · `16`=7 · `17`=2 · `18`=5 · `19`=20 · `21`=1 · `22`=1 ·
+`24`=4. **Re-derive with `rg -l '"status": "pending"' --glob '*plan-qa*.json' docs/cascades/` —
+NEVER `grep`, which is `ugrep` here and whose rejected flags print nothing, reading exactly like a
+clean zero-hit result.** A twin that is `failed` is NOT in that set: it is TERMINAL and needs
+`node.py rerun <dir> --id <failed-twin>`, which mints the `-rN` and REPOINTS dependents.
+**Cascades `00`, `03`, `14`, `16`, `18`, `19`, `27` and `31` sit PAST DL-237's two-round cap**; they
+may NOT take another lens round and need a SPLIT or BUILD-THE-STABLE-HALF ruling instead.
+**18, 27 and 31 have TAKEN their exits** and are therefore RED BY CONSTRUCTION (DL-280) — do not
+"fix" their checker failures and do not mint replacement seals. **The split needs `parent` writable, which is
 `23-cascade-writes/CW-N6`. That is why cascade 23 is the critical path for the other five.**
 `CW-N3` SHIPPED and is the rung below it: `node.py replace --field context_blocks` now rewrites a
 whole block set through `_parse_blocks`, so `anchor_state` survives by construction and a stale
@@ -2023,7 +2030,10 @@ H · Z**, plus `SF1b` — not the "B, D, F2, F3, F4, H, Z" listed further down t
   (`crates/hylla-harness/Cargo.toml:3` — "Reads NO std::env"). Also
   `hylla_config::resolve_secret_from_env` EXISTS (`providers.rs:417`), so no new env reader is
   needed, and `EnvVarName::parse` (`providers.rs:165`) is the public validated constructor DL-229
-  called for. **Re-home part 1 before building; the dep edge is orchestrator-only.**
+  called for. **The re-home IS DONE: `hylla-runtime::run::with_resolved_api_key` (`D25-CRED`) holds it,
+  with a `hylla-config` path dep added under the DL-259 carve-out — a workspace-internal `path` edge is
+  NOT the orchestrator-only case, which governs acquiring an EXTERNAL dependency. `hylla-harness` still
+  reads no env, and the join lives above both crates.**
 - **The PROTECTED range is RULED and applied** — `docs/PLATFORM_VISION.md:200-204` (widened from
   `:200-202`; the fusion ruling is at `:202-204`, `:200-201` is the omp ruling).
 - **DL-209 hardened the Sol invocation** and ruled `ta`/`Tillsyn` INSPIRATION-ONLY, never authority.
@@ -2114,7 +2124,7 @@ Data corruption outranks absent capability; both outrank ergonomics.
 | **2** | **D2.5, RE-SCOPED (DL-204): route resolution + admission + engine composition** | **Plan of record = `docs/cascades/18-2026-08-29-d25/` (125 `D25-` records). NEVER `docs/cascades/d2-5.md`, which is the superseded legacy table.** `crates/hylla-runtime/src/lib.rs` `pub mod admission;`, `pub mod routes;` and `run` are ALL real — `admission.rs` is 744 lines with a PRODUCTION caller at `hylla-cli/src/cmd/capability.rs`, and `run` ships `with_resolved_api_key`. `hylla-cli/Cargo.toml` links `hylla-runtime` AND `hylla-audit`; `hylla-workflow`/`hylla-harness` are reachable transitively, so the gap was never crate linkage. **`hylla workflow run` is still a DEFINITION LOOKUP that never executes** — and that is BY DESIGN, its module doc deferring engine assembly to `hylla-runtime`. **FORK-3 is CLOSED by DL-206 — do not re-ask it.** **THE LIVE BLOCKER IS THE ASSEMBLY LAYER ITSELF (DL-283):** `AgentRoute` is constructed nowhere in production, `Engine::new` and `routes::to_harness_profile` have zero production callers, and `admit` likewise — so the resolver, the admission gate and the spawner all exist with nothing joining them. DL-206 IS owned and its mechanism built by `D25-CRED`; what remains is four seams (route-table assembly, resolution at that point, runtime composition, CLI execution), with `D25-N2d` FIRST because it changes the assembly signature. `harness.rs`'s empty `env` is CORRECT and probe-proven as DL-164 working — do not undo it. `D25-SEAL` is blocked behind a terminally-failed r7 and can never pass; **cascade 18 has TAKEN the DL-237 exit, so builders dispatched under that exit did not bypass the seal.** |
 | **3** | Vector read leg (DL-194) — **a LARGE unit** | The MCP read path SHIPS (`tools/search.rs:498`); what is missing is scoping and time-travel. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
 | **4** | DL-195 raw→semantic kind normalization | Prompt axis matches 3 of 92 kinds. Must ship as a user-editable DEFINITION, fail-loud on undeclared kinds — never a compiled map. |
-| **5** | DL-193 generation path through the harness | The OAuth leg is orphaned; `hylla-runtime` has zero reverse deps. Follows #2. |
+| **5** | DL-193 generation path through the harness | The OAuth leg is orphaned. `hylla-runtime` HAS a reverse dep — `hylla-cli` — so the gap was never crate linkage; it is the absent assembly layer (DL-283). Follows #2. |
 | **6** | DL-189 fallible Tauri startup | |
 | **7** | Compiled-policy → definitions | `DEFAULT_DENY_TOOLS`, `HookLimits`, `ChunkParams`, **`resolve_pdf_gate_caps` (zero prod callers — declared caps silently ignored)**, `Judge`/`Fusion`/`HookKind`/`FailureMode`. All are §1 hardcodes-nothing violations. |
 | **8** | EMB2 re-cut against `SF1`; `SF1b`; the 13 duplicates | `SF1b` is owed and was summarized nowhere until now. |
@@ -2128,7 +2138,7 @@ their controls are `docs/CASCADE_METHODOLOGY.md` §3.1 and §11.3.
 |---|---|---|---|
 | **1** | **DELETION DETECTION IS BROKEN.** A vanished file's nodes+edges stay `version_end IS NULL` at HEAD **forever**; the CLI reports success. | `pipeline.rs:1040-1051` — `evict_file_paths.push(path)` sits INSIDE the `FileWork::Built` arm (`:1046`), so an unwalked file is never listed; `apply.rs:1628` iterates only that list; **no reconciliation pass exists**. Executed: `rm b.rs` + re-ingest → all 4 nodes still open. The SECOND defect of this pair — the eviction predicate missing `file_path IS NULL` kinds — is FIXED by the five-arm UNION (`apply.rs:1617-1623`); this one is not, and the fix does not help a file that is never listed. | **DL-198** |
 | **2** | **RESOLVED — vector search ships through MCP.** | `hylla_search::vector_search` (`crates/hylla-search/src/vector.rs:27`) has a PRODUCTION caller at `crates/hylla-mcp/src/tools/search.rs:498`. Acceptance probe passed 2026-08-27 against a real model; evidence `docs/evidence/MV_P1_MCP_VECTOR_E2E.txt`. What remains is the TEMPORAL leg: `top_k` is HEAD-only. | **DL-194** |
-| **3** | **NO SUMMARY GENERATOR; the OAuth leg is ORPHANED.** | `cargo tree -p hylla-enrich` → no `hylla-llm`, no `hylla-harness`. MCP sampling absent repo-wide. `cargo tree -i hylla-runtime` → **zero reverse deps**; `admission`/`run` are empty braces. | **DL-193** |
+| **3** | **NO SUMMARY GENERATOR; the OAuth leg is ORPHANED.** | `cargo tree -p hylla-enrich` → no `hylla-llm`, no `hylla-harness`. MCP sampling absent repo-wide. `hylla-runtime` HAS one reverse dep, `hylla-cli`; `admission` and `run` are BOTH real modules, `admission` with a production caller. What is missing is the assembly that would join them (DL-283). | **DL-193** |
 | **4** | **THE PROMPT AXIS MATCHES 3 OF 92 KINDS, coincidentally.** | bage emits RAW tree-sitter kinds (`inspect.rs:141-188`); `builder/code.rs:700` stores them verbatim. Measured: `DISTINCT recognized=3 unknown=89`, `INSTANCES 573 / 1054144`. 9 of 10 `CodeBlockKind` variants unreachable. `from_bage_kind` has **zero production callers**. | **DL-195** |
 | **5** | **RESOLVED — the canonical embedding resolver is the ONLY one, and every host is wired to it.** | `content_runtime.rs:305` is the sole definition; callers enumerated in MEASURED CODE DEFECTS above. The claimed residue — a CLI-wide reject — is an OPEN FORK, not owed work: `resolve_embed_content_dim` (`common.rs:222`) tolerates absence deliberately, and building the universal form would cost a CLI-reachable behaviour without reddening any test. See the ruling request above. | DL-191 lane D |
 
@@ -2171,7 +2181,7 @@ shipped (`embedding.rs:559-560`).
 from intent; grep for the edit.**
 
 ### STILL OWED — the plan artifacts, NOT yet fixed
-`docs/cascades/*` received amendment blocks (4 of the then-5 `.md` files — `self-loop-guard.md` did not) but were NOT repaired this round. **`docs/cascades/` holds 24 node-record DIRECTORIES (`00-2026-08-09-pdfcaps` … `23-2026-08-31-cascade-writes`) plus 7 `.md` files; `t0-eviction.md` is a pointer stub, not a node table. Re-derive with `ls docs/cascades/` before acting.** **⚠ The amendment blocks were inserted at the TOP of each file, which SHIFTED every line number cited inside them; re-derive any `:N` in a cascade amendment before acting on it.** **BLOCKING for the next planning
+`docs/cascades/*` received amendment blocks (4 of the then-5 `.md` files — `self-loop-guard.md` did not) but were NOT repaired this round. **`docs/cascades/` holds 32 node-record DIRECTORIES (`00-2026-08-09-pdfcaps` … `31-2026-09-02-e2e-corpus-race`) plus 7 `.md` files; `t0-eviction.md` is a pointer stub, not a node table. Re-derive with `ls docs/cascades/` before acting — this count moves every session.** **⚠ The amendment blocks were inserted at the TOP of each file, which SHIFTED every line number cited inside them; re-derive any `:N` in a cascade amendment before acting on it.** **BLOCKING for the next planning
 session:** `d2-5.md` has **4** RISKY-evidence cycles (two are length-2 self-deadlocks: `R1`↔`PR-R`,
 `R3d`↔`PR-R`) · `d2-5.md` closed the `credentials` defect in the **WRONG DIRECTION** (it cites
 DL-171; **DL-188 is later** and rules the key NAME is persisted) · **api-key routes are structurally
