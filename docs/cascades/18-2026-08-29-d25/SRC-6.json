@@ -1,0 +1,46 @@
+{
+  "id": "SRC-6",
+  "cascade": "D25",
+  "parent": "D25-SRC",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "SUB-PLAN provider-side declaration migration",
+  "objective": "Move the provider single-NAME key declaration to a CHAIN across the config cascade and every consumer. NOT A DROPLET: it fans out to providers.rs ProviderConfig, hylla-ingest content_runtime.rs which is a SECOND SECRET CONSUMER the original plan did not know about, the default TOML fixtures, the devserver, and hylla-test-support fixtures. Three of those are separate oracles. THE SUB-PLANNER MUST SETTLE ONE COMPATIBILITY QUESTION: whether the old single-name field survives as a legacy shorthand lowered to a one-element chain -- compatible, but a RIVAL SOURCE OF TRUTH for the same fact -- or is a HARD BREAK. THE PLANNER RECOMMENDS THE HARD BREAK plus a loud missing-key error naming the new field, on the ground that no silent fallback is the section-1-conformant answer, and notes that the config layer flattens arrays as ATOMIC LEAVES so an env override of the array key fails LOUDLY rather than coercing. THAT IS A COMPATIBILITY RULING, NOT A PLANNER CALL -- escalate it with an inventory of every shipped TOML fixture that would need rewriting. LANE: providers.rs plus hylla-ingest. MUST NOT TOUCH crates/hylla-config/src/secrets.rs, which is the SRC-1 through SRC-4 file.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SRC-4"
+  ],
+  "paths": [
+    "crates/hylla-config/src/providers.rs",
+    "crates/hylla-ingest/src/content_runtime.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-ingest",
+    "hylla-fe-api",
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "PLAN. Decompose into droplets each carrying ONE seam and ONE oracle. The type change, the consumer updates, and the fixture rewrites are DIFFERENT seams.",
+    "GUARD, may only say NO: no silent fallback. A configuration missing the new declaration FAILS LOUD naming what it needs. REFUTING OBSERVATION: a default chain synthesized for a config that declared none."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "PLAN NODE -- no code. Plan-QA both lenses before any builder, per DL-212. Children own narrow commands, and the -p hylla-config children serialize against the SRC-1 through SRC-4 spine by blocked_by."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

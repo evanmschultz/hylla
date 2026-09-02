@@ -1,0 +1,46 @@
+{
+  "id": "SRC-2",
+  "cascade": "D25",
+  "parent": "D25-SRC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ordered resolution with recorded provenance",
+  "objective": "Walk the chain in DECLARED ORDER, first hit wins, return the value AND WHICH SOURCE ANSWERED. env kind only; the command kind is SRC-3. PROVENANCE IS NOT A NICETY: first-hit-wins means a stale exported variable SILENTLY SHADOWS a fresh entry, which is an hour of confused debugging unless the run says which source answered. NEW: SecretProvenance, ResolvedSecret, resolve_secret. EXISTING, RE-DERIVE: resolve_secret_from_env and ConfigError::SecretEnvVarUnset in providers.rs. MINT SecretProvenance rather than reusing the cascade Provenance type -- the reasons are in SRC-1.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SRC-1"
+  ],
+  "paths": [
+    "crates/hylla-config/src/secrets.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE, AND ONE OBSERVABLE SERVES ALL OF IT: the ResolvedSecret returned from a chain whose FIRST and SECOND env sources are both set to DISTINCT synthetic values. The returned value is the FIRST source value, and the returned provenance NAMES the first source. REFUTING OBSERVATION: the second source value comes back, or provenance names the second source, or provenance is absent or Unknown.",
+    "GUARD, may only say NO: with the FIRST source unset, the SAME chain returns the SECOND source value and provenance names the SECOND. REFUTING OBSERVATION: the whole chain failing when a later source could answer -- that would make the chain a single source with extra steps.",
+    "GUARD, may only say NO: every-source-miss is a typed refusal listing EACH ATTEMPTED SOURCE by name or label IN ORDER, carrying NO value bytes. REFUTING OBSERVATION: a refusal rendering any resolved value, or one naming only the last source tried."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 85,
+    "test_loc": 150,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(secrets)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE: reverse the walk order and confirm the first-hit clause reddens. A red obtained by weakening an assertion can never discriminate. Restore and confirm.",
+    "Use obviously SYNTHETIC values throughout and never read the operator real environment."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

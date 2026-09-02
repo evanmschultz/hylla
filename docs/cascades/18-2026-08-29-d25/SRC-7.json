@@ -1,0 +1,48 @@
+{
+  "id": "SRC-7",
+  "cascade": "D25",
+  "parent": "D25-SRC",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "SUB-PLAN settings.db chain persistence and runtime lowering",
+  "objective": "Persist the DECLARED CHAIN, never a value, for harness profiles, and drive the runtime spawn-time resolution from it with provenance surfaced to the operator. THE MIGRATION RULING, WITH THE PLANNER RECOMMENDATION: REPLACING rather than additive -- a v12 rebuild on the existing table-rebuild pattern, rewriting each non-null single-name value into a one-element env chain in a new column and DROPPING the old one. Additive would leave TWO RIVAL DECLARATIONS of the same fact, the exact defect the column-list discipline exists to prevent. The cost is real and must be inventoried: the schema version, the profile column list and its count and name locks, the positional row decoder, the harness profile type, the defaults and seed paths, all four adapters, the runtime routes, the fe-api, and the Tauri settings commands. ESCALATED, DO NOT LET A DROPLET PICK IT SILENTLY -- A REAL DL-164 HOLE WITH NO EXISTING GUARD: a command source argv is USER CONTENT PERSISTED VERBATIM. The env-var-name paste-shape refusal has NO ANALOGUE for argv, and inventing one would break legitimate argv. The permanent on-disk CI lock only proves the env MAP is refused. So a user writing a shell command that echoes a literal key persists a PLAINTEXT SECRET in settings.db and NOTHING FIRES. Three options: refuse-on-shape, document as user responsibility, or REFUSE COMMAND SOURCES AT THE SETTINGS LAYER ENTIRELY so they are config-file-only. The orchestrator leans to the third because it keeps the DL-164 invariant literally true, but this needs a developer ruling.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SRC-4"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-runtime/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings",
+    "hylla-harness",
+    "hylla-runtime",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "PLAN. Decompose into droplets each carrying ONE seam and ONE oracle. The migration, the persistence, the runtime lowering, and the provenance surfacing are DIFFERENT seams.",
+    "GUARD, may only say NO, AND IT IS A HARD CONSTRAINT: the permanent on-disk secret CI lock stays green UNMODIFIED, including its journal-mode assertion. That test is the DL-164 enforcement and may not be edited to accommodate this work. REFUTING OBSERVATION: any edit to that test file.",
+    "GUARD, may only say NO: no secret VALUE reaches settings.db by ANY route, including inside a persisted command argv. REFUTING OBSERVATION: a plaintext key recoverable from the raw database bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "PLAN NODE -- no code. Plan-QA both lenses before any builder, per DL-212. LANE: disjoint files AND disjoint suites from SRC-6, so the two may run in parallel after SRC-4. Any app/ children must be scheduled against whatever is live in that lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

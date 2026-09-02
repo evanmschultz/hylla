@@ -1,0 +1,45 @@
+{
+  "id": "SRC-1",
+  "cascade": "D25",
+  "parent": "D25-SRC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "declared source-kind registry",
+  "objective": "Typed, declaration-driven ordered chain. hylla-config gains a secrets module holding the source vocabulary and its parse; NOTHING RESOLVES YET -- that is SRC-2. NEW SYMBOLS, anchor_state new: SecretSourceKind, SecretSource, SecretSourceChain, SecretChainError, SecretSourceChain::parse. EXISTING, anchor_state existing, RE-DERIVE each: EnvVarName and EnvVarName::parse in providers.rs, ConfigError in lib.rs. THE CASCADE SHAPE IS THE MODEL BUT THE Provenance TYPE IS NOT REUSABLE -- Provenance::Env means a HYLLA-prefixed cascade key supplied a config value, and a secret variable is STRUCTURALLY FORBIDDEN that prefix, so reusing the variant would claim a cascade layer that never participated.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/secrets.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE. A declaration listing N sources parses to exactly those N, in DECLARED ORDER, kinds preserved. REFUTING OBSERVATION: a parse result whose order differs from the declared sequence, or that drops or adds an element.",
+    "GUARD, may only say NO: a declaration naming a kind OUTSIDE the registry is a typed refusal NAMING the offending kind token. REFUTING OBSERVATION: an unknown kind that parses, or a refusal that renders the whole declaration body -- the body may hold a pasted secret.",
+    "GUARD, may only say NO: an EMPTY chain is refused and NO constructor produces a chain from nothing. No Default, no impl Default, no fallback element -- a defaulted chain would be a compiled precedence, which the first rule of HYLLA.md section 1 forbids. REFUTING OBSERVATION: SecretSourceChain::default() compiling, or a zero-length chain parsing.",
+    "GUARD, may only say NO: an env source carries a NAME validated by the EXISTING EnvVarName::parse, so the HYLLA-prefix refusal and the paste-shaped-name refusals apply unchanged rather than being reimplemented. REFUTING OBSERVATION: a HYLLA-prefixed name accepted as an env source."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 110,
+    "test_loc": 130,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(secrets)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE NOT A TEST: make the parse preserve set membership rather than order, and confirm the order clause reddens. Restore and confirm.",
+    "cargo check --workspace --all-targets --all-features -- a new pub enum is exactly what a per-crate command is blind to, and the devserver bin compiles only under --all-features. Capture the exit status on its own line with NOTHING after the command."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

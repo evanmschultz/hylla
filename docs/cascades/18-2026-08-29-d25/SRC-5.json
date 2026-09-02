@@ -1,0 +1,44 @@
+{
+  "id": "SRC-5",
+  "cascade": "D25",
+  "parent": "D25-SRC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla config doctor operator surface",
+  "objective": "Render the SRC-4 report at the CLI, INCLUDING the empty-environment case a Dock-launched desktop app produces. NEW: a Doctor action variant, a serializable CLI projection, and a status renderer. EXISTING, RE-DERIVE: ConfigAction, run, common::resolve_dirs and describe_provenance in hylla-cli cmd/config.rs. LANE NOTE: this validates -p hylla-cli, DISJOINT from the -p hylla-config spine, so it may run concurrently with anything outside that lane -- but hylla-cli is the SINK of the dependency chain hylla-config to hylla-doc to hylla-mcp to hylla-cli, so a builder mutating any of those blocks it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SRC-4"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/config.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE, ONE OBSERVABLE: the report produced over a temp config declaring the three-source fixture. Every declared source appears with its status, and the --json projection round-trips those statuses. REFUTING OBSERVATION: a declared source missing from the rendered report.",
+    "GUARD, may only say NO, AND IT IS THE DESKTOP CASE: when NO source in ANY route resolves, the report SAYS SO EXPLICITLY and names the empty-environment condition, rather than returning an empty or success report. A GUI-launched app inherits no shell environment, so this is the common case and not the edge case. REFUTING OBSERVATION: an all-miss run rendering as success or as silence.",
+    "GUARD, may only say NO: no rendered field carries a secret value, in human output or in JSON. REFUTING OBSERVATION: the synthetic value in stdout or in the JSON projection."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 90,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(config)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE: make the all-miss path return success and confirm the empty-environment clause reddens. Restore and confirm."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

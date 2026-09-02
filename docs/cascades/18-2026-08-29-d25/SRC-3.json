@@ -1,0 +1,48 @@
+{
+  "id": "SRC-3",
+  "cascade": "D25",
+  "parent": "D25-SRC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the command source kind, which executes declared code",
+  "objective": "A second source kind whose argv is EXECUTED and whose stdout IS the secret. THIS IS THE KIND THAT COVERS EVERY KEYCHAIN AND VAULT WITHOUT HYLLA NAMING ONE -- macOS security find-generic-password, 1Password op read, pass, Bitwarden, Vault, envchain. It is RISKY because it executes user-declared code, so it carries an executed probe and a cross-family Sol lens. NEW: a Command variant on the kind, a Command source carrying argv and timeout_ms, run_command_source, and a per-source CommandFailed error carrying ONLY the exit status. UNSETTLED AND ESCALATED TO THE ORCHESTRATOR -- DO NOT PICK SILENTLY: hylla-config carries NO tokio and NO async, so the timeout is either a std-only spawn plus try_wait poll to a deadline plus kill, or a new tokio dependency. AGENTS NEVER ADD DEPENDENCIES. Build the std-only form unless the orchestrator has ruled otherwise, and report if that proves unworkable.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SRC-2"
+  ],
+  "paths": [
+    "crates/hylla-config/src/secrets.rs",
+    "SECURITY.md"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE, ONE OBSERVABLE: the ResolvedSecret or error from a chain of THREE command sources against REAL child processes -- one echoing a synthetic value and exiting zero, one exiting non-zero, one exiting zero with empty stdout. The zero-exit stdout MINUS EXACTLY ONE TRAILING NEWLINE is the secret, and provenance names that source. REFUTING OBSERVATION: a value carrying the newline, or provenance naming an env source.",
+    "GUARD, may only say NO: a non-zero exit is a typed per-source failure carrying the EXIT STATUS AND NOTHING ELSE, and the walk CONTINUES to the next source. REFUTING OBSERVATION: the error carrying child stdout or stderr bytes -- those may hold a partial secret -- or the chain aborting rather than continuing.",
+    "GUARD, may only say NO: empty or whitespace-only stdout on exit zero counts as NOT FOUND, never as an empty secret. REFUTING OBSERVATION: an Ok carrying an empty string, which would spawn an agent with a blank key.",
+    "GUARD, may only say NO: the declaration carries its OWN timeout and there is NO compiled timeout constant; a source omitting it is refused. A compiled timeout is a policy the user cannot override. REFUTING OBSERVATION: any numeric literal in the timeout path, or a source parsing without a declared timeout.",
+    "GUARD, may only say NO: SECURITY.md STATES that a command source EXECUTES USER-DECLARED CODE with the calling process privileges and environment. This is a REAL CAPABILITY and must be documented as one rather than slipped in. REFUTING OBSERVATION: the shipped SECURITY.md carrying no such statement."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 130,
+    "test_loc": 170,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(secrets)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "RISKY per HYLLA section 5: an EXECUTED PROBE against real child processes, with the artifact retained under docs/evidence/, plus a cross-family Sol lens. Do not report complete without both.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE: make a non-zero exit ABORT the chain rather than continue, and confirm the continue clause reddens. Restore and confirm."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
