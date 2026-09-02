@@ -48,6 +48,17 @@
 >   suite → 115 passed, 0 failed.** **Intermittent and viewport-independent — it will recur and can
 >   hit any arm.** A skip is REFUSED as the remedy: it would surrender the whole artifact-pane e2e
 >   surface on every default run, trading an intermittent red for permanent zero coverage.
+>   **THE NEXT WAVE IS ALREADY QUEUED AND ITS RECORDS EXIST — it is deliberately NOT bundled into this
+>   push, because every item below CHANGES CODE and would put a fresh tree in front of a gate that is
+>   finally clean.** `CM-10-build-qa-falsification-r4` (round 4 authorized and BOUNDED: extend the
+>   range from the 234 versioned entries to all edges; if it returns BLOCKING the DL-237 exit is taken
+>   and the oracle closes as an honestly-labelled §2.9 GUARD naming the edges it misses) ·
+>   `DD-DOC-FIX2-build-qa-falsification-r3` (the repair landed at `5d45a3ae`; its twin was still
+>   `failed`, and minting r3 auto-repointed `DD-DOC-FIX3`, which had been wedged on a terminal record) ·
+>   `MD-38-build-qa-falsification-r2` · `TDP-CLI`'s two build-QA twins · the three UNRUN proof twins in
+>   cascade 17 (`MD-39`, `MD-41`, `MD-42`) — all DL-213 gaps. **They are serial against each other
+>   through `hylla-config → hylla-doc → hylla-mcp → hylla-cli`: the co-scheduling rule is TRANSITIVE
+>   through path dependencies, and a builder in a dependency SINK blocks every leaf lane behind it.**
 >   **⚠ READ THE VERDICT AS THE `GATE_RESULT` TOKEN, NEVER AS AN EXIT CODE.** This run's wrapper ended
 >   in `; echo "gate exit=$?"`, so the task reported **exit 0** over a FAILing gate. Push is
 >   standing-authorized behind a passing gate, so trusting that status would have pushed over red.
