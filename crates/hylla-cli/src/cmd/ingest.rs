@@ -1685,4 +1685,68 @@ mod tests {
             "the bind error is additive on the JSON, verbatim: {json}"
         );
     }
+
+    /// The untrusted-code warning as an OPERATOR reads it: one contiguous span
+    /// covering both sentences, with NO terminal period because clap strips it
+    /// from `about`. Spelled here rather than read from the source string, a
+    /// constant or a doc comment — a rule sourcing the expectation from
+    /// anywhere but the render cannot see the render drift.
+    const RENDERED_WARNING_SPAN: &str = "WARNING: ingestion runs language servers, \
+         which EXECUTE code from the ingested source. Ingest only trusted code";
+
+    /// Reports `label` when the help clap actually renders for `command` does
+    /// not carry [`RENDERED_WARNING_SPAN`] whole.
+    ///
+    /// Whitespace is flattened first so the span stays contiguous across clap's
+    /// own line breaking; DL-250 makes the warning the entire control, so half
+    /// of it reaching the operator is the failure this reports.
+    fn help_surface_missing_warning(label: &str, mut command: clap::Command) -> Option<String> {
+        let rendered = command.render_long_help().to_string();
+        let flattened = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!flattened.contains(RENDERED_WARNING_SPAN)).then(|| label.to_owned())
+    }
+
+    // Control surface for the assertion below. Both real renders are already
+    // green, so an accept-only check is an armed guard an inert tree satisfies;
+    // this type is the arm that makes the SPAN observable. Its doc comment
+    // deliberately drops `Ingest only trusted code`, so a looser rule either
+    // sentence alone contents finds nothing missing here and reds.
+    /// WARNING: ingestion runs language servers, which EXECUTE code from the
+    /// ingested source.
+    #[derive(Debug, clap::Parser)]
+    #[command(name = "control-warning-only")]
+    struct ControlWarningWithoutImperative {}
+
+    #[test]
+    fn ingest_help_renders_the_whole_untrusted_code_warning() {
+        use clap::CommandFactory;
+
+        let root = crate::cmd::Cli::command();
+        let ingest = root
+            .find_subcommand("ingest")
+            .expect("`hylla ingest` is a subcommand of `hylla`")
+            .clone();
+        let repo = ingest
+            .find_subcommand("repo")
+            .expect("`repo` is a subcommand of `hylla ingest`")
+            .clone();
+
+        let reported: Vec<String> = [
+            help_surface_missing_warning("hylla ingest", ingest.clone()),
+            help_surface_missing_warning("hylla ingest repo --help", repo),
+            help_surface_missing_warning(
+                "control: warning sentence without the imperative",
+                ControlWarningWithoutImperative::command(),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        assert_eq!(
+            reported,
+            vec!["control: warning sentence without the imperative".to_owned()],
+            "only the control surface may be missing the span; both real renders carry it"
+        );
+    }
 }
