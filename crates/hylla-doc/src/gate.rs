@@ -1011,6 +1011,60 @@ mod tests {
         format!("{comments} {attributes}")
     }
 
+    /// Whether `span` is a comment rustdoc RENDERS: `///`, `//!`, `/** */`,
+    /// `/*! */`.
+    ///
+    /// An ordinary comment addresses whoever EDITS the file; only these reach
+    /// whoever READS the documentation, and stating the guarantee to that
+    /// reader is the affirmative half's whole subject.
+    ///
+    /// `////`, `/*** */` and `/**/` are ORDINARY to rustdoc despite opening on
+    /// the marker's bytes, so the extra star is decided rather than assumed —
+    /// a prefix test alone would count a divider line as documentation.
+    fn is_rendered_doc(span: &str) -> bool {
+        if let Some(rest) = span.strip_prefix("//") {
+            return rest.starts_with('!') || (rest.starts_with('/') && !rest.starts_with("//"));
+        }
+        if let Some(rest) = span.strip_prefix("/*") {
+            return rest.starts_with('!')
+                || (rest.starts_with('*') && !rest.starts_with("**") && rest != "*/");
+        }
+        false
+    }
+
+    /// The AFFIRMATIVE half's prose source: [`documentation_prose`] narrowed to
+    /// the spans rustdoc renders, plus every `doc` attribute body.
+    ///
+    /// THE TWO HALVES READ DIFFERENT SURFACES ON PURPOSE. A false claim is
+    /// wrong wherever it is written, so the denial half stays wide over every
+    /// comment. A TRUE claim written where rustdoc renders nothing was never
+    /// stated to a reader at all, so accepting it lets the guarantee be deleted
+    /// from the documentation and stand on a leftover implementation comment —
+    /// which is the deletion this lock exists to catch.
+    ///
+    /// BOUND, AND IT IS A GUARD OVER FORM RATHER THAN A RANGE OVER WHAT A
+    /// READER SEES: this decides the comment's MARKER, not the visibility of
+    /// the item it hangs on, so a `///` on a private helper is accepted though
+    /// no published page carries it. Deciding that needs item resolution, the
+    /// undecidable-by-substring trap this whole lock stays out of. Markdown is
+    /// likewise not applied, so formatting interposed inside the sentence reads
+    /// as absence — a LOUD false red, never a silent pass.
+    fn doc_prose(source: &str) -> String {
+        let comments = normalise(
+            comment_spans(source)
+                .into_iter()
+                .filter(|span| is_rendered_doc(span))
+                .flat_map(str::lines)
+                .map(str::trim_start),
+        );
+        let attributes = join_words(
+            doc_attribute_bodies(source)
+                .into_iter()
+                .flat_map(str::lines),
+        );
+        format!("{comments} {attributes}")
+    }
+
     /// The denial half's verdict for one site: the first denied ordering
     /// phrase found anywhere in the file's documentation prose, else `None`.
     fn false_claim_present(source: &str) -> Option<&'static str> {
@@ -1021,36 +1075,42 @@ mod tests {
     }
 
     /// The affirmative half's verdict for one site: `None` when the guarantee
-    /// sentence appears somewhere in the file's comments or `doc` attributes,
-    /// else a message naming exactly what was sought and over what surface.
+    /// sentence appears in prose rustdoc renders, else a message naming exactly
+    /// what was sought and over what surface.
     fn guarantee_absent(path: &str, source: &str) -> Option<String> {
-        if documentation_prose(source).contains(PARSER_GUARANTEE) {
+        if doc_prose(source).contains(PARSER_GUARANTEE) {
             return None;
         }
         Some(format!(
-            "{path}: no comment or doc attribute anywhere in the file carries the \
-             guarantee: {PARSER_GUARANTEE:?}"
+            "{path}: no rustdoc comment or doc attribute carries the guarantee: \
+             {PARSER_GUARANTEE:?}. An ordinary comment does not count — it \
+             renders to no reader"
         ))
     }
 
-    /// WHAT THIS LOCK DECIDES: over ONE prose source per site — every comment
-    /// and every `doc` attribute body — no denied ordering phrase appears, and
-    /// the guarantee sentence appears SOMEWHERE. It therefore detects the
-    /// sentence
-    /// being deleted or reworded away wholesale, and nothing beyond that.
+    /// WHAT THIS LOCK DECIDES, over TWO surfaces per site: no denied ordering
+    /// phrase appears in ANY comment or `doc` attribute body, and the
+    /// guarantee sentence appears in one rustdoc RENDERS. It therefore detects
+    /// the sentence being deleted or reworded away out of the documentation,
+    /// including the case where an ordinary implementation comment still
+    /// carries it, and nothing beyond that.
     ///
-    /// WHAT IT DOES NOT DECIDE: that the sentence sits in reader-visible
-    /// documentation. No substring rule over source text can — rustdoc admits
-    /// `//!`, `/*! */`, `#![doc = "…"]` and `#![doc = include_str!(…)]`, then
-    /// applies Markdown, which may interpose formatting anywhere inside a
-    /// sentence. Rustdoc's own JSON output computes the rendered documentation
-    /// and would decide it, but is nightly-only while Hylla is stable, so the
-    /// deciding implementation is out of reach rather than merely unbuilt.
+    /// WHY THE AFFIRMATIVE SURFACE IS THE NARROWER ONE: a false claim is wrong
+    /// wherever it is written, while a true claim written where no reader meets
+    /// it was never stated. Reading one surface for both would make the two
+    /// errors trade against each other.
     ///
-    /// The last of those four forms is not read at all, and neither is any
-    /// other macro-valued `doc` attribute: the rendered text lives in another
-    /// file or in an expansion. Both halves would be blind to a claim written
-    /// that way, so
+    /// WHAT IT DOES NOT DECIDE: that a READER of the published documentation
+    /// meets the sentence. It decides the comment's MARKER, so a `///` on a
+    /// private item counts here and appears on no page; and Markdown is not
+    /// applied, so formatting interposed inside the sentence reads as absence.
+    /// Rustdoc's own JSON output computes the rendered documentation and would
+    /// decide both, but is nightly-only while Hylla is stable, so the deciding
+    /// implementation is out of reach rather than merely unbuilt.
+    ///
+    /// A macro-valued `doc` attribute — `include_str!`, `concat!` — is not read
+    /// at all: its rendered text lives in another file or in an expansion.
+    /// Both halves would be blind to a claim written that way, so
     /// [`no_gated_file_supplies_documentation_through_a_macro`] refuses the
     /// form at these sites instead — the blindness is turned into a loud
     /// precondition rather than left silent.
@@ -1086,7 +1146,7 @@ mod tests {
                 // Spelled in halves: written whole it is a block-comment opener
                 // with no terminator, and this file is one of the lock's own
                 // sites, so it would swallow everything below into one span.
-                .filter(|span| span.starts_with(concat!("/", "*")))
+                .filter(|span| span.starts_with(concat!("/", "*")) && is_rendered_doc(span))
                 .flat_map(str::lines)
                 .map(str::trim_start),
         );
@@ -1368,11 +1428,11 @@ mod tests {
     }
 
     #[test]
-    fn affirmative_half_accepts_the_guarantee_in_every_form_the_denial_half_reads() {
-        // The mirror of the clause above. Unifying must not narrow the
-        // affirmative half onto the denial half's older, comments-only view.
+    fn affirmative_half_accepts_the_guarantee_in_every_rustdoc_form() {
+        // Narrowing onto rendered prose must not narrow onto ONE spelling of
+        // it: rustdoc renders all four, so all four state the guarantee.
         let sentence = stated_sentence();
-        let gutter = format!("/* The guarantee is that\n     * {PARSER_GUARANTEE}. */");
+        let gutter = format!("/** The guarantee is that\n     * {PARSER_GUARANTEE}. */");
         for module_doc in [
             format!("//! {sentence}"),
             format!("/*! {sentence} */"),
@@ -1385,6 +1445,54 @@ mod tests {
                 "the affirmative half must still accept {module_doc:?}"
             );
         }
+    }
+
+    /// THE AFFIRMATIVE HALF'S ORACLE: the guarantee counts only where rustdoc
+    /// renders it. Both directions run here, so a rule that bought the control
+    /// arm by refusing every form fails the accept arm beside it.
+    ///
+    /// The control arm is what stops the sentence being deleted from the
+    /// documentation and standing on an implementation comment left behind —
+    /// the reader then meets no guarantee while the lock reports one.
+    #[test]
+    fn only_a_rustdoc_form_states_the_guarantee_to_a_reader() {
+        let sentence = stated_sentence();
+        let rendered: [(&str, DocFormRenderer); 3] = [
+            ("inner line doc", |body| format!("//! {body}")),
+            ("inner block doc", |body| format!("/*! {body} */")),
+            ("outer line doc on an item", |body| {
+                format!("/// {body}\npub fn documented() {{}}")
+            }),
+        ];
+        for (name, form) in rendered {
+            assert_eq!(
+                guarantee_absent("synthetic", &synthetic_site(&form(&sentence), "// note")),
+                None,
+                "the {name} form is documentation a reader meets"
+            );
+        }
+        let unrendered: [(&str, DocFormRenderer); 4] = [
+            ("ordinary line comment", |body| format!("// {body}")),
+            ("four-slash line comment", |body| format!("//// {body}")),
+            ("ordinary block comment", |body| format!("/* {body} */")),
+            ("three-star block comment", |body| format!("/*** {body} */")),
+        ];
+        for (name, form) in unrendered {
+            assert!(
+                guarantee_absent("synthetic", &synthetic_site(&form(&sentence), "// note"))
+                    .is_some(),
+                "the {name} form renders to no reader, so the guarantee is unstated"
+            );
+        }
+        assert!(
+            guarantee_absent(
+                "synthetic",
+                &synthetic_site("//! Caps only.", &format!("// {sentence}"))
+            )
+            .is_some(),
+            "documentation deleted from the rendered docs must not stand on a \
+             leftover implementation comment"
+        );
     }
 
     #[test]
@@ -1462,18 +1570,19 @@ mod tests {
     /// rather than as a signature.
     type DocFormRenderer = fn(&str) -> String;
 
-    /// The convention [`documentation_prose`] rests on, held per form instead
-    /// of asserted in prose. A half that narrowed itself onto a smaller helper
-    /// would pass every other test here.
+    /// The convention both prose sources rest on, held per form instead of
+    /// asserted in prose. RUSTDOC FORMS FEED BOTH HALVES — the denial half
+    /// reads more than these, never less, and a half that narrowed itself onto
+    /// a smaller helper would pass every other test here.
     #[test]
-    fn both_halves_read_every_form_the_other_reads() {
+    fn every_rustdoc_form_feeds_both_halves() {
         let claim = FALSE_ORDERING_CLAIMS[0];
         let forms: [(&str, DocFormRenderer); 5] = [
             ("line comment", |body| format!("//! {body}")),
             ("block comment", |body| format!("/*! {body} */")),
             ("guttered block comment", |body| {
                 let (head, tail) = body.split_at(body.find(' ').expect("body is several words"));
-                format!("/* {head}\n     *{tail} */")
+                format!("/** {head}\n     *{tail} */")
             }),
             ("doc attribute", |body| format!("#![doc = \"{body}\"]")),
             ("doc attribute across two lines", |body| {
