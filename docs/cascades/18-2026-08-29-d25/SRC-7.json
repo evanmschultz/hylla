@@ -26,8 +26,8 @@
   ],
   "acceptance": [
     "PLAN. Decompose into droplets each carrying ONE seam and ONE oracle. The migration, the persistence, the runtime lowering, and the provenance surfacing are DIFFERENT seams.",
-    "GUARD, may only say NO, AND IT IS A HARD CONSTRAINT: the permanent on-disk secret CI lock stays green UNMODIFIED, including its journal-mode assertion. That test is the DL-164 enforcement and may not be edited to accommodate this work. REFUTING OBSERVATION: any edit to that test file.",
-    "GUARD, may only say NO: no secret VALUE reaches settings.db by ANY route, including inside a persisted command argv. REFUTING OBSERVATION: a plaintext key recoverable from the raw database bytes."
+    "GUARD, may only say NO, AND IT IS A HARD CONSTRAINT: the permanent on-disk secret CI lock stays green UNMODIFIED, including its journal-mode assertion. That test IS the DL-164 enforcement and may not be edited to accommodate this work. REFUTING OBSERVATION: any edit to that test file.",
+    "GUARD, may only say NO, AND ITS SCOPE IS NARROWED DELIBERATELY: no secret VALUE reaches settings.db THROUGH A SECRET-SOURCE DECLARATION. THE BROADER NO-VALUE-BY-ANY-ROUTE CLAIM IS FALSE TODAY AND MUST NOT BE ASSERTED HERE -- a cross-family lens found, and the orchestrator verified at the bytes, that ordinary harness argv is ALREADY serialized verbatim into settings.db with no content restriction, and that the permanent CI lock places its sentinel only in the env map. So refusing a command source would NOT make an any-route claim true, and a droplet asserting it would be asserting something false. That pre-existing boundary is owned by D25-ARGV and is NOT this sub-plan to fix. REFUTING OBSERVATION: a secret-source declaration whose value reaches disk; or any clause in a child re-asserting the any-route claim."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,7 +37,9 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "PLAN NODE -- no code. Plan-QA both lenses before any builder, per DL-212. LANE: disjoint files AND disjoint suites from SRC-6, so the two may run in parallel after SRC-4. Any app/ children must be scheduled against whatever is live in that lane."
+    "PLAN NODE -- no code. Plan-QA both lenses before any builder, per DL-212.",
+    "LANE, AND THE DISJOINTNESS CLAIM IS NOW NARROWED BECAUSE IT WAS PREMATURE: an earlier version asserted SRC-6 and SRC-7 have disjoint files AND suites. THAT CANNOT BE ESTABLISHED BEFORE EITHER SUB-PLAN HAS CHILDREN OR COMMANDS, and both segment crate inventories in fact include hylla-fe-api while SRC-6 names devserver work and SRC-7 names fe-api and Tauri projection work -- a real potential collision. THE TWO SUB-PLANNERS MUST RECONCILE THEIR fe-api SURFACES EXPLICITLY and order any overlap with blocked_by. Do not assume parallelism; establish it from the actual child file sets.",
+    "BOTH SUB-PLANS ARE ALREADY BLOCKED BEHIND SRC-5, because hylla-cli is the SINK of the dependency chain and path-depends on hylla-config, hylla-ingest, hylla-settings AND hylla-runtime -- exactly the crates these children mutate. Any app/ children must additionally be scheduled against whatever Playwright lane is live."
   ],
   "unknowns": [],
   "seams": [],

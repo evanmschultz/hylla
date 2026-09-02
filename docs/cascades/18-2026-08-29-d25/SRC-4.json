@@ -20,9 +20,9 @@
     "hylla-config"
   ],
   "acceptance": [
-    "ORACLE, ONE OBSERVABLE: the report for a fixture carrying one resolvable env source, one absent env source, and one non-zero-exit command source. EXACTLY THREE ENTRIES, in DECLARED ORDER, with statuses resolved, not-found and command-failed-carrying-the-status respectively. REFUTING OBSERVATION: fewer than three entries, which would mean it short-circuited at the first hit and is a resolver wearing a doctor label; or reordering.",
+    "ORACLE, ONE OBSERVABLE: the report for a fixture carrying one resolvable env source, one absent env source, and one non-zero-exit command source. EXACTLY THREE ENTRIES, in DECLARED ORDER, with statuses resolved, not-found and command-failed respectively. REFUTING OBSERVATION: fewer than three entries, which would mean it short-circuited at the first hit and is a resolver wearing a doctor label; or reordering.",
     "GUARD, may only say NO: Debug AND Display of the WHOLE report contain every source name or argv program and NOT the resolvable source value. Check BOTH renderings -- a Display fix that leaves Debug leaking is the derive defect this project has already shipped once. REFUTING OBSERVATION: the synthetic value appearing in either rendering.",
-    "GUARD, may only say NO, AND IT IS THE HONESTY CLAUSE: the report ENUMERATES THE DECLARATION SCOPES IT WALKED, and a scope with zero declarations appears as an EXPLICIT EMPTY SCOPE. This is what stops the doctor claiming coverage it does not have while settings-side chains do not yet exist. REFUTING OBSERVATION: a scope silently omitted."
+    "GUARD, may only say NO, AND THE SCOPE SET MUST BE NAMED IN CODE RATHER THAN LEFT TO THE REPORT: the AUTHORITATIVE list of declaration scopes is an ENUMERATED CONSTANT the report iterates, so a scope cannot be silently omitted and an INVENTED scope cannot satisfy the clause. At this point exactly ONE scope has declarations -- the config cascade -- and the settings-sourced scope does not exist yet, so it must appear as an EXPLICIT EMPTY scope naming why. REFUTING OBSERVATION: a report whose scope list is assembled from whatever happened to be found rather than from the enumerated set; or an enumerated set a reader cannot locate in the code. WHY THIS CLAUSE WAS REWRITTEN: the previous wording required all scopes and explicit empties but NAMED NO AUTHORITATIVE SET, so one invented empty scope satisfied it and no run could prove an omission -- a completeness claim with no completeness oracle."
   ],
   "context_blocks": [],
   "sizing": {
@@ -33,7 +33,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(secrets)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE: make the walk stop at the first resolved source and confirm the three-entry clause reddens. Restore and confirm."
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE NOT A TEST: remove one scope from the enumerated set and confirm the completeness clause reddens. THEN A SECOND: make the walk stop at the first resolved source and confirm the three-entry clause reddens. Restore both and confirm.",
+    "Render the report in BOTH {:?} and {:#?} with a synthetic value present and READ the output."
   ],
   "unknowns": [],
   "seams": [],
@@ -41,5 +42,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02",
+      "by": "orchestrator",
+      "basis": "prod_files corrected 1 to 2: SRC-4 paths now name lib.rs alongside secrets.rs, because the crate re-exports every module flatly and the droplet mints four public items. Raised by the plan-QA proof lens.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 100,
+        "test_loc": 140,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

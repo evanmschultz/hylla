@@ -13,7 +13,8 @@
     "SRC-4"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/config.rs"
+    "crates/hylla-cli/src/cmd/config.rs",
+    "crates/hylla-cli/src/report.rs"
   ],
   "crates": [
     "hylla-cli"

@@ -1,0 +1,46 @@
+{
+  "id": "D25-ARGV",
+  "cascade": "D25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "rule on the argv persistence boundary against DL-164",
+  "objective": "AN EXISTING GAP BETWEEN A STATED INVARIANT AND ITS ENFORCEMENT, found by a cross-family lens and VERIFIED AT THE BYTES BY THE ORCHESTRATOR. DL-164 reads as a whole-record rule -- a declared env VALUE must be REFUSED, never stored -- and HYLLA.md restates it that way. IN PRACTICE IT IS AN ENV-MAP RULE ONLY. hylla-settings/src/harness.rs serializes the declared argv to JSON and persists it VERBATIM with no content restriction, at both the upsert and the seed paths. The permanent CI lock in tests/secret_on_disk.rs -- which exists specifically to enforce DL-164 and is required never to be ignored -- places its sentinel ONLY in profile.env, and its own argv is an innocuous fixed two-element vector. SO A USER WHO DECLARES A HARNESS ARGV CONTAINING A LITERAL KEY PERSISTS IT IN PLAINTEXT TODAY AND NOTHING FIRES. THIS IS NOT AN EXPLOIT AND MUST NOT BE WRITTEN UP AS ONE: it is the user own secret, in their own local database, by their own declaration. It is a DOCUMENTATION AND ENFORCEMENT-SCOPE defect. THE CONSEQUENCE FOR THE SECRET-SOURCE PLAN IS THE POINT: refusing a command source at the settings layer would NOT make the broader no-value-by-any-route claim true, because ordinary harness argv remains an equivalent route. Any droplet asserting that claim is asserting something false. A SHAPE-BASED ARGV REFUSAL IS PROBABLY THE WRONG ANSWER and must not be assumed: argv legitimately carries model names, paths and flags, and a paste-detector there would break real declarations -- the env-var-name paste-shape refusal has no honest analogue here. RESEARCH THE OPTIONS AND RECOMMEND; DO NOT IMPLEMENT.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/tests/secret_on_disk.rs",
+    "docs/MVP_DECISIONS_LOG.md"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE. An EXECUTED demonstration establishing the CURRENT behaviour: a profile whose argv carries a synthetic sentinel is persisted, and the sentinel IS findable in the raw settings.db bytes. Include a POSITIVE CONTROL asserting something that should be on disk is, so the finding cannot rest on a scan that never ran. REFUTING OBSERVATION: a refusal that already fires, which would mean the gap does not exist and this droplet closes as a negative result.",
+    "GUARD, may only say NO: the existing permanent CI lock is NOT modified. It is the DL-164 enforcement and may not be edited to accommodate this finding. REFUTING OBSERVATION: any edit to that test file.",
+    "GUARD, may only say NO: no exploit framing, no attack narrative, and no real credential anywhere in the output. This is a scope-of-enforcement question about a local-first application storing the user own declaration. REFUTING OBSERVATION: adversarial framing, or a real key in any artifact.",
+    "DELIVERABLE, and it is a RECOMMENDATION rather than a change: state the options with their costs. At minimum -- correct the DL-164 wording and HYLLA.md to say ENV MAP rather than implying whole-record coverage; widen the CI lock to place a sentinel in argv and ASSERT THE CURRENT BEHAVIOUR HONESTLY so the boundary is locked wherever it is drawn; or add an operator-facing warning at the declaration surface. Say which you recommend and why. REFUTING OBSERVATION: a recommendation with no stated cost."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings for a baseline. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "Search the raw settings.db bytes with rg, NEVER grep -- grep here is ugrep and rejects --no-ignore, so a suppressed search prints nothing and reads exactly like a clean zero-hit result.",
+    "READ-ONLY on production code. This droplet RECOMMENDS; it does not implement. Leave the worktree byte-identical and say so."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

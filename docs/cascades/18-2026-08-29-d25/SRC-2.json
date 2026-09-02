@@ -20,9 +20,10 @@
     "hylla-config"
   ],
   "acceptance": [
-    "ORACLE, AND ONE OBSERVABLE SERVES ALL OF IT: the ResolvedSecret returned from a chain whose FIRST and SECOND env sources are both set to DISTINCT synthetic values. The returned value is the FIRST source value, and the returned provenance NAMES the first source. REFUTING OBSERVATION: the second source value comes back, or provenance names the second source, or provenance is absent or Unknown.",
+    "ORACLE, AND ONE OBSERVABLE SERVES IT: the ResolvedSecret returned from a chain whose FIRST and SECOND env sources are both set to DISTINCT synthetic values. The returned value is the FIRST source value, and the provenance NAMES the first source. REFUTING OBSERVATION: the second source value comes back, or provenance names the second source, or provenance is absent or Unknown.",
     "GUARD, may only say NO: with the FIRST source unset, the SAME chain returns the SECOND source value and provenance names the SECOND. REFUTING OBSERVATION: the whole chain failing when a later source could answer -- that would make the chain a single source with extra steps.",
-    "GUARD, may only say NO: every-source-miss is a typed refusal listing EACH ATTEMPTED SOURCE by name or label IN ORDER, carrying NO value bytes. REFUTING OBSERVATION: a refusal rendering any resolved value, or one naming only the last source tried."
+    "GUARD, may only say NO: every-source-miss is a typed refusal listing EACH ATTEMPTED SOURCE by name or label IN ORDER, carrying NO value bytes. REFUTING OBSERVATION: a refusal rendering any resolved value, or one naming only the last source tried.",
+    "GUARD, may only say NO, AND IT IS THE ONE A ROUTINE DERIVE WOULD BREAK: ResolvedSecret CARRIES THE VALUE, so it needs its OWN rendering oracle. A synthetic value must be ABSENT from BOTH the compact and the ALTERNATE pretty rendering of ResolvedSecret and of any type embedding it, while the PROVENANCE stays visible. CHECK THE ALTERNATE FORM SEPARATELY -- a debug_struct fix that forgets debug_map passes a compact-only check. PRECEDENT AND WARNING: this is EXACTLY the defect D25-REDACT just repaired on HarnessProfile and SpawnRequest, where a derived Debug printed a credential while serde was safe. A plain derive here reintroduces it, and every other acceptance clause in this droplet would still pass. REFUTING OBSERVATION: the synthetic value appearing in any rendering of ResolvedSecret."
   ],
   "context_blocks": [],
   "sizing": {
@@ -33,7 +34,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(secrets)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE: reverse the walk order and confirm the first-hit clause reddens. A red obtained by weakening an assertion can never discriminate. Restore and confirm.",
+    "RENDER ResolvedSecret in BOTH {:?} and {:#?} with a synthetic value and READ the output. Follow the D25-REDACT precedent: the strongest form is an impl that never hands the value to a Formatter at all, so no format flag can recover it.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE NOT A TEST: reverse the walk order and confirm the first-hit clause reddens. SECOND FALSIFIER: replace the manual Debug with a derive and confirm the rendering clause reddens. Restore both and confirm.",
     "Use obviously SYNTHETIC values throughout and never read the operator real environment."
   ],
   "unknowns": [],
