@@ -1,0 +1,45 @@
+{
+  "id": "SZ-DOC-build-qa-falsification",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification twin over the size-gate docstring tier correction",
+  "objective": "ATTACK SZ-DOC. It claims every docstring in xtask/src/size.rs now states only what the code guarantees, and that the seal docs name what the GUARD MISSES. THE HISTORY HERE IS THE REASON THIS TWIN MATTERS: the orchestrator RATIFIED the UNCONSTRUCTIBLE tier for this seal TWICE and an independent lens refuted it BOTH TIMES, the second time by composing an inversion out of ONLY the two sanctioned constructors -- sizing a scratch file to the goal and measuring THAT, then converting the real measurement to MiB and passing it as the budget. It compiled and inverted the real gate. So the prior is that claims about this file are overstated. RUN NO CARGO -- the claim is prose versus code, and the size task builds the release CLI which would collide with other lanes. DO NOT RE-OPEN THE TIER QUESTION: UNCONSTRUCTIBLE is unreachable here by construction, because the call site must be able to name both quantities, so anything it can build legitimately it can build illegitimately. GUARD is correct. The question is whether the DOCS say so ACCURATELY.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-DOC-build-qa-proof"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. Find a docstring sentence in this file a reader could FALSIFY FROM THIS SAME FILE -- a claimed guarantee the visible code does not provide. THE HIGHEST-VALUE ATTACK IS THE ESCAPE LIST ITSELF: the docs name safe composition through the sanctioned constructors, Debug-based adapters, result-field laundering, boundary-widening edits and transmutation. Check BOTH directions -- an escape listed that is actually CLOSED is as much a defect as an open one omitted, because a false entry teaches a reader to distrust a protection that works. REFUTING OBSERVATION: a falsifiable sentence, a listed escape that is closed, or an open escape the list omits.",
+    "GUARD, may only say NO: the docs still tell a reader WHAT THE SEAL BUYS. It genuinely closes bare transposition, direct field access, tuple construction from outside, and destructuring -- the realistic ACCIDENT. Docs stripped to silence would trade an overclaim for a reader who cannot tell whether any protection exists. REFUTING OBSERVATION: a seal whose value a reader cannot determine from the file.",
+    "GUARD, may only say NO: no comment carries decision history, a date, a round reference, or a DL number as narrative. Hylla INGESTS this repository and agents summarise from these bytes, so a history-laden comment teaches the graph our changelog instead of our system. REFUTING OBSERVATION: any such construction surviving."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY AND NO CARGO. Reason from the type definitions and their visibility; attempt to CONSTRUCT each named escape on paper and say plainly which you could not settle without compiling. Do not compile.",
+    "Sweep the WHOLE file, not only the sentences the droplet edited -- section 8 requires it, and this project has shipped false-guarantee docstrings three times in one day.",
+    "Use rg, NEVER grep -- grep here is ugrep and rejects --no-ignore, so a suppressed search prints nothing and reads exactly like a clean zero-hit result."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ-DOC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
