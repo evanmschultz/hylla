@@ -2245,8 +2245,9 @@ re-export — DL-163: Tauri reaches the seam through it, NEVER a new `app/src-ta
 **B and D are NOT remaining — `emb2.md:199`/`:201` mark both SUPERSEDED by DL-239 and replanned into
 `docs/cascades/10-2026-08-26-mcp-vector/`.** ⚠ **AND NONE OF THIS BLOCKS A DEMO** — see §0-DEMOS, where
 the circular EMB2-blocks-the-demos claim is refuted by execution.
-**⚠ THE NEXT SENTENCE IS SUPERSEDED BY A DEVELOPER RULING 47 LINES BELOW AT `:2293`: "THERE IS NO
-UNIVERSAL CLI REJECT AND THERE WILL NOT BE ONE" (dev-ruled 2026-08-29).** A developer ruling outranks
+**⚠ THE NEXT SENTENCE IS SUPERSEDED BY A DEVELOPER RULING LATER IN THIS SAME SECTION: "THERE IS NO
+UNIVERSAL CLI REJECT AND THERE WILL NOT BE ONE" (dev-ruled 2026-08-29), which `grep -n` locates —
+deliberately NOT cited by line, because line citations in this file drift and one just did.** A developer ruling outranks
 this paragraph; do NOT plan the unit it describes.
 **C IS PART-LANDED, AND THE UNLANDED HALF IS STILL A BLOCKER.** LANDED: the ingest-path reject
 (`hylla-ingest/src/pipeline.rs:1125-1129`, `IngestError::MissingEmbeddingDeclaration` on eligible
