@@ -10395,3 +10395,67 @@ claim is the one kind of statement that a narrow search can confirm and only a b
 *Falsifiable: any record still citing DL-270's "nothing in the tree" sentence as current; a `T0-D1-e`
 whose oracle rides `exact_primary` rather than a child range; a change to `self_test.rs` justified by
 DL-270's mirroring sentence; a probe of the replay branch that does not target `Finalized`.*
+
+## DL-272 · DL-263 condition 3 governs the STORED STATE, not the rendered OUTCOME — a FENCED-reporting body that carries no fence markers is a TYPED REFUSAL (orchestrator clarification 2026-09-02, ⚠ SECURITY-ADJACENT, flagged for developer review)
+
+**THE AMBIGUITY, AND WHY IT HAD TO BE RULED RATHER THAN INTERPRETED IN A NODE.** DL-263 condition 3
+reads *"a new profile, a new node type, a copied template and an unmigrated row all resolve to
+FENCED."* A falsification lens read that as an OUTCOME — copied template ⇒ FENCED PROMPT BYTES — and
+declared the plan's leaves in BLOCKING contradiction with its root, because the leaves return a typed
+REFUSAL instead. **The leaves are right. The root's restatement is the defective text.**
+
+**WHAT DECIDES IT IS DL-263'S OWN FALSIFIER, which is narrower than its prose.** `SPEC.md:364` and
+`docs/MVP_DECISIONS_LOG.md:9927-9930` both say the violation is *"an opt-out **INHERITED** by a new
+profile, node type or copied template."* **A typed refusal inherits nothing** — it hands the caller no
+prompt at all. Only the PROSE at `:9910-9912` reads as an outcome, and prose loses to the falsifier
+the same ruling wrote.
+
+**WHY "RENDER IT FENCED" IS NOT MERELY UNSPECIFIED BUT FORBIDDEN.** FENCED and DECLARED-UNFENCED are
+DISJOINT BODY SHAPES, not two settings of one shape. A declaring body carries an unfenced content
+token and **no fence markers and no clause marker**. To emit fenced bytes from it, production would
+have to reinterpret the unfenced slot as the untrusted slot, synthesise the open/close markers, and
+**INVENT A CLAUSE REGION — i.e. write instruction text on the user's behalf.** That is blocked three
+times over:
+1. **HYLLA.md §1** puts the fence *"IN the template body where an editor will see it"* and makes the
+   render path **FAIL LOUD**, not auto-wrap.
+2. **DL-263 condition 2, IN THE MIRROR DIRECTION.** Condition 2 exists so the surface never disagrees
+   with the body. A fabricated fenced render makes the surface report FENCED while the editor shows an
+   unfenced body — **the exact silent divergence INV-102 protects against**, merely pointing the other
+   way.
+3. **DL-253's stated intent** — *"if they add their own… it won't have conflicting things confusing
+   the agent."* Injecting our clause into a body a user deliberately wrote unfenced IS that failure.
+
+**THE RULING.** Condition 3 constrains the **STORED FENCE STATE a key reports**: a new profile, a new
+node type, a copied template whose offset-zero binding names ANOTHER key, and an unmigrated row all
+report **FENCED**, and **NOT ONE of them ever renders UNFENCED**. What the RECONCILIATION then returns
+depends on the bytes: a FENCED-reporting body that **CARRIES** the declared fence markers renders
+fenced bytes with the content between them; a FENCED-reporting body that carries **NO** fence markers
+— precisely the copied declaring body and the unmigrated row — is a **NAMED TYPED REFUSAL returning NO
+prompt bytes and naming the key.** Refusal is not a weakening of condition 3; it is the only outcome
+that satisfies condition 3 AND condition 2 at once.
+
+**BOTH FAILURE DIRECTIONS MUST BE GRADED, and this is the part a careless clause misses.** An opt-out
+that renders UNFENCED at a foreign key is the obvious violation. **A FABRICATED FENCED render of bytes
+the user never fenced is the second, and a clause written only on the discriminant PASSES it.** Any
+acceptance grading this must fail both.
+
+**THE UNMIGRATED ROW IS THE TWIN, and it was missed by every prior round including the lens that
+raised the finding.** It reaches the identical end state — FENCED state, body with no markers and no
+slot, therefore a refusal. **Two of the four enumerated cases resolve to refusals, not to fenced
+bytes.** Repairing only the copied-template half would leave the twin standing, which is this
+repository's most-repeated defect shape.
+
+**WHAT IS OWED, and `SPEC.md` is the one that matters.** `SPEC.md:363` carries the same outcome-shaped
+prose, and per DL-262 Part 1 an invariant is amended in `SPEC.md` by a dated ruling — so it is amended
+here rather than left to re-seed the ambiguity in the next plan that cites it. `PT.json` acceptance[2]
+and `PT-G1` acceptance[1] (which misattributes condition 3 to `PT-R5`, a node whose own acceptance
+explicitly disclaims it) are cascade-level repairs.
+
+**ONE ASSUMPTION IS CARRIED, NOT PROVEN:** that no planned migration rewrites legacy bodies to add
+markers. If such a migration exists, the unmigrated-row half collapses and only the copied-template
+half survives. Verified only against plan text, not against a migration that has not been written.
+
+*Falsifiable: production synthesising a fence marker or a clause region the stored body does not
+carry; a render reporting FENCED for bytes an editor would see unfenced; an acceptance grading only
+the inherited-opt-out direction and not the fabricated-fence direction; the unmigrated row treated
+differently from the copied template; a record citing DL-263 `:9910-9912` as an OUTCOME rule.*

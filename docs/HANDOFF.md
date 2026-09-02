@@ -1958,11 +1958,33 @@ security claim (the leak is fixed). Full evidence: this session's lane reports.
 | **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. SHIPPED: `hylla workflow run`, the `hylla-runtime` crate, `routes::to_harness_profile`, `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **⚠ `hylla workflow run` is a DEFINITION LOOKUP, NOT EXECUTION** — the handler ends at `db.workflow_get(&id)`, and `crates/hylla-runtime/src/lib.rs` still has EMPTY `pub mod admission {}` / `pub mod run {}`. **REMAINING = FOUR named units, FULLY RULED (DL-186/187/188), SIZED in `docs/cascades/d2-5.md` (32 nodes across 4 lanes):** `S5a` verify-capability · `S5b` fail-closed `admit()` · `S5c` route resolution across the 11 `AgentRoute` fields · `S8` engine composition. **PLAN DEFECTS OWED BEFORE DISPATCH:** (1) `credentials` has no declared source — `d2-5.md` closed it in the WRONG DIRECTION citing DL-171 when **DL-188 is the later ruling** and persists the key NAME (the amendment at `d2-5.md:23` already records this; the body claim is what must change); `SpawnCredentials::Subscription{auth_source}` needs an absolute path present in NEITHER `agent_routes` NOR `HarnessProfile`; and **api-key routes are structurally unspawnable post-D2-α** (`hylla-settings/src/harness.rs:398 env: BTreeMap::new()` ⇒ empty env ⇒ `MissingApiKeyEnv`), with no D2-γ edge in the plan. (2) The RISKY-evidence graph is cyclic in **FOUR** places, two length-2 self-deadlocks (`R1`↔`PR-R`, `R3d`↔`PR-R`). **⚠ DL-193 WIDENS THIS ROW: there is NO SUMMARY GENERATOR, MCP sampling is absent repo-wide, and the OAuth leg is orphaned — so D2.5 gates summaries and concepts too, not just fusion.** Admission ruled **T1-strict** (DL-186). |
 | **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED — but only on BUILD now** | Rename SHIPPED (`ConceptGroup`, DL-173). **ALL FOUR rulings CLOSED** (R1 = imports-weighted, DL-149; R2 = Infomap/map-equation; R3 = significance not load-bearing for MVP; R4 = γ declared fail-loud). Remaining blocker is real build effort: **ZERO topological detection exists** — no Louvain/Leiden/modularity/Infomap/SBM anywhere; the only graph algorithm in-tree is Tarjan SCC condensation in `hylla-enrich`. **KNOWN COST: Infomap's Rust availability is bad (404 repo / alpha-only) ⇒ likely FFI or from-scratch.** |
 
-**THE CRITICAL PATH IS SHARED, and this is the single most useful fact in this file:
-EMB2 + D2.5 + PR1a sit under EVERY demo, C included.** §2 states EMB2 BLOCKS THE DEMOS; §3 states the
-demos run through REAL Hylla workflows (⇒ D2.5); §4 states PR1a is BLOCKING and **re-ingest IS
-required.** **Finish the shared path before choosing a demo — the choice matters less than it
-appears.** D2.5 additionally gates A and B specifically.
+**THE CRITICAL PATH IS SHARED: D2.5 + PR1a sit under EVERY demo, C included.** §3 states the demos run
+through REAL Hylla workflows (⇒ D2.5); §4 states PR1a is BLOCKING and **re-ingest IS required.**
+**Finish the shared path before choosing a demo — the choice matters less than it appears.** D2.5
+additionally gates A and B specifically.
+
+**⚠ EMB2 WAS REMOVED FROM THAT LIST 2026-09-02 — the claim was CIRCULAR and is now REFUTED by
+execution.** This block used to justify it with *"§2 states EMB2 BLOCKS THE DEMOS"*, and §2's only
+authority for it was its own heading. **The three per-demo rows above name lockfile/SARIF/prompts/D2.5
+(A), fusion/D2.5 (B) and Infomap (C) — NOT ONE of them names EMB2.** A falsification lens then attacked
+the one path that could have made it true — an ingest publishing with eligible content and no
+embedding, which would violate §1's EMBEDDINGS-REQUIRED graph-validity invariant — and REFUTED it:
+`crates/hylla-ingest/src/pipeline.rs:1125-1130` returns `IngestError::MissingEmbeddingDeclaration`
+before ANY write, and all four production hosts either supply the runtime or fail loud (CLI
+`cmd/ingest.rs:274-281`; MCP non-`Option` by construction `hylla-mcp/src/lib.rs:333,476`; devserver
+`bin/devserver.rs:504-510`, which cannot even start undeclared; Tauri `app/src-tauri/src/hylla.rs:323-334`
+→ `FeError::UnresolvableContentEmbedding`). `-p hylla-ingest --test embedding_pipeline` = 5/5 at HEAD.
+EMB2's verified remainder is **const de-duplication and fail-loud posture** — three definitions of
+`EMBED_CONTENT_ALGO` all holding the IDENTICAL value, so there is no behavioural drift to find.
+**CAVEAT, per DL-140: that lens was the OPUS FALLBACK, not Sol, so no independent cross-family lens
+was obtained on this unit.** The circularity above is checkable without one; the execution result is
+not independently confirmed.
+
+**IF YOU WANT A DEMO BLOCKER ON THE EMBEDDING LEG, LOOK AT `emb-batch`, NOT EMB2.** The aggregate-batch
+defect (`docs/cascades/03-2026-08-10-emb-batch/`, cascade `EB`, DL-227/DL-231) is the one that could
+break a demo re-ingest at whole-worktree scale. `hylla-llm/src/batch.rs` exists and `guard.rs`'s
+`plan_batches` is wired, but the fix has NOT been verified against a real ~8.3M-token corpus. That is
+unproven, not proven-broken.
 
 ## 0. WHAT HYLLA IS FOR — read this before scoping anything
 
@@ -2219,7 +2241,13 @@ SHIPPED: **J** (`BoundedEmbedder` newtype — an unbounded client has NO type-le
 re-export — DL-163: Tauri reaches the seam through it, NEVER a new `app/src-tauri` dep, and
 `rg 'hylla-ingest' app/src-tauri/Cargo.toml` must stay ZERO) · **F4-a1** (the three-state
 `IngestSummary.embedded` receipt).
-**REMAINING: B, D, F2, F3, F4, H, Z** — all planned, none dispatched.
+**REMAINING (corrected 2026-09-02): C(part) · F2 · F3(part) · F4(part) · H · Z, plus `SF1b`.**
+**B and D are NOT remaining — `emb2.md:199`/`:201` mark both SUPERSEDED by DL-239 and replanned into
+`docs/cascades/10-2026-08-26-mcp-vector/`.** ⚠ **AND NONE OF THIS BLOCKS A DEMO** — see §0-DEMOS, where
+the circular EMB2-blocks-the-demos claim is refuted by execution.
+**⚠ THE NEXT SENTENCE IS SUPERSEDED BY A DEVELOPER RULING 47 LINES BELOW AT `:2293`: "THERE IS NO
+UNIVERSAL CLI REJECT AND THERE WILL NOT BE ONE" (dev-ruled 2026-08-29).** A developer ruling outranks
+this paragraph; do NOT plan the unit it describes.
 **C IS PART-LANDED, AND THE UNLANDED HALF IS STILL A BLOCKER.** LANDED: the ingest-path reject
 (`hylla-ingest/src/pipeline.rs:1125-1129`, `IngestError::MissingEmbeddingDeclaration` on eligible
 content, before any write) and `hylla serve`'s refusal of an undeclared corpus width before it
