@@ -80,6 +80,11 @@
       "ts": "2026-09-01T12:00:00Z",
       "author": "cas_rs_plan",
       "body": "OWED EDIT ON A NODE THIS PLANNER DOES NOT OWN - D25-AUD. D25-AUD carries crates/hylla-cli/src/cmd/workflow.rs in paths and is blocked_by D25-W2, exactly as this node is, so the two are concurrent writers on that file by check_nodes.py rules the moment D25-AUD is treated as a writer of its own paths (kind audit is in _WRITER_KINDS, check_nodes.py:600). The overlap does not report today only because this node OWNS a different file (crates/hylla-cli/tests/workflow_admission_rundir.rs) - deliberately, so no new FAIL was introduced. It is still a real ordering fact: D25-AUD reads the LANDED diff of every D25 node and must run after this one. EXACT EDIT: python3 -B .claude/skills/cascade/node.py block docs/cascades/18-2026-08-29-d25 --id D25-AUD --on D25-W1b. Cycle-safe - this node depends on nothing downstream of D25-AUD. SECOND, when the orchestrator mints build-QA twins for D25-W2: a build-QA twin re-runs its target production-mutating REDs and is therefore a WRITER on crates/hylla-cli/src/cmd/workflow.rs, so this node needs blocking on those twins too (check_nodes.py:640-665 models exactly that and will report it once the twins exist)."
+    },
+    {
+      "ts": "2026-09-02T16:20:00Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT DISCHARGED: node.py block --id D25-AUD --on D25-W1b applied. The reasoning holds - D25-AUD audits the LANDED diff of every D25 node and kind 'audit' is in _WRITER_KINDS, so it must run after this leaf even though the two own different files today. Cycle re-checked after the edit: no CYCLE line."
     }
   ],
   "outcome": null

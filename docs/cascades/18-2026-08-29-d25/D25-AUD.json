@@ -19,7 +19,8 @@
     "D25-N",
     "D25-R",
     "D25-W1",
-    "D25-W2"
+    "D25-W2",
+    "D25-W1b"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs",
