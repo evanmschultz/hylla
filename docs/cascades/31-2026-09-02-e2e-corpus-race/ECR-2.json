@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the never-shared-corpus claims outside the artifact spec's reach",
   "objective": "A cross-family lens found the false-comment inventory incomplete. Beyond the block ECR-1 owns at app/tests/e2e/graph-data.spec.ts:112-114, equivalent false never-shared-corpus / no-pollution claims live at graph-data.spec.ts:41-43 and :128-130, at graph.spec.ts:32-34 and :318-319, and in production at app/src/.../useGraphData.ts:68-69. ECR-1's paths cannot reach the last two files. EVERY ONE OF THESE ASSERTS THE COUPLING THAT IS ACTUALLY WRONG: the specs DO mutate the shared artifact list, which artifacts.spec.ts reads - that is the whole defect this cascade exists for. Leaving them would leave the repo asserting in five places the thing the repair disproves. Every line number is a HINT to RE-DERIVE, and useGraphData.ts's path in particular was reported without a full prefix.",
-  "status": "pending",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
     "ECR-SEAL",
