@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PT-S0-FIX7-SPLIT build-QA proof: is the new position oracle genuinely non-circular",
   "objective": "IS PT-S0-FIX7-SPLIT SUPPORTED? It replaces a guard that pinned two tables to EACH OTHER with one that pins positions to UNICODE NAMES. The entire value of the droplet rests on that derivation being NON-CIRCULAR - if the expected value is computed from the same constants under test, the new oracle inherits the blind spot it was built to remove and the droplet achieved nothing. Verify the derivation, not just the passing run.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "PT-S0-FIX7-SPLIT"
@@ -43,5 +43,9 @@
   "target_id": "PT-S0-FIX7-SPLIT",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T05:10:00Z"
+  }
 }

@@ -1,0 +1,45 @@
+{
+  "id": "PT-S0-JAMO-DOC",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Name the right Unicode property in the jamo table provenance",
+  "objective": "THE PROVENANCE DOCSTRING NAMES THE WRONG PROPERTY AND THE WRONG REVISION, AND PROVENANCE IS THE ONE THING A TRANSCRIBED TABLE HAS INSTEAD OF A DERIVATION. It says the cross-check ran against unicode-segmentation Hangul_Syllable_Type L/V/T ranges. That crate ships GRAPHEME_CLUSTER_BREAK categories, not Hangul_Syllable_Type, and at UCD 17.0 GC_V is a STRICT SUPERSET of HST=V outside Hangul - it carries Kirat Rai scalars at U+16D63 and U+16D67..U+16D6A. Inside the three Hangul blocks the two properties coincide exactly, so the cross-check itself is SOUND and no assertion is affected; what is wrong is the NAME of the source property. The same docstring says the name table is UCD 16.0 while the corroborating crate reports UNICODE_VERSION (17,0,0) - so the stated caveat is SMALLER than the docstring admits, and understating your own evidence is as much a provenance defect as overstating it. A reader re-deriving this table from Hangul_Syllable_Type would look for a property the cited crate does not expose.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX7-SPLIT-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE PROVENANCE DOCSTRING NAMES THE PROPERTY THE CITED SOURCE ACTUALLY EXPOSES, and states that the two properties coincide inside the three Hangul blocks while differing outside them - which is why the cross-check is valid despite the mismatch. A reader must be able to reproduce the check from what the docstring says.",
+    "THE REVISION IS STATED CORRECTLY for each source: which revision the name table was generated at, and which revision the corroborating crate reports. If they now agree, say so rather than carrying a caveat that is no longer owed.",
+    "NO BEHAVIOUR CHANGE AND NO TABLE CHANGE: comment and docstring lines only. Confirm by git diff that no executable line moved and that the suite count is unchanged, re-derived by running before and after."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "BASELINE: 144 passed / 0 skipped; test(profile_name) 21 passed.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -47,7 +47,31 @@
       "ts": "2026-09-02T04:55:00Z",
       "author": "orchestrator",
       "body": "BUILT, NOT ACCEPTED - twins owed. Orchestrator-verified: -p hylla-settings 144 passed / 0 skipped (was 143), test(profile_name) 21 (was 20), fmt clean, git diff ADDITIVE ONLY at 99 insertions and 0 deletions - so no span boundary moved and no accepted or refused name changed, which is what this droplet required. THE DERIVATION IS GENUINELY NON-CIRCULAR, WHICH WAS THE WHOLE RISK: a test-module DATA table classifies each scalar by whether its UNICODE NAME carries CHOSEONG, JUNGSEONG or JONGSEONG, generated outside the repository from unicodedata and cross-checked as DATA against unicode-segmentation Hangul_Syllable_Type L/V/T tables in the local registry, NOT linked, so no dependency was added. The assertion never reads jamo_position or CONJOINING_JAMO to compute its expected value. A whole-scalar-space scan at generation found ZERO scalars carrying those name parts outside the three Hangul blocks, so not-in-table-implies-no-position is DERIVED rather than assumed. BOTH MEASURED ESCAPES ARE CLOSED AND A THIRD WAS FOUND. Escape 1, the split point: U+11A7 is Medial by Unicode name and Trailing by span - RED, while the old union guard PASSED. Escape 2, coordinated drift: adding unassigned U+D7C8..U+D7CA to BOTH tables - RED, while all 20 pre-existing tests passed. ESCAPE 3, FOUND BY THE BUILDER RATHER THAN BRIEFED: narrowing the Leading arm to U+115F alone, removing every real choseong, left ALL 20 pre-existing tests GREEN - the old guard is STRUCTURALLY BLIND to the Leading arm because it only ever tested Medial UNION Trailing. CLAUSE 3 CONFIRMED BOTH GUARDS LOAD-BEARING: shortening CONJOINING_JAMO alone reddens the union guard and the refusal test while the NEW test correctly passes, because it pins positions rather than table membership. Neither replaces the other. ONE CAVEAT STATED RATHER THAN HIDDEN: the name table is UCD 16.0, from python unicodedata, while PINNED_UCD is 17.0. The three jamo blocks are unchanged between those revisions and unicode-segmentation agrees, and the version pin still fails loud on any UCD move - but the mismatch is real and is recorded here rather than smoothed over."
+    },
+    {
+      "ts": "2026-09-02T05:10:00Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF: SUPPORTED, 0 BLOCKING, 0 MAJOR, 3 MINOR. Falsification twin owed and it carries real weight here - see the planning defect below. NON-CIRCULARITY IS ESTABLISHED FROM BYTES, which was the one thing that decided this droplet. JAMO_NAME_TABLE is literal C/V/T/dot runs with no expression referring to anything; position_from_unicode_names reads ONLY that table and its sole super reference is the TYPE JamoPosition, never jamo_position and never CONJOINING_JAMO. The expected value structurally cannot consult either constant under test. Corroborated by two unrelated sources read as data: unicode-segmentation L/V/T ranges and unicode-normalization composition constants V_BASE 0x1161 and T_BASE 0x11A7, which independently place the split at 11A7 and 11A8. THE BLINDNESS CLAIM IS STRONGER THAN BRIEFED AND WAS PROVEN RATHER THAN SAMPLED: the old guard matches Some(Medial or Trailing), so Leading and None COLLAPSE TO THE SAME false, and CONJOINING_JAMO starts at 1160 so in_table is false across 1100..115E either way. ANY change confined to the Leading arm is invisible to it - not merely the one mutation the builder tried. CLAUSE 5 IS DISCHARGED BETTER THAN THE BUILDER CLAIMED: unicode-segmentation 1.13.3 reports UNICODE_VERSION (17,0,0), NOT 16.0, so the cross-check source is already at the pinned revision and the version gap is closed by executed byte evidence rather than argued. A PLANNING DEFECT OF MINE, RECORDED BECAUSE IT COST REAL COVERAGE: acceptance clause 2 required the three escape MUTATIONS to be executed, and a proof lens is READ-ONLY BY DESIGN and holds no write tool. It proved the outcomes analytically over two total functions and then said plainly that this is ANALYTIC AND NOT EXECUTED, routing the gap to the falsification twin rather than letting SUPPORTED imply the mutations ran. That is exactly right, and the fix is mine: a clause requiring mutation belongs in the falsification twin, never in the proof twin."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T05:10:00Z",
+      "by": "build-qa",
+      "basis": "all 99 inserted lines land inside mod tests; zero production lines, which is what the droplet required",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 99,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 99
+        }
+      }
+    }
+  ]
 }
