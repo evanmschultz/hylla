@@ -1,0 +1,38 @@
+{
+  "id": "D25-A2-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification lens on the branch-scope refusal",
+  "objective": "REFUTE D25-A2 BY EXECUTION. The claim: the branch comparison is graded by a named assertion that can fail, the never-echo guard is responsive rather than decorative, and the &'static str column makes a value-carrying refusal UNREPRESENTABLE rather than merely unwritten. You have workspace-write. EXECUTE.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A2",
+    "D25-A2-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

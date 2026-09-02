@@ -1,0 +1,84 @@
+{
+  "id": "TDP-SKIP",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a routed tool the registry cannot resolve fails loud and names itself",
+  "objective": "A CHECKER THAT SILENTLY SKIPS WHAT IT CANNOT RESOLVE REPORTS GREEN FOR THE WRONG REASON, AND THAT IS A DIFFERENT SEAM FROM TEXT PARITY. TDP-LOCK locks the TEXT relationship over triples built by joining the combined router name set to REGISTRY; this droplet locks the JOIN itself. Re-derived 2026-09-02: crates/hylla-mcp/src/lib.rs:642 combined_tool_router sums twelve routers at :643-654 with no category filter and is the production dispatch router (rmcp::tool_handler attribute at :687); crates/hylla-mcp/src/registry.rs REGISTRY opens :131 and closes :453 with 37 ToolSpec entries of which exactly one carries planned true at :425; crates/hylla-mcp/src/registry.rs:462 find is the lookup that returns Option and is therefore the exact place a skip can hide. THE EXISTING SHAPE TO FOLLOW IS ALREADY IN THE TREE: crates/hylla-mcp/src/tools/skill.rs:1486-1487 resolves through find and panics naming the tool, which is the loud form. The refusal conditions are continue skip filter_map and unwrap_or_default over an unresolved entry - each of them turns a missing registration into silence. WHY THIS IS ITS OWN DROPLET RATHER THAN A CLAUSE ON TDP-LOCK: its control is a routed NAME with no ToolSpec rather than a text pair with a missing sentence, and its production falsifier mutates a wire_name rather than a warning literal. DL-242 makes a clause needing its own distinct mutation a second oracle, and a cross-family seal lens refuted the bundled form on exactly that ground. IT IS SERIAL BEHIND TDP-LOCK, NOT PARALLEL: same crate suite -p hylla-mcp and the same test module. THE WARNING STAYS A WARNING - DL-250 builds no ingest-side trust gate and this droplet adds none. EVERY LINE NUMBER IS A HINT TO RE-DERIVE NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-LOCK",
+    "TDP-SEAL3"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE OBSERVABLE - THE OUTCOME OF THE ROUTER-TO-REGISTRY JOIN OVER A CALLER-SUPPLIED NAME SET, ASSERTED WHOLE. The triple-building step returns EITHER the complete triple set OR a failure that NAMES every routed wire name with no ToolSpec in crates/hylla-mcp/src/registry.rs REGISTRY (:131-453); continue, skip, filter_map and unwrap_or_default over an unresolved entry are refusal conditions. ACCEPT ARM: over the real routed name set from crates/hylla-mcp/src/lib.rs:642 combined_tool_router the join RESOLVES COMPLETELY and the resolved triple count EQUALS the routed name count. CONTROL ARM IN THE SAME RUN: over that SAME real name set EXTENDED BY ONE wire name present in no ToolSpec, the join FAILS and the failure text NAMES that wire name - asserted on the message, in the shape of the existing panic at crates/hylla-mcp/src/tools/skill.rs:1487. A SILENTLY-SKIPPING IMPLEMENTATION PASSES THE ACCEPT ARM AND REDS THE CONTROL ARM, WHICH IS THE WHOLE DISCRIMINATION - a filter_map over find returns a shorter set and no error, so the count equality holds only by accident and the naming assertion cannot hold at all. AN INERT TREE CANNOT SATISFY THIS: there is no assertion in an unmodified tree for the control arm to fail.",
+    "GUARD - THE WARNING STAYS A WARNING, CARRIED IN ACCEPTANCE RATHER THAN LEFT IN AN OBJECTIVE WHERE IT IS ADVISORY. DL-250 (docs/MVP_DECISIONS_LOG.md:9012-9017) rules that MVP ingestion runs code, assumes trusted input, builds NO ingest-side trust gate, and that the WARNING is the entire control. This droplet MUST NOT add a prompt, a gate, a refusal or any trust check, MUST NOT demote the warning to a non-rendered string, and MUST leave the warning literals at crates/hylla-mcp/src/registry.rs:445-447 and crates/hylla-mcp/src/tools/ingest.rs:596-598 byte-identical - its own falsifier touches a wire_name literal and restores it. FALSIFIABLE BY REVIEW OF THE DIFF.",
+    "GUARD - NO EXISTING COVERAGE IS WEAKENED AND TDP-LOCK IS NOT LOOSENED. The whole -p hylla-mcp suite stays green including the report assertion TDP-LOCK landed, hylla_search_description_is_locked_to_the_wire_contract (crates/hylla-mcp/src/tools/search.rs:1094), skill_tool_descriptions_match_registry_summaries (crates/hylla-mcp/src/tools/skill.rs:1484), agent_skill_generated_block_is_byte_parity_with_visible_registry (crates/hylla-mcp/src/skills_content.rs:187), registry_and_router_are_in_bidirectional_parity (crates/hylla-mcp/src/lib.rs:1059) and the four combined_router_lists_ tests at crates/hylla-mcp/src/lib.rs:899 :940 :996 :1021. Changing the triple builder to satisfy this clause MUST NOT change the report TDP-LOCK asserts."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:642-655",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "fn combined_tool_router",
+      "label": "the router whose name set is the join input - no category filter"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs:461-464",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "pub fn find",
+      "label": "the Option-returning lookup where a silent skip can hide"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs:443-452",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "hylla_ingest",
+      "label": "the ToolSpec whose wire_name the falsifier renames"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/skill.rs:1484-1495",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "skill tool {} absent from registry",
+      "label": "the existing loud-failure shape to follow"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9012-9017",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "anchor_text": "DO NOT INGEST UNTRUSTED CODE",
+      "label": "DL-250 - warning not gate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(unresolved_routed_tool). SCHEDULING, DECIDED AT PLAN TIME: this command and TDP-LOCK command are the SAME SUITE over the SAME test module, so the two are NOT concurrent - blocked_by TDP-LOCK orders them and that edge is load-bearing rather than decorative. TDP-CLI runs -p hylla-cli and stays concurrent with both. Re-derive the pre-edit baseline with one full CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp before any edit; the new case must raise the total.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: change the wire_name string literal of the hylla_ingest ToolSpec at crates/hylla-mcp/src/registry.rs:444 to hylla_ingest_x - a string literal only so the crate still compiles - leave every router untouched, and confirm the new test REDS with a failure naming hylla_ingest as unresolved. EXPECTED COLLATERAL, DECLARED SO IT IS NOT READ AS A DEFECT: registry_and_router_are_in_bidirectional_parity (crates/hylla-mcp/src/lib.rs:1059), combined_router_lists_hylla_ingest_and_the_registry_agrees (:996) and the TDP-LOCK report assertion also RED under this mutation. That is expected of a falsifier and is not a disjointness claim. Restore and confirm green.",
+    "DEMONSTRATE THE LOUD PATH, DO NOT ASSERT IT IN PROSE: the outcome pastes the failure MESSAGE verbatim and it must contain the offending wire name. A message that merely says a tool was unresolved without naming it FAILS the clause.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires the droplet to build and lint clean ALONE with no allow(dead_code)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

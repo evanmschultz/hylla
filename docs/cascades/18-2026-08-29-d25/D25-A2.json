@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A capability cannot be spent outside the scope it was minted for",
   "objective": "AdmissionRecord carries artifact_id, branch and snapshot precisely so an admit-time comparison can narrow them - its own docstring says an admit-time comparison against an absent scope always passes. Nothing compares them today. This droplet gives admit a requested-scope argument and refuses when the BRANCH differs from the admitted row; artifact_id is D25-A2b and snapshot is D25-A2c, each with its own deletion falsifier.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-A1b",
@@ -79,5 +79,19 @@
       "body": "OWED EDIT DISCHARGED, AND THE 'NON-WRITABLE' CLAIM WAS MISTAKEN. objective now carries the exact replacement text the 2026-09-01T18:00:00Z comment specified: the final sentence reads 'refuses when the BRANCH differs from the admitted row; artifact_id is D25-A2b and snapshot is D25-A2c, each with its own deletion falsifier.' node.py DOES write objective (set --field objective), and it also writes paths and crates. A comment labelled OWED NON-WRITABLE FIELD EDIT for any of those three fields is false on node.py's own subcommand surface and generates a phantom owed-item that check_nodes.py then advisories forever. Write the field; do not file the comment."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SHIPPED in crates/hylla-runtime/src/admission.rs: AdmissionError::ScopeMismatch{column: &'static str} and admit(audit, token, requested_branch). Suite 28 passed / 0 skipped (baseline 25 re-derived pre-edit; -E test(admit) baseline 5 passed / 20 skipped). fmt clean.",
+      "ORACLE admit_refuses_a_capability_presented_outside_its_branch: art-1/main/5 presented as dev returns Err(ScopeMismatch{column: branch}); the SAME test presents the matching scope and gets Ok(record) equal to minted.record, so the refusal is not vacuous.",
+      "NEVER-ECHO GUARD admit_scope_refusal_names_the_column_and_never_either_value, mirroring routes.rs:137-159: asserts the rendering CONTAINS 'branch' as a positive control against vacuity, and NEVER contains the seeded secret substring placed in the artifact id, the admitted branch and the requested branch. THE COLUMN FIELD IS &'static str SO NO RUNTIME VALUE IS REPRESENTABLE - that is the TYPE-LEVEL form of the lesson recorded on D25-A1, where a clause claimed a type guarantee that was only an implementation property. Here the type genuinely forbids it.",
+      "NO-WRITE GUARD admit_writes_nothing_when_it_refuses_a_foreign_branch: admission_cells byte-identical across the scope refusal; admit still takes AuditDb by shared reference.",
+      "FALSIFIER 1, the record's own - delete the branch comparison and its Err while KEEPING the parameter so it is a behaviour change and not an arity change - RUN, RED 3 of 28 under --no-fail-fast. OBSERVING (1): the oracle, REACHED and DEMONSTRATED rather than argued, because the panic PRINTS the returned AdmissionRecord, proving control entered the mutated Unique arm. ALSO REDDENED (2) AND THE RECORD DID NOT PREDICT THEM: the never-echo and no-write guards, because both reach their assertions only through an expect_err refusal PRECONDITION that the mutation removes. THAT IS THE SAME DEFECT CLASS CORRECTED TWICE ON D25-A1, and the builder reported it against its own work rather than leaving the tuple wrong a third time.",
+      "SECTION 6.4b TRIAGE FROM THE RUN, NOT REASONED. GENUINELY OBSERVED-AND-PASSING: admit_refuses_a_capability_nobody_minted, admit_refusal_never_carries_the_presented_token and admit_writes_nothing_when_it_refuses all land the Absent arm; admit_refuses_an_ambiguous_lineage_rather_than_picking_one and admit_names_every_colliding_lineage_at_each_collision_count land Ambiguous. All execute admit under the mutant and pass for a real reason. UNREACHABLE UNDER THE MUTATION (21): every mint_*, capability_hash_* and routes::* test plus runtime_error_is_send_sync_static, none of which calls admit - AND ALSO the matching-scope control, which sits in the tail of the very test that panics first, so it is not-observed rather than observed-and-passing. NOT-A-RUNTIME-ASSERTION (1): D25-A1's exhaustive-match guard, decided by rustc and never eligible for a stays-GREEN tuple.",
+      "FALSIFIER 2, proving the never-echo guard is responsive rather than decorative: ScopeMismatch temporarily given an admitted: String filled from record.branch and rendered - RED exactly 1 of 28, only the never-echo guard. Restored; git diff shows zero probe residue.",
+      "ENUM-VARIANT WORKSPACE CHECK VERIFIED, NOT ASSUMED: rg over all .rs excluding admission.rs returns ZERO AdmissionError references and ZERO admit( callers, so no exhaustive match outside the crate consumes the new variant. Belt-and-braces cargo check -p hylla-cli --all-features, hylla-runtime's only reverse dep, clean. No workspace --all-features run owed.",
+      "SCOPE HELD: artifact_id (D25-A2b) and snapshot (D25-A2c) deliberately NOT built. The requested scope is passed DIMENSION BY DIMENSION rather than as a struct, so this node ships no field nothing reads - a three-field struct here would have been the inert-carrier defect. admit still has ZERO production callers, owned by D25-N2d per DL-274, not a finding on this node."
+    ],
+    "ts": "2026-09-03T04:15:00Z"
+  }
 }

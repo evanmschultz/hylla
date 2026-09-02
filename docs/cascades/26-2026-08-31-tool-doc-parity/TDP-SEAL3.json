@@ -1,0 +1,36 @@
+{
+  "id": "TDP-SEAL3",
+  "cascade": "TDP",
+  "parent": "TDP",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "whole-tree seal, round 3: after the three BLOCKING planning repairs",
+  "objective": "THE BARRIER A BUILDER IS ORDERED BEHIND. NO BUILDER DISPATCHES IN THIS CASCADE UNTIL THIS SEAL PASSES. WHY A THIRD SEAL EXISTS, and the progression matters. TDP-SEAL refuted on LENS PROVENANCE - it ran on the opus fallback, same family as the planner it graded, and said so in its own first line while its checker output read problems=0 RESULT GREEN. TDP-SEAL2 then obtained the cross-family lens that first seal honestly refused to fake, and it REFUTED ON THE PLAN with three BLOCKING findings a checker cannot see: leaf acceptance not composing into the root contract (the zero-edit-for-a-new-tool requirement and the warning-stays-a-warning guard had no leaf owner), TDP-CLI holding a guard but no inert-failing oracle so a builder must stop under DL-241/242, and TDP-LOCK carrying two oracles. ALL THREE HAVE NOW BEEN REPAIRED BY A PLANNER: TDP-LOCK reduced to one oracle plus three guards with the second clause UNIFIED rather than split away, TDP-SKIP minted to own the genuinely separate no-silent-skip seam, and TDP-CLI given a real oracle whose control arm is a clap type declared in the test module so an inert tree cannot satisfy it. THIS SEAL GRADES THAT REPAIR. IT IS A NEW ROUND OF A SEAL, NOT A PLAN-QA ROUND: DL-237's two-round cap governs plan-QA and does not reach a seal, and the plan CHANGED between rounds, so this is not re-measuring the same bytes.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "TDP-plan-qa-proof",
+    "TDP-plan-qa-falsification-r3"
+  ],
+  "paths": [
+    "docs/cascades/26-2026-08-31-tool-doc-parity"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
