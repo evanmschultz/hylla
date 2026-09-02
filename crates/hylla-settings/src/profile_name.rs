@@ -813,18 +813,34 @@ mod tests {
     /// rather than sampled points, so no enumeration of the interesting scalars
     /// stands in.
     ///
-    /// **WHAT DEFEATS IT, AND WHY NO IN-REPO ORACLE CAN CLOSE THAT.** An edit
-    /// moving the [`super::jamo_position`] arms, [`super::CONJOINING_JAMO`] AND
-    /// [`JAMO_NAME_TABLE`] IN STEP — adding the unassigned `U+D7C8..=U+D7CA` to
-    /// all three — leaves both guards green over a false classification. The
-    /// expected value lives in the same repository as the code, so ONE commit
-    /// reaches both sides of the comparison; a fourth in-repo table would only add
-    /// a fourth site. Closing it needs the UCD itself at build time, and that
-    /// trades a silent-drift risk for a data dependency in the test.
+    /// **WHAT DEFEATS IT IS A PROPERTY, NOT A SITE COUNT — do not read a number
+    /// here.** The expected value lives in the same repository as the code, so
+    /// ONE commit reaches both sides of the comparison: ANY edit moving the
+    /// [`super::jamo_position`] arms and [`JAMO_NAME_TABLE`] IN STEP passes.
+    /// [`super::CONJOINING_JAMO`] need not follow, so those two sites alone
+    /// suffice, whenever the edit either leaves
+    /// [`super::JamoPosition::Medial`] ∪ [`super::JamoPosition::Trailing`]
+    /// undisturbed, or stays on the leading side — where the union guard's
+    /// `matches!` collapses Leading and None into the same `false`.
     ///
-    /// **THE BAR IT RAISES IS THE VALUE.** A one-site split-point move and a
-    /// two-site table drift are PLAUSIBLE REFACTORS and are caught here; a
-    /// three-site coordinated edit is not reachable by accident.
+    /// Both routes are reachable, and one produces WRONG BEHAVIOUR. Moving
+    /// `U+11A7` from the medial arm to the trailing arm and flipping its cell
+    /// `V`→`T` leaves the union byte-identical; it is a JUNGSEONG, so filler-led
+    /// `U+115F U+11A7` stops reading as an incomplete syllable and the name is
+    /// refused as blank — the over-refusal [`super::carries_incomplete_syllable`]
+    /// exists to prevent. Adding the unassigned `U+D7C8..=U+D7CA` to the leading
+    /// arm and flipping their cells `.`→`C` crosses the Leading-versus-None
+    /// collapse instead. Both leave every guard green over a false
+    /// classification.
+    ///
+    /// **NO IN-REPO ORACLE CAN CLOSE THAT.** A fourth transcribed table would
+    /// only add a fourth site to move in step. Closing it needs the UCD itself
+    /// at build time, trading a silent-drift risk for a data dependency in the
+    /// test.
+    ///
+    /// **WHAT IT DOES CLOSE IS EVERY SINGLE-SOURCE EDIT, and that is the value.**
+    /// A split-point move in one arm, a drift in one table, and the leading-arm
+    /// narrowing the union guard cannot see at all — the plausible refactors.
     #[test]
     fn hangul_position_spans_match_the_unicode_name_of_every_scalar() {
         for scalar in 0..=0x10_FFFF_u32 {

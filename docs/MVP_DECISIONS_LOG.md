@@ -10110,3 +10110,65 @@ dependency decision under §2 and is owed separately; this ruling does not presu
 occupies non-zero width; a further zero-width class being treated as a defect against this contract
 rather than a documented residual; the allowlist being described as closing the conjoining-jamo
 case; `wcwidth` used as the acceptance oracle rather than as evidence.*
+
+## DL-268 · A COMPONENT-DOM TEST HARNESS IS AUTHORIZED for `app/` — `jsdom` + `@testing-library/react` + `@testing-library/dom`, dev-only, per-file (orchestrator ruling 2026-09-02, under the standing delegation — flagged for developer review)
+
+**THE RULING.** `app/` MAY take `jsdom@30.0.1`, `@testing-library/react@16.3.3` and
+`@testing-library/dom@10.4.1` as **exact-pinned `devDependencies`**, activated by a
+`// @vitest-environment jsdom` docblock **on the individual spec file — NEVER a global
+`test.environment`**. `@testing-library/jest-dom` is NOT authorized; it is a fourth package whose
+matchers no current clause needs.
+
+**WHY A DEPENDENCY AT ALL, GIVEN THE REPO ALREADY RENDERS COMPONENTS IN TESTS.** Four existing
+specs render React and assert on markup through `renderToStaticMarkup`, needing no DOM. **That path
+runs out at exactly the claim under test.** `PromptTemplatesSection` starts at `templates = null`
+and its rows arrive only inside a `useEffect`; `renderToStaticMarkup` does not run effects, so it
+can observe ONLY the pre-load branch. The claim `PT-W15` exists to grade is a PER-ROW fence
+indication in the rendered editor. **Scoping that oracle to the pre-load branch would make it
+UNFALSIFIABLE BY CONSTRUCTION — there are no rows to carry an indication — which is the dominant
+defect class in this repository, and it is not an acceptable way to avoid a dependency.**
+
+**REJECTED, WITH REASONS, per §2.** `happy-dom`: FIVE package-wide OSV advisories against `jsdom`'s
+ZERO, four of them fixed within the current or immediately preceding major — including a VM context
+escape to RCE fixed only at `20.0.0`; vitest's own documentation says it *"lacks some API"*; and its
+latest two releases were hours old, so the 72-hour clause forces an older pin regardless. Rejected on
+security history and API completeness, NOT on licence — it is MIT. `renderToStaticMarkup` status quo:
+rejected only because effects do not run. Refactoring the component to expose a pure presentational
+seam: rejected here because it changes SHIPPED code to suit a test; it remains a legitimate future
+option and is not foreclosed.
+
+**VERIFICATION, from primary sources, not registry resolution alone.** All three are MIT, none
+carries a `deprecated` field, all are past the 72-hour window, and OSV returns zero advisories for
+each at pin — established against a passing positive control, so the zero is a real zero rather than
+a broken query. `@testing-library/react`'s peer range `^18.0.0 || ^19.0.0` admits the installed React
+19.2.7, so the disqualifying test does not fire. `@testing-library/dom` is a NON-optional peer and is
+therefore a third package, not an implementation detail. Across 63 resolved transitive packages the
+strongest term found is Apache-2.0; **zero copyleft**.
+
+**THE INTERPRETIVE FORK THIS SETTLES, AND ITS LIMIT.** §2's *"NO COPYLEFT DEPENDENCY IN THE SHIPPED
+BINARY"* carries its own scope qualifier, and that qualifier does work — an unconditional ban would
+make the four words redundant. **So it does NOT automatically reach a test-only devDependency —
+but the exemption is CONDITIONAL and NARROW.** Conditional: it rests on the dependency being
+demonstrably absent from the BUILD GRAPH, never on where it sits in the manifest. A devDep can inline
+itself into the artifact — this app already runs Babel plugins over production source — so
+reachability is checked, not assumed. Narrow: it exempts the COPYLEFT CLAUSE ONLY. Every other §2
+duty binds a devDependency in full — exact pin, release date, deprecation and advisory status,
+rejected alternatives, a dated or event-based re-evaluation trigger, and a `docs/DEPENDENCIES.md`
+row. **Strong copyleft (GPL-2.0/3.0, AGPL) in a devDependency still requires an explicit ruling
+rather than a silent pass**, because the repository is itself distributed and the text does not
+resolve that.
+
+**RE-EVALUATION TRIGGER, event-based:** a `@testing-library/react` major past 16.x · a React upgrade
+past 19.x, since the peer range's upper bound is `^19.0.0` · any advisory published against any of
+the three · a vitest major past 4.x, since the optional-peer contract is version-specific ·
+`app/package.json` `engines.node` being raised.
+
+**A SEPARATE, SMALLER FINDING, NOT FIXED HERE:** `app/package.json` declares `engines.node >= 22`
+while `jsdom@30.0.1` requires `^22.22.2 || ^24.15.0 || >=26.0.0`. The app's floor is LOOSER than its
+dependency's, so a contributor on node 22.0–22.22.1 would hit an install failure. Owed as its own
+droplet.
+
+*Falsifiable: any of the three appearing outside `devDependencies`, or reachable from a `vite build`
+entry; a global `test.environment` replacing the per-file docblock; `@testing-library/jest-dom` added
+without a further ruling; a copyleft transitive appearing in the installed tree; the `PT-W15` oracle
+being re-scoped to the pre-load branch and still described as grading the per-row indication.*
