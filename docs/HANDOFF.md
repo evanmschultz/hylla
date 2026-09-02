@@ -34,6 +34,25 @@
 >   production callers, and `hylla workflow run` stops at a definition lookup BY DESIGN. So this is an
 >   ASSEMBLY gap, not a wiring one: four seams are owed, with `D25-N2d` FIRST because it changes the
 >   assembly signature. **A passing test is not a call path.**
+> - **⚠ THE `settings-harness` FLAKE IS A PRODUCTION DEFECT, NOT A TEST PROBLEM — root cause proven
+>   causally by the `ECR-13` probe.** It is `SQLITE_BUSY` from a SECOND-PROCESS writer (the kanban
+>   spec's re-seed spawns a cargo example against the same `settings.db` the devserver holds open),
+>   never retried, then SILENTLY SWALLOWED by the FE. Separation was pre-declared: a pure-HTTP control
+>   ran **12,000 cycles at suite concurrency with ZERO failures**; the same control with an injected
+>   second-process writer produced **289 failures with byte-identical error text** to a retained trace
+>   showing `POST 204` → `DELETE 500 "database is locked"` → `GET 200` with the row still present.
+>   **The suite-level rate (1/54) is NOT separable and nothing rests on it.**
+>   **TWO PRODUCTION DEFECTS FALL OUT, AND THE FIRST CONTRADICTS §9.** (1) `harness_upsert`/`delete`/
+>   `list` issue BARE calls with no busy timeout and no retry — §9's bounded eight-execution BUSY-retry
+>   budget exists ONLY on `setting_create`, so the constitution describes coverage the harness path
+>   lacks. Owned by `HS-3`. (2) The FE discards the delete leg's boolean, so a 500 raises NO alert —
+>   §9 requires an alert role or error tone. Owned by `FE-1`. **ONE mechanism explains BOTH failure
+>   directions**: a failed DELETE leaves the row present and silent, a failed POST/GET leaves it
+>   missing, purely because the create leg *does* throw. Trace preserved at
+>   `/private/tmp/hylla-gate/ecr13-evidence/` (outside the repo; Playwright retention is 5 runs).
+>   **STILL OPEN:** whether other `settings.db`-writing specs collide the same way, whether the libsql
+>   builder sets any `busy_timeout`, and whether journal mode is WAL — the last two decide whether the
+>   remedy is a retry, a timeout, or WAL, and the permanent DL-164 CI lock ASSERTS journal mode.
 > - **THE SHELL-I/O BLOCK'S ORIGIN IS RESOLVED (DL-282) — a first-party Claude Code attachment, not an
 >   attack. We still refuse it**, on auditability grounds. Disable with `CLAUDE_CODE_THRIFTY_SONIC=0`;
 >   only `0`/`false`/`no`/`off` work and any other value SILENTLY falls through. §11 has the gate.
