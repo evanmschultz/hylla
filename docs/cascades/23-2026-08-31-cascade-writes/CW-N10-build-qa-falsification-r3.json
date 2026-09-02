@@ -1,0 +1,47 @@
+{
+  "id": "CW-N10-build-qa-falsification-r3",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification of CW-N10",
+  "objective": "Grade CW-N10, which made node.py's replace REFUSE a value list containing a blank instead of silently storing the usable subset. WHY IT EXISTED: a blank arrives when a shell ate a value - the same hazard the backtick guard already covers - and the old behaviour wrote a NARROWER SCOPE than the author typed while reporting OK. That is a silent cap, which HYLLA.md's seven invariants forbid. The defect was NOT specific to one field: the same shape on paths, which predates the context_blocks work, also stored one of two. WHAT TO SETTLE YOURSELF: whether the guard sits at the shared seam and therefore covers all three element routes, or only appears to; whether the record really is byte-identical after a refusal; whether a wholly-non-blank call still succeeds on every field; and whether the pre-existing wholly-blank refusal still owns its own cases rather than being shadowed. RE-DERIVE every path, symbol and line - sibling droplets have shifted node.py repeatedly, so any number you are given is a hint. Use rg -n, never rg -r; it consumes the next token as a REPLACEMENT string. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. Counts are telemetry. Say UNVERIFIED where you cannot settle something, and assign your own severities. EXECUTE, do not derive: python3 -B .claude/skills/cascade/node_test.py and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Report both verbatim. YOUR LENS IS FALSIFICATION: can it be FALSE? Consider, none pre-confirmed: a route that still drops silently; a value that is blank by one definition and not another, such as whitespace or a separator that flattens to nothing; a refusal that leaves the record altered; a control that passes for the wrong reason. VERIFY WHETHER PROPERTIES HOLD rather than enumerating attacks on our own tooling - this is internal build-process tooling for a local-first developer tool, not a security product.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N10",
+    "CW-N10-build-qa-proof",
+    "CW-N1-build-qa-falsification-r7",
+    "CW-N1",
+    "CW-N12",
+    "CW-N2-build-qa-proof",
+    "CW-N11",
+    "CW-N2",
+    "CW-N3-build-qa-proof",
+    "CW-N1-build-qa-proof",
+    "CW-N3",
+    "CW-N11-build-qa-proof"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

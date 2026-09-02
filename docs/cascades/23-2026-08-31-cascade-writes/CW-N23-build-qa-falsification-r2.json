@@ -1,0 +1,33 @@
+{
+  "id": "CW-N23-build-qa-falsification-r2",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N23 ranging oracles",
+  "objective": "FALSIFICATION LENS on CW-N23, and the BUILDER ITSELF ASKED FOR THIS ATTACK \u2014 it flagged that the repair puts roughly 140 lines of AST analysis into a test helper and said a lens should attack whether that analysis is now the fragile part. Do exactly that.\n\nTHE PRIMARY QUESTION: the detector no longer inspects the payload; it taints paths enumerated out of a caller-named cascade directory and treats any non-read verb applied to such a path as a write. That is a RANGING design, which is what was wanted. But a 140-line static analysis has its own failure modes, and BOTH DIRECTIONS ARE DEFECTS. Hunt a FALSE NEGATIVE first: a genuine record write the taint analysis loses \u2014 through a container, a comprehension, a class attribute, a two-level function hop when it crosses only one, a path rebuilt from string parts, an alias through a module-level name, a callback. The builder names three blind spots it accepts: a shell redirect, a writer outside the directory, and a cascade dir arriving only as a callback argument. Verify those are the ONLY ones and that the docstring's stated scope is TRUE \u2014 a docstring claiming more coverage than the analysis delivers is the same class of defect this droplet exists to repair.\n\nThen hunt a FALSE POSITIVE: a legitimate operation the detector now flags. The builder had four false positives mid-repair and tuned them out with scope rules, tempfile-root subtraction and read-verb sets \u2014 tuning is exactly where an over-fit lives. regen_twins.py's tempdir .txt write and sol_record.py's two writes MUST stay unflagged; confirm they do, and find any other honest write that would now be refused.\n\nSECOND TARGET: the cycle family generates one case per depth 2..len(FIXTURE). Check the bound is actually total \u2014 can a cycle exist that the fixture set cannot express, and does the family assert the full reported walk chain rather than just the refusal? A refusal that names the wrong chain is a wrong answer that passes.\n\nRun the suite and REPORT THE COUNT YOU OBSERVE. Mutate only copies under a uniquely-named subdirectory of /private/tmp/hylla-gate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N23"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N23",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

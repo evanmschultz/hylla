@@ -10060,3 +10060,43 @@ the developer's own answer on the fork was never recorded, and it is a one-line 
 *Falsifiable: two profile names differing only by case resolving to one binding; a `ProfileName`
 comparison calling any case-folding routine; `straße` and `strasse` resolving to the same key; this
 rule propagated to `trust.rs` path comparison, or DL-14's folding propagated to profile names.*
+
+## DL-267 · `ProfileName` STOPS PROMISING RENDERED VISIBILITY and guarantees a PROPERTY-BASED refusal instead, naming what it does not cover (orchestrator ruling 2026-09-01, under the standing delegation — flagged for developer review)
+
+**THE RULING.** `ProfileName` guarantees that a name consisting ENTIRELY of scalars in the
+ENUMERATED invisible classes is REFUSED with a typed error. It does **NOT** guarantee that an
+accepted name renders to non-zero width. The docstring states both halves. Classes that are found
+later are documented residuals against a bounded contract, **not defects against it**.
+
+**WHY.** The predicate was repaired FIVE times, each round excluding one further class —
+White_Space, Default_Ignorable, `Cc`, `Mark`, then `Cf` minus Default_Ignorable — and each was found
+by a falsification lens AFTER a proof lens had passed. The sixth round refuted the fix again, and
+refuted the proposed remedy with it. Executed: `U+1161..U+11FF`, the conjoining Hangul jungseong and
+jongseong, **parse successfully and measure ZERO columns** under Darwin `wcwidth`. All 159 are
+`General_Category=Lo` — **they are letters**.
+
+**THAT KILLS THE ALLOWLIST, which was the standing plan.** The proposed remedy was to require one
+scalar of `L/N/P/S`; every one of these counterexamples is `L` and would pass it. The allowlist
+closes the unassigned, private-use, noncharacter, mark-only, format-only and control holes and is
+still the better shape, **but it does not close this defect and must not be sold as closing it.**
+
+**THE REAL DEFECT WAS THE CONTRACT, NOT THE TABLE.** "Renders visible content" is a property of a
+RENDERED CLUSTER under a font and a shaper — not of a scalar. No per-scalar recogniser can decide
+it, so six rounds chased a rendering guarantee with a character-property check, and a seventh would
+have too. This is a **DECLARED SCOPE WIDER THAN THE ACTUAL RECOGNISER**, which HYLLA.md §2.9 already
+names as the defect, with tier 3 — an honestly-labelled guard naming what it misses — as the
+sanctioned exit. Narrowing the claim converts an UNBOUNDED obligation into a bounded one.
+
+**WHAT STILL CHANGES.** Conjoining Hangul jamo join the refused set, on the SAME reasoning as the
+mark arm rather than as a seventh round of the treadmill: a conjoining element alone has nothing to
+combine with, exactly as ruled for `U+0600`, the prepended concatenation mark. Platform `wcwidth` is
+EVIDENCE, never the oracle — it is one platform's shaping opinion, and the refusal rests on the
+character property, not on the measurement.
+
+**NOT DECIDED HERE:** whether to take a `General_Category` dependency for the allowlist. That is a
+dependency decision under §2 and is owed separately; this ruling does not presuppose it.
+
+*Falsifiable: a docstring or acceptance clause claiming an accepted `ProfileName` renders visible or
+occupies non-zero width; a further zero-width class being treated as a defect against this contract
+rather than a documented residual; the allowlist being described as closing the conjoining-jamo
+case; `wcwidth` used as the acceptance oracle rather than as evidence.*

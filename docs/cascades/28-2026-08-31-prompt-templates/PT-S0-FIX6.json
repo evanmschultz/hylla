@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-FIX6",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Narrow the ProfileName contract to what the recogniser delivers, and refuse conjoining jamo",
+  "objective": "DL-267. The visibility predicate has been repaired FIVE times and refuted six. The sixth refutation is decisive because it also killed the planned remedy: U+1161..U+11FF, the conjoining Hangul jungseong and jongseong, PARSE SUCCESSFULLY and measure ZERO columns, and all 159 are General_Category=Lo - they are LETTERS, so the proposed L/N/P/S allowlist would accept them too. THE DEFECT IS THE CONTRACT, NOT THE TABLE. Renders visible content is a property of a rendered cluster under a font and a shaper, not of a scalar, so no per-scalar recogniser can decide it and a seventh exclusion round would not either. This droplet narrows the CLAIM to what the code actually delivers and adds the jamo class on the same reasoning as the mark arm - a conjoining element alone has nothing to combine with, exactly as already ruled for U+0600.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-FIX5-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE DOCSTRING NO LONGER PROMISES RENDERED VISIBILITY. It states the guarantee the code delivers - a name consisting ENTIRELY of scalars in the enumerated classes is refused with a typed error - and states explicitly that an ACCEPTED name is NOT guaranteed to render at non-zero width, because width is a font and shaping property rather than a character property. ORACLE: a reader can find both halves; an inert change leaves a claim the code cannot keep.",
+    "A NAME OF ONLY CONJOINING HANGUL JAMO IS REFUSED. U+1161 alone, U+11A8 alone, and a name of several such scalars all return the typed Blank error. The refusal rests on the CHARACTER PROPERTY - a conjoining jungseong or jongseong with no preceding syllable-initial to combine with - and NOT on a width measurement. ORACLE.",
+    "THE GUARD, and it is what stops this becoming an over-refusal: a name containing a jamo alongside other content is still ACCEPTED, and a fully composed Hangul syllable such as U+AC00 is ACCEPTED, as is a name of precomposed Hangul plus a jamo. If a legitimate Korean name is now refused this droplet has traded one defect for a worse one.",
+    "PLATFORM WIDTH IS NOT AN ORACLE ANYWHERE IN THIS FILE. No test may assert acceptance or refusal on the basis of wcwidth or any rendered measurement; width is evidence that motivated the rule, never the rule. Confirm no such assertion exists.",
+    "THE STALE SYMBOL REFERENCE IS REPAIRED: the DEFAULT_IGNORABLE docstring cites a test that exists. A grep for ignorable_table_is_pinned across crates/ returns NOTHING. Folded in here because it edits the same docstring region and a separate droplet would collide on this file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets -- -D warnings",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

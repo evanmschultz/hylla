@@ -11,9 +11,9 @@
   "risky": false,
   "blocked_by": [
     "CW-N11-build-qa-proof",
-    "CW-N11-build-qa-falsification-r5",
+    "CW-N11-build-qa-falsification-r6",
     "CW-N12-build-qa-proof",
-    "CW-N12-build-qa-falsification-r5",
+    "CW-N12-build-qa-falsification-r6",
     "CW-N1",
     "CW-N12",
     "CW-N2-build-qa-proof",

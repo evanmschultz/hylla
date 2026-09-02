@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PT-S0-FIX5-build-qa-falsification"
+    "PT-S0-FIX6"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"
@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T01:00:00Z",
+      "author": "orchestrator",
+      "body": "ABSORBED INTO PT-S0-FIX6, which edits the same docstring region - two droplets on one file would collide, and this repair is one line. Re-pointed off PT-S0-FIX5-build-qa-falsification, which is now FAILED and terminal and would have made this node permanently unstartable. This node now VERIFIES the repair rather than owning it: its recogniser, a grep for ignorable_table_is_pinned across crates/ returning nothing, is carried as a PT-S0-FIX6 acceptance clause."
+    }
+  ],
   "outcome": null
 }
