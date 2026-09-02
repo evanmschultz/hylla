@@ -26,23 +26,29 @@
 >   fails on a breach because that failure is the review trigger, but a breach is answered by
 >   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
 >   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
-> - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity` IS BUILDING, AND ITS ONE INVARIANT HAS NOW BEEN
->   REFUTED THREE TIMES.** This is the push-critical path: the gate's only test-tier failures were two
->   probes committed RED BY DESIGN at `f6f72cba`, and one of them is now green.
->   **`EV-1`, `EV-1-FIX`, `EV-1-FIX2` AND `EV-3` ARE COMMITTED** — production code at `4652c323`
->   (`apply.rs`, `vector.rs`, and the `apply_cas_*`/`sweep_cardinality` tests) and `8dd7af6d`
->   (`analytics/endpoint.rs`). Re-derive `git status --porcelain` and `git log --oneline -1` anyway.
->   `-p hylla-storage-libsql` stood at **395 run / 394 pass / 1 fail** after a package clean —
->   QUOTED from `docs/evidence/EV1FIX2_BQA_SOL_FALSIFICATION.txt:93`, not re-measured here, and
->   **already stale**: `EV-1-FIX3` has since added `tests/apply_cas_multi_close.rs` and mutated two
->   src files. `hylla-search` 71/71, `docs/evidence/EV3_BQA_SOL_FALSIFICATION.txt:45`. That one
->   failure,
+> - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity`: ITS ONE INVARIANT WAS REFUTED SIX TIMES AND IS
+>   NOW CLOSED AT `EV-1-FIX6`, WHOSE BOTH TWINS PASSED.** This is the push-critical path.
+>   **`EV-1-FIX6` IS COMPLETE** — production code at `2fae6bf9`, build-QA proof SUPPORTED and
+>   cross-family Sol falsification SUPPORTED, the FIRST round on this seam a falsification lens did
+>   not refute. `-p hylla-storage-libsql` is **410 run / 409 pass / 1 fail**, re-derived on a quiet
+>   tree by the orchestrator and independently by the proof lens. That one failure,
 >   `probe_gdd_commit_route_deleted_node_still_returned_by_top_k`, is **`EV-2`'s scope and RED BY
->   DESIGN** — NOT a regression, and a run in which it PASSES means someone wired `promote_working`
->   out of scope. `EV-3` added `crates/hylla-search/src/analytics/endpoint.rs`.
+>   DESIGN** — NOT a regression, and a run in which it PASSES before `EV-2` lands means someone wired
+>   `promote_working` out of scope. **`EV-2` IS DISPATCHED and is the LAST RED TEST IN THE TREE;**
+>   when it lands the storage tier goes green and the full §2.1 gate can run.
+>   `EV-1`, `EV-1-FIX`, `EV-1-FIX2` and `EV-3` are committed at `4652c323` and `8dd7af6d`;
+>   `EV-3` added `crates/hylla-search/src/analytics/endpoint.rs`, `hylla-search` 71/71.
+>   Re-derive `git status --porcelain` and `git log --oneline -1` anyway.
+>   **`EV-1-FIX4` AND `EV-1-FIX5` REMAIN `in_progress` AND ARE SUPERSEDED, NOT ABANDONED** — each was
+>   refuted and carried forward; `EV-1-FIX6` holds the surviving repair and nothing depends on them.
+>   **THREE SIBLINGS ARE OWED AND OWNED:** `EV-EDGE-OVERLAP` (the edge band has the identical
+>   open-row-only blind spot — CONFIRMED BY CONSTRUCTION, Sol committed overlapping edge windows
+>   through public `apply`), `EV-CASDRIFT` (a non-CAS refusal reusing the CAS variant, forcing callers
+>   to string-match), and `EV-1-FIX6-DOC` (a §8 history-narrative docstring).
 >   **THREE REFUTATIONS OF ONE INVARIANT ACROSS TWO CLASSES, EACH AFTER A PROOF LENS HAD ALREADY
->   PASSED THE NODE.** Two classes, not three — and that is the point, because the second class was
->   NAMED as owed and then missed anyway. This is the single most instructive record in the repo:
+>   PASSED THE NODE.** Rounds 1-3 are TWO classes, not three — and that is the point, because the
+>   second class was NAMED as owed and then missed anyway. Six rounds, six distinct dimensions. This
+>   is the single most instructive record in the repo:
 >   (1) `EV-1` — **CALL-SITE** coverage: `apply_cas` never called the sweep. A route-agnostic helper
 >   called from one route of three is a helper, not an invariant.
 >   (2) `EV-1-FIX` — **INPUT-FORM** coverage: a batch mixing a committed close with a `working(1,1)`
@@ -57,25 +63,49 @@
 >   The aggregate class was NAMED as owed on `EV-1.json` after round 2 — *"any other place a per-batch
 >   AGGREGATE stands in for a per-node property"* — and (3) is exactly that, found one layer down a
 >   round later. **Naming a class as owed is not covering it.**
->   **`EV-1-FIX3` OWNS THE REPAIR AND MOVES THE ENDPOINT PER-NODE RATHER THAN PATCHING A FOURTH SITE:**
+>   **`EV-1-FIX3` MOVES THE ENDPOINT PER-NODE RATHER THAN PATCHING A FOURTH SITE:**
 >   each orphan retires at ITS OWN node's close endpoint, read in the same query that finds it, so no
 >   caller supplies an endpoint at all. **That is an ORACLE for the multi-close case and a GUARD for
 >   the general no-aggregate claim — the node says so itself: it cannot prove a future writer will not
 >   reintroduce a scalar, and must not be read as proving it.**
->   **Re-derive every line number above before acting on it** — `apply.rs:562` is HEAD, and the
->   in-flight `EV-1-FIX3` has already moved it.
->   **THIS IS THE CASE FOR THE ASYMMETRIC TWINS, three times over.** Every one of these was found by
+>   (4) `EV-1-FIX3` — **GENERATION** coverage: `max(n.version_end)` grouped per IDENTITY supplies a
+>   per-GENERATION value. An identity with several closed windows has several endpoints, and the
+>   largest is not the bounding one.
+>   (5) `EV-1-FIX4` — **UNIQUENESS** unenforced: overlapping windows multiply one embedding into
+>   several candidate rows, one hitting the live-skip arm and another the retirement arm, so the
+>   sweep committed a SILENT WRONG endpoint. Verification was blind to it because the overlapping open
+>   row satisfied its own `NOT EXISTS`.
+>   (6) `EV-1-FIX5` — **REACHABILITY**: the guard added in (5) was labelled a precaution against
+>   corruption "arriving another way", on a builder's and a proof lens's independent conclusion that
+>   NO PRODUCTION WRITER CREATES AN OVERLAP. Both were wrong. Executed through the PUBLIC `apply`
+>   route: seed `[1,5)`, apply `[3,HEAD)`, committed state `[(1, Some(5)), (3, None)]`.
+>   `close_open_node_window` queried only `version_end IS NULL`, so a CLOSED window was invisible to
+>   it and it returned `Ok(0)` — "nothing to close" — before an unconditional insert.
+>   **THE LESSON OF ROUND 6 IS THE ONE TO CARRY: both wrong conclusions came from READING THE WRITERS
+>   AND REASONING ABOUT THEM. Where a clause asks whether a state is reachable, CONSTRUCT IT AND
+>   EXECUTE, or say you did not.** `EV-1-FIX6` closes it at two layers — a write-path refusal, and
+>   duplicate detection re-keyed off row adjacency onto an identity map.
+>   **Re-derive every line number above before acting on it.**
+>   **THIS IS THE CASE FOR THE ASYMMETRIC TWINS, SIX TIMES OVER.** Every one of these was found by
 >   the falsification twin on a different model family, after the proof twin ran the same suite and
 >   reported SUPPORTED. A single-lens acceptance would have shipped the bug the cascade exists to
->   close — three separate times.
+>   close — six separate times. **Round 6 is the strongest form of the argument: the proof lens did
+>   not merely miss the defect, it independently CONFIRMED the false reachability conclusion the
+>   builder had reached. Two same-direction lenses agreeing is not corroboration.**
 >   **A SECOND, MAJOR `EV-1` DEFECT, REPAIRED:** the invalid-close fail-loud arm returned early on an
 >   EMPTY ORPHAN SET before validating the snapshot, silently accepting a negative or GDD-working
 >   `close_at` in that state.
->   **CASCADE 29 REPORTS `RESULT: RED` WITH THREE PROBLEMS — NAME ALL THREE, because a reader who
->   reconciles this file against `check_nodes.py` and finds an unexplained extra failure will assume
->   the file is stale.** (a) `EV-1-FIX-build-qa-falsification` is `complete`/`refuted`; (b) `EV-1-FIX`
->   SPLIT VERDICT; (c) `EV-1-FIX2` SPLIT VERDICT — honest, since it WAS refuted and `EV-1-FIX3`
->   supersedes it, and clearable by a further round.
+>   **CASCADE 29 REPORTS `RESULT: RED` WITH 11 PROBLEMS AND 3 ADVISORIES, AND EVERY ONE IS SETTLED
+>   HISTORY — re-derive the count before quoting it.** They are: `EV-1-FIX-build-qa-falsification`
+>   `complete`/`refuted`; SPLIT VERDICTS on `EV-1-FIX` through `EV-1-FIX5`, each honest because each
+>   WAS refuted and each is superseded by the next `-FIX`; and file-collision orderings between nodes
+>   that are all terminal and can never run concurrently.
+>   **THE VALIDATOR OVER-REPORTS COLLISIONS BY CONSTRUCTION: it excludes `failed` as terminal but not
+>   `complete`, which is equally terminal.** So a FINISHED, CORRECT cascade can never report green,
+>   and a checker that is permanently red is one nobody reads. Measured on cascade 23: 52% of
+>   collision pairs describe impossible concurrency today, 100% at cascade close. The narrowest fix is
+>   one predicate at three sites in `check_nodes.py`; it is NOT applied, because `check_nodes.py` sits
+>   in live droplets' `paths` and must be ordered behind them.
 >   **⚠ `EV-1-FIX-build-qa-falsification` IS FROZEN, BUT IT IS NOT A DEAD END.** A lens wrote its own
 >   outcome as `complete`/`refuted`; `complete` is terminal so `set` refuses the transition and `rerun`
 >   refuses a non-`failed` node. **Neither `set` nor `rerun` is the exit — minting `-r2` under the same
@@ -193,8 +223,26 @@
 >   again. DL-261 also SHRINKS the orientation fork (measured Rand 0.9976 under EXCLUDE vs 0.9329
 >   under ADMIT). **One question is explicitly left open and must not be hardened: EXACT version
 >   matching vs a RANGE. Planning proceeds on EXACT.**
->   (c) **`PT-S0` case folding** — the case-fold rationale is asymmetric in `trust.rs`, and folding
->   can MERGE TWO DISTINCT USER PROFILES. Must settle before PT-S0 dispatches.
+>   (c) **`PT-S0` case folding — SETTLED by DL-266: profile names compare EXACTLY after NFC, never
+>   case-folded**, because `ß` folds to `ss` and would merge `straße` with `strasse` silently and
+>   unrecoverably, while exact comparison fails loudly and reversibly. It does NOT propagate to
+>   `trust.rs`, whose folding stays under DL-14. Flagged for developer review, not reopened here.
+> - **⏱ 2026-09-01 — `PT-S0` (`crates/hylla-settings/src/profile_name.rs`) WAS REPAIRED SIX TIMES AND
+>   THE SIXTH ROUND CHANGED THE CONTRACT RATHER THAN THE TABLE (DL-267).** Rounds 1-5 each excluded one
+>   further class of invisible scalar — White_Space, Default_Ignorable, `Cc`, `Mark`, `Cf` minus
+>   Default_Ignorable — and every one was found by a falsification lens AFTER a proof lens had passed.
+>   **ROUND 6 REFUTED THE FIX AND THE PLANNED REMEDY TOGETHER:** executed, the conjoining Hangul jamo
+>   parse successfully and measure ZERO columns, and they are `General_Category=Lo` — LETTERS — so the
+>   `L/N/P/S` allowlist everyone expected to close this would have accepted them.
+>   **THE DIAGNOSIS: "renders visible content" is a property of a RENDERED CLUSTER under a font and a
+>   shaper, not of a scalar, so no per-scalar recogniser can decide it.** Six rounds chased a rendering
+>   guarantee with a character-property check and a seventh would have too. `PT-S0-FIX6` narrows the
+>   CLAIM to the property-based refusal the code actually delivers and NAMES what it does not cover —
+>   HYLLA.md §2.9 tier 3. A further zero-width class is now a DOCUMENTED RESIDUAL, not a defect.
+>   **THE JAMO TABLE IS 232 SCALARS ACROSS THREE RANGES, NOT THE 159 THE ORCHESTRATOR'S BRIEF CITED** —
+>   the brief's `U+1161..U+11FF` hint MISSED Hangul Jamo Extended-B, and the builder caught it by
+>   deriving from the UCD instead of transcribing the hint. `-p hylla-settings` 140/140.
+>   Twins are in flight; the droplet is NOT accepted until both pass.
 > - **`DL-259` and `DL-260` landed 2026-09-01, both orchestrator rulings under the standing
 >   delegation, both raised as explicit escalations by planners rather than decided silently** — which
 >   is the behaviour to keep rewarding. DL-259: a workspace-internal `path` dependency is NOT a
