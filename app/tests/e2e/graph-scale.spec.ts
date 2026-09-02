@@ -21,6 +21,7 @@ import {
 } from "@playwright/test";
 
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
+import { grantSweepBudget, sweepForNode } from "./hover-sweep";
 
 /**
  * FE3b — exact declaration-view Cosmos scale lock against the LIVE devserver.
@@ -1133,50 +1134,6 @@ async function hudCount(page: Page, testid: string): Promise<number> {
   return Number(/:\s*(\d+)/.exec(text)?.[1] ?? "NaN");
 }
 
-/** Cosmos hover picking is throttled four frames; five binds id to this point. */
-async function awaitHoverPick(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    for (let frame = 0; frame < 5; frame += 1) {
-      await new Promise<void>((resolveFrame) =>
-        requestAnimationFrame(() => resolveFrame()),
-      );
-    }
-  });
-}
-
-/** Real-mouse scan through Cosmos's own hover picker. */
-async function scanForNode(
-  page: Page,
-  box: { x: number; y: number; width: number; height: number },
-  needChildren = false,
-): Promise<{ id: string; sx: number; sy: number } | null> {
-  for (let gy = 0.25; gy <= 0.75; gy += 0.05) {
-    for (let gx = 0.15; gx <= 0.85; gx += 0.025) {
-      const sx = box.x + box.width * gx;
-      const sy = box.y + box.height * gy;
-      await page.mouse.move(sx, sy);
-      await awaitHoverPick(page);
-      const id = await page.evaluate(
-        () =>
-          (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
-          null,
-      );
-      if (!id) continue;
-      const accepted =
-        !needChildren ||
-        (await page.evaluate(
-          (nodeId) =>
-            (window as unknown as CosmosWindow).__hyllaCosmos?.hasChildren(
-              nodeId,
-            ) ?? false,
-          id,
-        ));
-      if (accepted) return { id, sx, sy };
-    }
-  }
-  return null;
-}
-
 /** Waits until a paint opportunity follows Cosmos's first user transform. */
 async function readFirstPaint(
   page: Page,
@@ -1775,7 +1732,7 @@ test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
     const root = page.getByTestId("graph-canvas-root");
     const box = await root.boundingBox();
     if (!box) throw new Error("no canvas box");
-    const foldable = await scanForNode(page, box, true);
+    const foldable = await sweepForNode(page, box, grantSweepBudget(), true);
     expect(
       foldable,
       "exact corpus must expose a foldable Cosmos-picked node",

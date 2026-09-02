@@ -1,5 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  awaitHoverPick,
+  grantSweepBudget,
+  sweepForNode,
+} from "./hover-sweep";
+
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-
  * declaration hylla@main view (never a fixture/binding-less build; HYLLA.md
@@ -87,45 +93,6 @@ async function livePointInvariant(
       position: seam?.getPointPosition(nodeId) ?? null,
     };
   }, id);
-}
-
-/** Cosmos hover picking is throttled four frames; five binds id to this point. */
-async function awaitHoverPick(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    for (let frame = 0; frame < 5; frame += 1) {
-      await new Promise<void>((resolveFrame) =>
-        requestAnimationFrame(() => resolveFrame()),
-      );
-    }
-  });
-}
-
-/**
- * Sweeps a caller-restricted sub-box until Cosmos's REAL mouse picker reports
- * any hovered node. Only for tests whose subject IS the box (the md+ overlay's
- * left region); a predicate-filtered sweep cannot afford the throttled hover
- * round trip per empty pixel, so `pickSeamNode` owns those.
- */
-async function scanForNode(
-  page: Page,
-  box: { x: number; y: number; width: number; height: number },
-): Promise<{ id: string; sx: number; sy: number } | null> {
-  for (let gy = 0.25; gy <= 0.75; gy += 0.05) {
-    for (let gx = 0.15; gx <= 0.85; gx += 0.025) {
-      const sx = box.x + box.width * gx;
-      const sy = box.y + box.height * gy;
-      await page.mouse.move(sx, sy);
-      await awaitHoverPick(page);
-      const hn = await page.evaluate(
-        () =>
-          (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
-          null,
-      );
-      if (!hn) continue;
-      return { id: hn, sx, sy };
-    }
-  }
-  return null;
 }
 
 /** Uses the live renderer's public coordinate transform for one connected pick. */
@@ -750,7 +717,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
     const leftBox = { ...rootBox, width: rootBox.width * 0.72 };
-    const node = await scanForNode(page, leftBox);
+    const node = await sweepForNode(page, leftBox, grantSweepBudget());
     expect(node, "corpus must expose a selectable node").not.toBeNull();
     if (!node) return;
 

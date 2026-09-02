@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { awaitHoverPick } from "./hover-sweep";
+
 /**
  * FE1F — closes the §9 breakpoint gap. graph-canvas.spec.ts asserts the full
  * nav contract (select/highlight, zoom/pan camera, fold/expand) ONLY at
@@ -51,17 +53,6 @@ async function awaitCosmosReady(page: Page): Promise<void> {
 async function hudCount(page: Page, testid: string): Promise<number> {
   const t = (await page.getByTestId(testid).textContent()) ?? "";
   return Number(/:\s*(\d+)/.exec(t)?.[1] ?? "NaN");
-}
-
-/** Cosmos hover picking is throttled four frames; five binds id to this point. */
-async function awaitHoverPick(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    for (let frame = 0; frame < 5; frame += 1) {
-      await new Promise<void>((resolveFrame) =>
-        requestAnimationFrame(() => resolveFrame()),
-      );
-    }
-  });
 }
 
 /**

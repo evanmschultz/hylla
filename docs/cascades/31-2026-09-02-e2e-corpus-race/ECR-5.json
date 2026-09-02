@@ -1,0 +1,49 @@
+{
+  "id": "ECR-5",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one hover-sweep helper that carries its own budget",
+  "objective": "A PER-SPEC MITIGATION MISSED THE SPECS IT WAS NOT APPLIED TO, AND THE HELPER IS DUPLICATED THREE TIMES SO IT WILL MISS THEM AGAIN. MD-42 diagnosed this exact mechanism and SHIPPED: the grid sweep costs roughly 12 seconds serially and inflates to about 29 seconds under six parallel workers, against a 30-second budget. It mitigated graph-canvas.spec.ts with test.setTimeout(90_000) plus serial mode. RE-DERIVED AT THE BYTES, THE MITIGATION IS PARTIAL IN TWO SEPARATE WAYS. First, scanForNode is DEFINED THREE TIMES -- graph.spec.ts:104, graph-canvas.spec.ts:109 and graph-scale.spec.ts:1148 -- so a fix applied to one copy leaves the others sweeping against Playwright's DEFAULT 30 seconds, and playwright.config.ts sets no top-level timeout. Second, even within the mitigated spec the bump is per-TEST at :491 and :550 while a further sweep call sits at :753, past both. graph.spec.ts received serial mode at :141 and NO timeout bump at all, and it is the spec whose node-detail test an accept-versus-control probe caught timing out. THE FAILURE MODE IS SILENT AND MISLEADING: the budget expires mid-sweep, NO ASSERTION FAILS, and the reported line is merely wherever the clock ran out -- which is why two observed reds blamed two different lines for one cause, and why this was misdiagnosed as a corpus race before the error text was finally captured. THE DEFECT IS THE DUPLICATION, NOT THE MISSING NUMBER. Bumping graph.spec.ts alone repeats the same per-site fix that already failed to generalize.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e"
+  ],
+  "crates": [
+    "app"
+  ],
+  "acceptance": [
+    "ORACLE. There is exactly ONE hover-sweep helper shared by every spec that sweeps, and it CARRIES ITS OWN BUDGET REQUIREMENT so a caller cannot use it without one -- the budget travels with the helper rather than being remembered at each call site. REFUTING OBSERVATION, and it must be checked by a SEARCH rather than by inspection of the specs you happened to edit: more than one definition of the sweep surviving anywhere under app/tests/e2e, or any call site able to run the sweep against Playwright's default budget. A grep-style count of definitions is the oracle here precisely because the original defect was a copy nobody noticed.",
+    "GUARD, may only say NO: every spec that sweeps still passes at every viewport it declares, and no test's coverage is reduced to obtain the fix. REFUTING OBSERVATION: a spec skipped, a viewport dropped, or an assertion weakened. RAISING A BUDGET IS NOT LICENCE TO STOP CHECKING SOMETHING."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: env -C app pnpm test:e2e. Record the result. NOTE the suite is NOT deterministically green -- roughly one to two reds in eight, across at least three distinct flakes -- so a single green baseline is not evidence of anything and a single red is not necessarily your fault. Report what you observe without over-reading it.",
+    "RE-DERIVE THE DUPLICATION BEFORE CHANGING ANYTHING: search app/tests/e2e for every definition and every call of the sweep, and report the full inventory with line numbers. The brief's coordinates are hints. Confirm whether the call at graph-canvas.spec.ts:753 is inside a test carrying a raised budget or not -- that determines whether the mitigated spec was itself only partly mitigated.",
+    "FALSIFIER, MUST BE RUN AND GO RED: with the shared helper in place, remove or bypass its budget for ONE caller and confirm that caller fails loudly -- ideally at type-check or lint time rather than only at runtime, since a runtime-only guard reproduces the original problem of a budget that can be forgotten. If only a runtime failure is achievable, say so and say why the stronger form was not reachable.",
+    "CONFIRM NO COVERAGE LOSS: env -C app pnpm test:e2e and env -C app pnpm exec tsc --noEmit. Report per-spec pass and skip counts against the baseline and account for any change. Do NOT cite pnpm lint as evidence -- biome config-ignores app/tests, so it reads zero bytes of this diff."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "SHIPPED. One shared hover-sweep helper replaces three duplicated definitions, and the budget now TRAVELS WITH THE HELPER instead of being remembered at each call site. Diff is 15 insertions against 146 deletions -- a net removal of 131 lines, because the fix is de-duplication rather than another patch.\n\nIT SETTLED THE OPEN QUESTION AND THE ANSWER IS WORSE THAN THE BRIEF ASSUMED. I asked whether the sweep call at graph-canvas.spec.ts:753 sat inside a raised-budget test. IT DID NOT: the two setTimeout(90_000) calls in that file belong to two OTHER tests that use a different helper entirely, so the SWEEP in the supposedly-mitigated spec was never protected at all. The earlier mitigation therefore covered ZERO of the sweep call sites it was believed to cover in that file. Separately, graph-scale.spec.ts turned out to be already covered -- by a file-level 300-second timeout that no record mentioned. So the true pre-change state was two unprotected call sites, one protected by an undocumented file-level setting, and a mitigation everyone believed had landed.\n\nTHE MECHANISM IS THE RIGHT SHAPE: the budget parameter is a unique-symbol type whose ONLY producer is the grant function, so a caller cannot invoke the sweep without obtaining one. The widening is ADDITIVE rather than absolute, which preserves graph-scale's larger file-level budget instead of silently lowering it -- a detail that would have been easy to get wrong and would have degraded the one spec that was already correct. The picker wait, which had FOUR copies including one in a spec that never sweeps at all, is now shared too.\n\nTHE FALSIFIER WENT RED AT TWO STAGES AND THE BUILDER WAS HONEST ABOUT WHY BOTH ARE NEEDED. Bypassing the budget for one caller fails type-checking with an arity error, and fails at runtime with a message naming the omission and the reason -- that the sweep outruns the default budget and would expire with no failing assertion. The runtime failure took 4.5 seconds and named the offending call site, against a silent 30-second expiry at an arbitrary line, which is the entire improvement.\n\nAND HERE IS THE PART THAT MATTERS MOST, VOLUNTEERED RATHER THAN ASKED FOR: THE TYPE-CHECK STAGE IS NOT GATE-ENFORCED, AND THE DOCSTRING SAYS SO INSTEAD OF CLAIMING A COMPILE-TIME GUARANTEE. app/tsconfig.json includes only src, so the wired tsc --noEmit READS ZERO BYTES of app/tests/e2e, and Playwright transpiles specs without type-checking them. The arity error came from an explicit invocation over the e2e files, not from anything CI or the gate runs. So the runtime token check is what actually catches an omission in practice. The builder stated this plainly and wrote the docstring to match -- exactly the discipline that has been missing from six false-guarantee docstrings today, applied correctly on the first attempt by someone who had every incentive to claim the stronger tier.\n\nTHAT GAP IS ITSELF A REAL FINDING AND IS NOW OWED: THE e2e SPECS ARE TYPE-UNCHECKED BY ANY WIRED GATE. Nothing in the pre-push gate or hosted CI type-checks app/tests. This compounds the already-recorded fact that pnpm lint config-ignores the same directory. So for that entire tree, neither lint nor type-check reads a byte -- Playwright's own transpile and the test run are the only checks. Closing it needs a separate tsconfig for the e2e tree plus a package script, which is OUTSIDE this droplet's scope; the builder flagged it rather than widening.\n\nNO COVERAGE LOSS, PROVEN MECHANICALLY RATHER THAN ASSERTED: 115 passed and 68 skipped before and after, and a per-spec delta computed over all 183 outcomes in both logs came out ZERO for every spec and every mark. No spec skipped, no viewport dropped, no assertion touched -- every one of the 146 deleted lines is duplicated helper code.\n\nA SCOPE CAVEAT THE BUILDER STATED SO NOBODY MISREADS A GREEN: graph-scale.spec.ts is 9 of 9 skipped in a default run because it needs the dogfood corpus, so ITS sweep call site is not exercised by the suite in either baseline or after. Unchanged by this droplet, but its green is not evidence for the shared helper on that path.\n\nTHE BASELINE OBSERVATION IS CONSISTENT WITH THE DIAGNOSIS WITHOUT PROVING IT, and was reported that way: graph.spec.ts's node-detail test ran 25.8 seconds against a 30-second budget. That is the margin the flake lives in.\n\nTEARDOWN VERIFIED on all three ports by both a connection probe and a listener check.\n\nINJECTED-INSTRUCTION REPORT: RECEIVED AND REFUSED, at the tail of the first tool result styled as an MCP-server note. Every read and write went through Read, Edit and Write; every search through rg. The builder noted it arrives outside the tool-call stream so the audit cannot see it, which is why the paragraph is the only signal."
+    ],
+    "ts": "2026-09-02"
+  }
+}

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { grantSweepBudget, sweepForNode } from "./hover-sweep";
+
 /**
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
  * end against the LIVE devserver's exact 65,275-declaration hylla@main view
@@ -86,54 +88,6 @@ async function hudCount(page: Page, testid: string): Promise<number> {
   return Number(/:\s*(\d+)/.exec(t)?.[1] ?? "NaN");
 }
 
-/** Cosmos 3.3.0 throttles its GPU picker for four render frames. */
-async function waitForPicker(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    for (let frame = 0; frame < 5; frame += 1) {
-      await new Promise<void>((resolve) => {
-        window.requestAnimationFrame(() => resolve());
-      });
-    }
-  });
-}
-
-/**
- * Sweeps the real cursor until Cosmos reports a hovered node. `needChildren`
- * filters through the semantic graph predicate exposed by the narrow seam.
- */
-async function scanForNode(
-  page: Page,
-  box: { x: number; y: number; width: number; height: number },
-  needChildren = false,
-): Promise<{ id: string; sx: number; sy: number } | null> {
-  for (let gy = 0.25; gy <= 0.75; gy += 0.05) {
-    for (let gx = 0.15; gx <= 0.85; gx += 0.025) {
-      const sx = box.x + box.width * gx;
-      const sy = box.y + box.height * gy;
-      await page.mouse.move(sx, sy);
-      await waitForPicker(page);
-      const hn = await page.evaluate(
-        () =>
-          (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
-          null,
-      );
-      if (!hn) continue;
-      if (needChildren) {
-        const has = await page.evaluate(
-          (id) =>
-            (window as unknown as CosmosWindow).__hyllaCosmos?.hasChildren(
-              id,
-            ) ?? false,
-          hn,
-        );
-        if (!has) continue;
-      }
-      return { id: hn, sx, sy };
-    }
-  }
-  return null;
-}
-
 // Serial within each project worker: the desktop/tablet nav tests fetch the
 // 65,275-declaration hylla@main graph_view; concurrent runs saturate the single-conn
 // devserver and tips the 30s per-test budget (ENV-2 lineage). The 3-viewport
@@ -195,7 +149,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     if (!rootBox) return;
     // A container node (hasChildren) guarantees `contains` outgoing edges → the
     // edge-row nav sub-assertion has rows to click.
-    const pick = await scanForNode(page, rootBox, true);
+    const pick = await sweepForNode(page, rootBox, grantSweepBudget(), true);
     expect(pick, "corpus must expose a hoverable container node").not.toBeNull();
     if (!pick) return;
 
@@ -265,7 +219,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     const rootBox = await root.boundingBox();
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
-    const foldable = await scanForNode(page, rootBox, true);
+    const foldable = await sweepForNode(page, rootBox, grantSweepBudget(), true);
     expect(foldable, "corpus must contain a foldable (hasChildren) node").not.toBeNull();
     if (!foldable) return;
 
