@@ -42,6 +42,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T03:35:00Z",
+      "author": "orchestrator",
+      "body": "BUILT, NOT ACCEPTED - twins owed. Orchestrator-verified independently: -p hylla-settings 143 passed / 0 skipped (was 140), test(profile_name) 20 (was 17), clippy -D warnings clean, scope held to profile_name.rs. I RAN cargo fmt -p hylla-settings MYSELF: the builder left the file rustfmt-dirty at the new parse guard because my brief told it fmt was the orchestrator row, and a dirty tree BLOCKS ALL COMMITS repo-wide. Scoped to the one crate deliberately - a concurrent Sol lens had vector.rs mid-mutation and cargo fmt --all would have rewritten another agent in-flight work. THE RULE IS A CHARACTER-PROPERTY RULE, WHICH IS WHAT DL-267 REQUIRES: carries_incomplete_syllable classifies each scalar by Hangul position - Leading U+1100..U+115F and U+A960..U+A97C, Medial U+1160..U+11A7 and U+D7B0..U+D7C6, Trailing U+11A8..U+11FF and U+D7CB..U+D7FB - and accepts a block that has BOTH an L-V structure AND at least one non-filler element. No shaper, no font, no width, no wcwidth anywhere in the diff. HarfBuzz motivated the clause and did not become its oracle. THE BUILDER RE-DERIVED WHY ONLY FILLER-LED CASES FAILED: U+115F sits outside the composable leading range U+1100..U+1112, so NFC never composes it, whereas U+110B U+1161 composes to U+C544 and was already accepted. That is exactly where the narrowest fix sits. FALSIFIER 4 IS THE ONE WORTH KEEPING: narrowing the Trailing span by a single scalar, U+11FF to U+11FE, was caught by NO acceptance or refusal test - only by hangul_position_spans_agree_with_the_conjoining_jamo_table, which RANGES over 0..=0x10FFFF instead of sampling. That is the oracles-must-range principle catching a defect the enumerated tests structurally could not."
+    }
+  ],
   "outcome": null
 }
