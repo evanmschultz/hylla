@@ -1,0 +1,46 @@
+{
+  "id": "SZ-WIRE2",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "put the size-gate operand types beyond the call site's reach",
+  "objective": "THE NEWTYPE LOCK IS NOMINAL, NOT STRUCTURAL, AND THE RECORD CLAIMING OTHERWISE IS FALSE. SZ-WIRE gave the size-gate operands distinct types so a bare argument transposition became a compile error. That much holds and was independently confirmed. But BOTH TYPES ARE DECLARED IN THE SAME MODULE AS THE PRODUCTION CALL SITE, and a tuple struct with a private field is still constructible from inside its own module -- so the tuple constructors are in scope exactly where the swap would be written. Wrapping each value in the OTHER newtype at the call site COMPILES and re-inverts the gate, and every test stays green because nothing exercises that function. The build-QA proof twin established this by compiling a standalone probe rather than by reading, and pointed at two in-file demonstrations that the private field is reachable from that scope. So the lock defeats the ONE mutant that was written and is defeated by a one-word rewrap: the DETECTABLE tier, not section 2.9's top tier. SECOND, AND IT IS THE SAME DEFECT SZ-WIRE WAS MINTED TO FIX: the two newtype docstrings each claim to be the only production route in and assert that no other quantity can enter. BOTH ARE FALSE, contradicted five times in their own file, and they are the load-bearing sentences that made the tier argument read as sound. A docstring asserting a guarantee the code does not provide terminates the search for exactly the defect that is present -- which is precisely why this one survived a builder, an orchestrator and a commit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-WIRE-build-qa-proof"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. The production call site must sit OUTSIDE the privacy scope of both operand types' fields, so that neither type can be constructed from an arbitrary integer where the call is written. Move both types behind a boundary -- a private submodule is the obvious shape -- exposing ONLY the two named constructors and whatever accessor the comparator needs. REFUTING OBSERVATION, MUST BE RUN AND MUST FAIL TO COMPILE: at the production call site, wrap each value in the OTHER operand type and attempt to build. Before this droplet that edit COMPILES; after it, it must be a COMPILE ERROR. Reproduce the compiling version FIRST so the starting point is observed rather than taken from this record. NOTE THE BARE TRANSPOSITION ALREADY FAILS and re-confirming it proves nothing new -- the rewrap is the mutant that discriminates this droplet from its predecessor.",
+    "GUARD, may only say NO: every docstring this droplet leaves in the file states only what the code actually guarantees. The two only-production-route-in claims must be corrected or removed. REFUTING OBSERVATION: any surviving sentence asserting a property a reader could falsify from the same file. Say WHY the boundary exists, never what was wrong with it before -- no dated provenance, no round narrative, no DL numbers as story."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask. Expect 36 of 36. Report SELECTED names; nextest test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "REPRODUCE THE GAP FIRST, BEFORE REPAIRING: at the production call site wrap each value in the OTHER operand type and confirm it COMPILES and the suite stays green. Observe it rather than trusting this record. Restore.",
+    "FALSIFIER, MUST BE RUN AND MUST NOW FAIL TO COMPILE: the same rewrap after the boundary is in place. Report the compiler message verbatim. Restore, and confirm the bare transposition also still fails.",
+    "PURE REFACTOR: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size must still report PASS at the real measured size against the 40 MiB goal with correct headroom, exit status captured on its own line with NOTHING after the command. RE-DERIVE the figures from the actual binary rather than copying them. Overage arithmetic unchanged and still locked by the two pre-existing exact-overage tests.",
+    "LINT SOLO per DL-241: clippy -p xtask --all-targets --all-features -- -D warnings, and cargo fmt --all -- --check. No allow(dead_code) -- a new submodule with few callers is exactly where one gets added quietly. Finish with git status --porcelain -- xtask showing ONLY xtask/src/size.rs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
