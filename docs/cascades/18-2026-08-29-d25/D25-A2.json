@@ -125,6 +125,27 @@
           "measured": 103
         }
       }
+    },
+    {
+      "ts": "2026-09-03T05:15:00Z",
+      "by": "build-qa-proof-r2",
+      "basis": "Re-derived at HEAD 58fcf813 by the round-2 proof lens after the docstring repair, which added 3 production lines (34 to 37). The lens declined to write this on the node it graded, so the orchestrator lands it. Planner recorded 2/40/65/1.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 37,
+        "test_loc": 103,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 37
+        },
+        "test_loc": {
+          "recorded": 65,
+          "measured": 103
+        }
+      }
     }
   ]
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification lens on the branch-scope refusal",
   "objective": "REFUTE D25-A2 BY EXECUTION. The claim: the branch comparison is graded by a named assertion that can fail, the never-echo guard is responsive rather than decorative, and the &'static str column makes a value-carrying refusal UNREPRESENTABLE rather than merely unwritten. You have workspace-write. EXECUTE.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "D25-A2",

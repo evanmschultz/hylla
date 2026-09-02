@@ -1,0 +1,79 @@
+{
+  "id": "TDP-MARK",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the marker-carrying set is what production actually carries, not what a constant says",
+  "objective": "THE SECOND ORACLE A CROSS-FAMILY SEAL LENS ORDERED SPLIT OUT OF TDP-LOCK, AND THE SPLIT IS ON THE MERITS RATHER THAN ON A LABEL. TDP-LOCK asserts ONE field of the parity report - the violation map - and its falsifier deletes a sentence from the registry SUMMARY at crates/hylla-mcp/src/registry.rs:447. This droplet asserts a DIFFERENT and INDEPENDENTLY MUTABLE field - the SET of wire names whose description carries the marker - and its falsifier deletes the warning from the WIRE DESCRIPTION at crates/hylla-mcp/src/tools/ingest.rs:596-598. Two fields, two mutations, two report shapes: DL-242 makes that two oracles, and calling both one struct equality does not turn them into one. THE THREE SEPARABLE PREDICATES THE LENS NAMED ARE NOW SEPARATELY OWNED: a current-name special case drops a newly routed tool (TDP-LOCK control arm), a leading-sentence extractor includes it but produces no violation (TDP-LOCK control arm, same field), and a rule that matches NOTHING at all leaves the violation map empty and green (THIS droplet - the marker set is the field that catches it). WHAT THIS DROPLET ADDS TO PRODUCTION: the marker-carrying SET becomes a reported field of the parity report TDP-LOCK landed, computed from the SAME enumeration over the SAME router parameter, never from the crates/hylla-mcp/src/registry.rs:462 find lookup - a side lookup would stay green over an empty loop, which is the exact vacuity this oracle exists to refuse. Re-derived 2026-09-02: hylla_ingest is the SOLE marker carrier today - rg -n WARNING over crates/hylla-mcp/src/registry.rs and crates/hylla-mcp/src/tools/ingest.rs returns exactly registry.rs:446 and tools/ingest.rs:597 - so emptying the description empties the set. IT IS SERIAL BEHIND TDP-LOCK, NOT PARALLEL: same crate suite -p hylla-mcp, same production function, same test module. THE WARNING STAYS A WARNING - DL-250 builds no ingest-side trust gate and this droplet adds none. EVERY LINE NUMBER IS A HINT TO RE-DERIVE NEVER A FACT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-LOCK",
+    "TDP-SEAL3"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE OBSERVABLE, ASSERTED WHOLE - THE MARKER-CARRYING SET REPORTED BY THE PRODUCTION PARITY FUNCTION, COMPUTED FROM ITS OWN ENUMERATION OF THE ROUTER PARAMETER. This droplet adds that SET to the report TDP-LOCK landed in crates/hylla-mcp/src/registry.rs: the set of wire names whose enumerated description carries the marker, produced by the SAME uniform rule and the SAME list_all enumeration, and NEVER by the crates/hylla-mcp/src/registry.rs:462 find lookup or any other side query, which would stay green over an empty loop. THE ASSERTION IS AN EQUALITY OVER THAT SET, TWICE IN ONE RUN. ACCEPT ARM: over the real HyllaServer::combined_tool_router() (crates/hylla-mcp/src/lib.rs:642) and the real REGISTRY (crates/hylla-mcp/src/registry.rs:131-453), the marker-carrying set EQUALS exactly the one-element set containing hylla_ingest - an equality and never a contains, so a rule matching nothing REDS here instead of passing vacuously and a rule matching everything REDS too. CONTROL ARM IN THE SAME RUN, INJECTED AT THE ROUTER: the SAME real router value with one genuine route added via add_route whose Tool description carries the marker and both warning sentences, joined against REGISTRY extended by a matching synthetic ToolSpec whose summary carries the COMPLETE warning - the set MUST then equal exactly the two-element set containing hylla_ingest and that synthetic wire name, and the violation map MUST stay empty, proving the set is derived from the enumerated descriptions rather than from a constant. A hardcoded set literal, a count constant, or any per-tool table passes the accept arm and REDS the control arm. AN INERT TREE CANNOT SATISFY THIS: the report carries no marker-set field before this droplet, so there is nothing for either arm to read, and the control arm is an assertion an unmodified tree has nothing to fail.",
+    "GUARD - THE WARNING STAYS A WARNING. DL-250 (docs/MVP_DECISIONS_LOG.md:9012-9017) rules that MVP ingestion runs code, assumes trusted input, builds NO ingest-side trust gate, and that the WARNING is the entire control and must reach the point of use. This droplet MUST NOT add a prompt, a gate, a refusal or any trust check, MUST NOT demote the warning to a comment or a non-rendered string, and MUST leave the warning literals at crates/hylla-mcp/src/registry.rs:445-447 and crates/hylla-mcp/src/tools/ingest.rs:596-598 byte-identical - its own falsifier deletes from the wire description transiently and restores it. FALSIFIABLE BY REVIEW OF THE DIFF.",
+    "GUARD - NO EXISTING COVERAGE IS WEAKENED AND TDP-LOCK IS NOT LOOSENED. The whole -p hylla-mcp suite stays green, including the violation-map assertion TDP-LOCK landed, and adding the marker-set field MUST NOT change the violation map that assertion reads. The eight existing tests stay UNMODIFIED: crates/hylla-mcp/src/tools/search.rs:1094, crates/hylla-mcp/src/tools/skill.rs:1484, crates/hylla-mcp/src/skills_content.rs:187, and crates/hylla-mcp/src/lib.rs:899, :940, :996, :1021 and :1059.",
+    "GUARD - THE UNRESOLVED-JOIN FAILURE PATH IS NOT THIS DROPLET. It is TDP-SKIP, which needs its own control - routed names with no ToolSpec - and its own production mutation on a wire_name literal. Whatever this droplet does with an unresolved routed name, it MUST NOT change the marker set or the violation map for names that DO resolve, so TDP-SKIP does not have to loosen either assertion to land its fail-loud return."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:594-599",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "Ingest only trusted code.",
+      "label": "the wire description whose warning this oracle proves is really there"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs:461-464",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "pub fn find",
+      "label": "the side lookup the assertion must NOT use - it stays green over an empty loop"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:642-655",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "fn combined_tool_router",
+      "label": "the router the report enumerates - no category filter"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9012-9017",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "anchor_text": "DO NOT INGEST UNTRUSTED CODE",
+      "label": "DL-250 - warning not gate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND, THE NEW TEST ALONE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(marker_carrying_set). Then EXACTLY ONE full CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp for the stay-green guard, with the pre-edit baseline re-derived by running it BEFORE any edit; the new case must raise the total. SCHEDULING, DECIDED AT PLAN TIME: this command is the SAME SUITE as TDP-LOCK and TDP-SKIP and this droplet edits the SAME production function in crates/hylla-mcp/src/registry.rs, so the three are NOT concurrent - blocked_by TDP-LOCK orders this one and TDP-SKIP carries blocked_by TDP-MARK. TDP-CLI runs -p hylla-cli, shares no file and asserts nothing about hylla-mcp text, so it stays concurrent with all three.",
+    "FALSIFIER ONE, MUST BE RUN AND GO RED, MUTATING PRODUCTION TEXT AND NEVER THE ASSERTION: delete the whole warning from the WIRE DESCRIPTION at crates/hylla-mcp/src/tools/ingest.rs:596-598, leaving its leading sentence Privileged: ingests an artifact into the graph (full tier only). intact, and confirm the ACCEPT ARM REDS on the set EQUALITY - the set empties and no longer equals the one-element set containing hylla_ingest. hylla_ingest is the sole marker carrier today, re-derived 2026-09-02: rg -n WARNING over crates/hylla-mcp/src/registry.rs and crates/hylla-mcp/src/tools/ingest.rs returns exactly registry.rs:446 and tools/ingest.rs:597, plus crates/hylla-cli/src/cmd/ingest.rs:58 in the other crate. THE EARLIER FORM IS REFUSED: emptying the iteration input, or feeding it a router serving no marker carrier, is a TEST rewire and proves only where an assertion sits. Restore and confirm green.",
+    "FALSIFIER TWO, SAME OBSERVABLE, THE PERTURBATION THAT ATTACKS DERIVATION RATHER THAN CONTENT, MUST BE RUN AND GO RED, MUTATING THE PRODUCTION REPORT FUNCTION AND NEVER THE ASSERTION: in crates/hylla-mcp/src/registry.rs, replace the derived marker set with a hardcoded set literal containing the current carrier name, and confirm the CONTROL ARM REDS because the injected route never joins the set while the accept arm stays green. Restore and confirm green. NOT A SECOND ORACLE - it perturbs the SAME asserted set through the same assertion shape, which is the two-perturbations-of-one-value pattern a cross-family seal round CONFIRMED as sound on TDP-CLI.",
+    "RECORD IN THE OUTCOME AS BYTES: the marker set VERBATIM for the accept arm and for the control arm, and the diff of the report type showing the violation map TDP-LOCK asserts is unchanged in shape and in value.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires the droplet to build and lint clean ALONE, with no allow(dead_code)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
