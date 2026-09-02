@@ -1,0 +1,43 @@
+{
+  "id": "ECR-14",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "probe the graph-data renderer-missing flake",
+  "objective": "AN UNOWNED FLAKE, measured 1 of 16, reporting renderer: missing in app/tests/e2e/graph-data.spec.ts. DO NOT FIX ANYTHING -- this is a PROBE that runs a real experiment and reports what happened. ORDERED BEHIND ECR-13 DELIBERATELY: both are Playwright and the suite shares port 4952 and one corpus, so they cannot run concurrently, and ECR-13 may also establish load-sensitivity as a shared mechanism. CONTEXT THAT MATTERS: this spec is one of FOUR that POST their own artifact to ingest, and HYLLA.md section 2.1 records three measured rules such a spec must follow -- a LITERAL artifact id so cross-spec reads are searchable, a PINNED starting scope because the graph view otherwise picks the LARGEST artifact by node count and that default moves as the corpus grows, and a target measurably SMALLER than the fixture so it cannot capture that default. CHECK WHETHER THIS SPEC FOLLOWS ALL THREE before hypothesising anything else; a renderer that reports missing may simply be pointed at an artifact that is not there yet. Also note the WebGL renderer is GPU-backed, so a missing renderer may be an initialisation timing question rather than a data question -- discriminate rather than assume.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-13"
+  ],
+  "paths": [
+    "app/tests/e2e/graph-data.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. An EXECUTED experiment that establishes whether renderer-missing is a DATA condition -- the expected artifact absent or not yet ingested -- or a TIMING condition -- the renderer not yet initialised when the assertion ran. Declare the discriminating observation BEFORE running. REFUTING OBSERVATION: a conclusion that both arms would have produced.",
+    "GUARD, may only say NO: report the rate honestly including when it is NOT SEPARABLE at the N achieved. REFUTING OBSERVATION: a causal claim the sample cannot support.",
+    "GUARD, may only say NO: the worktree is left byte-identical. REFUTING OBSERVATION: any modified file at the end."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run under realistic load with the worker count stated. READ THE RETAINED TRACE rather than inferring from the reported line.",
+    "Verify the spec against the three section 2.1 rules for a spec that provisions its own artifact, and report which it satisfies. Use rg, never grep.",
+    "Capture every exit status on its own line with NOTHING after the command; never pipe to tail."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
