@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "TDP-LOCK",
-    "TDP-SEAL3"
+    "TDP-MARK",
+    "TDP-SEAL4"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs",
@@ -69,9 +70,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(unresolved_routed_tool). SCHEDULING, DECIDED AT PLAN TIME: this command and TDP-LOCK command are the SAME SUITE over the SAME test module, so the two are NOT concurrent - blocked_by TDP-LOCK orders them and that edge is load-bearing rather than decorative. TDP-CLI runs -p hylla-cli and stays concurrent with both. Re-derive the pre-edit baseline with one full CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp before any edit; the new case must raise the total.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: change the wire_name string literal of the hylla_ingest ToolSpec at crates/hylla-mcp/src/registry.rs:444 to hylla_ingest_x - a string literal only so the crate still compiles - leave every router untouched, and confirm the new test REDS with a failure naming hylla_ingest as unresolved. EXPECTED COLLATERAL, DECLARED SO IT IS NOT READ AS A DEFECT: registry_and_router_are_in_bidirectional_parity (crates/hylla-mcp/src/lib.rs:1059), combined_router_lists_hylla_ingest_and_the_registry_agrees (:996) and the TDP-LOCK report assertion also RED under this mutation. That is expected of a falsifier and is not a disjointness claim. Restore and confirm green.",
-    "DEMONSTRATE THE LOUD PATH, DO NOT ASSERT IT IN PROSE: the outcome pastes the failure MESSAGE verbatim and it must contain the offending wire name. A message that merely says a tool was unresolved without naming it FAILS the clause.",
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(unresolved_routed_tool). Then EXACTLY ONE full CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp for the stay-green guard, baseline re-derived by running it BEFORE any edit; the new case must raise the total. SCHEDULING, DECIDED AT PLAN TIME: this command is the SAME SUITE as TDP-LOCK and TDP-MARK and this droplet edits the SAME production function in crates/hylla-mcp/src/registry.rs and the same test module, so the three are NOT concurrent - blocked_by TDP-LOCK and blocked_by TDP-MARK order them and both edges are load-bearing. TDP-CLI runs -p hylla-cli and stays concurrent with all three.",
+    "FALSIFIER ONE, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: change the wire_name string literal of the hylla_ingest ToolSpec at crates/hylla-mcp/src/registry.rs:444 to hylla_ingest_x - a string literal only, so the crate still compiles - leave every router untouched, and confirm the new test REDS with a failure naming hylla_ingest as unresolved. EXPECTED COLLATERAL, DECLARED SO IT IS NOT READ AS A DEFECT: registry_and_router_are_in_bidirectional_parity (crates/hylla-mcp/src/lib.rs:1059), combined_router_lists_hylla_ingest_and_the_registry_agrees (:996) and the TDP-LOCK and TDP-MARK assertions also RED under this mutation. That is expected of a falsifier and is not a disjointness claim. Restore and confirm green.",
+    "FALSIFIER TWO, THE ONE THAT PROVES EVERY RATHER THAN ONE, MUST BE RUN AND GO RED, MUTATING THE PRODUCTION JOIN AND NEVER THE ASSERTION: in crates/hylla-mcp/src/registry.rs make the join FAIL FAST - return on the FIRST unresolved wire name instead of accumulating - and confirm the CONTROL ARM REDS because only one of the two injected names appears in the failure. A green here means the clause samples one unresolved name while claiming every one of them, which is the defect a cross-family seal round refuted this droplet on. Restore and confirm green. NOT A SECOND ORACLE - it perturbs the SAME asserted failure through the same two presence assertions.",
+    "DEMONSTRATE THE LOUD PATH, DO NOT ASSERT IT IN PROSE: the outcome pastes the failure MESSAGE verbatim for the two-name control arm and for falsifier one. A message that says a tool was unresolved without naming it, or that names only one of two, FAILS the clause.",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings, plus cargo fmt --all -- --check. DL-241 requires the droplet to build and lint clean ALONE with no allow(dead_code)."
   ],
   "unknowns": [],
@@ -79,6 +81,39 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-02T20:24:00Z",
+      "author": "cas_rs_plan",
+      "body": "ROUND-4 REPAIR - B3 DISCHARGED, AND B1 APPLIED HERE TOO. THE OLD CLAUSE SAMPLED WHAT IT CLAIMED TO RANGE OVER: one unresolved control name, while the root requires failure NAMING EVERY unresolved name, so a fail-fast implementation reporting only the first PASSED. NOW: TWO genuine routes are injected into the REAL router via add_route, both names present in no ToolSpec, and BOTH must appear in the failure as two separate presence assertions. FAIL-FAST is named in acceptance as a refusal condition beside continue, skip, filter_map and unwrap_or_default, and a dedicated production falsifier makes the join return on the first unresolved name and requires the control arm to RED. SECOND CHANGE, FROM B1: the join is no longer fed a caller-supplied name set extended after enumeration - it runs inside the production parity function over the ROUTER PARAMETER, so an enumeration stage that filters over current names cannot hide behind it. Sizing re-derived: prod_files 1 and prod_loc 14, because this droplet now makes the PRODUCTION function fallible rather than testing a test-module helper; prod_symbols stays 0 only if the error rides as an existing report variant, and a new pub error type makes it 1 - reportable drift, not a defect. blocked_by now carries TDP-MARK as well as TDP-LOCK: all three edit the same production function and run the same -p hylla-mcp suite, so the chain is strictly serial. FRESH TWINS ARE OWED."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T20:05:00Z",
+      "by": "cas_rs_plan",
+      "basis": "RE-MEASURED AFTER THE ROUND-3 SEAL REFUTATION AND THIS SUPERSEDES THE CREATE-TIME 0/0/30/0. THE SHAPE CHANGED: this droplet now makes the PRODUCTION parity function fallible in crates/hylla-mcp/src/registry.rs rather than testing a test-module helper, so prod_files is 1 and prod_loc is about 14 - a typed unresolved-names error carrying a sorted Vec and its Display, plus the accumulate-do-not-fail-fast join arm. prod_symbols stays 0 only if the error rides as an existing report variant; a new pub error type makes it 1, which is reportable drift and not a defect. TEST: building the real router and the accept-arm count equality about 10; TWO injected routes via add_route about 14; the two separate presence assertions on the failure message about 10 - about 34. The two-name control is the round-3 repair: one unresolved name was satisfied by a fail-fast implementation. Counts are TELEMETRY per DL-241.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 14,
+        "test_loc": 34,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 34
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

@@ -1,0 +1,39 @@
+{
+  "id": "CM-10-build-qa-falsification-r3",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for CM-10",
+  "objective": "Attack CM-10 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. MCP-CANNOT-MINT IS ASSERTED AS A REACHABILITY FACT THAT NO RENAME CAN EVADE: hylla-mcp does not depend on the crate that mints. REFUTING OBSERVATION: adding a tool under ANY name whose handler reaches mint_and_record_root while the assertion stays green -- hylla_issue_token is the concrete case, and it must go red.\n  2. GUARD, may only say NO: the assertion still fires for the ORIGINAL spelling, so the existing control arm is not lost while generalising. REFUTING OBSERVATION: adding hylla_capability_mint no longer reddening anything -- trading a narrow true oracle for a broad vacuous one is worse than leaving it alone.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CM-10"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MCP-CANNOT-MINT IS ASSERTED AS A REACHABILITY FACT THAT NO RENAME CAN EVADE: hylla-mcp does not depend on the crate that mints. REFUTING OBSERVATION: adding a tool under ANY name whose handler reaches mint_and_record_root while the assertion stays green -- hylla_issue_token is the concrete case, and it must go red.",
+    "GUARD, may only say NO: the assertion still fires for the ORIGINAL spelling, so the existing control arm is not lost while generalising. REFUTING OBSERVATION: adding hylla_capability_mint no longer reddening anything -- trading a narrow true oracle for a broad vacuous one is worse than leaving it alone."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Report the SELECTED test names -- nextest test() is a SUBSTRING match on the full test name and selects nothing silently when it matches nothing, so a run selecting zero is a failed run. THE DEPENDENCY EDGE IS THE INSTRUMENT: assert it from the manifest or the build graph, not from a name list. A compile-time or manifest-level fact cannot be evaded by spelling, which is the whole point. FALSIFIER, MUST BE RUN AND GO RED TWICE: first add hylla_issue_token wired to the mint and confirm the new assertion reddens -- that exact input is green today. Then add hylla_capability_mint and confirm it ALSO reddens, proving the original control survived. One red is not enough; the finding is that one spelling stood in for all of them."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
