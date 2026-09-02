@@ -1,0 +1,43 @@
+{
+  "id": "PT-S0-FIX5-DOC-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "PT-S0-FIX5-DOC build-QA falsification: can the citation rot again",
+  "objective": "DL-213 owed alongside the proof twin. The repair replaced a docstring citation that had ROTTED - it named a test renamed out from under it. The question is not whether it is right today but whether the SAME rot can recur silently.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX5-DOC-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ATTACK 1: rename the cited test in production source. Does ANYTHING go red, or does the docstring silently rot again? If nothing catches it, the repair fixed an instance and not the class - say so plainly, and say what a class-level recogniser would cost.",
+    "ATTACK 2: does the cited test actually cover EVERY transcribed table it is cited from? There are now three - DEFAULT_IGNORABLE, NON_IGNORABLE_FORMAT and CONJOINING_JAMO. A citation pointing at a test that covers only some of them is a DECLARED SCOPE WIDER THAN THE RECOGNISER, which is this file most repeated defect."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "Every mutation MUST be to PRODUCTION SOURCE and MUST be restored; git status --porcelain -- crates/hylla-settings empty at the end."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX5-DOC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

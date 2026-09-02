@@ -9,9 +9,7 @@
   "objective": "IS PT-S0-FIX6 SUPPORTED? DL-267 narrowed the ProfileName contract because six rounds of exclusion proved that rendered visibility cannot be decided per scalar. Two things must now hold that did not before: the DOCSTRING must promise only what the code delivers, and the new jamo table must be the CLASS rather than a sample. The builder reports the brief own hint was INCOMPLETE - it cited U+1161..U+11FF, 159 scalars, and the real set is 232 across three blocks including Hangul Jamo Extended-B. VERIFY THAT INDEPENDENTLY; if the builder is right the orchestrator shipped a sample in the brief, and if the builder is wrong the table over-refuses.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [
-    "PT-S0-FIX6"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"
   ],

@@ -1,0 +1,44 @@
+{
+  "id": "PT-S0-FIX5-DOC-build-qa-proof",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PT-S0-FIX5-DOC build-QA proof: does the cited test actually exist",
+  "objective": "DL-213 owed. THIS NODE WAS COMPLETED BY THE ORCHESTRATOR WITHOUT ITS TWINS, WHICH IS THE EXACT DEFECT DL-213 EXISTS TO PREVENT, AND THE CHECKER CAUGHT IT. The droplet own work was ABSORBED into PT-S0-FIX6 because both edit the same docstring region; what this node retains is a RECOGNISER, and a recogniser still has to be graded. Verify it against current bytes rather than against any commit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX7-SPLIT"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE RECOGNISER RETURNS CLEAN: a search for ignorable_table_is_pinned across crates/ finds NOTHING. Run it; do not infer it from a commit message.",
+    "THE CITED SYMBOL RESOLVES: every docstring that names the drift-detector test names transcribed_tables_are_pinned_to_the_reviewed_unicode_version, and that symbol is a REAL test function in the same file. A citation that resolves nowhere is the defect; a citation naming a test that exists but does NOT cover the table it is cited from is the SUBTLER defect - check which tables the test actually asserts over.",
+    "NO BEHAVIOUR CHANGE was introduced by the citation repair: -p hylla-settings is unchanged from its baseline apart from tests added by later droplets."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "READ-ONLY on git and code. Do not write under docs/ - including via node.py."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX5-DOC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

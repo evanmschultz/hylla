@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Narrow the ProfileName contract to what the recogniser delivers, and refuse conjoining jamo",
   "objective": "DL-267. The visibility predicate has been repaired FIVE times and refuted six. The sixth refutation is decisive because it also killed the planned remedy: U+1161..U+11FF, the conjoining Hangul jungseong and jongseong, PARSE SUCCESSFULLY and measure ZERO columns, and all 159 are General_Category=Lo - they are LETTERS, so the proposed L/N/P/S allowlist would accept them too. THE DEFECT IS THE CONTRACT, NOT THE TABLE. Renders visible content is a property of a rendered cluster under a font and a shaper, not of a scalar, so no per-scalar recogniser can decide it and a seventh exclusion round would not either. This droplet narrows the CLAIM to what the code actually delivers and adds the jamo class on the same reasoning as the mark arm - a conjoining element alone has nothing to combine with, exactly as already ruled for U+0600.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
     "PT-S0-FIX5-build-qa-proof"
@@ -47,6 +47,11 @@
       "ts": "2026-09-02T02:10:00Z",
       "author": "orchestrator",
       "body": "BUILD-QA PROOF: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR. Falsification twin owed - NOT accepted yet. THE CLAUSE THAT MATTERED IS SETTLED AGAINST ME: the orchestrator brief cited U+1161..U+11FF and 159 scalars, and that was a SAMPLE. The lens derived the class independently - no network, so from unicode-segmentation Grapheme_Cluster_Break V and T tables at UNICODE_VERSION (17,0,0), where GCB V and T are exactly the JUNGSEONG and JONGSEONG named scalars - obtaining 1160..11FF plus D7B0..D7C6 plus D7CB..D7FB, 160 plus 23 plus 49 equals 232, and found CONJOINING_JAMO BYTE-IDENTICAL to it: count 232, missing 0, extra 0. The unassigned gap D7C7..D7CA is genuinely excluded and pinned by an ACCEPT assertion, and CHOSEONG is genuinely absent and also accept-pinned. THE BUILDER DERIVED FROM THE UCD INSTEAD OF TRANSCRIBING MY HINT, WHICH IS THE ONLY REASON THE TABLE IS A CLASS. THE GUARD IS DISCRIMINATING, verified three ways: widening to 1100..11FF fails on U+1100, coalescing D7B0..D7FB fails on U+D7C7, and a contains-any-jamo rule fails on a jamo beside content. The Blank Display no longer claims the name carries no VISIBLE character and nothing in the workspace string-matches the old text - the single remaining hit is a prior cascade record quoting it, not a caller. TWO MINOR, neither blocking: rendering-register language survives in three OLDER test docstrings, and the Display labels the class invisible while stating membership rather than asserting non-rendering. DL-267 falsifiable clause bounds the ACCEPTANCE direction only, so both sit outside the ruling."
+    },
+    {
+      "ts": "2026-09-02T04:20:00Z",
+      "author": "orchestrator",
+      "body": "SUPERSEDED AND GENUINELY DEAD. Its build-QA proof was SUPPORTED and its cross-family falsification REFUTED it: the narrowed contract over-refused filler-led incomplete Hangul syllables, executed as U+115F U+1161 shaping to 865 units of advance width. PT-S0-FIX7 carries the repair forward and is COMPLETE with BOTH twins SUPPORTED. Marked failed rather than complete because it was NOT completed - the refutation stands unanswered on this node by design, answered instead by its successor - and leaving it pending falsely advertises live work while creating phantom file collisions on profile_name.rs with terminal twins."
     }
   ],
   "outcome": null,
