@@ -10944,7 +10944,7 @@ removed; `SZ-BUMP` shipping while `size.rs` still enforces 38.*
 > measured same-family blind spot applies and this correction is weaker evidence than a cross-family
 > one.*
 
-## DL-279 · THE OWED-FIELD-EDIT BACKLOG IS MOSTLY ALREADY DONE, THE RECOGNISER NAMES A CATEGORY INSTEAD OF A SHAPE, AND TWO RECORDS WERE WRITTEN OUTSIDE `node.py` (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+## DL-279 · THE OWED-FIELD-EDIT BACKLOG IS MOSTLY ALREADY DONE, THE RECOGNISER NAMES A CATEGORY INSTEAD OF A SHAPE, AND THERE IS NO STRIKE VERB SO THE QUEUE CANNOT DRAIN (orchestrator ruling 2026-09-02, ⚠ flagged for developer review — the original header also claimed TWO records were written outside `node.py`; that half is WITHDRAWN in the body, one record remains unexplained)
 
 **MEASURED across all 31 cascade directories, exit codes and stderr captured on every checker run —
 stderr empty everywhere, stdout non-empty everywhere, so no silent skip occurred.** 132 OWED
