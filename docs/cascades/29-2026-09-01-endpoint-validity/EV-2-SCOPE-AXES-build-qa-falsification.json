@@ -1,0 +1,46 @@
+{
+  "id": "EV-2-SCOPE-AXES-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "EV-2-SCOPE-AXES build-QA falsification: can an axis still be dropped unseen",
+  "objective": "CAN EV-2-SCOPE-AXES BE REFUTED? Its predecessor claimed to grade the scope triple and graded one third of it, and that went unnoticed through a builder, a proof lens and an acceptance clause written specifically to prevent it. Assume the same is true here until each axis is executed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-2-SCOPE-AXES-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE THREE ONE-COLUMN MUTATIONS: neutralise exactly one scope column at a time across ALL THREE sweep predicates - the candidate query, the verification query and the retirement UPDATE - and confirm each turns a DIFFERENT assertion red. Report which bystanders moved in each case; if a mutation moves more than one, the axes are not isolated.",
+    "ATTACK 2, THE PREDICATE SET: are there sweep predicates beyond those three that bind scope? A mutation that misses one site proves less than it appears to. Enumerate every place the sweep constrains scope and say whether the fixture would catch a drop at each.",
+    "ATTACK 3, PARTIAL DROPS: attack a predicate that keeps the column but weakens the comparison - a prefix match, a LIKE, a case-insensitive compare, a NULL-permissive clause. An exact-equality test may pass while a looser predicate leaks.",
+    "ATTACK 4, THE SYNTHETIC BYSTANDER: the scope_kind row is relocated by direct SQL onto coordinates no production writer can produce. Is the axis therefore testing something real, or is it self-fulfilling? Give a judgement rather than a pass.",
+    "ATTACK 5, NO REGRESSION AND NO BEHAVIOUR CHANGE: the suite is 411/411 and no production byte moved. Confirm, and confirm both probe blobs."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast",
+    "Every mutation MUST be restored; git status --porcelain -- crates/hylla-storage-libsql empty at the end, and crates/hylla-storage-libsql/src byte-identical to HEAD."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2-SCOPE-AXES",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
