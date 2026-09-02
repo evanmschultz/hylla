@@ -1396,6 +1396,12 @@ mod tests {
     /// whether edges are routed or merely name-matched.
     const VERSIONED_DEP_ENTRY_FLOOR: usize = 80;
 
+    /// Dependency entries carrying NO version — the bulk of the lock's edges,
+    /// and the ones a versioned-only range never looks at. Below this the
+    /// per-package edge comparison has almost no versionless subjects left and
+    /// stops witnessing the class it was added for.
+    const VERSIONLESS_DEP_ENTRY_FLOOR: usize = 600;
+
     /// The reachability oracle above is only as sound as its package identity.
     /// Keyed on the name alone, one package at two versions collapses to a
     /// single entry and the losing version's edges vanish — so a path from
@@ -1404,7 +1410,12 @@ mod tests {
     ///
     /// Ranges over EVERY package the workspace actually resolves rather than a
     /// fixture, so an identity that is correct only for chosen names cannot
-    /// satisfy it.
+    /// satisfy it, and over EVERY dependency entry rather than the versioned
+    /// quarter, so dropping any single edge is visible.
+    ///
+    /// A versionless edge is pinned by TARGET NAME only. That is exact here
+    /// because cargo omits the version solely where the name resolves uniquely,
+    /// and an ambiguous versionless entry cannot pass [`resolve_dep`] at all.
     #[test]
     fn every_locked_package_keeps_its_own_identity_and_dependency_list() {
         let text = lockfile_text();
@@ -1456,6 +1467,36 @@ mod tests {
              so a green run here is not evidence"
         );
 
+        let entries = lockfile_dep_entries(&text);
+        let versionless = entries.iter().filter(|(_, _, v)| v.is_none()).count();
+        assert!(
+            versionless >= VERSIONLESS_DEP_ENTRY_FLOOR,
+            "only {versionless} dependency entries omit a version, under the \
+             {VERSIONLESS_DEP_ENTRY_FLOOR} floor: the comparison below no longer ranges over the \
+             edge class a versioned-only check misses"
+        );
+
+        let mut spelled: std::collections::BTreeMap<PackageId, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (from, dep_name, _) in entries {
+            spelled.entry(from).or_default().push(dep_name);
+        }
+        for (from, deps) in &graph {
+            let mut resolved: Vec<&str> = deps.iter().map(|dep| dep.name.as_str()).collect();
+            resolved.sort_unstable();
+            let mut want: Vec<&str> = spelled
+                .get(from)
+                .map(|names| names.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            want.sort_unstable();
+            assert_eq!(
+                resolved, want,
+                "{} {}'s edges differ from the ones the lock spells: an edge was dropped or \
+                 retargeted",
+                from.name, from.version
+            );
+        }
+
         let versioned = lockfile_versioned_dep_entries(&text);
         assert!(
             versioned.len() >= VERSIONED_DEP_ENTRY_FLOOR,
@@ -1477,11 +1518,11 @@ mod tests {
         }
     }
 
-    /// Dependency entries that spell a version, paired with the package holding
-    /// them, read off the text rather than through the graph. The lock states
-    /// exactly which package each of these edges points at, so it — not the
-    /// resolver — is what says whether an edge was routed to the right version.
-    fn lockfile_versioned_dep_entries(text: &str) -> Vec<(PackageId, PackageId)> {
+    /// EVERY dependency entry in the file — versioned or not — paired with the
+    /// package holding it, read off the text rather than through the graph. The
+    /// versioned entries are the minority; a range stopping there grades a
+    /// quarter of the edges while claiming every dependency list.
+    fn lockfile_dep_entries(text: &str) -> Vec<(PackageId, String, Option<String>)> {
         let mut entries = Vec::new();
         let mut name: Option<String> = None;
         let mut version: Option<String> = None;
@@ -1497,18 +1538,16 @@ mod tests {
                     .trim()
                     .trim_matches(|c| c == '"' || c == ',')
                     .split(' ');
-                if let (Some(dep_name), Some(dep_version), Some(from), Some(from_version)) =
-                    (parts.next(), parts.next(), name.as_ref(), version.as_ref())
+                if let (Some(dep_name), Some(from), Some(from_version)) =
+                    (parts.next(), name.as_ref(), version.as_ref())
                 {
                     entries.push((
                         PackageId {
                             name: from.clone(),
                             version: from_version.clone(),
                         },
-                        PackageId {
-                            name: dep_name.to_string(),
-                            version: dep_version.to_string(),
-                        },
+                        dep_name.to_string(),
+                        parts.next().map(str::to_string),
                     ));
                 }
             } else if let Some(rest) = line
@@ -1526,6 +1565,26 @@ mod tests {
             }
         }
         entries
+    }
+
+    /// The subset of entries that spell a version. The lock states exactly which
+    /// package each of these edges points at, so it — not the resolver — is what
+    /// says whether an edge was routed to the right version.
+    fn lockfile_versioned_dep_entries(text: &str) -> Vec<(PackageId, PackageId)> {
+        lockfile_dep_entries(text)
+            .into_iter()
+            .filter_map(|(from, dep_name, dep_version)| {
+                dep_version.map(|version| {
+                    (
+                        from,
+                        PackageId {
+                            name: dep_name,
+                            version,
+                        },
+                    )
+                })
+            })
+            .collect()
     }
 
     /// Fixture package names are BUILT, not spelled, and there are several of
