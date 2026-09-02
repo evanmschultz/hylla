@@ -40,6 +40,35 @@ const MAX_CLI_MIB: u64 = 40;
 /// states the real target instead of a magic number.
 const SLIM_SIDECAR_MIB: u64 = 22;
 
+/// Size of the artifact actually on disk.
+///
+/// Distinct from [`BudgetBytes`] so the comparator's two operands cannot be
+/// transposed without a type error: a swapped size gate reports confidently in
+/// the wrong direction, which is worse than no gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MeasuredBytes(u64);
+
+/// Size goal an artifact is judged against.
+///
+/// Distinct from [`MeasuredBytes`]; see there for why the two are not one type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BudgetBytes(u64);
+
+impl MeasuredBytes {
+    /// Only production route in: straight off the emitted artifact, so no other
+    /// quantity can enter as a measurement.
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self(meta.len())
+    }
+}
+
+impl BudgetBytes {
+    /// Only production route in: goals are stated in MiB, never raw bytes.
+    fn mib(mib: u64) -> Self {
+        Self(mib * MIB)
+    }
+}
+
 /// A binary that is within the current goal: carries the numbers so the caller can print
 /// the exact measurement + headroom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,11 +86,13 @@ struct OverBudget {
     overage_bytes: u64,
 }
 
-/// Pure budget comparator: `Ok(WithinBudget)` when `bytes <= budget_bytes`
-/// (exactly-at-budget PASSES — the budget is inclusive), else `Err(OverBudget)`
-/// carrying the exact overage. Pure + total so it is unit-tested in isolation
-/// (under / at / over) without a real build.
-fn check_budget(bytes: u64, budget_bytes: u64) -> Result<WithinBudget, OverBudget> {
+/// Pure budget comparator: `Ok(WithinBudget)` when the measurement is at or under
+/// the goal (exactly-at-budget PASSES — the budget is inclusive), else
+/// `Err(OverBudget)` carrying the exact overage. Pure + total so it is unit-tested
+/// in isolation (under / at / over) without a real build. The distinct operand
+/// types make the argument order a compiler obligation rather than a convention.
+fn check_budget(measured: MeasuredBytes, budget: BudgetBytes) -> Result<WithinBudget, OverBudget> {
+    let (bytes, budget_bytes) = (measured.0, budget.0);
     if bytes <= budget_bytes {
         Ok(WithinBudget {
             bytes,
@@ -125,14 +156,14 @@ pub fn size(workspace_root: &Path) -> Result<()> {
             bin.display()
         )
     })?;
-    let bytes = meta.len();
-    let budget_bytes = MAX_CLI_MIB * MIB;
+    let measured = MeasuredBytes::of(&meta);
+    let budget = BudgetBytes::mib(MAX_CLI_MIB);
 
     println!(
         "\nslim sidecar (≤{SLIM_SIDECAR_MIB} MiB): \x1b[33mSKIPPED — pending Q4 feature matrix\x1b[0m"
     );
 
-    match check_budget(bytes, budget_bytes) {
+    match check_budget(measured, budget) {
         Ok(ok) => {
             println!(
                 "full CLI: \x1b[32mPASS\x1b[0m {} / current goal {} MiB ({} headroom)",
@@ -167,10 +198,16 @@ mod tests {
 
     const BUDGET: u64 = MAX_CLI_MIB * MIB;
 
+    /// The goal the production path actually builds, so the boundary cases below
+    /// are pinned to the shipped constant rather than a restated literal.
+    fn budget() -> BudgetBytes {
+        BudgetBytes::mib(MAX_CLI_MIB)
+    }
+
     /// Under budget → `Ok`, carrying the measured + budget bytes.
     #[test]
     fn under_budget_passes() {
-        let ok = check_budget(BUDGET - 1, BUDGET).expect("under budget");
+        let ok = check_budget(MeasuredBytes(BUDGET - 1), budget()).expect("under budget");
         assert_eq!(ok.bytes, BUDGET - 1);
         assert_eq!(ok.budget_bytes, BUDGET);
     }
@@ -178,7 +215,7 @@ mod tests {
     /// Exactly at budget → `Ok` (inclusive budget; the boundary is a PASS).
     #[test]
     fn exactly_at_budget_passes() {
-        let ok = check_budget(BUDGET, BUDGET).expect("at budget is inclusive");
+        let ok = check_budget(MeasuredBytes(BUDGET), budget()).expect("at budget is inclusive");
         assert_eq!(ok.bytes, BUDGET);
         assert_eq!(ok.budget_bytes, BUDGET);
     }
@@ -186,7 +223,7 @@ mod tests {
     /// Over budget → `Err` with the exact overage.
     #[test]
     fn over_budget_fails_with_exact_overage() {
-        let over = check_budget(BUDGET + 4096, BUDGET).expect_err("over budget");
+        let over = check_budget(MeasuredBytes(BUDGET + 4096), budget()).expect_err("over budget");
         assert_eq!(over.bytes, BUDGET + 4096);
         assert_eq!(over.budget_bytes, BUDGET);
         assert_eq!(over.overage_bytes, 4096);
@@ -195,18 +232,19 @@ mod tests {
     /// One byte over is still a FAIL — no silent slack at the boundary.
     #[test]
     fn one_byte_over_fails() {
-        let over = check_budget(BUDGET + 1, BUDGET).expect_err("one over");
+        let over = check_budget(MeasuredBytes(BUDGET + 1), budget()).expect_err("one over");
         assert_eq!(over.overage_bytes, 1);
     }
 
     /// The goal constant is pinned to 40 MiB THROUGH the real comparator, not by
     /// restating a literal: 40 MiB fits and 40 MiB + 1 does not. Green iff
-    /// `MAX_CLI_MIB == 40`, so it also catches an inverted operand order or
-    /// comparison direction in [`check_budget`].
+    /// `MAX_CLI_MIB == 40`, so it also catches an inverted comparison direction in
+    /// [`check_budget`]; the operand ORDER is held by the type signature instead.
     #[test]
     fn goal_admits_forty_mib_and_rejects_one_byte_more() {
-        check_budget(40 * MIB, MAX_CLI_MIB * MIB).expect("40 MiB is within the goal");
-        check_budget(40 * MIB + 1, MAX_CLI_MIB * MIB).expect_err("40 MiB + 1 exceeds the goal");
+        check_budget(MeasuredBytes(40 * MIB), budget()).expect("40 MiB is within the goal");
+        check_budget(MeasuredBytes(40 * MIB + 1), budget())
+            .expect_err("40 MiB + 1 exceeds the goal");
     }
 
     /// MiB formatting is stable + two-decimal.
