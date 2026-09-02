@@ -1,6 +1,14 @@
 //! Grades the SCOPE TRIPLE `promote_working` hands the orphan-embedding sweep.
 //!
-//! ONE fixture, FOUR scopes on ONE real on-disk database. S1 runs the GDD close
+//! TWO fixtures, each on its own real on-disk database. The first grades the
+//! three CALLER-SCOPE gates — the triple the caller hands the sweep. The second
+//! grades the candidate query's embedding-to-node CORRELATION, the comparison
+//! deciding WHICH node window bounds an embedding, which no bystander carrying a
+//! distinct `node_id` can observe: a broken correlation binds such a bystander to
+//! no node either way. Its construction is therefore ONE `node_id` present in
+//! FOUR scopes at once.
+//!
+//! The first fixture: FOUR scopes on ONE database. S1 runs the GDD close
 //! plus `promote_working`; S2, S3 and S4 each hold an ORPHAN — an open
 //! `node_embeddings` row whose identity has no open `nodes` row — that the
 //! promotion must not touch.
@@ -197,6 +205,41 @@ async fn open_node_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId
         .expect("open node count query");
     let row = rows.next().await.expect("row read").expect("row present");
     row.get::<i64>(0).expect("open node count")
+}
+
+/// Moves one open `nodes` row onto a different scope triple AND identity by
+/// direct SQL on a second connection.
+///
+/// The ONLY route to one `node_id` living in two scopes: `NodeIdBuilder` roots
+/// every id at `<artifact_id>@<branch>`, so no production writer can mint the
+/// same id under two triples. The sweep correlates on the STORED columns, so
+/// what a relocated twin grades is that the correlation reads them — the same
+/// warrant S4 carries.
+async fn relocate_node(
+    conn: &libsql::Connection,
+    from: ScopeCols<'_>,
+    from_id: &NodeId,
+    to: ScopeCols<'_>,
+    to_id: &NodeId,
+) {
+    let moved = conn
+        .execute(
+            "UPDATE nodes SET scope_kind = ?5, artifact_id = ?6, branch = ?7, node_id = ?8 \
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
+            libsql::params![
+                from.kind,
+                from.artifact_id,
+                from.branch,
+                from_id.as_str(),
+                to.kind,
+                to.artifact_id,
+                to.branch,
+                to_id.as_str()
+            ],
+        )
+        .await
+        .expect("relocate a twin node row");
+    assert_eq!(moved, 1, "a twin relocation must move exactly one node row");
 }
 
 /// Closes an identity's open node row by direct SQL on a second connection.
@@ -428,5 +471,163 @@ async fn promote_sweep_retires_only_the_promoted_scope() {
         (1, 1),
         "SCOPE_KIND AXIS: the orphan at another scope_kind on the SAME coordinates must be untouched"
     );
+    promote.expect("promote_working");
+}
+
+/// The sweep must bound each embedding by a node window in the EMBEDDING'S OWN
+/// scope — the candidate query's correlation, not the caller's triple.
+///
+/// ONE identity `T` holds an open `nodes` row in FOUR triples at once: the
+/// promoted scope plus three twins differing from it on exactly ONE column each
+/// (`artifact_id`, `branch`, `scope_kind`). The promoted scope's GDD session
+/// deletes `T`, so at HEAD its own window is the only closed one.
+///
+/// WHY THE TWINS DISCRIMINATE AND A DISTINCT-ID BYSTANDER CANNOT. The
+/// correlation decides which node window bounds `T`'s embedding. Losing a column
+/// from it widens the match from `T`'s own window to that window PLUS the twin
+/// sharing every remaining column, so the one open embedding row lies inside two
+/// node windows and the sweep refuses the whole promotion rather than classify it
+/// both live and retired. A bystander with an id no other scope carries widens
+/// the match from one row to one row and changes nothing observable.
+///
+/// Twin windows stay OPEN so the widened match is a SECOND match rather than a
+/// replacement, and the twins carry no embedding of their own so the candidate
+/// set is unchanged and the refusal can only come from the correlation.
+#[tokio::test]
+async fn promote_sweep_bounds_each_embedding_by_its_own_scope_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("promote-sweep-correlation.sqlite3");
+    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    storage
+        .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
+        .expect("configure dim");
+    storage.ensure_schema().await.expect("ensure_schema");
+
+    let committed2 = Snapshot::committed(2).expect("committed(2)");
+
+    // The promoted scope, holding the identity under test.
+    let s1 = ArtifactRef::new("github.com/hylla-io/sweep-correlate-a", "main").expect("artifact a");
+    let s1_scope = Scope::Artifact(s1.clone());
+    let s1_cols = artifact_cols(&s1);
+    let target = located_node(&s1, "twin", committed2.value());
+    let target_id = target.core.id.clone();
+    storage
+        .apply(changeset(s1_scope.clone(), vec![target.clone()]))
+        .await
+        .expect("apply the target node");
+    storage
+        .apply_embedding_outcomes(&s1_scope, vec![embedded_write(&target)])
+        .await
+        .expect("apply the target embedding");
+
+    // ARTIFACT-AXIS twin: another artifact, same branch, same kind.
+    let t2 = ArtifactRef::new("github.com/hylla-io/sweep-correlate-b", "main").expect("artifact b");
+    let t2_cols = artifact_cols(&t2);
+    let t2_src = located_node(&t2, "twin-source", committed2.value());
+    storage
+        .apply(changeset(Scope::Artifact(t2.clone()), vec![t2_src.clone()]))
+        .await
+        .expect("apply the artifact-axis twin");
+
+    // BRANCH-AXIS twin: the SAME artifact on a second line of development.
+    let t3 = ArtifactRef::new("github.com/hylla-io/sweep-correlate-a", "draft")
+        .expect("artifact a@draft");
+    let t3_cols = artifact_cols(&t3);
+    let t3_src = located_node(&t3, "twin-source", committed2.value());
+    storage
+        .apply(changeset(Scope::Artifact(t3.clone()), vec![t3_src.clone()]))
+        .await
+        .expect("apply the branch-axis twin");
+
+    // SCOPE_KIND-AXIS twin: minted by the real corpus writers, then relocated
+    // onto the promoted scope's coordinates so `scope_kind` alone differs.
+    let t4_src = corpus_node("sweep-correlate-twin", committed2.value());
+    storage
+        .apply(changeset(Scope::Corpus, vec![t4_src.clone()]))
+        .await
+        .expect("apply the scope_kind-axis twin");
+    let t4_cols = ScopeCols {
+        kind: CORPUS_KIND,
+        artifact_id: s1.artifact_id.as_str(),
+        branch: s1.branch.as_str(),
+    };
+    let t4_born = ScopeCols {
+        kind: CORPUS_KIND,
+        artifact_id: "",
+        branch: "",
+    };
+
+    {
+        let conn = second_conn(&path).await;
+        relocate_node(&conn, t2_cols, &t2_src.core.id, t2_cols, &target_id).await;
+        relocate_node(&conn, t3_cols, &t3_src.core.id, t3_cols, &target_id).await;
+        relocate_node(&conn, t4_born, &t4_src.core.id, t4_cols, &target_id).await;
+    }
+
+    // The construction, asserted before the promotion: without FOUR open windows
+    // on ONE identity the correlation has nothing to get wrong.
+    for (cols, label) in [
+        (s1_cols, "promoted scope"),
+        (t2_cols, "artifact-axis twin"),
+        (t3_cols, "branch-axis twin"),
+        (t4_cols, "scope_kind-axis twin"),
+    ] {
+        assert_eq!(
+            open_node_rows(&path, cols, &target_id).await,
+            1,
+            "{label} must hold ONE open node row for the shared identity"
+        );
+    }
+    assert_eq!(
+        embedding_rows(&path, s1_cols, &target_id).await,
+        (1, 1),
+        "the promoted scope must hold exactly one OPEN embedding for the shared identity"
+    );
+
+    storage
+        .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+            scope: s1_scope.clone(),
+            id: target_id.clone(),
+            expected_snapshot: committed2,
+            expected_region_hash: HashHex::parse(REGION_A).expect("region hash"),
+        })])
+        .await
+        .expect("working close");
+    let promote = storage
+        .promote_working(PromoteWorking {
+            artifact: s1.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: Some("deadbeef".into()),
+        })
+        .await;
+
+    // Read committed state BEFORE unwrapping, so a refused promotion still
+    // reaches every assertion instead of aborting the test.
+    let target_embeddings = embedding_rows(&path, s1_cols, &target_id).await;
+    let target_close = node_close(&path, s1_cols, &target_id).await;
+    eprintln!(
+        "promote={:?} target_node_close={target_close:?} target_embeddings={target_embeddings:?}",
+        promote.as_ref().map(|r| r.committed_snapshot)
+    );
+
+    assert_eq!(
+        target_embeddings,
+        (1, 0),
+        "the identity's embedding must be bounded by the node window in ITS OWN scope and retire \
+         with it, however many other scopes carry that identity"
+    );
+    for (cols, label) in [
+        (t2_cols, "artifact-axis twin"),
+        (t3_cols, "branch-axis twin"),
+        (t4_cols, "scope_kind-axis twin"),
+    ] {
+        assert_eq!(
+            open_node_rows(&path, cols, &target_id).await,
+            1,
+            "{label} must still be open: the promotion closes windows in its own scope only"
+        );
+    }
     promote.expect("promote_working");
 }
