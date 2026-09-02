@@ -55,8 +55,10 @@
 >   and the oracle closes as an honestly-labelled §2.9 GUARD naming the edges it misses) ·
 >   `DD-DOC-FIX2-build-qa-falsification-r3` (the repair landed at `5d45a3ae`; its twin was still
 >   `failed`, and minting r3 auto-repointed `DD-DOC-FIX3`, which had been wedged on a terminal record) ·
->   `MD-38-build-qa-falsification-r2` · `TDP-CLI`'s two build-QA twins · the three UNRUN proof twins in
->   cascade 17 (`MD-39`, `MD-41`, `MD-42`) — all DL-213 gaps. **They are serial against each other
+>   `MD-38-build-qa-falsification-r2` · `TDP-CLI`'s two build-QA twins · **`ECR-1`'s two build-QA
+>   twins, which are the DL-213 gap on the very droplet that unblocked this push** — its builder set
+>   the node `complete` with both twins `pending`, and the checker flags both as UNRUN · the three
+>   UNRUN proof twins in cascade 17 (`MD-39`, `MD-41`, `MD-42`) — all DL-213 gaps. **They are serial against each other
 >   through `hylla-config → hylla-doc → hylla-mcp → hylla-cli`: the co-scheduling rule is TRANSITIVE
 >   through path dependencies, and a builder in a dependency SINK blocks every leaf lane behind it.**
 >   **⚠ FOR THE DEVELOPER — `docs/evidence/` IS 100 MB IN GIT AND GROWS ~1 MB PER SOL DISPATCH.**
