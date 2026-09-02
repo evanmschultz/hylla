@@ -1,0 +1,98 @@
+{
+  "id": "PT-R12",
+  "cascade": "prompt-templates",
+  "parent": "PT-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "DL-263 condition 4 at the render: both marker families is a TYPED REFUSAL, never a precedence rule",
+  "objective": "MINTED IN ROUND 3 BY SPLIT, NOT BY DISCOVERY. This clause lived on PT-R5 as acceptance[2] LABELLED A GUARD while PT-R5 validation_plan carried its own production mutation - make dual-family bodies resolve by precedence to the fenced branch - and REQUIRED that clause to go RED. DL-242 is explicit: a clause carrying its own falsifier is an ORACLE, not a guard, so PT-R5 held a second oracle inside a one-seam droplet. The clause and its mutation moved here together; PT-R5 keeps the declaration branch and the condition-3 render half and now names this node. || WHAT IS BUILT: inside the PT-R2 checked render in crates/hylla-llm/src/prompts/render.rs, a body declaring BOTH the PT-R1 untrusted-slot family AND the PT-R5 declared-unfenced family is REFUSED with the PT-R2 named typed error, naming the ambiguity, BEFORE any string is produced. IT IS NOT A PRECEDENCE RULE IN EITHER DIRECTION and it is not a silent drop of one family: DL-263 condition 4 (docs/MVP_DECISIONS_LOG.md:9913-9914, re-derive before editing - the entry heading is :9886 and the four conditions run :9902-9914) says a body carrying both is a typed refusal, and SPEC.md:363 carries the same clause in INV-102 as amended. A planner may not narrow a ruling in the node that wants the exception (DL-262 Part 1), so resolving by precedence is refused even where one direction looks safer. || THE STORE-SIDE HALF IS A DIFFERENT SEAM AND IS OWNED BY PT-R9: a STORED row carrying both families is refused at prompt_get with a typed SettingsError variant, ordered BEFORE the PT-R8 key comparison. This node refuses at the RENDER, so the two are executably distinguishable - one observes a settings read, the other observes a render call on bytes that never reached a store. Neither is evidence for the other. || THE MARKER CONSTANTS ARE IMPORTED FROM crates/hylla-llm/src/fence.rs, owned and byte-pinned by PT-R10, and are never respelled here; this node asserts no marker bytes. || HONESTY, DL-253 RULING 5: nothing here is described as defending against prompt injection. || IF THE DEVELOPER OVERTURNS DL-263 the carve-out disappears, PT-R5 and PT-R10 are deleted and this node is deleted with them, because a body cannot declare both families when one family does not exist. || SERIALISATION: it edits crates/hylla-llm/src/prompts/render.rs, which PT-R2 creates and PT-R5 branches, so it is blocked_by PT-R5; and it sits at the TAIL of the single -p hylla-llm lane after PT-R4, so it is blocked_by PT-R4 too, which transitively covers PT-R3, PT-R7 and the whole PT-G segment ending at PT-G2. PT-R11 is blocked_by this node and runs after it on the same lane. UNKNOWNS AND SEAMS ARE FOLDED INTO THIS PROSE because node.py has no writer for those arrays: the dual-family refusal AT THE RENDER is this droplets seam and no sibling may re-decide it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R5",
+    "PT-R4"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/render.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE - ONE OBSERVABLE, THE OUTCOME THE CHECKED RENDER RETURNS FOR A DUAL-FAMILY BODY, AND IT IS A REFUSAL RATHER THAN A CHOICE. Four bodies are rendered through the SAME checked render with the SAME content argument, and the four outcomes are read off one return type: (a) a body declaring ONLY the PT-R1 untrusted-slot family renders and reports FENCED; (b) a body declaring ONLY the PT-R5 unfenced-content family renders and reports UNFENCED; (c) a body declaring BOTH families is REFUSED with the PT-R2 named typed error whose message NAMES the ambiguity and identifies BOTH families, and NO rendered bytes are returned at all; (d) the SAME dual-family body with the two families in the OPPOSITE textual order is refused IDENTICALLY - same error variant, same named families - so the refusal is not an artefact of which family the scanner met first. THE RANGE IS OVER PLACEMENT AND MULTIPLICITY, not two sampled bodies, because a first-occurrence scanner is exactly what a two-body check misses: the dual-family arm is repeated over a generated population of at least twenty bodies in which the two families appear at every combination of relative order, at the head, in the middle and at the tail of the body, ADJACENT and SEPARATED by trusted text, and with one family occurring TWICE and the other ONCE; every member is refused with the same variant, and the population cardinality is asserted so a rebuild written with a truncation fails. Arms (a) and (b) are the CONTROL that makes this a refusal rather than a blanket rejection: a render that refuses every body carrying more than one marker occurrence, or that refuses every non-fenced body, reddens (a) or (b) while (c) stays green, so the clause discriminates the ambiguity from the marker COUNT. AN INERT CHANGE FAILS: no dual-family concept exists at HEAD - crates/hylla-llm/src/fence.rs declares HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 and no unfenced family at all until PT-R10 lands - so arms (b), (c) and (d) cannot pass without the branch being built. THE MARKER BYTES ARE NOT ASSERTED HERE: every body is built from the constants IMPORTED from crates/hylla-llm/src/fence.rs, whose bytes are graded by PT-R10, so no fact is graded twice. WHAT THIS CLAUSE DOES NOT GRADE, NAMED PER CASCADE_METHODOLOGY 2.9b RATHER THAN DISCLAIMED: the STORED dual-family row, which is PT-R9 at crates/hylla-settings/src/prompt.rs and is refused at prompt_get before any render runs; the declaration branch itself, which is PT-R5; the byte grammar, which is PT-R10; and the store-versus-render reconciliation, which is PT-R11."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9913",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 CONDITION 4 at :9913-9914 - a body carrying BOTH marker families is a TYPED REFUSAL rather than a precedence rule; the entry heading is :9886 and the four conditions run :9902-9914. RE-DERIVE before editing"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9886",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 heading - the carve-out and its four required conditions; flagged SECURITY-ADJACENT and easy to overturn, in which case this node is deleted with PT-R5 and PT-R10"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 ONE CARVE-OUT as amended by DL-263 - condition 4 in the invariant itself"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/render.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the PT-R2 checked render this refusal branches inside; PT-R5 adds the declaration branch and this node adds the dual-family refusal after it"
+    },
+    {
+      "ref": "crates/hylla-llm/src/fence.rs:17",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "HYLLA_DATA_OPEN at :17 and HYLLA_DATA_CLOSE at :20 re-derived - the untrusted family; PT-R10 declares the unfenced family beside them and this node IMPORTS both rather than respelling either"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R9.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "high",
+      "label": "PT-R9 - DL-263 condition 4 at the STORE, refused at prompt_get before any render runs; a different seam and not evidence for this one"
+    },
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-R5.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "PT-R5 - the node this clause was split OUT of in round 3 under DL-242; it keeps conditions 1 and 2 and the condition-3 render half and its validation_plan now records the move"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm -E test(dual_family_render_refusal)",
+    "Re-derive that filter baseline BEFORE editing and report both numbers, and re-derive that the substring matches nothing pre-existing; if it collides, narrow it and record the observed collision. It must stay disjoint from PT-R5 test(no_fence_declaration), PT-R10 test(unfenced_binding_form), PT-R3 test(prompts::effective), PT-R7 test(deferred_kind_refusal) and the PT-R11 filter. THE CRATE IS THE SERIALISER AND THE EDGES MATCH IT: this node sits at the tail of the single -p hylla-llm lane, blocked_by PT-R5 because it edits render.rs and blocked_by PT-R4 because PT-R4 is the last prior mutator of that crate, which transitively covers PT-R3, PT-R7 and the PT-G segment ending at PT-G2. PT-R11 is blocked_by this node.",
+    "cargo check -p hylla-llm -p hylla-harness -p hylla-concept --all-targets - the blast radius of adding a refusal path to the checked render outcome; the only production consumers outside hylla-llm are crates/hylla-harness/src/workflow.rs:504 and crates/hylla-concept/src/analogy/verdict.rs:199. THIS DROPLET ADDS NO NEW ENUM VARIANT IF IT REUSES THE PT-R2 NAMED ERROR; if the builder finds it must add one, HYLLA.md section 2.1 applies and the workspace all-features check becomes mandatory - report which happened.",
+    "FALSIFIER ONE, must be RUN and go RED, mutating crates/hylla-llm/src/prompts/render.rs which this node owns - THIS IS THE MUTATION THAT MOVED HERE FROM PT-R5: make a body carrying both marker families resolve BY PRECEDENCE to the fenced branch instead of refusing. STATE IT LEAVES: arms (a) and (b) are untouched and stay GREEN; every member of the dual-family population renders instead of refusing. OBSERVED BY, AND REACHED: arms (c) and (d) assert a refusal with no bytes returned and observe a successful render - RED across the whole generated population. Restore and show GREEN.",
+    "FALSIFIER TWO, same file, AND IT IS THE ONE THAT DISCRIMINATES A REFUSAL FROM A BLANKET REJECTION: resolve the ambiguity by precedence to the UNFENCED branch instead - the opposite direction of falsifier one. STATE IT LEAVES: the dual-family bodies now render unfenced. OBSERVED BY: arms (c) and (d) go RED again while (a) and (b) stay GREEN. Running BOTH directions is what shows the clause forbids a precedence RULE rather than one particular precedence. Restore and show GREEN.",
+    "FALSIFIER THREE, same file, THE FIRST-OCCURRENCE MUTATION, and it is why the population ranges over placement: decide on the FIRST marker family encountered in the body and ignore anything after it. STATE IT LEAVES: a dual-family body whose untrusted family comes first renders fenced, and one whose unfenced family comes first renders unfenced; neither refuses. OBSERVED BY, AND REACHED: the ORDER-REVERSED arm (d) and the members of the population whose families sit at the head and the tail go RED, while arms (a) and (b) stay GREEN. A two-body check would have caught only half of this. Restore and show GREEN.",
+    "FALSIFIER FOUR, same file, THE OVER-REFUSAL MUTATION, which reddens the CONTROLS rather than the dual arm: refuse any body carrying more than one marker occurrence of any kind. STATE IT LEAVES: arms (c) and (d) still refuse and stay GREEN, so a check written only on them would not notice; arm (a), whose body carries an open AND a close marker of the same family, now refuses. OBSERVED BY: arm (a) goes RED alone. That is what shows the refusal is keyed on the two FAMILIES and not on a marker count. Restore and show GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

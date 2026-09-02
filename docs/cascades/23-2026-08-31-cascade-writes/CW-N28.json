@@ -1,0 +1,44 @@
+{
+  "id": "CW-N28",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Close the case-count rot class, not just the three instances found",
+  "objective": "THE CLASS IS NOT CLOSED AND THERE ARE LIVE INSTANCES ONE SCREENFUL FROM THE PASSAGES CW-N25 REPAIRED. CW-N25 removed three digit-pair count literals; a falsification lens then found the SAME ROT MECHANISM surviving in word-spelled form, which no recogniser in this repository looks for. node_test.py:1951 says A GUARD REFUSING EVERY RE-PARENT WOULD SATISFY ALL FIVE REFUSALS ABOVE - a case-count literal doing rhetorical work, where the contiguous refuse block is measured at SIXTEEN results, not five, and cycle_cases is RANGED so the referent is minted by a loop and moves whenever the range moves. Five is defensible only under one unstated grouping of case KINDS, and is unchecked either way. node_test.py:1957 says THESE THREE STAY CREATE-ONLY and :1967 says THOSE THREE ARE A SAMPLE OF THE CLOSED SIDE; both are accurate today, and :1968 EXPLICITLY ANTICIPATES A FOURTH CREATE-ONLY FIELD - so the file names the very event that turns its own comments false. THE EXECUTED COUNTEREXAMPLE, constructed but not run because the lens held no write tool: add a fourth create-only refusal case, the suite goes green at a new total, both comments become FALSE, and BOTH recognisers return clean. Nothing goes red. RE-DERIVE EVERY LINE NUMBER HERE; they are hints.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N25-build-qa-falsification"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE WORD-SPELLED INSTANCES ARE REPAIRED OR MADE SELF-CHECKING. For each of the three passages, either the count is removed while its justification survives - the CW-N25 standard - or the prose is rewritten to say what is true regardless of how many cases the loop mints. A comment that a ranged generator can falsify is the defect, whether the number is spelled in digits or in words.",
+    "THE RECOGNISER IS WIDENED TO THE FORM THAT ACTUALLY CARRIES THE REGRESSION, or its inability is stated. A reviewer must be able to run something that catches a word-spelled count and a wrapped-line split. If no practical recogniser exists - the property is semantic and a regex cannot be total - say so plainly and name what a reviewer must do by eye instead. AN HONEST GUARD NAMING ITS LIMIT BEATS A CLAIM OF CLOSURE.",
+    "THE ANTICIPATED EVENT IS THE ORACLE, NOT A HYPOTHETICAL: add a fourth create-only refusal case and confirm that nothing in the surviving prose becomes false. If a comment does go false, that comment is still a defect and must be repaired before this droplet closes. Then REMOVE the added case and confirm the suite returns to its prior total, re-derived by running both times."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py",
+    "BASELINE 119/119 passed, re-derived by the orchestrator, a proof lens and a falsification lens.",
+    "CONCURRENCY: you may edit node_test.py. Do NOT edit node.py - other agents RUN it to write cascade records and mutating it under a live writer is the torn-read hazard. A traceback disagreeing with the bytes on disk is a torn read to retry, never a defect.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

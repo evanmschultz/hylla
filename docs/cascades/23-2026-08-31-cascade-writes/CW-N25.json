@@ -17,9 +17,9 @@
   ],
   "crates": [],
   "acceptance": [
-    "NO SUITE-COUNT LITERAL REMAINS IN ANY DOCSTRING OR COMMENT IN .claude/skills/cascade/node_test.py. RECOGNISER a reviewer can run: a search for a digit-slash-digit total in prose returns nothing. State what the recogniser misses - it cannot see a count spelled in words (GUARD)",
-    "THE MEASUREMENT SURVIVES THE EDIT. Each of the three passages still states that the boundary was TRIED and that the suite stayed GREEN, so the constant it explains is still justified. A reader must still learn WHY the bound is what it is; deleting the explanation to remove the number is the wrong repair and fails this clause.",
-    "NO BEHAVIOUR CHANGE: the suite runs and reports the SAME number of cases before and after, and that number is re-derived and reported rather than carried forward. Confirm by diff that only comment or docstring lines changed (GUARD)"
+    "NO SUITE-COUNT LITERAL REMAINS IN ANY DOCSTRING OR COMMENT IN .claude/skills/cascade/node_test.py, for the three passages this droplet owns. RECOGNISER a reviewer can run: grep -nE for a digit-slash-or-of-digit pair returns nothing. STATE WHAT THE RECOGNISER MISSES: a count spelled in words, a bare total with no pair form, and A COUNT SPLIT ACROSS A WRAPPED COMMENT LINE - which is the LIVE RISK, since all three repaired passages ARE wrapped comments, so a regression would land exactly there. A thousands separator is NOT missed: 1,190/1,190 matches through 190/1, executed. The corroborating grep for the current total is VALUE-PINNED and dies the moment the total moves. (GUARD - it can only say NO, and no regex can be total here because a number asserting a suite total is a SEMANTIC property.)",
+    "THE MEASUREMENT SURVIVES THE EDIT. Each of the three passages still states that the boundary was TRIED and that the suite stayed GREEN, so the constant it explains is still justified. A reader must still learn WHY the boundary sits where it does, and the two passages carrying a RED control arm keep it - the red is what makes them discriminating.",
+    "NO BEHAVIOUR CHANGE: the suite runs and reports the SAME number of cases before and after, and that number is re-derived and reported rather than carried forward. Confirm by diff that only comment or docstring lines changed. (GUARD)"
   ],
   "context_blocks": [],
   "sizing": {
