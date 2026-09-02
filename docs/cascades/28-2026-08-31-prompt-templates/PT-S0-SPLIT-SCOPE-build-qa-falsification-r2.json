@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-S0-SPLIT-SCOPE-build-qa-proof"
+    "PT-S0-SPLIT-SCOPE-build-qa-proof",
+    "PT-S0-BOUNDARY-FIX"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"

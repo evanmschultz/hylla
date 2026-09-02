@@ -10,8 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "PT-S0-SPLIT-SCOPE-build-qa-falsification-r2",
-    "PT-S0"
+    "PT-S0",
+    "PT-S0-SPLIT-SCOPE-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"

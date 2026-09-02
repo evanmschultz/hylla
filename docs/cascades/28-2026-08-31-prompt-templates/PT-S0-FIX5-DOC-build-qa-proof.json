@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "PT-S0-FIX7-SPLIT"
+    "PT-S0-FIX7-SPLIT",
+    "PT-S0-FIX5-DOC"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"

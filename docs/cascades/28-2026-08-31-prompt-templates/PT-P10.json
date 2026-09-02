@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "PT-P9"
+    "PT-P9",
+    "PT-S0-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_bind.rs",

@@ -116,6 +116,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T16:45:00Z",
+      "author": "orchestrator",
+      "body": "DL-268 DEPENDENCY BLOCKER IS CLOSED - this node's STOP CONDITION is now satisfied and a builder may proceed on that axis. The orchestrator ACQUIRED the three devDependencies directly, which is correct per HYLLA.md section 2 (orch may add dependencies, agents NEVER), so NO cascade node was needed to own acquisition and none should be minted. Byte-verified in app/package.json: '@testing-library/dom': '10.4.1' at :124, '@testing-library/react': '16.3.3' at :125, 'jsdom': '30.0.1' at :131 - all EXACT pins, no carets, all in devDependencies, exactly as DL-268 ruled. app/vite.config.ts still sets NO global test environment, which is also per DL-268: activation is a per-file '// @vitest-environment jsdom' docblock on the one spec. Existing suite after the install: 64 files, 654 passed, 3 skipped - no regression. Recorded in docs/DEPENDENCIES.md. ONE THING THE INSTALL EXPOSED AND FIXED, because it would have blocked this node anyway: app/ could not RESOLVE any new dependency at all. react-scan@0.5.7's transitives declare versions never published (react-grab@0.2.0 wants bippy@^0.6.1, latest 0.6.0; react-doctor -> deslop-js wants oxc-parser@^0.143.0, latest 0.139.0). pnpm install --frozen-lockfile succeeded, so this was invisible until someone tried to ADD something. Fixed by overrides in app/pnpm-workspace.yaml pinning each to the version the lockfile already installed - zero bytes changed on disk. Note pnpm 11 no longer reads a pnpm.overrides block in package.json."
+    }
+  ],
   "outcome": null
 }

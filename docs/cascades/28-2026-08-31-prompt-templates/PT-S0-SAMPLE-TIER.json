@@ -18,7 +18,8 @@
     "PT-S0-FIX5-build-qa-proof",
     "PT-S0-build-qa-proof",
     "PT-S0-BOUNDARY-FIX-build-qa-proof",
-    "PT-S0-BOUNDARY-FIX-build-qa-falsification"
+    "PT-S0-BOUNDARY-FIX-build-qa-falsification",
+    "PT-S0-JAMO-DOC"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"

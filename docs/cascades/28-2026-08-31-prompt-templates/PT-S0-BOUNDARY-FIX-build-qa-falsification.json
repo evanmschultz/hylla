@@ -1,7 +1,7 @@
 {
   "id": "PT-S0-BOUNDARY-FIX-build-qa-falsification",
   "cascade": "prompt-templates",
-  "parent": "PT",
+  "parent": "PT-S",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "PT-S0-BOUNDARY-FIX"
+    "PT-S0-BOUNDARY-FIX",
+    "PT-S0-BOUNDARY-FIX-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"

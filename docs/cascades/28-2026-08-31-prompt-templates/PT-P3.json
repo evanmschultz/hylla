@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "PT-S3",
-    "PT-T2"
+    "PT-T2",
+    "PT-S0-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_bind.rs",

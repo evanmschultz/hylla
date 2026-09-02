@@ -1,7 +1,7 @@
 {
   "id": "PT-S0-BOUNDARY-FIX-build-qa-proof",
   "cascade": "prompt-templates",
-  "parent": "PT",
+  "parent": "PT-S",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,

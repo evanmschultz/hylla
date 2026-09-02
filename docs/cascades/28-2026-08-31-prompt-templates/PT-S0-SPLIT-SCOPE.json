@@ -7,16 +7,16 @@
   "lens": null,
   "title": "State what the position oracle actually closes, and what no in-repo oracle can",
   "objective": "THE ORACLE IS GOOD AND ITS CLAIM IS TOO BROAD - AND THE CLAIM IS THE PART THAT MISLEADS THE NEXT READER. hangul_position_spans_match_the_unicode_name_of_every_scalar closes three measured escapes: the one-site split-point move, the two-site coordinated drift across the production arm and CONJOINING_JAMO, and the Leading-arm narrowing the older guard is structurally blind to. It does NOT close a THREE-SITE coordinated edit: adding unassigned scalars to the Medial arm, to CONJOINING_JAMO and to the in-repo JAMO_NAME_TABLE transcription in step leaves the whole suite green with both guards passing, executed. NO IN-REPO ORACLE CAN CLOSE THAT, because the expected value lives in the same repository as the code and one commit can move both - so the honest move is to NAME the boundary, not to chase it. What the droplet really bought is a raised bar: one-site and two-site edits are PLAUSIBLE REFACTORS and are now caught; a three-site coordinated edit is not something anyone does by accident. HYLLA.md section 2.9 tier three sanctions exactly this exit - an honestly-labelled guard that names what it misses - and section 8 makes the docstring the place a reader learns it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
-    "PT-S0-FIX7-SPLIT-build-qa-falsification",
     "PT-S0-FIX-build-qa-proof",
     "PT-S0-FIX3-build-qa-proof",
     "PT-S0-FIX5-DOC-build-qa-falsification",
     "PT-S0-FIX5-DOC-build-qa-proof",
     "PT-S0-FIX5-build-qa-proof",
-    "PT-S0-build-qa-proof"
+    "PT-S0-build-qa-proof",
+    "PT-S0-FIX7-SPLIT-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"

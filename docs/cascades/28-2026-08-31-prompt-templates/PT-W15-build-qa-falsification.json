@@ -1,7 +1,7 @@
 {
   "id": "PT-W15-build-qa-falsification",
   "cascade": "28-2026-08-31-prompt-templates",
-  "parent": "PT",
+  "parent": "PT-W",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "sol",
