@@ -1,0 +1,43 @@
+{
+  "id": "SZ-CTRL",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "prove the size tripwire still bites on the real binary",
+  "objective": "HALF (ii) OF SZ'S ACCEPTANCE HAS NEVER BEEN OWNED BY ANY ACCEPTANCE ARRAY, AND THAT IS WHY SZ-SEAL2 REFUTED THE CASCADE. SZ.json's acceptance is a two-part accept-vs-control pair: (i) the gate measures the full CLI against a 40 MiB goal and reports PASS with the real headroom, and (ii) a budget the binary genuinely exceeds still FAILS -- the tripwire must keep biting, or the bump has REMOVED the signal instead of MOVING it. SZ-BUMP owns (i). Half (ii) existed only inside SZ-BUMP's validation_plan[3], and a validation_plan gathers evidence rather than binding acceptance, so a builder could set the constant to 40, add the assert, run the suite green, skip that step entirely and report complete -- and build-QA, which grades the acceptance array, would never notice. This droplet exists so that cannot happen. IT IS A DIFFERENT SEAM FROM SZ-BUMP, WHICH IS WHY IT IS A SEPARATE DROPLET RATHER THAN A SECOND CLAUSE. SZ-BUMP grades the check_budget PREDICATE in isolation: a pure function whose two operands are both parameters. This droplet grades the WIRING -- whether cargo xtask size, running a real release build against the real emitted binary, actually routes an over-budget result to a NON-ZERO PROCESS EXIT and a stderr line naming the overage. A predicate can be perfectly correct while nothing consumes its Err, and no node in this tree has EVER observed the size step fail. Setting the constant to 38 does not exercise it either, because the measured 37.85 MiB still passes at 38 -- the control arm requires a budget the binary genuinely exceeds.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-BUMP"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. With the 40 MiB bump landed, setting MAX_CLI_MIB to a value the real emitted binary genuinely exceeds makes cargo xtask size exit NON-ZERO and print a stderr line beginning 'full CLI: FAIL' that names the actual overage. REFUTING OBSERVATION: the command exiting ZERO, or exiting non-zero without naming the overage, at a budget the binary provably exceeds -- either of which means the bump removed the tripwire's signal rather than moving its threshold. THIS MUST BE OBSERVED BY EXECUTION AGAINST THE REAL RELEASE BINARY, never by reading the code path or by a unit test over check_budget, because check_budget is already graded by SZ-BUMP and a green predicate is exactly what a broken wiring also produces. THE CONSTANT MUST BE RESTORED TO 40 AFTERWARDS and the restoration proven by a final cargo xtask size reporting PASS with the real headroom."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size on the tree as SZ-BUMP left it. It must PASS at 40 and report the real measured value and headroom. Paste it verbatim -- this is half (i) re-confirmed and it is the CONTROL against which the falsifier below is read.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE PRODUCTION CONSTANT AND NEVER AN ASSERTION. Set MAX_CLI_MIB in xtask/src/size.rs to 37, a value the measured ~37.85 MiB binary genuinely exceeds. Run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size. Capture the EXIT CODE explicitly and separately from the output -- do NOT read the verdict through a pipeline and put NOTHING after the command, because a trailing echo reports the echo's own status and has already masked a failing gate in this repo once. The command MUST exit NON-ZERO and MUST print a stderr line beginning 'full CLI: FAIL' naming the actual overage. IF IT EXITS ZERO, THE TRIPWIRE IS DEAD AND THE BUMP REMOVED THE SIGNAL INSTEAD OF MOVING IT -- that is the defect this droplet exists to detect and it is BLOCKING. Note this same mutation also turns SZ-BUMP's acceptance[0] test RED, which is EXPECTED AND CORRECT at a 37 constant; report both together so the pair reads as one intended mutation rather than as a regression.",
+    "RESTORE AND RE-PROVE, because a control arm that leaves the tripwire mis-set is worse than one never run. Return MAX_CLI_MIB to 40, re-run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask and CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size. Both must be green, and git status --porcelain -- xtask must show ONLY whatever SZ-BUMP legitimately changed, with no residue from this arm."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

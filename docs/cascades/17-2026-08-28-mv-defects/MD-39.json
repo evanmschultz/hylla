@@ -12,8 +12,15 @@
   "blocked_by": [
     "MD-SEAL"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-search/src/rank.rs",
+    "crates/hylla-search/src/keyword.rs",
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-search",
+    "hylla-fe-api"
+  ],
   "acceptance": [
     "A RETRACTED NODE CANNOT OUT-RANK A LIVE NODE THROUGH THE EXPLORATION BONUS. With veracity_weight at 1.0, a retracted never-served node ranks below every live hit in the same result set. REFUTING OBSERVATION: a retracted node with usage_count 0, in a corpus with recorded activation, out-ranking a live hit -- which the shipped formula permits today.",
     "GUARD, may only say NO: the UCB bonus still does its job among LIVE nodes -- a cold live node still out-bids an equally-scored heavily-served one. REFUTING OBSERVATION: the anti-rich-get-richer property disappearing for non-retracted hits. Gating exploration by veracity must not flatten exploration generally.",
@@ -27,19 +34,56 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -p hylla-fe-api --all-features. THE --all-features IS REQUIRED for hylla-fe-api: its devserver binary is gated behind that feature and a plain run skips sixteen of the crate's own tests. Report the SELECTED test names -- nextest test() is a SUBSTRING match and selects nothing silently when it matches nothing. BOTH PRODUCTION SEARCH PATHS RANK THROUGH search_weighted -- the MCP leg and the fe-api/Tauri/devserver leg -- so the oracle must hold on both or the surfaces disagree, which is the INV-006 parity failure. FALSIFIER, MUST BE RUN AND GO RED: restore the ungated additive term and confirm the retracted never-served node climbs back above a live hit."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -p hylla-fe-api --all-features. THE --all-features IS REQUIRED for hylla-fe-api: its devserver binary is gated behind that feature and a plain run skips sixteen of the crate's own tests. Report the SELECTED test names -- nextest test() is a SUBSTRING match and selects nothing silently when it matches nothing. SCOPE CORRECTED: THIS DROPLET COVERS TWO OF THE THREE PRODUCTION SEARCH LEGS, NOT ALL OF THEM. The MCP KEYWORD leg reaches search_weighted at hylla-mcp/src/tools/search.rs:531, and the fe-api/Tauri/devserver leg reaches it at hylla-fe-api/src/api.rs:478; the oracle must hold on both. THE MCP VECTOR LEG IS OUT OF SCOPE AND UNGRADED BY THIS DROPLET: it calls hylla_search::vector_search directly and never enters the blend, and its hits are minted veracity: None in hylla-storage-libsql/src/vector.rs, so the retraction gate has no input there and CANNOT be fixed by changing the blend formula. The former wording claimed BOTH production search paths rank through search_weighted and used that to assert INV-006 parity; that was FALSE, it was the BLOCKING finding of this node's build-QA falsification, and validation_plan is execution-binding so the correction belongs in the field rather than in a comment. Re-derive every line number above before relying on it. FALSIFIER, MUST BE RUN AND GO RED: restore the ungated additive term at rank.rs and confirm the retracted never-served node climbs back above a live hit."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "BUILD-QA FALSIFICATION REFUTED THIS NODE AND ALL THREE FINDINGS ARE ACCEPTED. Disposition, so the record stops carrying the refuted claims. BLOCKING, the false INV-006 parity claim: ACCEPTED AND NOW CORRECTED IN TWO PLACES. The lens was right that MCP VECTOR mode never reaches search_weighted and that its hits are minted veracity: None, so the retraction gate has no input on that leg and no change to the blend formula could have fixed it. HYLLA.md section 10's hylla-search cell now states this explicitly, and this node's validation_plan has been rewritten to scope the droplet to the TWO legs it actually grades. The FIX ITSELF STANDS AND IS UNAFFECTED: commit 89a5f3d7 gates the exploration bonus by veracity on the legs that rank at all, and the algebra is exact, so what was wrong was the CLAIM OF COVERAGE, never the code. MAJOR 2, declared scope unable to reach the implementation: ACCEPTED AND REPAIRED. paths and crates were both empty and all four sizing figures were zero on a node whose commit changes three files; re-derived hunk-level against each file's mod tests offset and recorded, with the arithmetic closing exactly against git's 179 insertions. MAJOR 3, citation drift: the objective still cites rank.rs:233 for the additive-term formula, which is where the code was BEFORE this droplet moved it; HEAD has the gated form at :240 and :233 is now a decay parameter. Left in place deliberately -- objective describes the PRE-FIX defect and :233 was correct when written -- but any reader re-deriving must use :240. WHAT THIS NODE STILL OWES: the MCP vector leg is a REAL, NAMED, UNOWNED GAP -- a retracted node reached by vector search is neither excluded nor ranked down -- and it needs its own droplet in a future cascade. It is out of scope here and is NOT a reason to reopen this one. The pending proof twin is NOT to be dispatched to grade this node as it stands: one lens refuting IS the verdict per DL-236, and running a proof that passes would manufacture exactly the SPLIT VERDICT check_nodes.py already flags on six sibling nodes."
+    }
+  ],
   "outcome": {
     "verdict": "SHIPPED",
     "evidence": [
       "SHIPPED, commit 89a5f3d7. rank.rs:240 is now\nhit.score = ((hit.score as f64 * r + ucb) * g) as f32 -- the veracity factor gates the WHOLE sum,\nexploration included.\n\nTHE FIX IS ALGEBRAICALLY EXACT AND THAT IS WHY IT IS SAFE: g*(score*r + ucb) equals the old base term\nscore*g*r plus a now-gated g*ucb, so the base-relevance path is BIT-FOR-BIT UNCHANGED and only the\npreviously ungated additive term is brought under the gate. veracity_factor is untouched, so a declared\nw below 1.0 still yields g = (1-w) for a retracted node and the operator declaration keeps its effect --\nacceptance clause 3, which forbids a compiled policy replacing a user declaration even when the value is\nthe one we want.\n\nFALSIFIER EXECUTED AND RED ON BOTH LEVELS: restoring the ungated form fails the unit oracle (\"the\nexploration bonus must not survive the veracity gate\", retracted ranked above live) AND the real-libsql\nintegration oracle (\"the served live node must outrank the retracted one\", with the retracted NodeId\nreturned first).\nTHE GUARDS WERE PROVEN TO BE GUARDS, which is the part most builders skip: both\nblend_partial_veracity_weight and blend_ucb_lifts_a_cold_node PASSED UNDER THE FALSIFIER, so neither is a\nrestatement of the oracle.\n\nFOUR TESTS ACROSS BOTH PRODUCTION RANKING PATHS: two unit, one through production search_weighted on\nreal in-process libsql with a real apply and a real record_activation, and one through LiveFeApi::search\non host-injected BlendWeights -- the INV-006 parity requirement.\nAN HONEST MEASUREMENT NOTE THE BUILDER VOLUNTEERED: both real-libsql tests declare ucb_c = 100.0,\nbecause at the default sqrt(2) the adapter's bm25 relevance dominates the bonus and the default-weight\nfixture never enters the regime the defect inverts -- it passed under the defect. Documented in both\ndocstrings rather than left as a silent fixture choice.\n\n-p hylla-search --all-features 69/69; targeted re-run 24 selected, 24 passed. cargo fmt --all clean.\n\nBLOCKED LEG, NAMED: the fe-api test is UNEXECUTED. hylla-fe-api pulls hylla-ingest, which is red against\nthe uncommitted GuardConfig.batch work. Polled about 28 minutes across three loops. Re-run\n-p hylla-search -p hylla-fe-api --all-features once hylla-ingest compiles.\nIT ALSO ANSWERED THE QUESTION I ASKED ABOUT THE SILENT-CAP DEFECT: the MCP scope filter runs strictly\nAFTER search_weighted returns and only DROPS elements -- it neither reorders nor rescores -- so this\nchange is upstream and independent. Not touched.\nAudit clean: 23 file_ops, 28 bash, git_mutations 0, out_of_scope 0. Injection refused."
     ],
     "ts": "2026-08-30T01:56:24Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02",
+      "by": "orchestrator",
+      "basis": "RE-DERIVED FROM THE SHIPPED COMMIT 89a5f3d7, NOT FROM THE RECORD. The planner wrote all four figures as ZERO with empty paths and crates, which Sol's build-QA falsification caught as its MAJOR 2 \u2014 a droplet whose declared scope cannot reach its own implementation. Classification is HUNK-LEVEL against each file's mod tests offset, not a whole-file guess: api.rs opens mod tests at :594 and its single +51 hunk starts at :1502, so ALL of it is test; keyword.rs opens at :132 and its single +61 hunk starts at :674, so ALL of it is test; rank.rs opens at :291 and carries FOUR production hunks at :171, :180, :183 and :240 plus one +57 test hunk at :530. Production is therefore rank.rs ALONE: +10/-3 across three touched symbols, activation_factor, ucb_bonus and blend. The arithmetic closes exactly against git's own total \u2014 169 test + 10 prod = 179 insertions, and all 3 deletions are production \u2014 which is the check that makes this a measurement rather than an estimate. prod_loc 10 counts insertions only; the 3 deletions are the same one-line formula rewrites.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 10,
+        "test_loc": 169,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 169
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

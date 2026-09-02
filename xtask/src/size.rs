@@ -27,14 +27,15 @@ const MIB: u64 = 1024 * 1024;
 
 /// Current full-CLI measured size goal in MiB.
 ///
-/// DL-90 (dev-ruled 2026-07-22): raised from 36 → **38 MiB** (prior DL-55
-/// 2026-07-18 set 36, was 30). Measured 36.59 MiB after tiktoken + WF-3/wave-1
-/// landed; the extra headroom covers E4/E6–E8/Em2-b. Adjustable when a spec'd
-/// capability needs it (HYLLA.md §3) — it is a bloat tripwire, not a
-/// functionality cap.
-const MAX_CLI_MIB: u64 = 38;
+/// A bloat TRIPWIRE, never a functionality cap: it exists so accidental growth
+/// is visible, and it sits far enough above the measured binary that one
+/// dependency bump cannot turn it into a veto on spec'd capability. Honest floor
+/// is ~20 MiB — libsql-ffi, rustls, the tree-sitter grammars and pdfium are
+/// statically linked by design. Adjustable by honest measured rebaseline when a
+/// spec'd capability needs it (HYLLA.md §3).
+const MAX_CLI_MIB: u64 = 40;
 
-/// Slim-sidecar measured size goal in MiB (DL-55), reported as SKIP until the Q4 feature
+/// Slim-sidecar measured size goal in MiB, reported as SKIP until the Q4 feature
 /// matrix exists to build a slim variant. Named here purely so the SKIP line
 /// states the real target instead of a magic number.
 const SLIM_SIDECAR_MIB: u64 = 22;
@@ -111,10 +112,9 @@ fn release_binary_path(workspace_root: &Path) -> PathBuf {
 /// than silently passing.
 pub fn size(workspace_root: &Path) -> Result<()> {
     // `hylla-cli` gates nothing behind cargo features, so its DEFAULT build IS
-    // the full shipped CLI the DL-55 budget (baseline 33.1 MiB) is measured
-    // against. `--all-features` would over-scope it (every optional feature of
-    // every transitive dep), so it is deliberately NOT passed. `--release`
-    // matches the shipped artifact.
+    // the full shipped CLI the goal is measured against. `--all-features` would
+    // over-scope it (every optional feature of every transitive dep), so it is
+    // deliberately NOT passed. `--release` matches the shipped artifact.
     run("cargo", &["build", "--release", "-p", "hylla-cli"])?;
 
     let bin = release_binary_path(workspace_root);
@@ -151,7 +151,7 @@ pub fn size(workspace_root: &Path) -> Result<()> {
             );
             bail!(
                 "hylla CLI is {} over the current {MAX_CLI_MIB} MiB measured goal \
-                 (DL-90/DL-111): diagnose the regression, correct avoidable bloat, or explicitly \
+                 (DL-111): diagnose the regression, correct avoidable bloat, or explicitly \
                  rebaseline when justified; never remove required functionality, weaken \
                  correctness/security, degrade UX, or serialize useful parallelism to hit the \
                  number",
@@ -197,6 +197,16 @@ mod tests {
     fn one_byte_over_fails() {
         let over = check_budget(BUDGET + 1, BUDGET).expect_err("one over");
         assert_eq!(over.overage_bytes, 1);
+    }
+
+    /// The goal constant is pinned to 40 MiB THROUGH the real comparator, not by
+    /// restating a literal: 40 MiB fits and 40 MiB + 1 does not. Green iff
+    /// `MAX_CLI_MIB == 40`, so it also catches an inverted operand order or
+    /// comparison direction in [`check_budget`].
+    #[test]
+    fn goal_admits_forty_mib_and_rejects_one_byte_more() {
+        check_budget(40 * MIB, MAX_CLI_MIB * MIB).expect("40 MiB is within the goal");
+        check_budget(40 * MIB + 1, MAX_CLI_MIB * MIB).expect_err("40 MiB + 1 exceeds the goal");
     }
 
     /// MiB formatting is stable + two-decimal.
