@@ -10794,6 +10794,47 @@ already applied.**
 this rule being revisited; a cascade reaching `RESULT: GREEN` while a SPLIT VERDICT or TERMINAL
 BLOCKER stands; the 1314 non-proof `both write` FAILs turning out to be the same artifact.*
 
+> **⚠ SECOND QA CORRECTION — THE TOTALS ARE STALE AND SIX OF EIGHT DRIFTED.** Falsification lens,
+> 2026-09-02, re-derived over all 30 cascade dirs replicating the script's exact substrings and elif
+> precedence. **The ARGUMENT is unaffected — the percentages survive — but every headline number
+> above should be read as a snapshot, not a constant.** Re-derived: `ALL_FAILS` **3849** (+39),
+> `BOTH_WRITE` **3350** (+39), proof-twin **2012** (+15), non-proof **1338** (+24), `BOTH_BUILD` 171
+> (0), `SPLIT_VERDICT` **79** (−3), `TERMINAL_BLOCKER` 85 (0), `OTHER` **164** (+3). 3350/3849 =
+> **87.0%**; 2012/3849 = **52.3%**. **The drift is self-inflicted and expected — this wave has been
+> writing cascade records continuously, and `SPLIT_VERDICT` fell because three were RESOLVED.** That
+> a measurement of a live tree ages within hours is the finding worth keeping.
+>
+> **CASCADE 15's ACTIONABLE SET IS 11, NOT 9** — 81 − 70 = 11: 6 SPLIT VERDICTs, 3 TERMINAL BLOCKERs,
+> 2 others. The 81/70 figures re-derive exactly.
+>
+> **THE INSTRUMENT'S LATENT DEFECT IS WORSE THAN STATED, AND DID NOT FIRE.** All 30 dirs emit exactly
+> one `RESULT:` line, none errored, no timeout could trigger — so the totals are not undercounted for
+> this reason. But `writer_rule_impact.py` reads only `.stdout` and **never checks `returncode` and
+> never reads `.stderr`**, so a `check_nodes.py` traceback would contribute ZERO without raising at
+> all. The `except Exception: continue` is not the hole; the unchecked exit code is. **This is the
+> silent-skip class in my own measuring instrument.**
+>
+> **THE OWED-ADVISORY NUMBERS AT `:10790-10791` ARE NOT SUPPORTED.** The base is **132**, not 128
+> (largest: `20-temporal-range` 35, `28-prompt-templates` 27, `19-embed-split` 15). The 44-applicable
+> / 20-already-applied split is ONE AGENT'S UNVERIFIED COUNT and I repeated it as measurement: only
+> **8** `APPLIED BY ORCHESTRATOR` markers exist tree-wide, while `paths`/`crates`/`blocked_by` are
+> named **106** times across the OWED bodies — so the applicable set is probably far larger than 44.
+> **The byte-verified half stands**: `check_nodes.py:1188`'s comment IS false, `replace --field` does
+> accept `paths` and `crates`, `block`/`unblock` are real, and all three refuting node comments exist.
+>
+> **`rerun` REFUSES A SEAL AT `node.py:577-579`, NOT `:567-569`** — `:567-569` is the `is_dir` check.
+> The quoted checker rule at `:10748-10749` is substantively faithful but is NOT verbatim: it
+> silently substitutes the f-string placeholders. Real text: `check_nodes.py:666-670`.
+>
+> **`:10751`'s FIRST HALF IS BYTE-FALSE AND A READER HITS IT 14 LINES BEFORE THE RETRACTION.** *"TRUE
+> OF A FALSIFICATION TWIN AND FALSE OF A PROOF TWIN"* — the two persona `tools:` lines are IDENTICAL,
+> as the correction above already says. Read `:10765` first. **Also, "read-only by construction"
+> overstates the tool list**: both personas hold `Bash`. What actually stops a production write is
+> `.claude/hooks/subagent_gate.py`, not the frontmatter — the boundary is the hook, and saying
+> otherwise credits the wrong mechanism.
+>
+> *Lens provenance, declared: opus grading opus prose — SAME FAMILY, no independent Sol lens.*
+
 ## DL-278 · A SUPERSEDED SEAL DOES NOT COUNT TOWARD EXACTLY-ONE — the ruling `SZ-SEAL2` asked for, and the missing `retired` status it stands in for (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
 
 **A SEAL LENS ASKED FOR THIS RULING BY NAME AND COULD NOT PROCEED WITHOUT IT.** `SZ-SEAL2`'s
@@ -10843,3 +10884,122 @@ developer has already superseded.
 *Falsifiable: a cascade reporting a seal-count problem while exactly one non-`failed` seal exists; a
 `failed` seal shown to gate a successor that started; `retired` landing without this workaround being
 removed; `SZ-BUMP` shipping while `size.rs` still enforces 38.*
+
+> **⚠ QA CORRECTION — THE RULING'S GENERALIZATION WAS WRONG AND DOES NOT GREEN THE CASCADE THAT
+> ASKED FOR IT.** Falsification lens, 2026-09-02, byte-verified by the orchestrator before landing.
+> The DECISION — option (b), and the refusal of option (a) — stands. Three corrections to how it
+> was stated:
+>
+> **1. THE COUNTED SET IS WRONG.** The text above says the counted set is *"seals that are NOT
+> `failed`"*. Cascade 27 holds `SZ-SEAL` and `SZ-SEAL2`, **both `failed`/`refuted`** — so that rule
+> counts ZERO and `check_nodes.py:404`'s `len(seals) != 1` still FAILs. Executed:
+> `check_nodes.py docs/cascades/27-2026-08-31-size-goal/` → `FAIL: cascade has 2 seal nodes, exactly
+> one required` + `RESULT: RED`. **The ruling as generalized leaves RED the one cascade whose lens
+> asked for it.** The correct rule is the NARROWER one `SZ-SEAL2` actually proposed and quoted above
+> at `:10845-10846`: **a seal not SUPERSEDED BY A LATER SEAL in the same cascade.** That greens 27
+> (excludes `SZ-SEAL`, counts `SZ-SEAL2`) and greens 26.
+>
+> **2. THE SPREAD WAS OVERSTATED IN COUNT AND UNDERSTATED IN DEPTH.** Not "at least three" cascades:
+> **exactly TWO**, re-derived over all 30 cascade dirs — `26-tool-doc-parity` = 4 seals,
+> `27-size-goal` = 2, every other cascade = 1. And 26 is **FOUR** deep, not three: `TDP-SEAL`,
+> `TDP-SEAL2` and `TDP-SEAL3` are all `failed`/`refuted`, and `TDP-SEAL4` — since also refuted, which
+> is what triggered cascade 26's DL-237 build exit — was the live one when this entry was written.
+>
+> **2b. AND THE COUNT IN CORRECTION 2 IS ITSELF A SNAPSHOT — IT WENT STALE THE SAME DAY.** Cascade 30
+> `spawn-marker-scope` was minted hours later, its first seal REFUTED, and `node.py rerun` REFUSES a
+> seal — so a second seal record had to be MINTED and that cascade now carries two. **Three cascades,
+> not two.** Do not re-correct this number; the durable statement is the one the original entry
+> already made and the one that keeps being borne out: **every cascade whose seal legitimately needs a
+> second round inherits this wart, so the count only ever grows until the checker rule changes or a
+> `retired` status exists.** Citing a figure here instead of re-deriving is the error to stop making.
+>
+> **3. THE CO-LANDING CLAIM NAMES A FIX THAT NO LONGER EXISTS.** `:10874` says this edit and
+> DL-277's `qa-proof`-is-not-a-writer fix "land together". **DL-277's own same-day correction
+> withdrew that fix as unsound** — gating on `kind` is a heuristic dressed as a rule, since NEITHER
+> twin persona holds a write tool. This edit waits for a quiet tree ALONE; no replacement design for
+> DL-277 has been ruled.
+>
+> **A CAVEAT THE ENTRY OWED AND DID NOT PAY.** The analogy to QA-round supersession is sound, but
+> **the existing code does not transfer.** `check_nodes.py:379-383` keys supersession strictly on the
+> `-rN` id-suffix chain, so it structurally cannot see `SZ-SEAL`→`SZ-SEAL2` or
+> `TDP-SEAL3`→`TDP-SEAL4`. The seal fix needs its own supersession predicate, not a reuse.
+> **ATTRIBUTION OWED:** the supersession analogy at `:10855-10858` is presented as the orchestrator's
+> reasoning. It came from `SZ-SEAL2.json:69`, whose elided tail reads *"mirroring the supersession
+> rerun already implements for lenses. (b) preserves the record."*
+>
+> **ALSO CORRECTED:** `~37.85 MiB` at `:10881` has no source in the tree. The measured figure is
+> **37.82** (`docs/HANDOFF.md:22`, `docs/DEPENDENCIES.md:381`, `docs/MVP_EXECUTION_PLAN.md:280`).
+> `size.rs:35` = `const MAX_CLI_MIB: u64 = 38` and `SZ-BUMP.blocked_by = ["SZ-SEAL2"]` both verified
+> unchanged.
+>
+> *Lens provenance, declared: opus grading opus prose — SAME FAMILY, no independent Sol lens. The
+> target is a doc rather than a RISKY code unit so §5's Sol requirement is not violated, but the
+> measured same-family blind spot applies and this correction is weaker evidence than a cross-family
+> one.*
+
+## DL-279 · THE OWED-FIELD-EDIT BACKLOG IS MOSTLY ALREADY DONE, THE RECOGNISER NAMES A CATEGORY INSTEAD OF A SHAPE, AND TWO RECORDS WERE WRITTEN OUTSIDE `node.py` (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**MEASURED across all 31 cascade directories, exit codes and stderr captured on every checker run —
+stderr empty everywhere, stdout non-empty everywhere, so no silent skip occurred.** 132 OWED
+comments, decomposed to **278 discrete items**:
+
+```
+   61  A — applicable via node.py today
+   77  B — ALREADY APPLIED
+  129  C — not applicable (seams, unknowns, create-only sizing, no concrete value)
+   11  D — ambiguous, two comments disagreeing or superseded by a later ruling
+```
+
+**THE PRIOR "44 APPLICABLE / 20 ALREADY APPLIED" FIGURE WAS WRONG IN BOTH DIRECTIONS, AND I
+REPEATED IT AS MEASUREMENT WHEN IT WAS ONE AGENT'S ESTIMATE.** B is **77**, nearly four times the
+claimed 20. **The stale-sweep rate is far worse than the one-in-three recorded earlier**: in
+cascades 18 and 19 it is **10 of 10 writable-field items already applied — 100%**; in `00-pdfcaps`
+11 of 13; in `28-prompt-templates` 31 items. *Falsifiable: a re-derivation finding materially fewer
+than 77 already-applied items.*
+
+**THE RECOGNISER NAMES A CATEGORY WHERE IT SHOULD NAME A SHAPE.** It matches any comment containing
+both `OWED` and `FIELD EDIT` without the strike marker. **53 of the 132 matches are ledgers,
+dispositions and verdicts that merely contain both phrases** — in `28-prompt-templates`, 21 of 27.
+So a majority of the queue was never a debt at all.
+
+**THERE IS NO STRIKE VERB, AND THAT IS WHY THE QUEUE CANNOT DRAIN.** Marking an item applied means
+appending `APPLIED BY ORCHESTRATOR`, but `comment` only APPENDS — so striking an item ADDS an
+advisory rather than clearing one. Only a hand edit of an existing comment body clears it, and hand
+edits of cascade records are refused. **Result: exactly 8 marker occurrences exist tree-wide and only
+TWO of them struck anything** (`TR-RENAME-MODEL` comments[0], `TR-RENAME` comments[1]); two more are
+SELF-CANCELLING — they quote the marker verbatim while EXPLAINING the protocol, which removes them
+from the queue while leaving the debt unpaid (`TDP-CLI` comments[0], whose `sizing` still reads
+`prod_files: 1`; and `PT.json` comments[3]); and the remaining four are not OWED comments at all.
+
+**`check_nodes.py:1188` IS WRONG ON THREE OF FIVE FIELDS**, re-derived from `node.py` source and
+`--help`: `replace` writes `acceptance`, `context_blocks`, `crates`, `paths`, `validation_plan`;
+`block`/`unblock` write `blocked_by`. Only `seams` and `unknowns` are genuinely unwritable — plus
+the create-only `sizing` OBJECT, comments, a written `outcome`, `kind`, `structural_type`, `id`
+and `cascade`.
+
+**`sizing` IS THE LARGEST GENUINELY-STUCK CLASS.** Nine-plus items carry concrete measured
+four-tuples no verb can land, because `node.py sizing` writes a DIFFERENT field
+(`sizing_rederived`). `D25-R3e.sizing` is `{0,0,0,0}` with **three** redundant `sizing_rederived`
+entries all measuring `1/20/55/1`; a fourth append will not repair the graded object.
+
+**⚠ TWO RECORDS WERE WRITTEN BY SOMETHING OTHER THAN `node.py`, AND THIS IS THE FINDING THAT
+MATTERS MOST.** `WI-A1.paths` is `[]`, which `replace` REFUSES to write; and `ES.unknowns` holds a
+revision matching NEITHER of the two comments that ask to replace it, while `unknowns` has no writer
+at all. **HYLLA.md §12 makes `node.py` the sole write path for cascade records; these two are
+evidence it was bypassed.** That is an integrity question, not a formatting one: a record in a state
+no tool produced is a record no tool can reproduce. *Falsifiable: a `node.py` code path shown to
+produce either state.*
+
+**RULED, three parts.** (1) **Do not run a sweep against this queue.** With B at 77 and D at 11, a
+mechanical pass would re-apply stale edits over newer correct content — silently, because `replace`
+overwrites whole lists. **Every A item is re-verified against its source comment IMMEDIATELY before
+it is applied**; five were applied today under that rule and three more were SKIPPED because their
+asks could not be verified. (2) **The recogniser and the missing strike verb are one defect and
+belong to the `cascade-writes` cascade** with the other `node.py` write gaps. (3) **Surgical
+substitutions inside multi-KB `objective`/`acceptance` values are NEVER retyped into a report** —
+the applying agent reads the current value, substitutes programmatically, and passes the whole
+result. Retyping kilobytes of prose IS the transcription-drift defect this repository keeps finding.
+
+*Falsifiable: a sweep applying A items without per-item re-verification and not corrupting a record;
+the queue draining without a strike verb; `WI-A1.paths` or `ES.unknowns` shown reachable through
+`node.py`.*
