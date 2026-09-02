@@ -24,6 +24,12 @@ pub enum Provenance {
     /// A `HYLLA_`-prefixed environment variable, identified by its exact
     /// name (most specific — env always wins over file and default).
     Env(String),
+    /// A settings.db row, identified by the exact key it was stored under.
+    ///
+    /// A stored row SHADOWS the lower layers, so it names its source: an
+    /// operator asking why a value changed must be able to reach the row that
+    /// changed it rather than be told only that "something overrode this".
+    Settings(String),
 }
 
 impl fmt::Display for Provenance {
@@ -32,6 +38,7 @@ impl fmt::Display for Provenance {
             Provenance::Default => write!(f, "built-in default"),
             Provenance::File(path) => write!(f, "file:{path}"),
             Provenance::Env(name) => write!(f, "env:{name}"),
+            Provenance::Settings(key) => write!(f, "settings:{key}"),
         }
     }
 }
@@ -68,5 +75,14 @@ mod tests {
     fn display_env() {
         let p = Provenance::Env("HYLLA_STORAGE__BACKEND".to_owned());
         assert_eq!(p.to_string(), "env:HYLLA_STORAGE__BACKEND");
+    }
+
+    #[test]
+    fn display_settings() {
+        let p = Provenance::Settings("prompts.rust-project.code.Function.summarize".to_owned());
+        assert_eq!(
+            p.to_string(),
+            "settings:prompts.rust-project.code.Function.summarize"
+        );
     }
 }

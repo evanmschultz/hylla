@@ -21,6 +21,7 @@ pub mod cascade;
 pub mod data_dir;
 pub mod git_identity;
 pub mod ingest;
+pub mod layered;
 pub mod layers;
 pub mod models;
 pub mod pdf_gate;
@@ -34,6 +35,7 @@ pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
+pub use layered::resolve_layered;
 pub use layers::{Layer, PinnedLeaf};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
