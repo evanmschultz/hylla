@@ -16,7 +16,7 @@
   "paths": [
     "app/tests/e2e/graph-data.spec.ts",
     "app/tests/e2e/graph.spec.ts",
-    "app/src/modules/graph/lib/useGraphData.ts"
+    "app/src/features/graph/useGraphData.ts"
   ],
   "crates": [],
   "acceptance": [
