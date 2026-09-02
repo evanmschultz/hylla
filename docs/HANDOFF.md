@@ -26,16 +26,21 @@
 >   fails on a breach because that failure is the review trigger, but a breach is answered by
 >   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
 >   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
-> - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity`: ITS ONE INVARIANT WAS REFUTED SIX TIMES AND IS
->   NOW CLOSED AT `EV-1-FIX6`, WHOSE BOTH TWINS PASSED.** This is the push-critical path.
+> - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity`: ONE INVARIANT, SIX REFUTATIONS, CLOSED AT
+>   `EV-1-FIX6`; `EV-2` THEN CLOSED THE SECOND CALL SITE.** This is the push-critical path.
 >   **`EV-1-FIX6` IS COMPLETE** — production code at `2fae6bf9`, build-QA proof SUPPORTED and
->   cross-family Sol falsification SUPPORTED, the FIRST round on this seam a falsification lens did
->   not refute. `-p hylla-storage-libsql` is **410 run / 409 pass / 1 fail**, re-derived on a quiet
->   tree by the orchestrator and independently by the proof lens. That one failure,
->   `probe_gdd_commit_route_deleted_node_still_returned_by_top_k`, is **`EV-2`'s scope and RED BY
->   DESIGN** — NOT a regression, and a run in which it PASSES before `EV-2` lands means someone wired
->   `promote_working` out of scope. **`EV-2` IS DISPATCHED and is the LAST RED TEST IN THE TREE;**
->   when it lands the storage tier goes green and the full §2.1 gate can run.
+>   cross-family Sol falsification SUPPORTED.
+>   **`EV-2` IS BUILT at `20a605ed` and `-p hylla-storage-libsql` IS 411 run / 411 passed / 0 failed**,
+>   re-derived by the orchestrator with `--no-fail-fast` on a quiet tree.
+>   `probe_gdd_commit_route_deleted_node_still_returned_by_top_k` — committed RED BY DESIGN at
+>   `f6f72cba` and never previously green — now PASSES UNMODIFIED at its anchored blob.
+>   **THERE IS NO LONGER A RED-BY-DESIGN TEST IN THAT CRATE: anything red there is now a real
+>   regression.** `EV-2` is NOT accepted — its DL-213 twins are owed, and the proof twin's job is to
+>   establish the probe is green FOR THE RIGHT REASON rather than because the route was wired out of
+>   scope.
+>   **⚠ THIS IS A PER-CRATE RESULT AND IS NOT A CLAIM ABOUT THE TREE.** No workspace `--no-fail-fast`
+>   run has been made, so "the suite is green" is NOT established — see the `--no-fail-fast` caveat
+>   below, which stands. The §2.1 gate is what settles it.
 >   `EV-1`, `EV-1-FIX`, `EV-1-FIX2` and `EV-3` are committed at `4652c323` and `8dd7af6d`;
 >   `EV-3` added `crates/hylla-search/src/analytics/endpoint.rs`, `hylla-search` 71/71.
 >   Re-derive `git status --porcelain` and `git log --oneline -1` anyway.
@@ -86,26 +91,35 @@
 >   EXECUTE, or say you did not.** `EV-1-FIX6` closes it at two layers — a write-path refusal, and
 >   duplicate detection re-keyed off row adjacency onto an identity map.
 >   **Re-derive every line number above before acting on it.**
->   **THIS IS THE CASE FOR THE ASYMMETRIC TWINS, SIX TIMES OVER.** Every one of these was found by
->   the falsification twin on a different model family, after the proof twin ran the same suite and
->   reported SUPPORTED. A single-lens acceptance would have shipped the bug the cascade exists to
->   close — six separate times. **Round 6 is the strongest form of the argument: the proof lens did
->   not merely miss the defect, it independently CONFIRMED the false reachability conclusion the
->   builder had reached. Two same-direction lenses agreeing is not corroboration.**
+>   **THIS IS THE CASE FOR THE ASYMMETRIC TWINS.** Every one of these was found by the falsification
+>   twin on a different model family, after the proof twin ran the same suite and reported SUPPORTED.
+>   A single-lens acceptance would have shipped the bug the cascade exists to close, every time.
+>   **THE SHARPEST FORM OF THE ARGUMENT: on the reachability round the proof lens did not merely miss
+>   the defect — it AGREED with the builder that no production writer creates an overlap, and the
+>   route was public `apply`.** It did label its own sweep **SUSPECTED RATHER THAN VERIFIED-EXHAUSTIVE**,
+>   having checked the writer set a search surfaced rather than every route, and it confirmed the
+>   builder's STATED RESIDUAL rather than deriving the question afresh. **That hedge is the
+>   instructive part: an honest "suspected" from a same-direction lens still reads as agreement to
+>   whoever accepts it, and two same-direction lenses agreeing is not corroboration.**
 >   **A SECOND, MAJOR `EV-1` DEFECT, REPAIRED:** the invalid-close fail-loud arm returned early on an
 >   EMPTY ORPHAN SET before validating the snapshot, silently accepting a negative or GDD-working
 >   `close_at` in that state.
->   **CASCADE 29 REPORTS `RESULT: RED` WITH 11 PROBLEMS AND 3 ADVISORIES, AND EVERY ONE IS SETTLED
->   HISTORY — re-derive the count before quoting it.** They are: `EV-1-FIX-build-qa-falsification`
->   `complete`/`refuted`; SPLIT VERDICTS on `EV-1-FIX` through `EV-1-FIX5`, each honest because each
->   WAS refuted and each is superseded by the next `-FIX`; and file-collision orderings between nodes
->   that are all terminal and can never run concurrently.
->   **THE VALIDATOR OVER-REPORTS COLLISIONS BY CONSTRUCTION: it excludes `failed` as terminal but not
->   `complete`, which is equally terminal.** So a FINISHED, CORRECT cascade can never report green,
->   and a checker that is permanently red is one nobody reads. Measured on cascade 23: 52% of
->   collision pairs describe impossible concurrency today, 100% at cascade close. The narrowest fix is
->   one predicate at three sites in `check_nodes.py`; it is NOT applied, because `check_nodes.py` sits
->   in live droplets' `paths` and must be ordered behind them.
+>   **CASCADE 29 REPORTS `RESULT: RED` WITH 6 PROBLEMS AND 3 ADVISORIES — re-derive before quoting.**
+>   They are `EV-1-FIX-build-qa-falsification` `complete`/`refuted`, plus SPLIT VERDICTS on `EV-1-FIX`
+>   through `EV-1-FIX5`. All six are settled history HERE, and the reason is specific rather than
+>   general: every refuted `-FIX` is superseded by the next, and the chain terminates in `EV-1-FIX6`
+>   with BOTH twins SUPPORTED. **Do not generalise that to other cascades** — on cascade 23 the same
+>   shape is NOT settled, because six of its seven split targets have no successor at all.
+>   `EV-1-FIX4` and `EV-1-FIX5` are marked `failed`: they were refuted and superseded, never
+>   completed, and `in_progress` falsely advertised live work.
+>   **THE VALIDATOR EXCLUDES `failed` AS TERMINAL BUT NOT `complete`, at three sites in
+>   `check_nodes.py`** — so ordering edges between finished nodes are reported as live hazards.
+>   **`23-cascade-writes/CW-N27` OWNS THE FIX**, ordered behind `CW-N8` and `CW-N17`, which already
+>   hold that file. **It will NOT clear cascade 29's six** — those are split verdicts, a different
+>   rule, and the split rule must NOT be loosened because it already UNDER-reports: it drops twins
+>   carrying no verdict. A subagent analysis put cascade 23's impossible-concurrency share near half
+>   today; that figure is NOT re-derived here and conflicts with an earlier orchestrator count in this
+>   same file, so treat the SHAPE as established and the NUMBER as unverified.
 >   **⚠ `EV-1-FIX-build-qa-falsification` IS FROZEN, BUT IT IS NOT A DEAD END.** A lens wrote its own
 >   outcome as `complete`/`refuted`; `complete` is terminal so `set` refuses the transition and `rerun`
 >   refuses a non-`failed` node. **Neither `set` nor `rerun` is the exit — minting `-r2` under the same
@@ -224,25 +238,32 @@
 >   under ADMIT). **One question is explicitly left open and must not be hardened: EXACT version
 >   matching vs a RANGE. Planning proceeds on EXACT.**
 >   (c) **`PT-S0` case folding — SETTLED by DL-266: profile names compare EXACTLY after NFC, never
->   case-folded**, because `ß` folds to `ss` and would merge `straße` with `strasse` silently and
->   unrecoverably, while exact comparison fails loudly and reversibly. It does NOT propagate to
->   `trust.rs`, whose folding stays under DL-14. Flagged for developer review, not reopened here.
-> - **⏱ 2026-09-01 — `PT-S0` (`crates/hylla-settings/src/profile_name.rs`) WAS REPAIRED SIX TIMES AND
->   THE SIXTH ROUND CHANGED THE CONTRACT RATHER THAN THE TABLE (DL-267).** Rounds 1-5 each excluded one
->   further class of invisible scalar — White_Space, Default_Ignorable, `Cc`, `Mark`, `Cf` minus
->   Default_Ignorable — and every one was found by a falsification lens AFTER a proof lens had passed.
->   **ROUND 6 REFUTED THE FIX AND THE PLANNED REMEDY TOGETHER:** executed, the conjoining Hangul jamo
->   parse successfully and measure ZERO columns, and they are `General_Category=Lo` — LETTERS — so the
->   `L/N/P/S` allowlist everyone expected to close this would have accepted them.
->   **THE DIAGNOSIS: "renders visible content" is a property of a RENDERED CLUSTER under a font and a
->   shaper, not of a scalar, so no per-scalar recogniser can decide it.** Six rounds chased a rendering
->   guarantee with a character-property check and a seventh would have too. `PT-S0-FIX6` narrows the
->   CLAIM to the property-based refusal the code actually delivers and NAMES what it does not cover —
->   HYLLA.md §2.9 tier 3. A further zero-width class is now a DOCUMENTED RESIDUAL, not a defect.
->   **THE JAMO TABLE IS 232 SCALARS ACROSS THREE RANGES, NOT THE 159 THE ORCHESTRATOR'S BRIEF CITED** —
->   the brief's `U+1161..U+11FF` hint MISSED Hangul Jamo Extended-B, and the builder caught it by
->   deriving from the UCD instead of transcribing the hint. `-p hylla-settings` 140/140.
->   Twins are in flight; the droplet is NOT accepted until both pass.
+>   case-folded.** `ß` folds to `ss`, merging `straße` with `strasse` silently and unrecoverably, and
+>   the Turkish dotted/dotless `I` makes folding LOCALE-DEPENDENT — so the same two names may or may
+>   not collide depending on locale. Exact comparison fails loudly and reversibly instead.
+>   **The rules are SYMMETRICALLY isolated: do not propagate either rule to the other** — profile
+>   names stay exact, `trust.rs` path folding stays under DL-14. Flagged for developer review.
+> - **⏱ 2026-09-01 — `PT-S0` (`crates/hylla-settings/src/profile_name.rs`): THE CONTRACT WAS THE
+>   DEFECT, NOT THE TABLE — DL-267, which governs and which this summary must not narrow.**
+>   The visibility predicate excluded, in turn, White_Space, Default_Ignorable, `Cc`, `Mark` and `Cf`
+>   minus Default_Ignorable; each exclusion was found by a falsification lens AFTER a proof lens had
+>   passed. **The conjoining Hangul jamo then parsed successfully at ZERO columns under Darwin
+>   `wcwidth`, and they are `General_Category=Lo` — LETTERS — so the `L/N/P/S` allowlist that was the
+>   planned remedy would have accepted them too.**
+>   **"Renders visible content" is a property of a RENDERED CLUSTER under a font and a shaper, not of
+>   a scalar, so no per-scalar recogniser can decide it.** `PT-S0-FIX6` narrows the CLAIM to the
+>   property-based refusal the code delivers and NAMES what it does not cover — HYLLA.md §2.9 tier 3.
+>   A further zero-width class is a DOCUMENTED RESIDUAL, not a defect against this contract.
+>   **PLATFORM `wcwidth` IS EVIDENCE, NEVER THE ORACLE** — it is one platform's shaping opinion, and
+>   the refusal rests on the character property. DL-267 makes that one of its own falsifiers.
+>   **STILL OWED AND EASY TO LOSE: the `L/N/P/S` allowlist REMAINS THE BETTER SHAPE.** It closes the
+>   unassigned, private-use, noncharacter, mark-only, format-only and control holes; it merely does
+>   not close the jamo case and must never be sold as closing it. Whether to take a
+>   `General_Category` dependency to get it is a §2 decision, **owed and NOT decided by DL-267.**
+>   **THE JAMO CLASS IS 232 SCALARS OVER THREE RANGES** — `U+1160..U+11FF`, `U+D7B0..U+D7C6`,
+>   `U+D7CB..U+D7FB` — independently derived three ways with missing 0, extra 0. A range someone swept
+>   is not the class: Hangul Jamo Extended-B sits outside the obvious one. `-p hylla-settings` 140/140.
+>   Cross-family falsification is in flight; the droplet is NOT accepted until it lands.
 > - **`DL-259` and `DL-260` landed 2026-09-01, both orchestrator rulings under the standing
 >   delegation, both raised as explicit escalations by planners rather than decided silently** — which
 >   is the behaviour to keep rewarding. DL-259: a workspace-internal `path` dependency is NOT a
@@ -301,13 +322,17 @@
 >   tree is CLEAN, and the ONLY thing standing between here and a push is the deliberate leak probe.**
 >   19 commits ahead of `origin/main`, working tree empty. `cargo xtask ci` passes `env-guard`,
 >   `doc-counts`, `fmt --check` and `clippy -D warnings`, then reports:
->   `2687/2959 tests run: 2685 passed, 2 failed, 17 skipped` — and **BOTH failures are
->   `probe_deleted_node_vector_leak`**, which is RED BY DESIGN and is the oracle for leak 1.
->   **CAVEAT, stated because the number invites over-reading: 272 tests DID NOT RUN**, because nextest
->   stops on failure. So the correct claim is "the only OBSERVED failures are the two oracles", NOT
->   "the suite is green". Use `--no-fail-fast` before making the stronger claim.
->   **So the push sequence is now short and fully known:** land the EV builders that close leak 1 →
->   the two probes flip GREEN → re-run the gate with `--no-fail-fast` to clear the 272 → push. Note
+>   `2687/2959 tests run: 2685 passed, 2 failed, 17 skipped` — both failures in
+>   `probe_deleted_node_vector_leak`, RED BY DESIGN and the oracle for leak 1.
+>   **⚠ THAT GATE RUN PREDATES `EV-1-FIX6` AND `EV-2`. BOTH PROBES IN THAT FILE ARE NOW GREEN and
+>   `-p hylla-storage-libsql` is 411/411/0 — the counts above are a historical capture, not current
+>   state, and the gate MUST be re-run before any of them is quoted.**
+>   **CAVEAT THAT STILL STANDS AND IS THE REASON NO TREE-WIDE GREEN CLAIM MAY BE MADE: 272 tests DID
+>   NOT RUN**, because nextest stops on failure. The correct claim was "the only OBSERVED failures are
+>   the two oracles", NOT "the suite is green". **Use `--no-fail-fast` before making the stronger
+>   claim — a per-crate green does not discharge this.**
+>   **So the push sequence is now short and fully known:** the two probes are GREEN → re-run the gate
+>   with `--no-fail-fast` to clear the 272 → push. Note
 >   the coverage step needs the `LLVM_COV`/`LLVM_PROFDATA` workaround recorded in HYLLA §11, or it
 >   fails before any test runs and the error names the wrong cause.
 > - **✅ GAP (1) IS NOW PROVEN BY EXECUTION, NOT DESCRIBED — and it is the reason six cascades sit
