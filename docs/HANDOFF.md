@@ -59,6 +59,17 @@
 >   cascade 17 (`MD-39`, `MD-41`, `MD-42`) — all DL-213 gaps. **They are serial against each other
 >   through `hylla-config → hylla-doc → hylla-mcp → hylla-cli`: the co-scheduling rule is TRANSITIVE
 >   through path dependencies, and a builder in a dependency SINK blocks every leaf lane behind it.**
+>   **⚠ FOR THE DEVELOPER — `docs/evidence/` IS 100 MB IN GIT AND GROWS ~1 MB PER SOL DISPATCH.**
+>   Measured 2026-09-02: **97 MB of it is 125 raw `.jsonl` transcripts**, largest 4.0 MB
+>   (`ES_ES_SEAL_R10_SOL_FALSIFICATION.jsonl`). Every clone pays it, permanently, and this session
+>   alone added a dozen. **The verdicts are NOT at risk either way** — `sol_record.py` copies the
+>   verdict text VERBATIM into the node record, so what the lens concluded survives in
+>   `docs/cascades/` independently of the capture. The raw JSONL exists for the §5 tool-call audit,
+>   i.e. proving what the lens actually DID rather than what it said. **So the trade is audit
+>   completeness against repository weight, and it is a DELETION decision, which §12 reserves to the
+>   developer — flagged, not acted on.** Options if it is ever taken: prune captures whose node
+>   outcome is `complete`/`supported` and superseded; keep only the last N per cascade; or move the
+>   archive out of git entirely. **Do not let a sweep decide this.**
 >   **⚠ READ THE VERDICT AS THE `GATE_RESULT` TOKEN, NEVER AS AN EXIT CODE.** This run's wrapper ended
 >   in `; echo "gate exit=$?"`, so the task reported **exit 0** over a FAILing gate. Push is
 >   standing-authorized behind a passing gate, so trusting that status would have pushed over red.
