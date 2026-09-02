@@ -1,0 +1,47 @@
+{
+  "id": "PT-S0-SPLIT-SCOPE",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "State what the position oracle actually closes, and what no in-repo oracle can",
+  "objective": "THE ORACLE IS GOOD AND ITS CLAIM IS TOO BROAD - AND THE CLAIM IS THE PART THAT MISLEADS THE NEXT READER. hangul_position_spans_match_the_unicode_name_of_every_scalar closes three measured escapes: the one-site split-point move, the two-site coordinated drift across the production arm and CONJOINING_JAMO, and the Leading-arm narrowing the older guard is structurally blind to. It does NOT close a THREE-SITE coordinated edit: adding unassigned scalars to the Medial arm, to CONJOINING_JAMO and to the in-repo JAMO_NAME_TABLE transcription in step leaves the whole suite green with both guards passing, executed. NO IN-REPO ORACLE CAN CLOSE THAT, because the expected value lives in the same repository as the code and one commit can move both - so the honest move is to NAME the boundary, not to chase it. What the droplet really bought is a raised bar: one-site and two-site edits are PLAUSIBLE REFACTORS and are now caught; a three-site coordinated edit is not something anyone does by accident. HYLLA.md section 2.9 tier three sanctions exactly this exit - an honestly-labelled guard that names what it misses - and section 8 makes the docstring the place a reader learns it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX7-SPLIT-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE TEST DOCSTRING NAMES WHAT THE ORACLE CLOSES AND WHAT IT CANNOT. It states that a coordinated edit moving the production spans, the jamo table AND the in-repo name transcription together is undetectable here, and WHY - the expected value is in-repo, so one commit can move both sides. ORACLE for a reader: the boundary is findable at the test itself, not only in a cascade record no compiler reads.",
+    "THE PROVENANCE IS RECORDED AS VERIFIED, because it now is: the transcription was checked against official UCD UnicodeData.txt and cross-checked against HangulSyllableType.txt at BOTH 16.0 and 17.0, giving C=125 V=95 T=137, missing 0, extra 0, zero name parts outside the three Hangul blocks and zero ambiguous names. Replace any hedge that says this rests on an out-of-repo run with the executed result and its sources.",
+    "GUARD CLAUSES IN THIS FILE ARE LABELLED. A clause an inert change satisfies must say GUARD. The plan lens found this node predecessors carry unlabelled inert-satisfied clauses; fix the ones in the code docstrings this droplet touches and report the rest rather than silently widening scope.",
+    "NO BEHAVIOUR CHANGE AND NO TABLE CHANGE: comment and docstring lines only. Confirm by git diff that no executable line moved and the suite count is unchanged, re-derived by running before and after."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "BASELINE: 144 passed / 0 skipped; test(profile_name) 21 passed.",
+    "RUN cargo fmt -p hylla-settings before reporting; do NOT run cargo fmt --all - other crates may be mid-mutation.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

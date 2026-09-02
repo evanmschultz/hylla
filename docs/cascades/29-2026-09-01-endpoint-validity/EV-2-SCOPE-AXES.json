@@ -45,7 +45,31 @@
       "ts": "2026-09-02T05:30:00Z",
       "author": "orchestrator",
       "body": "BUILT, NOT ACCEPTED - twins owed. Orchestrator-verified: git diff on crates/hylla-storage-libsql/src is EMPTY so no production byte moved and all six falsifier mutate-revert cycles restored cleanly; fmt clean; both probe blobs at their anchors; suite 411 run / 411 passed / 0 failed, unchanged, because the existing fixture was WIDENED rather than a test added. ALL THREE AXES NOW GRADE INDEPENDENTLY, each bystander differing from the promoted scope on EXACTLY ONE column, which is what clause 2 demanded and is the part that is easy to get wrong: S2 differs only in artifact_id, S3 only in branch - S1 OWN artifact on a draft branch, an ordinary DL-257 second line of development - and S4 only in scope_kind. THE THREE ONE-COMPONENT MUTATIONS EACH LAND ON A DIFFERENT ASSERTION AND MOVE EXACTLY ONE BYSTANDER: dropping branch reddens the branch arm with only S3 moving, dropping scope_kind reddens the scope_kind arm with only S4 moving, dropping artifact_id reddens the artifact arm with only S2 moving. That is discrimination per axis, not mere responsiveness. THE BUILDER DECLARED A LIMIT RATHER THAN HIDING IT, AND THE HONESTY IS THE VALUABLE PART: S4 IS SYNTHETIC AND CANNOT BE OTHERWISE. scope_columns at crates/hylla-storage-libsql/src/lib.rs:1368-1373 ties scope_kind corpus to EMPTY artifact_id and branch, so no production writer emits a corpus row at an artifact coordinates, and a corpus row at its NATURAL coordinates would differ from S1 on all three columns and grade none of them. So the scope_kind axis is DEFENCE IN DEPTH OVER THE STORED COLUMN, not a reachable production leak - and that caveat is stated in the module doc where the next reader will find it, not only in this report. The artifact and branch axes carry no such caveat. COMPILE-ABSORPTION CHECKED PROPERLY: each mutation forced a real 16-to-18 second recompile against a 3 second no-op baseline, and the promotion returned Ok in every case, so the test reached its assertion block rather than aborting earlier."
+    },
+    {
+      "ts": "2026-09-02T05:50:00Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR. Cross-family falsification owed. ISOLATION VERIFIED COLUMN BY COLUMN AGAINST THE REAL PREDICATES, not against the diagnostic output - which matters, because the eprintln reports what MOVED and not what the construction can DISTINGUISH. S1 promoted is (artifact, sweep-scope-a, main); S2 differs in artifact_id only, S3 in branch only on S1 own artifact, S4 in scope_kind only after relocation. The lens then derived discrimination from the sweep WHERE clause itself: dropping scope_kind matches (a, main) at any kind and reaches S4 alone; dropping branch matches (artifact, a) and reaches S3 alone; dropping artifact_id matches (artifact, main) and reaches S2 alone. No two-column bystander exists. EVERY BYSTANDER IS A GENUINE ORPHAN, asserted at zero open node rows and one open embedding BEFORE the promotion, and the lens confirmed WHY that matters against production bytes: the candidate LEFT JOIN correlates all three columns and an open bounding window continues, so a LIVE pair would grade nothing - the exact blindness that refuted this plan twice. THE SYNTHETIC CAVEAT IS SCOPED CORRECTLY, neither overstated nor understated: the module doc ends with what it grades is that the predicate is keyed on the STORED column, not that production can produce the row. Re-derived scope_columns at lib.rs:1368-1373 returning corpus with EMPTY artifact and branch. src is byte-clean, both probe blobs at their anchors, 411/411. ONE PROCESS RESULT WORTH KEEPING: the lens reported that NO clause in its record required a code mutation, so nothing had to be routed as unrunnable. That is the planning defect from the sibling droplet corrected - mutation clauses now sit only in the falsification twin, where the lens that holds workspace-write can actually execute them."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T05:50:00Z",
+      "by": "build-qa",
+      "basis": "net +170 in the one test file, 233 insertions against 63 deletions; zero production lines, which the droplet required",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 170,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 170
+        }
+      }
+    }
+  ]
 }

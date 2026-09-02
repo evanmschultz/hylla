@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EV-2-SCOPE-AXES build-QA proof: does each axis really isolate one column",
   "objective": "IS EV-2-SCOPE-AXES SUPPORTED? The fixture it widens previously claimed to grade the SCOPE TRIPLE while grading artifact_id alone - removing branch or scope_kind from the sweep predicates left the whole suite green. The repair adds a bystander per axis. THE WAY THIS FIX FAILS IS SUBTLE: a bystander differing from the promoted scope on MORE THAN ONE column cannot tell you which difference was detected, so it would pass even if only the artifact predicate survived. Verify the isolation, by reading the fixture rather than by trusting the diagnostics.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "EV-2-SCOPE-AXES"
@@ -44,5 +44,9 @@
   "target_id": "EV-2-SCOPE-AXES",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [],
+    "ts": "2026-09-02T05:50:00Z"
+  }
 }
