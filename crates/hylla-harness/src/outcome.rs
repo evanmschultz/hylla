@@ -115,6 +115,29 @@ pub enum OutcomeStatus {
     Cancelled,
 }
 
+/// The child's own stderr, bounded.
+///
+/// WHY it is a separate carrier rather than transcript bytes or a synthesized
+/// [`RunEvent`]: a non-zero exit is an `Ok` [`RunOutcome`], never an error, so a
+/// failing agent's only diagnostic would otherwise be destroyed at the source.
+/// The transcript is stdout VERBATIM and the event stream is the harness's own
+/// claims — putting stderr in either would corrupt an audit surface.
+///
+/// Bounded because a looping agent must not exhaust memory. `truncated_bytes`
+/// is ALWAYS populated, so truncation is read off the value, never inferred
+/// from a suspiciously round length (SPEC §1.1.22 NO SILENT CAPS).
+///
+/// Carries the child's stream ONLY — never the resolved env a spawn was handed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapturedStderr {
+    /// TAIL of the child's stderr, lossily decoded. Tail, because a failing
+    /// process states its cause last.
+    pub text: String,
+    /// Bytes dropped off the FRONT to hold the bound. `0` = the text is whole.
+    pub truncated_bytes: u64,
+}
+
 /// The complete result of one harness run: disposition, process exit info,
 /// the normalized event stream, rolled-up usage, final text, and duration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +156,10 @@ pub struct RunOutcome {
     pub result_text: Option<String>,
     /// Wall-clock duration of the run in milliseconds.
     pub duration_ms: u64,
+    /// The child's own stderr, bounded. Empty on paths with no live child
+    /// (offline parse of a captured stream, a run cancelled while queued).
+    #[serde(default)]
+    pub stderr: CapturedStderr,
 }
 
 /// Errors constructing/interpreting run outcomes.
@@ -200,7 +227,19 @@ mod tests {
             }),
             result_text: Some("done".to_string()),
             duration_ms: 4200,
+            stderr: CapturedStderr {
+                text: "warn: slow tool\n".to_string(),
+                truncated_bytes: 12,
+            },
         }
+    }
+
+    #[test]
+    fn captured_stderr_truncation_count_survives_the_wire() {
+        let json = serde_json::to_string(&outcome()).unwrap();
+        let back: RunOutcome = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.stderr.truncated_bytes, 12);
+        assert_eq!(back.stderr.text, "warn: slow tool\n");
     }
 
     #[test]

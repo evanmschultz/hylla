@@ -40,7 +40,7 @@ pub use gate::{
     materialize_authority_upstream, mint_and_seed, mint_gate, persist_mint, refire,
     seed_mcp_config, verify_authority_pins, verify_narrows, verify_upstream_authority,
 };
-pub use outcome::{OutcomeError, OutcomeStatus, RunEvent, RunOutcome, Usage};
+pub use outcome::{CapturedStderr, OutcomeError, OutcomeStatus, RunEvent, RunOutcome, Usage};
 pub use parse::{ClaudeJsonParser, CodexJsonlParser, TextParser, parser_for_mode};
 pub use profile::{
     ApiConfig, AuthMode, ConfigSeed, HarnessProfile, HarnessProfileError, OutputMode,

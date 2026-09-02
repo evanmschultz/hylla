@@ -48,7 +48,7 @@ use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::outcome::{OutcomeStatus, RunEvent, RunOutcome, Usage};
+use crate::outcome::{CapturedStderr, OutcomeStatus, RunEvent, RunOutcome, Usage};
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
 
@@ -76,6 +76,12 @@ const POST_SIGNAL_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 /// stdout read chunk. Chunks are teed to the transcript verbatim, so this only
 /// trades syscall count against buffer size — not correctness.
 const READ_CHUNK: usize = 8 * 1024;
+
+/// Bound on retained child stderr. A looping agent can emit stderr without
+/// limit, so the capture is capped and the overflow COUNTED — never dropped
+/// silently (SPEC §1.1.22). Named here so the bound a caller reads about in
+/// [`CapturedStderr::truncated_bytes`] has one definition.
+const STDERR_TAIL_LIMIT: usize = 64 * 1024;
 
 /// Abort-on-drop wrapper around a [`tokio::task::JoinHandle`]. WHY: a bare
 /// `JoinHandle` drop only DETACHES the task — it keeps running. For the drain
@@ -357,6 +363,8 @@ impl SpawnEngine {
                     usage: None,
                     result_text: None,
                     duration_ms: started.elapsed().as_millis() as u64,
+                    // Cancelled while queued — no process ever started.
+                    stderr: CapturedStderr::default(),
                 });
             }
             permit = self.permits.clone().acquire_owned() => {
@@ -385,6 +393,10 @@ impl SpawnEngine {
             .stdout
             .take()
             .expect("child stdout is piped in build_command");
+        let stderr = child
+            .stderr
+            .take()
+            .expect("child stderr is piped in build_command");
 
         // Drain runs concurrently with the deadline/cancel race so a chatty child
         // can't fill the pipe and deadlock us. It owns stdout + the transcript
@@ -396,6 +408,10 @@ impl SpawnEngine {
         // stays — `abort()` is idempotent, so this composes safely with them.
         let mut drain =
             AbortOnDropJoinHandle(tokio::spawn(drain_stdout(stdout, transcript, parser)));
+        // Same reason stdout is drained concurrently: a child that fills the
+        // stderr pipe while we wait on exit would deadlock. Separate task, and
+        // its bytes never touch the transcript.
+        let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr)));
 
         let reason = {
             let deadline = tokio::time::sleep(Duration::from_millis(req.timeout_ms));
@@ -474,6 +490,26 @@ impl SpawnEngine {
             return Err(SpawnError::Io { source });
         }
 
+        // Bounded for the same reason as the stdout drain — the group is down,
+        // so EOF is prompt, and an escapee holding the write end must not hang
+        // the run. Surfaced fail-loud rather than yielding a silently empty
+        // diagnostic, which is the defect this capture exists to fix.
+        let (stderr, stderr_err) =
+            match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut errdrain).await {
+                Ok(joined) => joined.map_err(|e| SpawnError::Io {
+                    source: std::io::Error::other(e),
+                })?,
+                Err(_elapsed) => {
+                    errdrain.abort();
+                    // Aborted task: awaited only to guarantee it has stopped.
+                    let _ = (&mut errdrain).await;
+                    return Err(SpawnError::DrainTimeout);
+                }
+            };
+        if let Some(source) = stderr_err {
+            return Err(SpawnError::Io { source });
+        }
+
         let outcome_status = match reason {
             TermReason::TimedOut => OutcomeStatus::TimedOut,
             TermReason::Cancelled => OutcomeStatus::Cancelled,
@@ -499,6 +535,7 @@ impl SpawnEngine {
             usage,
             result_text,
             duration_ms: started.elapsed().as_millis() as u64,
+            stderr,
         })
     }
 }
@@ -548,8 +585,12 @@ async fn bounded_reap(
     }
 }
 
-/// Build the child `Command`: cleared env + resolved map ONLY, cwd, piped stdout,
-/// null stdin/stderr, and (unix) a fresh process group for tree-kill.
+/// Build the child `Command`: cleared env + resolved map ONLY, cwd, piped
+/// stdout + stderr, null stdin, and (unix) a fresh process group for tree-kill.
+///
+/// stderr is PIPED, not nulled: a non-zero exit is an `Ok` [`RunOutcome`], so
+/// discarding it would leave a failed agent reporting an exit code and nothing
+/// else. It is drained into [`RunOutcome::stderr`], never the transcript.
 fn build_command(req: &SpawnRequest) -> Command {
     let mut cmd = Command::new(&req.argv[0]);
     cmd.args(&req.argv[1..])
@@ -558,7 +599,7 @@ fn build_command(req: &SpawnRequest) -> Command {
         .envs(&req.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         // Reap on drop as a backstop, though every run() path reaps explicitly.
         .kill_on_drop(true);
     // pgid 0 ⇒ the child becomes leader of a new group whose id == its pid, so a
@@ -611,6 +652,42 @@ async fn drain_stdout(
     // Durably flush the audit trail. A flush error is reported like any other.
     let flush_err = transcript.flush().await.err();
     (events, io_err.or(flush_err))
+}
+
+/// Drain child stderr into a BOUNDED tail, counting whatever the bound drops.
+/// Returns the capture plus any I/O error alongside (not via `Result`) so a
+/// mid-stream failure still yields the bytes read so far. Never touches the
+/// transcript: stdout is the audit stream, stderr is the diagnostic.
+async fn drain_stderr(
+    mut stderr: tokio::process::ChildStderr,
+) -> (CapturedStderr, Option<std::io::Error>) {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut truncated_bytes: u64 = 0;
+    let mut buf = vec![0u8; READ_CHUNK];
+
+    let io_err = loop {
+        let n = match stderr.read(&mut buf).await {
+            Ok(0) => break None,
+            Ok(n) => n,
+            Err(e) => break Some(e),
+        };
+        tail.extend_from_slice(&buf[..n]);
+        if tail.len() > STDERR_TAIL_LIMIT {
+            let drop_n = tail.len() - STDERR_TAIL_LIMIT;
+            tail.drain(..drop_n);
+            truncated_bytes += drop_n as u64;
+        }
+    };
+
+    (
+        CapturedStderr {
+            // Lossy: a truncated head can split a multi-byte char, and an
+            // undecodable diagnostic is still a diagnostic.
+            text: String::from_utf8_lossy(&tail).into_owned(),
+            truncated_bytes,
+        },
+        io_err,
+    )
 }
 
 /// Trim a single raw line's trailing `\r?\n`, lossily decode UTF-8, and fold it
@@ -1427,6 +1504,106 @@ mod tests {
             .await
             .expect("read");
         assert_eq!(bytes, b"solo");
+    }
+
+    #[tokio::test]
+    async fn failing_child_surfaces_its_own_stderr_and_leaves_the_transcript_empty() {
+        let (_tmp, dir) = seeded("h3-stderr").await;
+        let marker = "hylla_h3_stderr_marker_zzz";
+        let script = format!("printf '%s\\n' '{marker}' >&2; exit 3");
+        let r = req(&dir, vec!["sh", "-c", &script], 10_000);
+        let out = SpawnEngine::new(1)
+            .run(r, Box::new(RawLineParser), CancellationToken::new())
+            .await
+            .expect("run");
+
+        assert_eq!(out.status, OutcomeStatus::Failed);
+        assert_eq!(out.exit_code, Some(3));
+        assert_eq!(out.stderr.text, format!("{marker}\n"));
+        assert_eq!(
+            out.stderr.truncated_bytes, 0,
+            "a whole capture must report zero dropped bytes, not infer it"
+        );
+
+        let bytes = tokio::fs::read(dir.transcript().as_std_path())
+            .await
+            .expect("read transcript");
+        assert!(
+            bytes.is_empty(),
+            "stderr must never reach the transcript: {bytes:?}"
+        );
+        // The diagnostic is a carrier, never a fabricated event feeding
+        // classify_exit's exit-zero cross-check.
+        assert!(out.events.is_empty(), "events: {:?}", out.events);
+    }
+
+    /// The capture surfaces the child's OWN stream only. A resolved API key
+    /// rides in the spawn env, so rendering the env alongside the diagnostic
+    /// would disclose it.
+    #[tokio::test]
+    async fn stderr_capture_never_renders_the_spawn_env() {
+        let (_tmp, dir) = seeded("h3-stderr-secret").await;
+        let mut r = req(
+            &dir,
+            vec!["sh", "-c", "printf 'boom\\n' >&2; exit 5"],
+            10_000,
+        );
+        r.env.insert(
+            "ANTHROPIC_API_KEY".to_string(),
+            SYNTHETIC_SECRET.to_string(),
+        );
+        let out = SpawnEngine::new(1)
+            .run(r, Box::new(RawLineParser), CancellationToken::new())
+            .await
+            .expect("run");
+
+        assert_eq!(out.stderr.text, "boom\n");
+        let rendered = format!("{out:?}");
+        assert!(
+            !rendered.contains(SYNTHETIC_SECRET),
+            "env value reached the outcome: {rendered}"
+        );
+        assert!(
+            !rendered.contains("/usr/bin:/bin"),
+            "env value reached the outcome: {rendered}"
+        );
+    }
+
+    /// The bound announces itself: a child emitting past [`STDERR_TAIL_LIMIT`]
+    /// keeps the TAIL and REPORTS the dropped byte count — a silent cap here
+    /// would be the same defect with a nicer buffer size.
+    #[tokio::test]
+    async fn oversized_stderr_keeps_the_tail_and_reports_the_dropped_bytes() {
+        let (_tmp, dir) = seeded("h3-stderr-bound").await;
+        let filler = 200_000usize;
+        let tail_marker = "hylla_h3_stderr_tail_zzz";
+        // `yes` is unbounded; head bounds it, so the child emits a known count.
+        let script =
+            format!("yes x | head -c {filler} >&2; printf '%s\\n' '{tail_marker}' >&2; exit 4");
+        let r = req(&dir, vec!["sh", "-c", &script], 10_000);
+        let out = SpawnEngine::new(1)
+            .run(r, Box::new(RawLineParser), CancellationToken::new())
+            .await
+            .expect("run");
+
+        assert_eq!(out.status, OutcomeStatus::Failed);
+        assert_eq!(out.exit_code, Some(4));
+        assert!(
+            out.stderr.text.ends_with(&format!("{tail_marker}\n")),
+            "tail retained, not head: {:?}",
+            out.stderr.text
+        );
+        assert!(
+            out.stderr.text.len() <= STDERR_TAIL_LIMIT,
+            "capture exceeded its bound: {}",
+            out.stderr.text.len()
+        );
+        let emitted = (filler + tail_marker.len() + 1) as u64;
+        assert_eq!(
+            out.stderr.truncated_bytes,
+            emitted - out.stderr.text.len() as u64,
+            "dropped count must reconcile with what the child emitted"
+        );
     }
 
     #[tokio::test]

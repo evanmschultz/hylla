@@ -195,6 +195,9 @@ impl ClaudeJsonParser {
             usage: self.usage,
             result_text: self.result_text,
             duration_ms,
+            // Offline fold over a captured stdout stream — no live child, so
+            // there is no stderr to attribute to one.
+            stderr: crate::outcome::CapturedStderr::default(),
         }
     }
 }
