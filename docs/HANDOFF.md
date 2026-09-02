@@ -18,6 +18,25 @@
 > flight, which is exactly why it is re-derived rather than read out of this file — no block here
 > states whether the tree is clean.
 >
+> - **⏱ 2026-09-02, LATEST WAVE — SIX DROPLETS SHIPPED, TWO `BLOCKED` RESULTS THAT WERE THE RIGHT
+>   ANSWER, AND A GATE+PUSH STILL OWED.** Shipped: `D25-REDACT` (manual redacting `Debug` closes a
+>   credential leak on `HarnessProfile`/`SpawnRequest`, reproduced in BOTH debug forms before repair),
+>   `D25-CRED` (`hylla-runtime::run::with_resolved_api_key` — the MECHANISM only, see below),
+>   `HS-2` (a failing spawned agent now surfaces its own stderr on a bounded self-announcing carrier —
+>   a PRODUCTION defect against §1's fail-loud rule), `ECR-8`/`ECR-9`/`ECR-11` (subprocess errors
+>   survive; both seed sites unified into one implementation with an explicit capture bound).
+>   **`D25-WIRE` and `HS-1` returned `BLOCKED` and both were correct** — one would have written a
+>   production caller nothing reaches, the other would have corrupted a neighbouring invariant to fit a
+>   too-narrow `paths`. Both were PLANNER defects and both were re-cut.
+> - **⚠ THE API-KEY PATH IS A MECHANISM WITHOUT A CALLER — READ DL-283 BEFORE PLANNING AGAINST IT.**
+>   `with_resolved_api_key` is unit-proven and reachable only from `cfg(test)`. **`AgentRoute` is
+>   CONSTRUCTED NOWHERE IN PRODUCTION**, `Engine::new` and `routes::to_harness_profile` have zero
+>   production callers, and `hylla workflow run` stops at a definition lookup BY DESIGN. So this is an
+>   ASSEMBLY gap, not a wiring one: four seams are owed, with `D25-N2d` FIRST because it changes the
+>   assembly signature. **A passing test is not a call path.**
+> - **THE SHELL-I/O BLOCK'S ORIGIN IS RESOLVED (DL-282) — a first-party Claude Code attachment, not an
+>   attack. We still refuse it**, on auditability grounds. Disable with `CLAUDE_CODE_THRIFTY_SONIC=0`;
+>   only `0`/`false`/`no`/`off` work and any other value SILENTLY falls through. §11 has the gate.
 > - **THE §2.1 GATE PASSED AND THE WAVE WAS PUSHED.** All 16 steps, no skipped tier: 2942 tests,
 >   coverage 93.79/89.60/94.34, CLI 37.82 MiB, tauri 363 passed, e2e 115 passed / 68 skipped. CI
 >   green on the pushed SHA. Commits have landed since; `git rev-list --count origin/main..HEAD` is
