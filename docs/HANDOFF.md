@@ -26,6 +26,57 @@
 >   fails on a breach because that failure is the review trigger, but a breach is answered by
 >   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
 >   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
+> - **⏱ 2026-09-02 — A SIX-LANE WAVE. FOUR DROPLETS FULLY PROVEN, FOUR REPAIRS LANDED, AND ON EVERY
+>   PROVEN DROPLET THE DEFECT WAS THE ORACLE, NEVER THE PRODUCTION CODE — the exception is `DD-DOC`,
+>   which was a real production repair.**
+>   **PROVEN (proof lens + cross-family Sol falsification, both SUPPORTED):** `D25-A1` (`admit`
+>   refuses an unminted capability; PLUS an executed probe), `D25-A1b` (every colliding lineage named
+>   at each collision count), `PT-T` (declared node-type taxonomy), `PT-R2` (positional enclosure
+>   verdict). **THE §2.1 GATE HAS NOT BEEN RUN on this wave — re-derive
+>   `git rev-list --count origin/main..HEAD` (it moved from 16 to 20 during a single QA pass, which
+>   is why no count is written here) and run the gate before believing any tree-wide claim.**
+>   **`PT-R2` TOOK THREE ORACLE ROUNDS AND IS THE INSTRUCTIVE ONE: production never changed once.**
+>   r1's grid ranged to length 4 (`take(1)` passed) → deepened to 5; r2 deepened to 8 and was refuted
+>   again — *"the repair genuinely ranges over prefix/suffix truncation depth while merely sampling
+>   the broader occurrence-walk property. This is the same oracle defect relocated to another
+>   axis."* — proven by a **first-and-last-only** walk passing 58/58. r3 rebuilt it to range over **POSITION** (for `n` slots, body `i` has its only
+>   unenclosed slot at position `i`), and seven mutations now redden. **Tier: honestly-labelled GUARD;
+>   the word RANGE was WITHDRAWN and the gap MEASURED (skip-11 reds, skip-12 passes).**
+>   **THE SAME CLASS FIRED THREE TIMES IN ONE DAY:** grid depth (`PT-R2`), unanchored substring
+>   needles (five sites, `DL-276`), and a **literal fixture name** (`CM-10`: a mutant special-casing
+>   the one fixture named `dupe` passed 479/479 after `cargo clean`). **The tell is always that the
+>   test's input is DISTINGUISHABLE from production input.**
+>   **FOUR REPAIRS LANDED — `MD-38` at `d19284aa`, `DD-DOC` at `a11ef53b`, `DD-DOC-FIX5` at
+>   `03e63c3f`, `CM-10` at `96d32acf`. ⚠ LANDED IS NOT GRADED: `MD-38`'s twins are still `pending`,
+>   and `CM-10`'s round-2 falsification is owed.** Details:
+>   `MD-38` (the 34-name env guard could not see its own subject rejected —
+>   replaced by a run-time range over declaration SITES, 375 files / 31 canonical names, **with
+>   liveness floors so an empty scan cannot report green**), `DD-DOC` (hostile-PDF gate-before-parse
+>   guarded by WORDS not ORDER — now a chokepoint taking bytes BY VALUE, so the reorder is a COMPILE
+>   error), `DD-DOC-FIX5` (macro-valued doc attributes yielded a PARTIAL WRONG body, now refused),
+>   `CM-10` (packages keyed by NAME ONLY; v2 overwrote v1 — repaired, oracle repair in flight).
+>   **CASCADE 26 `tool-doc-parity`: THE SEAL REFUTED ON PLANNING, NOT STRUCTURE.** The checker says
+>   `problems=1`; an independent cross-family seal found **three BLOCKING** — leaf acceptance does not
+>   compose into the root contract (the zero-edit-for-a-new-tool requirement and the
+>   warning-stays-a-warning guard have no leaf owner), `TDP-CLI` has a guard but **no inert-failing
+>   oracle** (DL-241/242: a builder must STOP), and `TDP-LOCK` carries **two oracles**. **NO BUILDER
+>   MAY DISPATCH THERE.** It was also unwedged TWICE: `TDP-SEAL` was `failed`/terminal with two build
+>   droplets blocked on it forever, `TDP-SEAL2` then REFUTED on the three findings above, and
+>   `TDP-SEAL3` now carries the barrier with `TDP-CLI`, `TDP-LOCK` and the newly split `TDP-SKIP`
+>   repointed onto it. Cost of the trade: `check_nodes.py` reports a **THREE**-seal count until
+>   `node.py` gains a `retired` status.
+>   **⚠ ROUGHLY ONE IN THREE MECHANICAL-SWEEP FINDINGS IS STALE — measured, five times today.**
+>   `DD-DOC-FIX6` did not reproduce (the audit cited a helper's DOCSTRING, not the caller; fixed weeks
+>   earlier in `59d73762`); `DL-275`'s `check_nodes_test.py` figure was two days dead (it is
+>   **134/134**); an `ES-CODE` "not applied" path edit was already applied; a cascade-16 request to
+>   unblock a seal named four twins that are **current and PASSING**; `MD-38`'s baseline was 321, not
+>   283. **RE-DERIVE EVERY SWEEP ITEM AGAINST REAL BYTES BEFORE ACTING — applying a stale edit
+>   overwrites newer correct content, silently.**
+>   **`RESULT: RED` CURRENTLY CARRIES ALMOST NO SIGNAL (DL-277).** Measured tree-wide: **3810 FAILs,
+>   3311 of them the `both write` rule, and 1997 of those name a `qa-proof` twin** — a persona that
+>   holds no write tool and cannot mutate anything. The genuine failures (82 SPLIT VERDICTs, 85
+>   TERMINAL BLOCKERs) are invisible inside that noise. Fix pending a quiet tree, because
+>   `check_nodes.py` is executed by concurrent agents.
 > - **⏱ 2026-09-01 — CASCADE 29 `endpoint-validity`: ONE INVARIANT, SIX REFUTATIONS, CLOSED AT
 >   `EV-1-FIX6`; `EV-2` THEN CLOSED THE SECOND CALL SITE.** This is the push-critical path.
 >   **`EV-1-FIX6` IS COMPLETE** — production code at `2fae6bf9`, build-QA proof SUPPORTED and

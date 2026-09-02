@@ -27,13 +27,13 @@
       "ref": "crates/hylla-harness/src/workflow.rs:88-131",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "AgentRoute, all eleven fields with their own binding constraints in the docstrings"
+      "label": "AgentRoute - all eleven fields with their binding constraints in the docstrings"
     },
     {
       "ref": "crates/hylla-harness/src/seed.rs:41",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "SpawnCredentials - non-serialized, redacted Debug"
+      "label": "SpawnCredentials - non-serialized with a redacted Debug"
     },
     {
       "ref": "packaging/lagom/enrichment.toml",
@@ -42,28 +42,22 @@
       "label": "a sealed base policy asset with no spawner consuming it"
     },
     {
-      "ref": "crates/hylla-settings/src/harness.rs:352-364",
+      "ref": "crates/hylla-settings/src/harness.rs:295",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "row_to_profile reads ELEVEN columns and env is not one of them"
+      "label": "PROFILE_COLUMNS - the selected column list, and env is not in it"
     },
     {
-      "ref": "crates/hylla-settings/src/harness.rs:388-391",
+      "ref": "crates/hylla-settings/src/harness.rs:360-370",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the empty-env synthesis itself - env: BTreeMap::new() - which is why an api-key route may be unspawnable"
+      "label": "the eleven row.get column reads in row_to_profile - env is not among them"
     },
     {
-      "ref": "crates/hylla-settings/src/harness.rs:353-363",
+      "ref": "crates/hylla-settings/src/harness.rs:398",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the eleven row.get column reads - env is not among them"
-    },
-    {
-      "ref": "crates/hylla-settings/src/harness.rs:364",
-      "anchor_state": "existing",
-      "kind": "code",
-      "label": "blank - the column reads end at :363"
+      "label": "env: BTreeMap::new() - the empty-env synthesis that makes a settings-sourced api-key route unspawnable"
     }
   ],
   "sizing": {

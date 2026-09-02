@@ -77,6 +77,11 @@
       "ts": "2026-09-01T21:00:00Z",
       "author": "cas_rs_plan_repair2",
       "body": "OWED EDIT DISCHARGED, AND THE 'NON-WRITABLE' CLAIM WAS MISTAKEN. objective now carries the exact replacement text the 2026-09-01T18:00:00Z comment specified: the final sentence reads 'refuses when the BRANCH differs from the admitted row; artifact_id is D25-A2b and snapshot is D25-A2c, each with its own deletion falsifier.' node.py DOES write objective (set --field objective), and it also writes paths and crates. A comment labelled OWED NON-WRITABLE FIELD EDIT for any of those three fields is false on node.py's own subcommand surface and generates a phantom owed-item that check_nodes.py then advisories forever. Write the field; do not file the comment."
+    },
+    {
+      "ts": "2026-09-03T04:36:00Z",
+      "author": "orchestrator",
+      "body": "MAJOR FROM THE PROOF LENS, AND IT IS THE SAME LESSON MISSING BY ONE STEP. My outcome evidence claims the &'static str column makes a value-carrying refusal UNREPRESENTABLE - a type-level guarantee rather than an implementation property. THAT IS FALSE. String::leak has been stable since Rust 1.72 and returns &'static str with an UNCONSTRAINED lifetime, so a runtime branch name CAN be placed in that field. Box::leak does the same. The type does not forbid it; only the implementation declines to do it. WHY THIS IS WORTH RECORDING RATHER THAN QUIETLY FIXING: the builder was applying a lesson this cascade had ALREADY learned. D25-A1's acceptance clause 2 claimed 'no AdmissionError variant has a field able to hold the presented token ... checkable by reading the type', a cross-family lens refuted it, and the correction recorded there says plainly to distinguish 'the type makes this unrepresentable' from 'the implementation does not do this'. The builder read that, chose &'static str over String DELIBERATELY to satisfy it, and still landed on the wrong side - because &'static str LOOKS like a type-level bar and is not one. A LESSON CAN BE UNDERSTOOD AND STILL MISAPPLIED WHEN THE TYPE SYSTEM'S GUARANTEE IS WEAKER THAN IT APPEARS. WHAT IS ACTUALLY TRUE AND WHAT SHOULD BE CLAIMED: every refusal this code constructs uses a compile-time literal, and no code path assigns a runtime value into column. That is an IMPLEMENTATION property, verified by reading admit and by the never-echo guard which the falsification twin proved responsive by rendering an added admitted: String and observing exactly one test redden. The guard is what carries this property; the type is not. A GENUINE type-level bar would need a closed enum of column names, or a private newtype whose only constructors are the literals - either of which makes the bad state unrepresentable for real. OWED, AND IT IS A SOURCE EDIT SO IT IS NOT MINE: the docstring at admission.rs:144-145 states the false guarantee and must be corrected to the narrower implementation claim. Section 8 forbids a comment that says something the code does not, independently of whether the acceptance was graded."
     }
   ],
   "outcome": {
@@ -93,5 +98,28 @@
       "SCOPE HELD: artifact_id (D25-A2b) and snapshot (D25-A2c) deliberately NOT built. The requested scope is passed DIMENSION BY DIMENSION rather than as a struct, so this node ships no field nothing reads - a three-field struct here would have been the inert-carrier defect. admit still has ZERO production callers, owned by D25-N2d per DL-274, not a finding on this node."
     ],
     "ts": "2026-09-03T04:15:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-03T04:35:00Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived by the build-QA proof lens against the landed bytes at commit 8117c378. The lens declined to write this field on the node it was grading, correctly, so the orchestrator lands it. Planner recorded 2/40/65/1; actual is 2/34/103/1 - prod_loc UNDER by 6 and test_loc OVER by 38. The test overshoot is explained by the droplet carrying three assertions rather than one: the oracle, the never-echo guard mirroring routes.rs, and the no-write guard.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 34,
+        "test_loc": 103,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 34
+        },
+        "test_loc": {
+          "recorded": 65,
+          "measured": 103
+        }
+      }
+    }
+  ]
 }
