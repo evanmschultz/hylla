@@ -20,9 +20,9 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "ORACLE, ONE OBSERVABLE: the report produced over a temp config declaring the three-source fixture. Every declared source appears with its status, and the --json projection round-trips those statuses. REFUTING OBSERVATION: a declared source missing from the rendered report.",
-    "GUARD, may only say NO, AND IT IS THE DESKTOP CASE: when NO source in ANY route resolves, the report SAYS SO EXPLICITLY and names the empty-environment condition, rather than returning an empty or success report. A GUI-launched app inherits no shell environment, so this is the common case and not the edge case. REFUTING OBSERVATION: an all-miss run rendering as success or as silence.",
-    "GUARD, may only say NO: no rendered field carries a secret value, in human output or in JSON. REFUTING OBSERVATION: the synthetic value in stdout or in the JSON projection."
+    "ORACLE, ONE OBSERVABLE: the report produced over a temp config declaring the multi-route fixture. Every declared source of every declared route appears with its status, and the JSON projection round-trips those statuses. REFUTING OBSERVATION: a declared source or route missing from the rendered report.",
+    "GUARD, may only say NO, AND IT IS THE DESKTOP CASE: when NO source in ANY route resolves, the report SAYS SO EXPLICITLY and names the condition, rather than returning an empty or success report. A GUI-launched app inherits a MINIMAL environment with a bare PATH and never runs interactive shell initialisation, so a shell function that exports keys never fires there -- the app own code states this narrower fact, and claiming it inherits NO environment is an overstatement. Either way the operator gets no keys and must be told so rather than shown silence. REFUTING OBSERVATION: an all-miss run rendering as success or as silence.",
+    "GUARD, may only say NO: no rendered field carries a secret value, in human output or in JSON. REFUTING OBSERVATION: a synthetic value in stdout or in the JSON projection."
   ],
   "context_blocks": [],
   "sizing": {
@@ -43,5 +43,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02",
+      "by": "orchestrator",
+      "basis": "prod_files 1 to 2: paths now name report.rs alongside cmd/config.rs, because the human rendering site the droplet must change lives there. Raised by both round-two lenses.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 90,
+        "test_loc": 110,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

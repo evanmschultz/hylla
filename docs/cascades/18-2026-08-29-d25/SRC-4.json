@@ -20,9 +20,10 @@
     "hylla-config"
   ],
   "acceptance": [
-    "ORACLE, ONE OBSERVABLE: the report for a fixture carrying one resolvable env source, one absent env source, and one non-zero-exit command source. EXACTLY THREE ENTRIES, in DECLARED ORDER, with statuses resolved, not-found and command-failed respectively. REFUTING OBSERVATION: fewer than three entries, which would mean it short-circuited at the first hit and is a resolver wearing a doctor label; or reordering.",
-    "GUARD, may only say NO: Debug AND Display of the WHOLE report contain every source name or argv program and NOT the resolvable source value. Check BOTH renderings -- a Display fix that leaves Debug leaking is a defect this project has already shipped once. REFUTING OBSERVATION: the synthetic value appearing in either rendering.",
-    "GUARD, may only say NO: the AUTHORITATIVE list of declaration scopes is an ENUMERATED CONSTANT the report iterates, so a scope cannot be silently omitted and an INVENTED scope cannot satisfy the clause. A completeness claim needs a completeness oracle, and a set assembled from whatever happened to be found is not one. At this point exactly ONE scope has declarations -- the config cascade -- and the settings-sourced scope does not exist yet, so it must appear as an EXPLICIT EMPTY scope naming why. REFUTING OBSERVATION: a scope list assembled from what was found rather than from the enumerated set; or an enumerated set a reader cannot locate in the code."
+    "ORACLE, ONE OBSERVABLE, AND THE FIXTURE MUST CARRY MORE THAN ONE ROUTE IN A SINGLE SCOPE: a fixture declaring TWO routes in the config scope -- the first with a resolvable env source, an absent env source and a non-zero-exit command source; the second with its own distinct chain. The report contains BOTH routes and, within each, EXACTLY its declared sources in DECLARED ORDER with statuses resolved, not-found and command-failed. REFUTING OBSERVATION: either route missing, which is ROUTE-completeness failing inside a populated scope; fewer sources than declared in either route, which would mean it short-circuited at the first hit and is a resolver wearing a doctor label; or reordering.",
+    "GUARD, may only say NO: the ROUTE COUNT is DERIVED FROM THE DECLARATION rather than hardcoded in the assertion. A test asserting the literal number two passes when a third route is silently dropped. REFUTING OBSERVATION: an assertion carrying a literal count, or one that would still pass with a declared route omitted.",
+    "GUARD, may only say NO: Debug AND Display of the WHOLE report contain every source name or argv program and NOT any resolvable source value. Check BOTH renderings -- a Display fix that leaves Debug leaking is a defect this project has already shipped once. REFUTING OBSERVATION: a synthetic value appearing in either rendering.",
+    "GUARD, may only say NO: the AUTHORITATIVE list of declaration SCOPES is an ENUMERATED CONSTANT the report iterates, so a scope cannot be silently omitted and an INVENTED scope cannot satisfy the clause. A completeness claim needs a completeness oracle, and a set assembled from whatever happened to be found is not one. At this point exactly ONE scope has declarations -- the config cascade -- and the settings-sourced scope does not exist yet, so it must appear as an EXPLICIT EMPTY scope naming why. REFUTING OBSERVATION: a scope list assembled from what was found rather than from the enumerated set; or an enumerated set a reader cannot locate in the code."
   ],
   "context_blocks": [],
   "sizing": {
@@ -33,15 +34,21 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(secrets)'. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE NOT A TEST: remove one scope from the enumerated set and confirm the completeness clause reddens. THEN A SECOND: make the walk stop at the first resolved source and confirm the three-entry clause reddens. Restore both and confirm.",
-    "Render the report in BOTH {:?} and {:#?} with a synthetic value present and READ the output."
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION CODE NOT A TEST, AND THERE ARE THREE. ONE: remove one scope from the enumerated set and confirm the scope-completeness clause reddens. TWO: make the walk stop at the first resolved source and confirm the per-route source count reddens. THREE, AND IT IS THE ONE ROUND TWO ADDED: drop the SECOND ROUTE from the report and confirm the route-completeness clause reddens -- if it stays green, scope enumeration is being mistaken for route completeness. Restore all three and confirm.",
+    "Render the report in BOTH {:?} and {:#?} with synthetic values present and READ the output."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "OBJECTIVE OVERSTATEMENT CORRECTED, raised by the round-two cross-family lens, and the acceptance clause was the more important half -- already repaired. The objective repeats that a Dock-launched app inherits NO shell environment. THE NARROWER AND TRUE FACT, which the app own code states: a GUI-launched app inherits a MINIMAL environment with a bare PATH and never runs interactive shell initialisation. The operational consequence for Hylla is identical -- a shell function that exports keys never fires, so the operator has no keys and must be TOLD rather than shown silence -- but the reason must be stated correctly. A parent objective and a child clause disagreeing on a fact is worse than neither being corrected, because a reader cannot tell which is current."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {
