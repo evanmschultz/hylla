@@ -38,9 +38,11 @@ function parseMaxSnapshot(text: string): number {
   return Number(/\d+\/\d+\/(\d+)/.exec(text)?.[1] ?? "NaN");
 }
 
-/** Isolated throwaway artifact for the live-growth test — NEVER the shared
- * corpus/fixture. Re-ingesting the same xtask files upserts, so it stays
- * xtask-sized across runs (no pollution, never wins the largest-artifact pick). */
+/** Spec-owned throwaway artifact for the live-growth test — never the seeded
+ * fixture, so no other spec's node counts move. Re-ingesting the same xtask
+ * files upserts, so it stays xtask-sized across runs and never wins the
+ * largest-artifact pick. It DOES add its own row to the shared artifact LIST
+ * that every scope-listing spec reads. */
 const GROWTH_ARTIFACT = { artifact_id: "graph-e2e-growth", branch: "main" };
 const XTASK_REPO = "/Users/evanschultz/Developer/hylla/hylla/main/xtask";
 
@@ -110,8 +112,9 @@ test.describe("graph data wiring (live devserver)", () => {
     request,
   }, testInfo) => {
     // Growth observation is viewport-agnostic + MUTATES the db — run once
-    // (mobile project), not 3x. Mutation targets an ISOLATED throwaway artifact
-    // (never the shared corpus/fixture), so it is safe + repeatable.
+    // (mobile project), not 3x. Mutation is confined to a spec-owned throwaway
+    // artifact, so it is repeatable and leaves the seeded fixture's counts
+    // untouched; the shared artifact LIST still grows by that artifact's row.
     test.skip(
       testInfo.project.name !== "mobile-375x667",
       "live-growth is viewport-agnostic — runs once",

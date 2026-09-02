@@ -1,22 +1,63 @@
-import { expect, test, type Page } from "@playwright/test";
+import path from "node:path";
+
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
  * build; HYLLA.md §9). Exercises `useArtifacts` + `ArtifactPane` through the
  * real `/graph.html` window against http://127.0.0.1:4952.
  *
- * CORS NOTE: see `graph-data.spec.ts` {@link allowCors} — same passthrough,
- * duplicated here so this spec file has no cross-file runtime dependency.
+ * CORS NOTE: the devserver ships a native permissive dev-CORS layer, so the
+ * passthrough below exists for the fault-injection route (`**\/artifacts`
+ * abort) to share one interception surface, not to reach the backend.
  *
  * Acceptance:
- *  (1) both the dogfood + fixture artifacts list; switching scope re-renders
- *      the graph with a different `node_total`;
+ *  (1) the seeded fixture AND this spec's own provisioned artifact both list;
+ *      switching scope re-renders the graph with a different `node_total`;
  *  (2) coverage `0` renders `0%` honestly (never `NaN`);
  *  (3) an artifact-list failure surfaces `[role="alert"]`/`[data-tone="error"]`;
  *  (4) 3 viewports, 0 console errors.
  */
 
+const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const GRAPH_URL = "/graph.html";
+
+/**
+ * The SECOND artifact this spec needs, provisioned by the spec itself: the
+ * harness seeds exactly ONE artifact, so a run that borrowed a sibling spec's
+ * ingest passed or failed on scheduling order under `fullyParallel`. Owned
+ * here and read by no other spec — the id is a literal so that claim is
+ * greppable.
+ */
+const SCOPE_ARTIFACT = { artifact_id: "artifacts-e2e-scope", branch: "main" };
+
+/**
+ * Two files against the seeded fixture's nineteen, so the provisioned artifact
+ * can never win `useGraphData`'s largest-`node_count` default pick and become
+ * the default scope for specs that pass no override.
+ */
+const SCOPE_REPO = path.resolve(import.meta.dirname, "../../../crates/hylla-blob-fs/src");
+
+/**
+ * A release identity unique per millisecond. Each semver field is 21 bits in
+ * the packed encoding, so the millisecond splits across minor and patch; a
+ * version that recurs re-maps an existing snapshot and the ingest is refused
+ * as a mapping conflict.
+ */
+function uniqueVersion(): string {
+  const field = 2 ** 21;
+  const ms = Date.now();
+  return `0.${Math.floor(ms / field) % field}.${ms % field}`;
+}
+
+/** Ingests {@link SCOPE_REPO} into {@link SCOPE_ARTIFACT}; returns nodes_written. */
+async function provisionScopeArtifact(request: APIRequestContext): Promise<number> {
+  const res = await request.post(`http://${BACKEND}/ingest`, {
+    data: { repo: SCOPE_REPO, artifact: SCOPE_ARTIFACT, version: uniqueVersion() },
+  });
+  expect(res.ok(), `scope-artifact ingest failed: ${res.status()} ${await res.text()}`).toBe(true);
+  return ((await res.json()) as { nodes_written: number }).nodes_written;
+}
 
 /** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
 async function allowCors(page: Page): Promise<void> {
@@ -45,7 +86,7 @@ test.describe("artifact pane (live devserver)", () => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
-  test("lists every ingested artifact + switches scope", async ({ page }, testInfo) => {
+  test("lists every ingested artifact + switches scope", async ({ page, request }, testInfo) => {
     await allowCors(page);
     const consoleErrors: string[] = [];
     page.on("console", (m) => {
@@ -53,7 +94,13 @@ test.describe("artifact pane (live devserver)", () => {
     });
     page.on("pageerror", (e) => consoleErrors.push(e.message));
 
-    await page.goto(GRAPH_URL);
+    // Provision the second row, then PIN the starting scope to it: the URL
+    // override beats the largest-artifact default, so the ACTIVE row is known
+    // and the inactive row the switch targets is therefore knowable.
+    expect(await provisionScopeArtifact(request)).toBeGreaterThan(0);
+    await page.goto(
+      `${GRAPH_URL}?artifact_id=${SCOPE_ARTIFACT.artifact_id}&branch=${SCOPE_ARTIFACT.branch}`,
+    );
 
     if (testInfo.project.name === "mobile-375x667") {
       const toggle = page.getByTestId("artifact-pane-mobile-toggle");
@@ -74,8 +121,9 @@ test.describe("artifact pane (live devserver)", () => {
     }
     const list = page.getByTestId("artifact-pane-list");
     await expect(list).toBeVisible({ timeout: 30_000 });
-    // Real corpus tracks >= 2 artifacts (dogfood + fixture + graph-e2e-growth
-    // per the live-env brief) — the picker must list all of them, not a subset.
+    // The seeded fixture plus this spec's provisioned artifact are both present
+    // by construction, and sibling specs may add more — the picker must list
+    // every tracked artifact, not a subset.
     const rows = list.locator("li");
     await expect(rows).not.toHaveCount(0);
     const rowCount = await rows.count();
