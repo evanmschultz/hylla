@@ -10982,13 +10982,30 @@ four-tuples no verb can land, because `node.py sizing` writes a DIFFERENT field
 (`sizing_rederived`). `D25-R3e.sizing` is `{0,0,0,0}` with **three** redundant `sizing_rederived`
 entries all measuring `1/20/55/1`; a fourth append will not repair the graded object.
 
-**⚠ TWO RECORDS WERE WRITTEN BY SOMETHING OTHER THAN `node.py`, AND THIS IS THE FINDING THAT
-MATTERS MOST.** `WI-A1.paths` is `[]`, which `replace` REFUSES to write; and `ES.unknowns` holds a
-revision matching NEITHER of the two comments that ask to replace it, while `unknowns` has no writer
-at all. **HYLLA.md §12 makes `node.py` the sole write path for cascade records; these two are
-evidence it was bypassed.** That is an integrity question, not a formatting one: a record in a state
-no tool produced is a record no tool can reproduce. *Falsifiable: a `node.py` code path shown to
-produce either state.*
+**⚠ THE `WI-A1` HALF OF THIS ENTRY'S INTEGRITY CLAIM IS WITHDRAWN — SEE THE CORRECTION BELOW. The
+`ES.unknowns` half stands as UNRESOLVED.** The claim as first written was that two records were
+written by something other than `node.py`: `WI-A1.paths` is `[]`, which `replace` REFUSES to write;
+and `ES.unknowns` holds a revision matching NEITHER of the two comments that ask to replace it,
+while `unknowns` has no writer at all. **HYLLA.md §12 makes `node.py` the sole write path for
+cascade records.** *Falsifiable: a `node.py` code path shown to produce either state.*
+
+> **⚠ SAME-DAY CORRECTION, AND THE FALSIFIER ABOVE WAS MET WITHIN THE HOUR BY MY OWN EVIDENCE.**
+> **`WI-A1.paths: []` IS FULLY EXPLAINED BY `node.py create`.** `cmd_create` sets `"paths": paths`
+> from an OPTIONAL `--paths` flag, so a node created without it is born with `[]`. `replace` refusing
+> an empty list says nothing about how the field got that way — **the inference confused the write
+> path with the CREATE path.** I have first-hand proof: I created `SMS-MARK` in cascade 30 today
+> through `node.py create` without `--paths` or `--crates`, and the cross-family seal refuted the
+> cascade for exactly that — a build droplet shipping empty scope fields. **I reproduced the state I
+> had just called evidence of a bypass.**
+> **WHAT ACTUALLY STANDS:** `ES.unknowns` is still unexplained — `create` has no `--unknowns` flag
+> and no verb writes the field, yet the live array is non-empty and matches neither comment. That is
+> ONE unresolved record, not two, and the likeliest innocent explanation is an older `node.py`
+> revision rather than a bypass. **It does not carry "the finding that matters most" and that framing
+> is withdrawn.**
+> **THE PROCESS FAILURE IS THE POINT:** I promoted a subagent's INFERENCE to a ruling without
+> checking the one adjacent code path that would refute it, in the same entry that rules every A item
+> must be re-verified before it is applied. *Falsifiable: an `ES.unknowns` write path found in any
+> `node.py` revision.*
 
 **RULED, three parts.** (1) **Do not run a sweep against this queue.** With B at 77 and D at 11, a
 mechanical pass would re-apply stale edits over newer correct content — silently, because `replace`
