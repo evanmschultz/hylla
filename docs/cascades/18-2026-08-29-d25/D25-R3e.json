@@ -31,7 +31,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'. Report the SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero is a failed run, not a pass. GUARD INSTRUMENT, RUN AND REPORTED: rg for tool-name literals under crates/hylla-runtime/src, and grep crates/hylla-runtime/Cargo.toml for hylla-mcp and rmcp. FALSIFIER, MUST BE RUN AND GO RED: hardcode the inventory inside the resolver, ignoring the argument, and confirm the two-inventory oracle reddens."
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'. Report the SELECTED test names AND the count -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero is a failed run, not a pass.",
+    "SERIALIZER, NAMED: D25-R3, D25-R3b, D25-R3c and D25-R3d run the IDENTICAL command on the IDENTICAL crate and all four also write crates/hylla-runtime/src/routes.rs. This node is blocked_by D25-R3d, which is blocked_by D25-R3b, so the family is strictly serial under the ONE standing /private/tmp/hylla-gate target dir and never co-scheduled.",
+    "FALSIFIER, RUN IT AND OBSERVE RED. MUTATION: hardcode an inventory inside the resolver and ignore the argument, changing nothing else. STATE IT LEAVES: two resolutions of one agent_type with DIFFERENT inventory arguments produce IDENTICAL pin sets. OBSERVING ASSERTION: the two-inventory comparison in the oracle, asserting the minted overlay pin sets DIFFER while everything else is byte-identical; it is REACHED because both resolutions still return Ok under this mutation, so no earlier assertion aborts. STAYS GREEN: the byte-identical-everywhere-else half of the same assertion (the hardcode changes both resolutions equally) and the no-tool-name-literal guard is what would ALSO redden, since a hardcoded inventory is exactly such a literal -- that overlap is expected. Revert before reporting.",
+    "GUARD INSTRUMENTS, RUN AND REPORTED, both inert-satisfied and able only to say NO: rg for tool-name literals under crates/hylla-runtime/src, and grep crates/hylla-runtime/Cargo.toml for hylla-mcp and rmcp. Report both outputs; a guard whose instrument no command runs is not a guard.",
+    "THIS NODE DOES NOT CLOSE THE SEAM ON ITS OWN, and the title should not be read as claiming it does: it makes the resolver ACCEPT an inventory, D25-R3f makes one OBTAINABLE from production code outside hylla-mcp, and D25-R3g -- blocked_by this node -- is the production wire that actually FEEDS one into the other. All three are required before any acceptance here means the runtime is pinning a live inventory rather than a test fixture."
   ],
   "unknowns": [],
   "seams": [],
@@ -43,6 +47,11 @@
       "ts": "2026-08-30T05:36:57Z",
       "author": "orchestrator",
       "body": "PATHS AND CRATES WRITTEN. This is a BUILD node, and check_nodes.py:476 skips non-build nodes while :483 reads paths -- so a build node with an EMPTY paths contributes nothing to the shared-file map and the concurrent-write detector is BLIND to it. The scope was recorded in prose only because node.py exposes no writer for these fields (SETTABLE at :39, AMENDABLE at :45), which is what SM-B4 exists to fix. A prose-only scope is not equivalent: prose does not disable a detector, an empty list does."
+    },
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-repair-r7-R-lane",
+      "body": "TWO CORRECTIONS ON THIS RECORD, ONE OF THEM ABOUT AN EARLIER COMMENT HERE. (1) THE 2026-08-30 ORCHESTRATOR COMMENT AND THE sizing_rederived BASIS ARE BOTH FALSE ON node.py CAPABILITY: they say node.py exposes no writer for paths and crates. It does -- node.py:66 PATH_SHAPED and :71 AMENDABLE put paths and crates under replace -- and in any case this record ALREADY carries paths [crates/hylla-runtime/src/routes.rs] and crates [hylla-runtime], so the scope is written and the concurrent-write detector is not blind to it. That half of both notes is stale and should not be re-filed as an owed edit; two agents filed exactly that false ticket today. (2) OWED NON-WRITABLE FIELD EDIT, sizing: node.py sizing APPENDS a re-derivation beside the graded field and cannot overwrite it, so sizing still reads all zeros while two sizing_rederived entries record the same measurement. EXACT REPLACEMENT TEXT for the sizing object: prod_symbols 1, prod_loc 20, test_loc 55, prod_files 1. SEPARATELY: validation_plan was ONE mega-entry mixing command, guard instrument and falsifier; it is now five entries, the falsifier carries the full section 6.4b tuple, the -p hylla-runtime serializer against R3, R3b, R3c and R3d is named, and a final entry states plainly that this node does NOT close the seam alone -- D25-R3f makes an inventory obtainable and the new D25-R3g is the production wire that feeds one into the other."
     }
   ],
   "outcome": null,
@@ -51,6 +60,64 @@
       "ts": "2026-08-30T15:00:00Z",
       "by": "planner-repair",
       "basis": "The recorded zeros were the refutation: a build droplet claiming the resolver takes the inventory as an argument while recording no production work. The work is one signature change plus the pass-through on crates/hylla-runtime/src/routes.rs, the same file and the same seam D25-R3b threads task_text through, so the shape is known rather than estimated. paths and crates remain EMPTY on this record and node.py exposes no write for them -- that half is BLOCKED on tooling, and the scope is stated in the objective instead.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 55,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 20
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 55
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "by": "planner-repair-r7",
+      "basis": "Applying the re-derivation already recorded in this node sizing_rederived block, which had been computed and then left unapplied so the graded sizing field still read all zeros. One signature change plus the pass-through on crates/hylla-runtime/src/routes.rs, the same file and seam D25-R3b threads task_text through.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 55,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 20
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 55
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-02T17:00:00Z",
+      "by": "orchestrator",
+      "basis": "re-derived by the D25-R lane planner; node.py sizing APPENDS rather than replacing, so this entry supersedes the earlier measurement rather than editing it",
       "derived": {
         "prod_symbols": 1,
         "prod_loc": 20,

@@ -23,7 +23,6 @@
   ],
   "acceptance": [
     "THE ORACLE: a settings.db opened at SCHEMA_VERSION 11 with pre-existing harness_profiles and prompt_templates rows migrates to the new version, and after the migration EVERY pre-existing row is still readable AND an agent_routes row written before a simulated abort is either wholly present or wholly absent on reopen. The survivor read and the all-or-nothing read are the one observation: the database reopened after the abort.",
-    "GUARD: the migration runs in a transaction opened with IMMEDIATE behavior, so a concurrent writer cannot upgrade a deferred read into a mid-migration write.",
     "GUARD: every shipped DDL_V block below the new one is byte-unchanged. crates/hylla-settings/src/migrate.rs:22 states a released DDL block is FROZEN.",
     "GUARD: agent_type is the key and it is NOT NULL with no default. A route row with an absent agent_type is refused by the schema, not silently keyed to an empty string.",
     "GUARD: any AgentRoute field D25-R0 classified as FORK is absent from this table. A column minted to hold an unruled field is the compiled-in policy HYLLA.md section 1 forbids."
@@ -55,18 +54,25 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(migrate)\"",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(routes)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: change the migration transaction from IMMEDIATE to DEFERRED and drop the all-or-nothing wrapper around the route insert. The crash-replay case MUST FAIL by reading a partial row on reopen. Revert before reporting.",
-    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: have the new DDL block recreate harness_profiles instead of only adding agent_routes. The survivor read of the pre-existing profile row MUST FAIL. Revert before reporting.",
-    "THE COMPOUND MUTATION DOES NOT ISOLATE IMMEDIATE. Dropping the all-or-nothing wrapper is what the crash-replay case observes; changing IMMEDIATE to DEFERRED while KEEPING one transaction preserves the single-connection result and stays green. Either name a second falsifier that changes ONLY the lock mode and reddens under a named CONCURRENT writer, or split IMMEDIATE out -- it is a second seam with its own state (DL-241), and a clause carrying its own falsifier is a second oracle (DL-242).",
-    "THE FROZEN-DDL CLAUSE HAS NO OBSERVER. 'every shipped DDL_V block below the new one is byte-unchanged' is graded by neither nextest command. Add: git diff -U0 -- crates/hylla-settings/src/migrate.rs must show no hunk touching any DDL_V block below the new one. A guard whose instrument no command runs is not a guard."
+    "NARROWEST COMMAND, part 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E 'test(migrate)'. Report the SELECTED test names AND the count; a zero-selection run is a FAILED run, never a pass.",
+    "NARROWEST COMMAND, part 2: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E 'test(routes)'. Same reporting rule.",
+    "SERIALIZER, NAMED: -p hylla-settings is also run by D25-R2 (test(routes)) and by D25-R1b (test(migrate)), under the ONE standing /private/tmp/hylla-gate target dir. D25-R2 is blocked_by this node and D25-R1b is blocked_by both, so the three are strictly serial on that crate suite and are never co-scheduled. No other live node in this cascade runs -p hylla-settings.",
+    "FALSIFIER 1, RUN IT AND OBSERVE RED. MUTATION: drop the all-or-nothing wrapper around the agent_routes insert, leaving the migration transaction exactly as it is. STATE IT LEAVES: an aborted write can persist a partial route row. OBSERVING ASSERTION: the all-or-nothing read of the reopened database, asserting the row is wholly present or wholly absent; it is REACHED because the survivor read runs first and is unaffected by this mutation, so nothing panics before it. STAYS GREEN: the survivor read and all three GUARDs -- the DDL blocks, the agent_type NOT NULL constraint and the FORK-column absence are all schema properties this mutation does not touch. Revert before reporting.",
+    "FALSIFIER 2, RUN IT AND OBSERVE RED. MUTATION: have the new DDL block recreate harness_profiles instead of only adding agent_routes. STATE IT LEAVES: the pre-existing profile row is gone after migration. OBSERVING ASSERTION: the survivor read of the pre-existing harness_profiles row; it is REACHED because it runs immediately after the migration returns Ok, which it still does. STAYS GREEN: the all-or-nothing read, which concerns a row written after the migration and is indifferent to what the migration destroyed -- which is exactly why both halves are named in one oracle rather than one standing for the other. Revert before reporting.",
+    "THE FROZEN-DDL CLAUSE HAS NO SUITE OBSERVER, so it gets an explicit instrument: git diff -U0 -- crates/hylla-settings/src/migrate.rs must show no hunk touching any DDL_V block below the new one. Report the diff. A guard whose instrument no command runs is not a guard.",
+    "THE IMMEDIATE-LOCK-MODE SEAM IS NO LONGER THIS NODE. It was a clause here whose falsifier this plan could not supply -- changing IMMEDIATE to DEFERRED while KEEPING one transaction preserves the single-connection result and stays green against every assertion above, so the only mutation that reddens it needs a SECOND CONNECTION and therefore a different observer and different state. Under DL-241 that is a second seam and under DL-242 a clause carrying its own falsifier is a second oracle, so it was SPLIT OUT into D25-R1b rather than left as a choice delegated to the builder. Nothing here grades lock mode; D25-R1b does, and is blocked_by this node."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-repair-r7-R-lane",
+      "body": "validation_plan[4] DELEGATED A DECISION TO THE BUILDER AND IS GONE. It said: either name a second falsifier that changes ONLY the lock mode and reddens under a named CONCURRENT writer, or split IMMEDIATE out. Under DL-242 that is a PLANNER defect -- a droplet whose falsifier says invent another falsifier or split this node is not dispatchable -- so the choice is MADE here: SPLIT. The IMMEDIATE clause left this node acceptance and became D25-R1b, blocked_by this node and D25-R2. WHY SPLIT RATHER THAN SUPPLY A MUTATION: every observation on this node is one connection reopened after an abort, and lock mode is invisible to all of them -- DEFERRED with one transaction preserves the single-connection result. Reddening it needs a SECOND live connection, which is different state and a different observer: a second seam under DL-241 and a second oracle under DL-242. acceptance dropped from five clauses to four; the four survivors are byte-unchanged. validation_plan was rebuilt: both falsifiers now carry the full section 6.4b tuple, FALSIFIER 1 is no longer COMPOUND (it drops only the all-or-nothing wrapper, since the lock-mode half moved out), the -p hylla-settings serializer against D25-R2 and D25-R1b is named, and the frozen-DDL git-diff instrument is kept verbatim."
+    }
+  ],
   "outcome": null
 }

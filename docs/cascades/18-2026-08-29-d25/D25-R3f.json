@@ -56,6 +56,11 @@
       "ts": "2026-08-30T01:33:28Z",
       "author": "orchestrator",
       "body": "The checker caught the repair half-done: I declared crate hylla-cli while owning paths only in hylla-mcp, and hylla-mcp does not depend on hylla-cli, so acceptance clause 1 -- the cross-crate reachability claim -- had nowhere it could be written. A hylla-cli path is now declared. This is the second time on this node that a scope field lagged the claim; the claim is cross-crate, so the scope has to name both sides."
+    },
+    {
+      "ts": "2026-09-01T00:00:00Z",
+      "author": "planner-repair-r7-R-lane",
+      "body": "THE HOP THIS NODE DOES NOT OWN NOW HAS AN OWNER: D25-R3g. The r7 lens was right that this node only compiles a CLI caller that OBTAINS a schema. It cannot own more: it is blocked_by D25-R3b and D25-R3e is blocked_by IT, so this node runs BEFORE the resolver signature takes an inventory and cannot feed one into a parameter that does not exist yet. Scope here is unchanged and correct -- the public schema-bearing producer and its schema fidelity. D25-R3g, blocked_by D25-R3e and therefore transitively behind this node, is the production wire in crates/hylla-cli that calls this producer and passes the result to the resolver. Note for the builder: R3g also writes crates/hylla-cli/src/cmd/mod.rs, which this node owns first, so the module registration this node adds must not be assumed to be the only one."
     }
   ],
   "outcome": null
