@@ -22,8 +22,8 @@
   ],
   "acceptance": [
     "Names ONE host crate for the summary consumer and, for each of the four surfaces, the exact dependency line that must be added to that crate manifest, or states that the surface is already reachable. Alternatives considered are named with the reason each was rejected, and a genuine tie is escalated as a FORK rather than picked.",
-    "REPORTS THE PROMPT-TEMPLATE SEEDING FORK, which blocks D25-S1c's fixture rather than its design. crates/hylla-settings/src/migrate.rs:77 creates prompt_templates and NO migration inserts a row, while crates/hylla-llm/src/prompts/mod.rs:143-163 holds nineteen compiled bodies. HYLLA.md section 1 requires our defaults to ship as user-editable DEFINITIONS, so those nineteen belong in the table as seeded rows - but WHERE the seeding happens (a migration, a hylla prompt seed command, a downloadable packaging asset) is unruled. This node names the candidates and the cost of each; the orchestrator rules.",
-    "REPORTS WHAT hylla-cli CAN NAME. crates/hylla-cli/Cargo.toml carries hylla-runtime at :34 and hylla-audit at :35 and carries NO hylla-harness and NO lagom-config, so AgentRoute, SpawnCredentials, Policy and UpstreamCommand are unreachable from the chosen host. For each of D25-S1c, D25-S2c and D25-S3c, state which types its oracle may name and which property must move into a hylla-runtime child instead.",
+    "SETTLES THE PROMPT-SEEDING FORK AS A BINARY CHOICE WITH ITS COST, and it must NOT be left as an open question a build node then inherits. The two facts that decide it are re-derived from bytes: (i) NO code path inserts into prompt_templates except SettingsDb::prompt_upsert (crates/hylla-settings/src/prompt.rs:33-55) - no migration, no packaging asset, no CLI - so a freshly migrated settings.db has ZERO rows and every summary fails loud on SettingsError::PromptNotFound (crates/hylla-settings/src/prompt.rs:82); (ii) the DDL PK is (node_type, action) with NO profile column (crates/hylla-settings/src/migrate.rs:77-83) while HYLLA.md section 1 / DL-253 key templates by node-TYPE x ACTION x PROFILE. BRANCH A - a build node seeds the nineteen compiled bodies now, which writes shipped defaults against a key the ratified profile axis already says is wrong, and those rows must be rewritten by the profile-column migration. BRANCH B - seeding is OUT OF SCOPE for this cascade: D25-S1c and D25-S2c fixtures call prompt_upsert themselves (S1c's oracle already REQUIRES an editable row), production keeps failing loud on a fresh install, and the ship-defaults-as-definitions obligation becomes a named row against the profile-column migration. The deliverable RECOMMENDS one branch and states, for the recommended branch, the exact fixture call each S build droplet makes and the exact production behaviour on a fresh migrated db. REFUTING OBSERVATION: an outcome that restates the fork without a recommendation, or that recommends seeding without naming which key the seeded rows carry.",
+    "REPORTS WHAT hylla-cli CAN NAME, re-derived from crates/hylla-cli/Cargo.toml: hylla-runtime at :34, hylla-audit at :35, hylla-settings at :31, hylla-enrich at :25 and hylla-llm at :28, with NO hylla-harness and NO lagom-config - so AgentRoute, SpawnCredentials, Policy and UpstreamCommand are unreachable from the chosen host, while ChatModel (crates/hylla-llm/src/traits.rs:113) IS reachable and therefore cannot be denied by crate structure. For each of D25-S1c, D25-S2c and D25-S3c, state which types its oracle may name, which property must move into a hylla-runtime child instead, and - for S2c - confirm that its ChatModel denial is carried by an observer rather than by the dependency graph.",
     "States whether the chosen host creates a dependency CYCLE. hylla-enrich is consumed by hylla-cli and hylla-mcp, so an edge from hylla-enrich into hylla-harness or hylla-runtime is checked against every existing reverse edge before it is proposed.",
     "Zero production LOC changed and zero manifest lines written. This node reports the edits; the orchestrator makes them."
   ],
@@ -45,6 +45,30 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "the ready predicate reading node.enrichment off the committed band"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:33",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "prompt_upsert - the ONLY insert into prompt_templates anywhere; a fixture can call it, nothing seeds through it"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:77",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "prompt_templates DDL - PK (node_type action) with NO profile column while DL-253 keys by profile too"
+    },
+    {
+      "ref": "crates/hylla-settings/src/prompt.rs:82",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PromptNotFound - the fail-loud miss a fresh migrated db returns for every summary"
+    },
+    {
+      "ref": "crates/hylla-cli/Cargo.toml:28",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "hylla-llm is a direct dep of the host crate - ChatModel is nameable and cannot be structurally denied"
     }
   ],
   "sizing": {
@@ -54,14 +78,27 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -p hylla-enrich --depth 2",
-    "read-only research otherwise - no production edit"
+    "READ-ONLY RESEARCH. No production edit, no manifest line written.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -p hylla-enrich --depth 2 and cargo tree -p hylla-cli --depth 1, to state reverse edges from bytes rather than from memory. These are read-only Cargo metadata invocations and collide with no sibling suite.",
+    "SEEDING FORK, the two byte checks the deliverable must show: rg for 'INSERT INTO prompt_templates' across crates/ app/src-tauri/src packaging/ - the ONLY hit must be crates/hylla-settings/src/prompt.rs:42, and any second hit REFUTES branch B's premise; and read crates/hylla-settings/src/migrate.rs:77-83 to confirm the PK is (node_type, action) with no profile column, which is what makes branch A write defaults against a superseded key.",
+    "OUTCOME OBLIGATION: this node's outcome carries the RECOMMENDATION and the orchestrator's ruling request explicitly. A null outcome, or an outcome that reports the fork without recommending a branch, FAILS acceptance[1] - the round-7 finding was precisely that seeding was reported and then owned by nobody."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-01T21:20:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "R7 BLOCKING, PROMPT SEEDING: the clause no longer merely REPORTS the fork - it must SETTLE it with a recommendation, and a null-or-fork-only outcome now FAILS acceptance[1] by its own text. RE-DERIVED FROM BYTES: the only INSERT into prompt_templates in the whole tree is crates/hylla-settings/src/prompt.rs:42 inside prompt_upsert (:33-55); crates/hylla-settings/src/migrate.rs:77-83 creates the table with PK (node_type action) and NO profile column; the miss is SettingsError::PromptNotFound at prompt.rs:82; the only production readers of the table are editor surfaces (crates/hylla-fe-api/src/bin/devserver.rs:1000 prompt_list and app/src-tauri/src/settings_cmds.rs:265/:310). PLANNER RECOMMENDATION, for the orchestrator to rule: BRANCH B. Seeding is out of D25 scope because the table's key is ALREADY known wrong against DL-253's node-type x action x PROFILE requirement, so seeding the nineteen compiled bodies now would ship default DEFINITIONS against a superseded PK and oblige a rewrite at the profile-column migration. Nothing in this cascade is blocked by that: D25-S1c's oracle already REQUIRES an editable settings row and therefore already seeds via prompt_upsert, and D25-S2c's validation_plan now carries the same precondition explicitly. What branch B leaves open is a REAL conformance gap - a fresh install has no reachable declared prompt, so summary generation fails loud - but that behaviour VIOLATES no invariant (fail-loud with no fallback is exactly HYLLA.md section 1) and belongs to the profile-axis work, not here. IF THE ORCHESTRATOR RULES BRANCH A instead, the owed node is a build droplet - proposed id D25-S0b, host hylla-settings plus a hylla-cli subcommand, paths crates/hylla-settings/src/prompt.rs and crates/hylla-cli/src/cmd/prompt.rs, oracle: after running the seed surface against a freshly migrated settings.db, prompt_get(node_type, 'summarize') returns the shipped body for every declared node type and EDITING a seeded row then re-running the seed does NOT overwrite the user's edit. It would run -p hylla-settings and -p hylla-cli and therefore SERIALIZES against the whole S lane, which already shares -p hylla-cli. I did NOT mint it: three agents are writing this directory concurrently."
+    },
+    {
+      "ts": "2026-09-02T15:40:00Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING ON THE PROMPT-SEEDING FORK: OPTION B. Seeding is OUT OF D25's scope. S1c/S2c fixtures prompt_upsert their own rows (S1c's oracle already requires an editable row), and production KEEPS FAILING LOUD on a missing template. THREE REASONS, in order of weight. (1) THE KEY IS SUPERSEDED: byte-verified at crates/hylla-settings/src/migrate.rs:77-83, prompt_templates PRIMARY KEY is (node_type, action) with NO profile column, while DL-253 makes PROFILE a first-class axis of the prompt key - per node-TYPE x ACTION x PROFILE. Seeding now writes rows against a key the ruling already supersedes, and every row would be rewritten at the profile-column migration. Paying twice to ship something wrong in the interim is not a trade worth making. (2) FAILING LOUD VIOLATES NO INVARIANT - it IS the invariant. HYLLA.md section 1 says there is NO generic fallback, a missing type is fail-loud, and a profile NEVER silently falls back to another profile's body. An empty table producing PromptNotFound is the specified behaviour, not a defect. (3) HARDCODES-NOTHING CUTS AGAINST OPTION A more than it looks: our defaults must ship as DOWNLOADABLE, USER-EDITABLE DEFINITIONS, never as compiled-in behaviour. A build node INSERTing compiled default bodies into settings.db at migration time is closer to compiled-in than to a definition asset, so option A would trade a scoping problem for a first-rule problem. WHAT IS OWED, AND IT IS NOT DROPPED: shipping default prompt DEFINITIONS is a real product gap and is now a NAMED ROW against the profile-axis work rather than an unowned residual - see docs/HANDOFF.md. D25-S0b is NOT minted. If the developer overturns this, the remedy is exactly the D25-S0b spec recorded in the comment above."
+    }
+  ],
   "outcome": null
 }

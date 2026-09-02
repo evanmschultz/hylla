@@ -92,6 +92,11 @@
       "ts": "2026-09-02T15:00:01Z",
       "author": "orchestrator",
       "body": "OWED EDIT DISCHARGED: crates set to ['hylla-cli'] via node.py replace --field crates, matching the paths rewrite to crates/hylla-cli/src/cmd/enrich.rs. The comment recording this as a non-writable field was mistaken - node.py replace DOES write 'crates', as it writes 'paths'."
+    },
+    {
+      "ts": "2026-09-01T21:35:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "R7 REPAIRS LANDED IN THE GRADED FIELDS. (1) acceptance[0] now binds the STORED BYTES to the spawned process via a run-minted nonce in Enrichment.summary (crates/hylla-model/src/enrichment.rs:75), carried out of child stdout by TextParser::finalize (crates/hylla-harness/src/parse/text.rs:42-53). (2) acceptance[1] is demoted in its own text to a SUBORDINATE guard that cannot establish DL-193, closing the round-7 finding that a negative constraint was being treated as completion evidence: spawn-plus-ChatModel satisfied it. (3) validation_plan[2]'s conjunction now requires the nonce, not merely a shared run id, and says why a shared id alone is insufficient. (4) A SECOND GUARD OBSERVER is added for the ChatModel denial, because crates/hylla-cli/Cargo.toml:28 carries hylla-llm - unlike AgentRoute and the lagom types, ChatModel (crates/hylla-llm/src/traits.rs:113) is NOT denied by the dependency graph and needs an observer. (5) objective: verdict.rs citation corrected - :206 is self.chat.generate inside ChatAnalogyJudge::judge (:203-214); :194 is prompts::lookup inside build_prompt. Byte-verified. (6) validation_plan[3] now names SettingsDb::prompt_upsert (crates/hylla-settings/src/prompt.rs:33-55) as the ONLY insert into prompt_templates anywhere in the tree, so the seed step is executable rather than aspirational. STILL OWED, NON-WRITABLE: the crates field names hylla-enrich and hylla-runtime while every live child writes crates/hylla-cli/src/cmd/enrich.rs - replacement is a one-element list holding hylla-cli. NOT MINE, REPORTED: the seeding fork itself needs an orchestrator RULING (see D25-S0 comment) - the recommendation is that seeding stays out of D25 because prompt_templates has no DL-253 profile column."
     }
   ],
   "outcome": null

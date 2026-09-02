@@ -67,8 +67,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(enrich)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: substitute a compiled internal AgentRoute when the summary route lookup misses. The deleted-row case MUST FAIL by summarizing anyway. Revert before reporting."
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(enrich)'. D25-S1c and D25-S2c run the IDENTICAL command; this node is blocked_by D25-S2c, so the three are serial and never co-scheduled.",
+    "FALSIFIER 1, RUN IT AND OBSERVE RED. MUTATION: when the summary route lookup MISSES, substitute a compiled internal AgentRoute instead of returning the typed error. STATE LEFT: after the agent_routes row is deleted the second run resolves anyway, spawns, and writes an enrichment. OBSERVING ASSERTION: acceptance[0]'s post-deletion pair - the typed error naming the agent_type AND the corpus row unchanged; REACHED because the deletion case still executes the same call and still re-reads the node. STAYS GREEN: acceptance[1], because the profile lookup is untouched; acceptance[2], because a compiled AgentRoute lives in hylla-runtime and adds no forbidden name under crates/hylla-cli/src.",
+    "FALSIFIER 2, THE PROFILE-DECOY MUTATION, RUN IT AND OBSERVE RED - and it is unfalsifiable without the seeded decoys, which is why they are a fixture obligation rather than prose. MUTATION: make the profile lookup fall back to the first harness_profiles row (or to the row named claude) when the profile the route names has no row. STATE LEFT: with claude, codex and omp seeded and the route naming a FOURTH, absent profile, the run resolves onto the claude row and spawns a substitute agent instead of refusing. OBSERVING ASSERTION: acceptance[1]'s typed refusal naming the PROFILE; REACHED because the fixture seeds the decoys BEFORE the resolver runs (crates/hylla-settings/src/harness.rs:250 seed_default_harness_profiles, or direct inserts), so the lookup has rows to fall back ONTO and the mutated path returns a profile rather than an error. AGAINST AN UNSEEDED TABLE THIS MUTATION STAYS GREEN - correct refusal and broken fallback both fail for the same empty-table reason - which is exactly the vacuity this step exists to close. STAYS GREEN: acceptance[0], because the route row is present and resolution succeeds; acceptance[2], because no forbidden type name is introduced.",
+    "Revert each mutation before reporting. Record both RED outputs, naming the assertion that failed and the ones that stayed green."
   ],
   "unknowns": [],
   "seams": [],
@@ -80,6 +82,11 @@
       "ts": "2026-08-30T01:33:11Z",
       "author": "orchestrator",
       "body": "THE PREMISE WAS FALSE AND ITS GUARD WAS THEREFORE VACUOUS -- flagged at round 4, still unrepaired at round 5, corrected now. Because the table is EMPTY on a raw migrated DB, the CORRECT missing-profile refusal and a BROKEN fall-back-to-claude resolver fail for the SAME reason, so the guard could not distinguish the defect it exists to catch. The fixture must therefore SEED explicitly -- calling seed_default_harness_profiles, or inserting rows -- before the guard means anything. D25-R3 carries the repaired test obligation; this node did not, and now says so. Anchor :409 was drift (it is updated_at inside row_to_profile); default_profiles is :416."
+    },
+    {
+      "ts": "2026-09-01T21:30:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "R7 FINDING CLEARED: THE PROFILE-DECOY MUTATION IS NOW A PRESCRIBED EXECUTED FALSIFIER, not prose. Round 4 moved the decoy-seeding OBLIGATION into acceptance[1] but left validation_plan carrying a single falsifier (the compiled-route substitution), so the guard the decoys exist to make non-vacuous had NO mutation that turns it red - which is why the round-7 lens still reported it absent. validation_plan now carries FALSIFIER 2: a fall-back-to-first-row (or fall-back-to-claude) profile resolver, with the full 6.4b tuple, and it states explicitly that the SAME mutation stays GREEN against an unseeded harness_profiles table - the vacuity the fixture obligation closes. Re-derived: crates/hylla-settings/src/harness.rs:250 seed_default_harness_profiles is an explicitly called method; production callers remain crates/hylla-fe-api/src/bin/devserver.rs:517 and app/src-tauri/src/hylla.rs:344 only. The narrowest command is unchanged and the S-lane serialization (S1c then S2c then S3c on -p hylla-cli) is named in step 1."
     }
   ],
   "outcome": null

@@ -23,9 +23,11 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "THE ORACLE: against a real on-disk libsql corpus holding one node with no summary, driving the consumer once leaves that node enrichment field POPULATED when the node is re-read from the committed band after the write. The corpus row is the evidence; the returned value is not. A second node left out of the feed stays unsummarized in the same test, so the write is targeted rather than blanket.",
-    "GUARD: the text was produced by a SPAWN, evidenced by a durable audit row in a real on-disk audit.db attributable to that run. A ChatModel call mints no agent audit row, so its absence would fail this guard - which is how DL-193 is made observable rather than asserted.",
-    "GUARD: an agent that returns no usable summary leaves the corpus UNCHANGED and surfaces the real error upward. A half-written enrichment is worse than none."
+    "THE ORACLE, AND IT BINDS THE STORED BYTES TO THE SPAWNED PROCESS: the fixture declares a harness profile whose argv is a real executable printing a NONCE the test mints at run time (a fresh uuid per run, reachable ONLY through that declared argv) under output_mode text, where crates/hylla-harness/src/parse/text.rs:42-53 joins child stdout into RunOutcome.result_text. After ONE consumer run against a real on-disk libsql corpus holding one unsummarized node, the node re-read off the committed band carries that EXACT nonce inside Enrichment.summary (crates/hylla-model/src/enrichment.rs:75). The corpus row is the evidence; the returned value is not. REFUTING OBSERVATION: a populated summary WITHOUT the nonce - which is exactly what a ChatModel-sourced summary, a compiled body, or a canned string yields, because none of them can emit a value that exists only in this run's declared argv. An audit row proves a spawn HAPPENED; only this clause proves the spawn produced the BYTES.",
+    "GUARD, may only say NO: the spawn is durably recorded - a run row exists in a real on-disk audit.db for the same run id the consumer spawned under (crates/hylla-audit/src/lib.rs:593 run, :609 run_lifecycle). This clause is SUBORDINATE to the oracle and can never establish DL-193 alone: an implementation that spawns and then overwrites the text from another source still leaves this row. It refuses the no-spawn-at-all case and nothing more.",
+    "GUARD, may only say NO: NO ChatModel call is on the summary path. ChatModel is NAMEABLE here - crates/hylla-cli/Cargo.toml:28 carries hylla-llm and the trait is crates/hylla-llm/src/traits.rs:113 - so crate structure CANNOT deny it and the denial must be OBSERVED. The observer is a source assertion over the consumer module's own bytes via include_str! of crates/hylla-cli/src/cmd/enrich.rs, failing on any occurrence of ChatModel, OpenAiCompat, AnalogyJudge or .generate(. Sound because the two clauses cover different violations: the oracle refuses ChatModel-SOURCED bytes, this clause refuses a ChatModel call running BESIDE a conforming spawn.",
+    "GUARD, may only say NO: an agent that returns no usable summary leaves the corpus UNCHANGED and surfaces the real error upward. A declared argv that prints nothing yields result_text = None by construction (crates/hylla-harness/src/parse/text.rs:42-43, test at :155), so the empty case is fixture-declarable rather than mocked. A half-written enrichment is worse than none.",
+    "GUARD, may only say NO: the write is targeted, not blanket - a second unsummarized node left OUT of the feed in the same test is still unsummarized when re-read off the committed band after the run."
   ],
   "context_blocks": [
     {
@@ -45,6 +47,30 @@
       "anchor_state": "new",
       "kind": "code",
       "label": "the summary consumer D25-S1c started"
+    },
+    {
+      "ref": "crates/hylla-harness/src/parse/text.rs:42",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "TextParser::finalize - joins child stdout into result_text; empty output yields None"
+    },
+    {
+      "ref": "crates/hylla-model/src/enrichment.rs:75",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Enrichment.summary - the stored bytes the nonce must appear in"
+    },
+    {
+      "ref": "crates/hylla-llm/src/traits.rs:113",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "ChatModel - NAMEABLE from hylla-cli via Cargo.toml:28 so the denial must be observed and not assumed"
+    },
+    {
+      "ref": "crates/hylla-audit/src/lib.rs:593",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AuditDb::run - the run-row lookup backing the subordinate spawn guard"
     }
   ],
   "sizing": {
@@ -54,15 +80,43 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(enrich)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: submit the summary without spawning, using a canned string. The audit-row guard MUST FAIL, because no agent run row exists to attribute it to. Revert before reporting.",
-    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: write the enrichment before checking the agent produced usable output. The empty-output case MUST FAIL by leaving the corpus changed. Revert before reporting."
+    "NARROWEST COMMAND, and it is the SERIALIZER for this lane: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(enrich)'. D25-S1c and D25-S3c run the IDENTICAL command, so the three are serial by blocked_by (S2c after S1c, S3c after S2c) and never co-scheduled.",
+    "FALSIFIER 1, THE DL-193 ONE, RUN IT AND OBSERVE RED. MUTATION: keep the spawn exactly as written and keep the audit recording, but take the submitted text from a ChatModel (hylla_llm::OpenAiCompat implements it at crates/hylla-llm/src/openai_compat.rs:232) instead of RunOutcome.result_text. STATE LEFT: the child still runs and still prints the nonce, the audit run row still exists, the corpus row is still populated - with chat bytes. OBSERVING ASSERTION: acceptance[0]'s assert that Enrichment.summary CONTAINS the run nonce, read back off the committed band; REACHED because the run still returns Success and the submit still executes, so the read-back returns Some and the containment check evaluates. acceptance[2]'s include_str! observer also goes red on the new ChatModel/OpenAiCompat name. STAYS GREEN, AND THIS IS THE POINT: acceptance[1]'s audit-row guard, because the spawn genuinely happened - it demonstrates that the audit row alone cannot discriminate the violation. acceptance[4] stays green (second node untouched).",
+    "FALSIFIER 2, RUN IT AND OBSERVE RED. MUTATION: submit a canned constant String and do not spawn at all. STATE LEFT: corpus populated, NO audit run row for any run id. OBSERVING ASSERTION: acceptance[1]'s audit-db lookup returning None; REACHED because the consumer still completes and the test still queries audit.db. acceptance[0] goes red too, for the independent reason that the constant carries no nonce - both are correct, and the DISCRIMINATING assertion for this mutation is the audit lookup. STAYS GREEN: acceptance[2] (no chat symbol added) and acceptance[4] (second node untouched).",
+    "FALSIFIER 3, RUN IT AND OBSERVE RED. MUTATION: write the enrichment BEFORE checking the agent produced usable output - i.e. submit result_text.unwrap_or_default(). STATE LEFT: the empty-output fixture (argv printing nothing, result_text = None per crates/hylla-harness/src/parse/text.rs:42-43) now writes an EMPTY summary onto the node. OBSERVING ASSERTION: acceptance[3]'s corpus-unchanged assert on the empty-output case; REACHED because that fixture's run reaches the submit call under the mutation. STAYS GREEN: acceptance[0] and acceptance[1] on the nonce fixture, which is a separate case whose output is non-empty and whose spawn is untouched; acceptance[2] adds no chat symbol.",
+    "PROFILE FIXTURE PRECONDITION, or acceptance[0] cannot run at all: crates/hylla-settings/src/harness.rs:250 seed_default_harness_profiles is an explicitly called method - no migration and no crates/hylla-cli/src/cmd/common.rs open_settings_db invokes it - so the fixture MUST insert the nonce-printing profile row itself before the resolver runs.",
+    "PROMPT FIXTURE PRECONDITION: crates/hylla-settings/src/migrate.rs:77-83 creates prompt_templates EMPTY and no code path inserts a row except SettingsDb::prompt_upsert (crates/hylla-settings/src/prompt.rs:33-55), so the fixture MUST prompt_upsert the (node_type, action) row before the run or it fails loud on SettingsError::PromptNotFound (crates/hylla-settings/src/prompt.rs:82). Seeding of shipped default definitions is NOT owned here - see D25-S0."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-01T21:10:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "R7 BLOCKING CLEARED: SPAWN OUTPUT IS NOW BOUND TO THE STORED BYTES. Before, acceptance[1] evidenced the spawn by an audit row only, so an implementation that spawned (row minted) and then took the summary from a ChatModel PASSED - the exact DL-193 violation the clause existed to forbid. acceptance[0] now requires a run-minted NONCE, reachable only through the fixture's declared argv, to appear VERBATIM in Enrichment.summary (crates/hylla-model/src/enrichment.rs:75) read back off the committed band; text output_mode carries child stdout into RunOutcome.result_text at crates/hylla-harness/src/parse/text.rs:42-53, byte-verified. The audit-row clause is demoted to a subordinate GUARD that states in its own text that it cannot establish DL-193. RECORD-OR-DENY, second half: STRUCTURAL DENIAL IS NOT AVAILABLE - crates/hylla-cli/Cargo.toml:28 carries hylla-llm, so ChatModel (crates/hylla-llm/src/traits.rs:113) is nameable from the host crate and cannot be made unreachable by dependency shape. Denial is therefore OBSERVED twice: positively by the nonce (ChatModel bytes cannot carry it) and negatively by an include_str! source observer over crates/hylla-cli/src/cmd/enrich.rs. validation_plan FALSIFIER 1 is the DL-193 mutation itself - spawn kept, bytes taken from OpenAiCompat (crates/hylla-llm/src/openai_compat.rs:232) - and its recorded tuple names the audit guard as STAYING GREEN, which is the demonstration that the old clause was blind. All three falsifiers now carry the full 6.4b tuple: mutation, state left, observing assertion plus why it is REACHED, and which assertions stay GREEN with reasons."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T21:40:00Z",
+      "by": "planner",
+      "basis": "test_loc raised 130 to 175: the acceptance array now carries a nonce-printing declared-argv fixture, an empty-output fixture, a second untouched node, and an include_str! source observer. Production side unchanged - the binding is an assertion over bytes the consumer already writes.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 80,
+        "test_loc": 175,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 130,
+          "measured": 175
+        }
+      }
+    }
+  ]
 }
