@@ -1031,9 +1031,13 @@ refuting IS the verdict. Re-derive by matching twins to targets WITHIN a cascade
 `supported (SUPERSEDED by the paired refutation)` and are swept in by the loose match. Also collapse
 per-target: up to four `-r2`/`-r3` twins can stand against ONE target. Cascade 10 is **26** targets,
 not the 73 twins a naive count reports.
-**THE CHEAP NEXT STEP, NOT YET DONE:** a mechanical supersession pass asking *"does a later `-rN`
-target under a SUPPORTED twin cover this one?"* — hit incidentally several times and likely to retire a
-further slice for almost no cost. **Do that BEFORE triaging further.**
+**THE SUPERSESSION PASS IS DONE and moved the number again: 20 targets RETIRED, leaving 115 DISTINCT
+TARGETS genuinely open.** The rule: group twins by (cascade, target, lens family), take the LATEST
+round, and if that round is SUPPORTED the earlier refutation is superseded. Spread of the remaining 115:
+`10`=22 · `17`=25 · `23`=16 · `25`=8 · `15`=7 · `12`=5 · `07`=4 · `09`=4 · `29`=4 · `03`=3 · `18`=3 ·
+`27`=3 · `13`=2 · `28`=2 · `31`=2 · `01`=1 · `06`=2 · `11`=1 · `26`=1.
+**So the honest progression is 269 (naive) → 131 (dedup + drop superseded proof twins) → 115 (latest
+round supported). Re-derive rather than trusting any of those three.**
 **A SAMPLING WARNING THAT MATTERS MORE THAN THE COUNT:** a 16-target byte-verified sample skewed
 heavily ALREADY-FIXED, and that is an ARTIFACT — the items cheap to settle are exactly those whose
 defect is a single byte-checkable predicate, which correlates with having been fixed. **The
