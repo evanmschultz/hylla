@@ -2677,6 +2677,7 @@ name = "hylla-runtime"
 version = "0.1.0"
 dependencies = [
  "hylla-audit",
+ "hylla-config",
  "hylla-harness",
  "hylla-settings",
  "hylla-workflow",
