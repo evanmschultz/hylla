@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof lens on the fenced template body",
   "objective": "Grade PT-R1, landed at commit 3b8df390 in crates/hylla-llm/src/fence.rs and src/prompts/mod.rs. THE CLAIM: every registered template BODY carries, in the bytes an editor sees, an editor-facing WHY, a positional CLAUSE_MARKER, the HYLLA_DATA fence pair, and exactly ONE untrusted content slot. PromptKind::ALL was DELETED rather than rebuilt, and enumeration is now forced by rustc through per-enum FIRST/next chains. You are the PROOF half. YOU HOLD NO WRITE TOOL: do not claim an executed mutation; REPORT any clause you cannot discharge by reading.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "PT-R1"
