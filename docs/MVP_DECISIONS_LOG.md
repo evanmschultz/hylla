@@ -10172,3 +10172,97 @@ droplet.
 entry; a global `test.environment` replacing the per-file docblock; `@testing-library/jest-dom` added
 without a further ruling; a copyleft transitive appearing in the installed tree; the `PT-W15` oracle
 being re-scoped to the pre-load branch and still described as grading the per-row indication.*
+
+## DL-269 · T0 FK-1 IS RULED ARM (c), FK-2 IS RULED ARM (i) DECLARATION-DRIVEN — the tier-0 eviction ruling HANDOFF §0-START records as "unblocked and owed NOW" (orchestrator ruling 2026-09-02, flagged for developer review)
+
+**WHY THIS IS RULED NOW.** `T0-R1` and `T0-R2` are both `complete`, both returned RECOMMEND-not-decide
+verdicts, both were stream-audited before acceptance (40 and 64 calls, zero git mutations, zero
+out-of-scope, read-only), and the orchestrator byte-verified their decisive claims at the time. The
+recommendations have been sitting undecided while the cascade they gate — DL-207's LANE 1, which
+HANDOFF describes as **live silent corruption behind a green CLI** — could not re-plan. Deciding is
+the whole remaining step.
+
+**FK-1 → ARM (c).** A `NodeId`-RANGE predicate **ADDITIVE** to the existing `file_path` equality, in
+**UNION-of-arms form with FOUR ARMS EXACTLY**. Arm (c) is ~40 estimated production LOC over two files,
+reuses `idx_nodes_identity`, and its selection, foreign-exclusion, cross-branch behaviour and T0-F4
+compliance are all MEASURED rather than argued.
+
+**The rejected arms, with the reason each died — recorded so no future round re-opens them for free.**
+**(d)** whole-artifact restatement is **INADMISSIBLE on executed T0-P2 evidence**: 17 nodes, 6 edges
+and 7 embedding rows of a non-walked subdirectory SURVIVE it. **(b)** is **structurally impossible** —
+eviction reads the DB, not the batch, so a per-batch map cannot describe rows written by a PRIOR
+ingest; it degenerates to (a) plus 142 sites. **(a)** is 155 exhaustive literal sites plus a migration,
+a new index, 8 producer mints and a dual-key divergence class, and is **ENTIRELY UNPROBED** — its cost
+is not merely larger, it is unmeasured, which is the disqualifying property next to a measured
+alternative.
+
+**THE UNION-vs-OR QUESTION IS SEMANTIC, AND WAS ALREADY RULED.** T0-P1 measured the range predicate
+planning as `SCAN nodes` in single-statement `OR` form, while a UNION-of-arms form returns the
+IDENTICAL rows with four indexed SEARCHes. **UNION satisfies OR-EXTEND**: the constraint is that the
+`file_path` key is never REPLACED, which is semantic, not syntactic. **Both prefix arms are required —
+primary-only selects 5 of the 6 in-mechanism kinds**, and a loose range cross-hits `src/a.rs`, which is
+why the arm count is fixed at four rather than left to the builder.
+
+**FOUR CONDITIONS BIND ARM (c). THREE ARE RULED HERE; THE FOURTH IS A BUILD PRECONDITION.**
+1. **Four arms exactly.** Not "at least four", not "as many as needed" — the count is the ruling.
+2. **The bounds helper is SINGLE-SOURCED in `hylla-model`, beside `corpus_concept_namespace`.** A
+   second copy of the bounds is the failure mode this condition exists to prevent.
+3. **TWO test locks, both mandatory:** a PORT-LEVEL lock in `contract.rs` that forces the
+   `self_test.rs` adapter-path predicate to MIRROR it, plus a UNIT-LEVEL lock bracketing every
+   `NodeIdBuilder` composition. One lock alone permits the two predicates to drift apart, which is the
+   defect class the T0 revision rounds hit four times.
+4. **THE WORKING-ROW DELTA IS NOT RULED HERE AND MUST BE RULED BEFORE BUILD.** T0-R1 named it as a
+   condition on the recommendation, not on the arm choice, so it does not gate this ruling — but a
+   builder MUST NOT start arm (c) until it is decided. **It is owed on the T0 re-plan of `T0-D1`,
+   owner = orchestrator**, and analysis is in flight. Naming it here without an owner would be an
+   admitted residual rather than a dispositioned one.
+
+**FK-2 → ARM (i), IN DECLARATION-DRIVEN FORM, AND IT IS NOT MOOT.** `ingest.file_root_kinds` via
+`INGEST_DEFAULTS_TOML` through the hylla-config cascade, mirroring `PDF_GATE_DEFAULTS_TOML`, as a
+**UNION of two reads**: a kind-read over file roots (covers the paper corpus) plus `DISTINCT file_path`
+over open rows (covers build surfaces, whose NAME IS NOT THE PATH). FK-2 would be MOOT only if FK-1
+were ruled (a) or persisted-(b), because either subsumes it; **FK-1 is ruled (c), so FK-2 is live and
+decided rather than skipped.**
+
+**THE DECLARATION-DRIVEN FORM IS LOAD-BEARING, NOT A STYLE CHOICE.** A bare compiled kind allowlist is
+exactly the DL-196/DL-197 violation the falsification lens flagged BLOCKING on `T0-FORK`: a compiled
+constant a user cannot override by declaration violates HYLLA.md's FIRST rule even when its VALUE is
+the one we want. The declaration-driven form is what satisfies `T0-FORK`'s §1 acceptance clause.
+
+**WHY A `file_path`-DERIVED INVENTORY CANNOT BE THE ANSWER, MEASURED:** all 516 PDF rows in
+`FULL_nodes_final.tsv` carry `file_path` NULL as the sole distinct value, so any `file_path`-derived
+inventory is **structurally blind to the entire paper corpus**. And `file_segment` is the relative path
+VERBATIM at three mint sites, so the inventory needs NO id parsing — which is what kills arm (iii).
+
+**Arm (iii) REJECTED:** id→path is ambiguous at BOTH the path/child and prefix boundaries, and the only
+disambiguator is a filesystem probe of a file that NO LONGER EXISTS. **Arm (ii) HELD AS FALLBACK ONLY:**
+its torn-inventory failure mode — inventory committed, apply rolled back — **DELETES LIVE WINDOWS**,
+which is a strictly worse class than the defect being fixed. A fallback that can lose committed data is
+not a fallback anyone may reach for silently.
+
+**FK-2's TEST LOCK IS MANDATORY, NOT OPTIONAL:** every kind minted at a `FileOutcome::Built` root MUST
+appear in the resolved declaration, and `name` MUST equal the walked relative path.
+
+**TWO COSTS ARE UNMEASURED AND ARE CARRIED, NOT HIDDEN.** UNION wall-clock was NEVER measured — T0-R1's
+own falsifier calls this the real hole, and the evidence is query plans only. And there is **no index on
+`kind`**, so arm (i)'s HEAD read is O(open rows), also unmeasured. **Neither blocks this ruling**, under
+DL-111: a measured-goal performance number is not a capability veto, and the alternative to a
+measured-selection/unmeasured-latency arm is an arm that is unmeasured on BOTH axes. **Both are owed as
+MEASUREMENTS AT BUILD, on the same named node as the working-row delta** — a cost carried without an
+owner is a cost dropped.
+
+**SCOPE IS DL-208's, AND THE TWO SETS MUST NOT BE CONFLATED.** INVENTORY = **EIGHT** locator-less kinds
+across both pipelines. IN-MECHANISM TARGET SET = **SIX** — the inventory minus `code.ImportTarget` and
+`deps.Package.<ecosystem>`, both VERIFIED unreachable by any path-keyed eviction mechanism and owed
+their own orphan unit. **Never write "100% of doc nodes" (too broad) or "PDF-only" (too narrow):
+`doc.Section` mints a locator and evicts correctly.** Any fix may only **OR-EXTEND** the predicate —
+`contract.rs` asserts a locator-less node SURVIVES eviction.
+
+**WHAT HAPPENS NEXT:** `T0-D1` and `T0-D2` both carry mandatory re-plan triggers and were pre-scoped to
+a single arm — `T0-D1`'s three-file scope fits FK-1(c) ONLY — so both are re-planned FROM this ruling
+before any builder is dispatched.
+
+*Falsifiable: a build starting arm (c) before the working-row delta is ruled; a bounds helper existing
+in two places; either test lock absent; an arm count other than four; a compiled kind allowlist
+satisfying FK-2; arm (ii) reached without an explicit ruling; the six/eight sets conflated in any
+record; a predicate that REPLACES rather than extends the `file_path` key.*
