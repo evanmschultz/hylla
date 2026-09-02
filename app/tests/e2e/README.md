@@ -17,6 +17,21 @@ binds, so the fixture must already answer by then; and Vite waited on first turn
 devserver build into a Vite timeout. A Vite bound to no backend serves an empty state
 that reads as a silent false-PASS (HYLLA.md §9).
 
+## A failure leaves a trace, and the next run does not eat it
+
+Every run gets its own `test-results/run-<timestamp>/`, and a test that FAILS leaves
+`trace.zip` in its subdirectory there:
+
+```sh
+pnpm exec playwright show-trace test-results/run-<timestamp>/<test-dir>/trace.zip
+```
+
+Playwright empties `outputDir` before each run, so the per-run directory is what lets an
+intermittent failure still be read after the next run has started. The five most recent
+survive; older ones are pruned when a run starts. Tracing is not retry-gated, so nothing
+retries to produce it and no intermittent red is turned green. Screenshots are off — the
+trace carries DOM snapshots, network and sources, which is what a timeout is read from.
+
 ## Reuse is declared, never inferred from a socket
 
 By default the harness starts all three. If one of those ports is already bound the run

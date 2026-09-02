@@ -1,3 +1,4 @@
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
@@ -116,15 +117,54 @@ const embeddingsDeclarationEnv = {
 };
 
 /**
+ * How many prior run directories survive. A trace is only useful while the
+ * failure it captured is being chased, and keeping every one is a disk leak.
+ */
+const RETAINED_RUNS = 5;
+
+const runsRoot = path.join(import.meta.dirname, "test-results");
+
+/**
+ * One directory per run. Playwright EMPTIES `outputDir` before each run, so a
+ * shared one loses the previous failure's artifacts to the very next run —
+ * scoping the dir to the run is what makes a trace outlive the run after it.
+ * Per-run freshness stops depending on that wipe as a side effect: the
+ * directory is new, so no earlier run's state is in it to begin with.
+ *
+ * Minted ONCE in the runner process and carried to the workers through the
+ * environment. Workers re-import this file, so a stamp derived fresh here
+ * would differ per worker and split one run across several directories.
+ *
+ * `.last-run.json` lands here too, so `--last-failed` reaches only the run
+ * that wrote it.
+ */
+const runId =
+  process.env.HYLLA_E2E_RUN_ID ?? `run-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+const mintedRunId = process.env.HYLLA_E2E_RUN_ID === undefined;
+process.env.HYLLA_E2E_RUN_ID = runId;
+
+const runDir = path.join(runsRoot, runId);
+
+if (mintedRunId) {
+  // Ahead of `webServer`, which writes the settings db below into it.
+  mkdirSync(runDir, { recursive: true });
+  for (const stale of readdirSync(runsRoot)
+    .filter((entry) => entry.startsWith("run-"))
+    .sort()
+    .slice(0, -RETAINED_RUNS)) {
+    rmSync(path.join(runsRoot, stale), { recursive: true, force: true });
+  }
+}
+
+/**
  * The `settings.db` the devserver serves and `globalSetup` seeds kanban events
- * into. Lives under the output dir Playwright wipes BEFORE any `webServer`
- * starts, so a run never reads another run's events and nothing needs deleting
- * out from under an open connection.
+ * into. Lives in the run directory, so a run never reads another run's events
+ * and nothing needs deleting out from under an open connection.
  *
  * Exported through the environment because `globalSetup` and the workers read
  * it there; unset means no live kanban leg, which the spec self-skips on.
  */
-const settingsDbPath = path.join(import.meta.dirname, "test-results", "e2e-settings.db");
+const settingsDbPath = path.join(runDir, "e2e-settings.db");
 process.env.HYLLA_SETTINGS_DB = settingsDbPath;
 
 /**
@@ -141,9 +181,7 @@ process.env.HYLLA_SETTINGS_DB = settingsDbPath;
  */
 export default defineConfig({
   testDir: "./tests/e2e",
-  ...(isFe3bCanonicalRun
-    ? { outputDir: "../.hylla/fe3b-evidence" }
-    : {}),
+  outputDir: isFe3bCanonicalRun ? "../.hylla/fe3b-evidence" : runDir,
   // Seeds the kanban corpus ONCE before all projects fork — kanban_demo mints
   // deterministic EventIds, so concurrent seeders on one settings.db collide on
   // the append-only PK (see tests/global-setup.ts). Runs after the devserver is
@@ -156,7 +194,22 @@ export default defineConfig({
   reporter: "list",
   use: {
     baseURL: "http://localhost:1420",
-    trace: "on-first-retry",
+    // Recorded on a test's FIRST run, kept only where that run FAILED. The
+    // evidence needs no retry to exist, so obtaining it never turns an
+    // intermittent red green — a retry-gated mode captures nothing at all
+    // wherever `retries` is 0, which is every local run.
+    //
+    // Screenshots off: recording is paid by every test, passing ones included,
+    // and the filmstrip is the expensive half. This suite already saturates
+    // the CPU and its live flakes are timeouts, so overhead here buys more of
+    // the failures it is meant to explain. DOM snapshots, network and sources
+    // stay on — they are what a timeout is read from.
+    trace: {
+      mode: "retain-on-first-failure",
+      screenshots: false,
+      snapshots: true,
+      sources: true,
+    },
   },
   // Ordered: entries start one at a time, each ready before the next. The
   // devserver seeds through the real ingest path BEFORE it binds, so it dials
