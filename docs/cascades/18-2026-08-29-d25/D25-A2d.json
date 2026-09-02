@@ -1,0 +1,73 @@
+{
+  "id": "D25-A2d",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "admit is graded over the whole match-mismatch product of the four scope dimensions, never one at a time",
+  "objective": "SEAM: the scope comparison INSIDE admit, crates/hylla-runtime/src/admission.rs. D25-A2 adds the artifact_id comparison, D25-A2b the branch, D25-A2c the snapshot and D25-A3 the ancestry check for the workflow, and each grades its own dimension with the other three held matching. That is the shape a CONDITIONAL SKIP hides in: a comparator that returns early when TWO dimensions differ is GREEN under every one-at-a-time table in the chain, because no such table ever drives a cell with two mismatches. Today the D25 root is the only place the product is driven, at closeout, through the CLI - so the defect would surface after the whole tree has landed and be attributed to assembly rather than to admit. This droplet drives the product at the unit level, in the crate that owns the comparator, so the failure lands on the function that caused it. It adds NO new comparison and NO new error variant: every variant it asserts is delivered by D25-A2 through D25-A3c.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A3c"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE, ONE observable - the verdict vector of admit across the FULL product: one capability minted for (artifact zqx-alpha-9f3, branch zqx-bravo-9f3, snapshot 8675309, workflow zqx-delta-9f3) is presented to admit once per cell of match-versus-mismatch on all four dimensions - SIXTEEN calls in ONE table-driven test, not four. EXACTLY ONE cell, the all-matching one, returns Ok with the admitted record; the other FIFTEEN return Err. The table is written as an exhaustive product over the four booleans rather than an enumerated list of cases, so a cell cannot be omitted by transcription. Sixteen Errs with no Ok is NOT this observation: without the admitting control the whole vector is satisfied by a comparator that compares nothing and refuses everything.",
+    "GUARD: each of the four SINGLE-mismatch cells names the column that actually differs - AdmissionError::ScopeMismatch with column equal to artifact_id, to branch or to snapshot for the three record columns (crates/hylla-audit/src/model.rs:228, :231, :234), and AdmissionError::DefinitionNotInAncestry for the workflow dimension, which has NO column of its own and is carried by definition_ancestry (crates/hylla-audit/src/model.rs:216-218). Naming a different column reports a cause that is not the real one and breaks fail-loud.",
+    "GUARD: no refusal in any of the fifteen cells renders any of the four sentinel values nor the presented capability, read off the FULLY rendered error chain the way main.rs renders it to stderr. The sentinels share no substring with any column name, so value-ABSENCE and column-PRESENCE are two independent assertions rather than one that contradicts itself. This clause only says NO and carries no falsifier of its own.",
+    "GUARD: this droplet writes no production line. Every AdmissionError variant it asserts already exists once D25-A3c is complete, and admit gains no comparison here. A builder that finds itself adding a variant or a comparison to make a cell pass has found a defect in the D25-A chain and reports BLOCKED rather than widening the production surface from a test."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/model.rs:202-234",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AdmissionRecord - the three scope COLUMNS at :228 :231 :234 and the ancestry at :216-218 which carries the fourth dimension without a column"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:56-83",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "mint_root_admission - the mint side the sixteen cells are built from"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:118",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the existing cfg(test) module this table joins - thirteen tests today none of which drives two mismatched dimensions at once"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs admit",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "admit and the AdmissionError variants ScopeMismatch and DefinitionNotInAncestry delivered by D25-A2 through D25-A3c"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 95,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E test(admit_scope_product). The single test is NAMED admit_scope_product_admits_exactly_the_all_matching_cell and lives in the existing cfg(test) module of crates/hylla-runtime/src/admission.rs (module opens at :118). Report the SELECTED test names AND the count - nextest test() is a substring match on the full test name including the module path and selects nothing SILENTLY, so a zero-selection run is a FAILED run and never a pass. Expected count: 1. The broader -E test(admit) the D25-A chain uses is NOT the command for this node: it re-runs eight siblings suites and is not the narrowest command covering this change.",
+    "SERIALIZER, NAMED: the eight-node chain D25-A1, D25-A1b, D25-A2, D25-A2b, D25-A2c, D25-A3, D25-A3b, D25-A3c all edit crates/hylla-runtime/src/admission.rs and all run -p hylla-runtime under the ONE standing /private/tmp/hylla-gate target dir (DL-167), each blocked_by its predecessor. This node is blocked_by D25-A3c, the TAIL of that chain, so it is strictly downstream of all eight. DIRECTION from the records: every variant this node asserts is DELIVERED by that chain, so the chain is upstream and the reverse edge would be the cycle. D25-A3c has a single blocker D25-A3b, so the edge cannot close a cycle.",
+    "THE OTHER THREE WRITERS OF THIS FILE ARE ALREADY ORDERED AFTER THIS NODE AND NEED NO EDIT - re-derived, not assumed. D25-MINT, D25-N2d and D25-AUD each carry crates/hylla-runtime/src/admission.rs in paths, and each is blocked_by D25-A. D25-A carries require_children_complete true, and check_nodes.py downstream_of (check_nodes.py:410-435) treats that flag as a JOIN over the whole subtree, so blocking on D25-A orders a node after EVERY child of D25-A including this one. No cycle is possible: a node blocked on the parent cannot also be a blocker of the parents child.",
+    "FALSIFIER ONE, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING - this is the mutation the node exists to catch and it is chosen because a one-dimension-at-a-time plan stays entirely GREEN under it. MUTATION: in admit, before any comparison, return Ok(record) when the presented branch AND the presented snapshot BOTH differ from the admitted row. RESULTING STATE: eleven of the fifteen mismatch cells still refuse, every SINGLE-mismatch cell still refuses, and every existing test in the D25-A chain stays green. OBSERVING ASSERTIONS: the four cells branch-plus-snapshot, artifact-plus-branch-plus-snapshot, branch-plus-snapshot-plus-workflow, and all-four go RED where they assert Err - REACHED only because the table is exhaustive over the product rather than an enumerated list. STAYS GREEN: the other eleven refusal cells, every column-name assertion on them, both silence assertions, and the all-matching control.",
+    "FALSIFIER TWO, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING. MUTATION: interpolate the presented branch value into the ScopeMismatch error format string. RESULTING STATE: every refusal keeps its variant and its column, so not one shape assertion moves. OBSERVING ASSERTION: the silence assertion on the EIGHT branch-mismatching cells goes RED on zqx-bravo-9f3, REACHED because it runs on every refusing cell AFTER the shape match rather than instead of it. STAYS GREEN: every column-name presence assertion, the absence assertions for the other three sentinels, and the all-matching control."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,86 @@
+{
+  "id": "D25-W1b",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Refusal precedes assembly: the run-tree base gains no runs directory when the capability is not minted",
+  "objective": "SEAM: the CLI handler in crates/hylla-cli/src/cmd/workflow.rs between admit and the run entry point D25-W2 wires in. D25-W1 can only observe that a refusal HAPPENED - it returns Err and reads an empty audit listing - and neither observation can distinguish a refusal that preceded assembly from one that followed it, because until D25-W2 lands nothing assembles at all and there is no assembly artifact to look for. That is why this is a separate leaf and not another clause on D25-W1. The ORDER is the property: assembly must leave NO TRACE. The trace this node reads is a filesystem fact rather than a return value - crates/hylla-harness/src/rundir.rs:139-146 makes RunDir::seed create the SHARED parent base/runs before it exclusively creates base/runs/<run_id> at :147, and neither SeededRunDir::gc (:344) nor its Drop (:352) removes that parent, so a garbage-collected run cannot erase the evidence. THIS DROPLET SHIPS NO PRODUCTION SYMBOL: after D25-W2 the ordering already exists in production and what does not exist is an observation of it at the CLI seam. Its deliverable is therefore the WITNESS, and its evidence is the falsifier - a witness that stays green under either mutation below is not the deliverable and the builder reports BLOCKED.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-W2"
+  ],
+  "paths": [
+    "crates/hylla-cli/tests/workflow_admission_rundir.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "THE ORACLE, one filesystem observable read in TWO states inside ONE test execution: with the run-tree base declared at a FRESH EMPTY directory B through the --config TOML the handler already accepts (crates/hylla-cli/src/cmd/workflow.rs:68-71, config_path at :69, the D25-N2a declaration key for the run-tree base), the REFUSAL CELL invokes hylla_cli::cmd::workflow::run with a never-minted capability and asserts BOTH that it returned Err AND that B/runs DOES NOT EXIST; the CONTROL CELL then runs against the SAME B with a minted scope-matching capability and asserts B/runs/<run_id> EXISTS for the run id the command reported. The refusal cell BINDS the Err and asserts the filesystem afterward rather than propagating it with the question-mark operator, so the filesystem assertion is REACHED. Without the control, non-existence is satisfied by a binary that does nothing; without the refusal cell, existence proves only that the machinery runs.",
+    "GUARD: the witness is the PARENT directory B/runs and never a run root. crates/hylla-harness/src/rundir.rs:139-146 creates the parent with create_dir_all BEFORE the exclusive create of the run root at :147, and SeededRunDir::gc (:344) and Drop (:352) both remove ONLY self.inner.root(), so the parent survives every GC path. A test asserting on B/runs/<run_id> instead would pass against a run that seeded and was then collected - the exact false green this guard forbids.",
+    "GUARD: the ONLY defect in the refusal cell is the capability. settings.db declares a valid workflow definition under the requested id AND a harness route for the agent type that definition names, because a route and a capability are different authority objects - a route is DECLARED configuration a resolver reads (crates/hylla-runtime/src/routes.rs:52), a capability is MINTED authority (crates/hylla-runtime/src/admission.rs:56). Smuggling an undeclared route into this cell would make the run fail for the wrong reason and never reach the capability check at all.",
+    "GUARD: B is created by the test as a fresh empty directory it owns, never a shared or standing path, and the refusal cell runs BEFORE the control cell. A B that already held runs from earlier state would satisfy nothing and refute nothing, which is the DL-236 class of a test resting on state it does not own.",
+    "GUARD: the rendered error chain of the refusal cell contains neither the presented capability nor any of the four scope values, which are sentinels sharing no substring with any column name. This clause only says NO and carries no falsifier of its own; the ORACLE above is the single observable this droplet is graded on."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/rundir.rs:139-147",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "seed creates the SHARED parent base/runs first and only then exclusively creates the run root"
+    },
+    {
+      "ref": "crates/hylla-harness/src/rundir.rs:341-368",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "gc and Drop remove the run ROOT only so the parent base/runs is the durable witness"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/workflow.rs:68-71",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the handler signature whose config_path carries the TOML declaring the run-tree base"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/workflow.rs:44-54",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the mandatory non-empty capability arg and its secret-class docstring"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/run.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the run entry point D25-N2 delivers and D25-W2 calls - the thing whose absence of trace is observed here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 120,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E test(workflow_admission_rundir). The single test is NAMED refusal_leaves_the_run_tree_base_without_a_runs_directory and lives in the new file crates/hylla-cli/tests/workflow_admission_rundir.rs. Report the SELECTED test names AND the count - nextest test() is a substring match on the full test name and selects nothing SILENTLY, so a zero-selection run is a FAILED run and never a pass. Expected count: 1.",
+    "SERIALIZER, NAMED: D25-W1 and D25-W2 both edit crates/hylla-cli/src/cmd/workflow.rs and both run -p hylla-cli under the ONE standing /private/tmp/hylla-gate target dir (DL-167), and this node compiles the same crate suite even though its own file is new and unshared. It is therefore blocked_by D25-W2 and is never co-scheduled with either. DIRECTION established from the records rather than id order: nothing assembles until D25-W2 replaces the handler return with a call into the run entry point, so the run-dir witness is structurally unobservable before it and the reverse edge would be the cycle. D25-W2 is itself blocked_by D25-W1; check_nodes.py reports no CYCLE line after this batch.",
+    "SECOND SERIALIZER, OWED TO THE ORCHESTRATOR AND NOT WRITABLE FROM THIS NODE: D25-AUD carries crates/hylla-cli/src/cmd/workflow.rs in its paths and is blocked_by D25-W2, so it and this node are both downstream of D25-W2 with no order between them. D25-AUD reads the LANDED diff of every D25 node, so it must run after this one. The exact edit is python3 -B .claude/skills/cascade/node.py block docs/cascades/18-2026-08-29-d25 --id D25-AUD --on D25-W1b. Cycle-safe: this node depends on nothing downstream of D25-AUD. The same applies to any build-QA twin the orchestrator later mints for D25-W2 - a build-QA twin re-runs its target production-mutating REDs and is a WRITER on workflow.rs, so this node must be ordered behind those twins too.",
+    "FALSIFIER ONE, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING. MUTATION: in crates/hylla-cli/src/cmd/workflow.rs move the admit call BELOW the call into the run entry point and admit on its result. RESULTING STATE: the never-minted invocation still returns Err, but RunDir::seed has already run and B/runs exists on disk. OBSERVING ASSERTION: the B/runs non-existence assertion in the refusal cell, REACHED because that cell binds the Err and asserts the filesystem afterward instead of propagating with the question-mark operator. STAYS GREEN: the Err assertion in the same cell (the invocation still fails), the leak guard on the rendered chain, and every assertion in the control cell.",
+    "FALSIFIER TWO, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING - it is what proves the PARENT is the witness rather than the run root. MUTATION: leave admit where it is but have the refusal path seed the RunDir and then call SeededRunDir::gc on it before returning the typed refusal. RESULTING STATE: B/runs/<run_id> is gone, exactly as a normal GC leaves it, while B/runs remains because gc (crates/hylla-harness/src/rundir.rs:344) removes only the run root. OBSERVING ASSERTION: the B/runs non-existence assertion goes RED. STAYS GREEN: everything a run-root assertion would check (the root is genuinely absent), the Err assertion, and the control cell. A witness written against B/runs/<run_id> would stay entirely GREEN under this mutation, which is why that spelling is forbidden by the second acceptance clause."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T12:00:00Z",
+      "author": "cas_rs_plan",
+      "body": "OWED EDIT ON A NODE THIS PLANNER DOES NOT OWN - D25-AUD. D25-AUD carries crates/hylla-cli/src/cmd/workflow.rs in paths and is blocked_by D25-W2, exactly as this node is, so the two are concurrent writers on that file by check_nodes.py rules the moment D25-AUD is treated as a writer of its own paths (kind audit is in _WRITER_KINDS, check_nodes.py:600). The overlap does not report today only because this node OWNS a different file (crates/hylla-cli/tests/workflow_admission_rundir.rs) - deliberately, so no new FAIL was introduced. It is still a real ordering fact: D25-AUD reads the LANDED diff of every D25 node and must run after this one. EXACT EDIT: python3 -B .claude/skills/cascade/node.py block docs/cascades/18-2026-08-29-d25 --id D25-AUD --on D25-W1b. Cycle-safe - this node depends on nothing downstream of D25-AUD. SECOND, when the orchestrator mints build-QA twins for D25-W2: a build-QA twin re-runs its target production-mutating REDs and is therefore a WRITER on crates/hylla-cli/src/cmd/workflow.rs, so this node needs blocking on those twins too (check_nodes.py:640-665 models exactly that and will report it once the twins exist)."
+    }
+  ],
+  "outcome": null
+}
