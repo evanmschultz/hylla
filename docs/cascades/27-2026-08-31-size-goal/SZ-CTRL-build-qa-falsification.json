@@ -1,0 +1,42 @@
+{
+  "id": "SZ-CTRL-build-qa-falsification",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification twin over the tripwire control arm",
+  "objective": "Can SZ-CTRL's claim be FALSE. The control arm proved the tripwire bites at 37. Attack the GENERALITY of that: does it bite for the right REASON and across the range, or only at the one value tried. Serialized behind the proof twin because both mutate the same file.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-CTRL",
+    "SZ-CTRL-build-qa-proof"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. Probe whether the non-zero exit is genuinely driven by the measured-versus-budget comparison rather than by an incidental error path -- try a constant just below the measured size and one far below, and confirm the reported overage arithmetic is correct at each. REFUTING OBSERVATION: an overage figure that does not equal measured minus budget, or a non-zero exit arising from a different cause than the budget breach."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "FALSIFIER, MUST BE RUN AND GO RED at more than one budget value; verify the reported overage arithmetic at each. Restore to exactly 40 and finish with git status --porcelain -- xtask EMPTY."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ-CTRL",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

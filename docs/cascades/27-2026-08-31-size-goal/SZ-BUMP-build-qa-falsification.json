@@ -1,0 +1,42 @@
+{
+  "id": "SZ-BUMP-build-qa-falsification",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification twin over the 40 MiB goal bump",
+  "objective": "Can SZ-BUMP's claim be FALSE. Attack the new oracle as a fake oracle: hunt a production mutation the test SHOULD catch and does not. Serialized behind the proof twin because both mutate the same file, which check_nodes requires.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-BUMP",
+    "SZ-BUMP-build-qa-proof"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. Either a mutation is found that the new test should catch and does not, or none is found after a genuine hunt across the constant and the comparator. REFUTING OBSERVATION for the droplet: any production mutation to the goal constant or to check_budget that leaves the suite green. Report every mutant tried and its result in BOTH directions, including any that CORRECTLY stayed green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "FALSIFIER, MUST BE RUN AND GO RED: hunt mutants of MAX_CLI_MIB and of check_budget, including off-by-one on the comparison operator. Restore every mutation and finish with git status --porcelain -- xtask EMPTY."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ-BUMP",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

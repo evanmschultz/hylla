@@ -1,0 +1,44 @@
+{
+  "id": "SZ-BUMP-build-qa-proof",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the 40 MiB goal bump",
+  "objective": "Is SZ-BUMP's claim SUPPORTED. It claims MAX_CLI_MIB moved 38 to 40 matching DL-252, that a new runtime test pins the constant through check_budget with BOTH halves proven capable of failing independently, and that the section 8 sweep removed four superseded-provenance sites while deliberately KEEPING DL-111, DL-167, the three Q4 references and one of the two 33.1 occurrences. Re-derive all of it. Two earlier rounds of this plan were refuted for INERT acceptance, so the load-bearing question is whether the new test CAN FAIL, not whether it currently passes.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-BUMP",
+    "SZ-CTRL"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. The new test is re-derived as genuinely two-sided and non-inert: set the constant to 38 and confirm the Ok half fails with an OverBudget shape naming a 39845888-byte budget; set it to 41 and confirm the Err half fails with a WithinBudget shape. Restore to 40 and confirm 36 of 36. REFUTING OBSERVATION: either half passing under the mutation that should break it, or the test reading a literal rather than the constant.",
+    "GUARD, may only say NO: the section 8 sweep kept exactly what SZ-BUMP acceptance[1] protects -- DL-111 at the file head AND inside the bail string, DL-167 on the gate dir, all three Q4 feature-matrix references, and the mib formatting example. REFUTING OBSERVATION: any of them removed, which would mean the sweep was grep-driven rather than judged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask. Expect 36 of 36 at the restored constant. Report SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE PRODUCTION CONSTANT AND NEVER AN ASSERTION: the two-sided pin at 38 and at 41 from acceptance[0]. Restore to exactly 40 and finish with git status --porcelain -- xtask EMPTY."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SZ-BUMP",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
