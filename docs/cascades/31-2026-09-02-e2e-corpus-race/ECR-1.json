@@ -52,6 +52,11 @@
       "ts": "2026-09-02",
       "author": "orchestrator",
       "body": "A CONSTRAINT THE PROVISIONING MUST SATISFY, re-derived by the orchestrator and NOT yet in acceptance because the round-2 lens is grading exactly this. app/src/features/graph/useGraphData.ts picks the DEFAULT SCOPE as the LARGEST ARTIFACT BY node_count (:173, with the behaviour described at :11, :62, :104 and :140). So a provisioned artifact that happened to be the largest would become the DEFAULT SCOPE for every spec that does not pass an explicit ?artifact_id=&branch= override - which is the fifth-participant failure re-entering through the back door, in a form self-provisioning does not obviously prevent. THE MITIGATION IS A SIZE CONSTRAINT AND IT MUST BE STATED RATHER THAN LEFT TO LUCK: the provisioned artifact has to be reliably SMALLER than the seeded hylla-fixture/hylla-model@main, and a builder must not pick its ingest target by convenience. NOTE THE PATH CORRECTION: useGraphData.ts is at app/src/features/graph/, NOT app/src/modules/graph/lib/ as an earlier note and ECR-2's paths said - ECR-2.paths is corrected. A wrong path in a droplet's paths burns a dispatch on arrival."
+    },
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "A CONCRETE INGEST TARGET FOR THE PROVISIONING, measured rather than suggested, so the size constraint above is satisfiable instead of merely stated. The seeded fixture is crates/hylla-model/src at 19 .rs files / 5811 LOC. crates/hylla-blob-fs/src is 2 files / 391 LOC - roughly FIFTEEN TIMES smaller. Ingesting it cannot make the provisioned artifact the largest, so it cannot capture the default scope that app/src/features/graph/useGraphData.ts:173 picks by node_count, and the fifth-participant failure cannot re-enter that way. xtask/src (5 files / 1716) and crates/hylla-findings/src (3 / 598) are also comfortably smaller if blob-fs is unsuitable for another reason. THIS IS A MEASUREMENT, NOT A RULING: node_count is not LOC, and a builder MUST re-derive the actual node counts through the API rather than trusting this proxy - a 15x LOC margin makes the conclusion very likely but does not establish it. If the measured node counts are closer than the LOC ratio suggests, say so rather than proceeding."
     }
   ],
   "outcome": null
