@@ -52,7 +52,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: delete the branch comparison from admit. The branch-mismatch case MUST FAIL while the matching-scope control stays green. Revert before reporting."
+    "FALSIFIER, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING. MUTATION: in admit, delete the branch equality comparison and the Err(AdmissionError::ScopeMismatch{column: branch}) it returns, KEEPING the requested-scope parameter on the signature so the deletion is a behaviour change and not an arity change. RESULTING STATE, stated for the tree THIS node lands on and not for the finished chain: branch is the ONLY scope comparison that exists at D25-A2 - artifact_id arrives in D25-A2b and snapshot in D25-A2c - so after the deletion admit ignores the requested scope entirely and no ScopeMismatch is constructible anywhere. That is NOT dead-code-absorbed: AdmissionError is a pub enum in a pub module, so an unconstructed variant is not a compile error and not a clippy dead_code error. REACHED: the mutation compiles (the parameter is retained, so no call site moves), and admit reaches the scope comparison on the Unique arm with no earlier guard between the lineage match and it, so the branch-mismatch call lands on the deleted code path. OBSERVING ASSERTION: the branch-mismatch case asserting Err(AdmissionError::ScopeMismatch) with column equal to branch - it goes RED on receiving Ok with the record. STAYS GREEN, with reasons: the matching-scope control, because a matching branch was returning Ok before the mutation and still does; the no-write guard, because the mutation deletes a comparison and adds no write; and the never-echo guard, which goes green VACUOUSLY here because no refusal is rendered at all - that is expected of a clause which only says NO, and it is why the never-echo guard is not this falsifier observing assertion.",
+    "CORRECTION TO THE 2026-08-29 PLANNER COMMENT BELOW, re-derived from the records: its per-dimension repetition - delete the artifact_id comparison, delete the snapshot comparison - is NOT runnable at this node, because neither comparison exists until D25-A2b and D25-A2c. Those two repetitions are the falsifiers of D25-A2b and D25-A2c and are recorded there. This node has exactly one dimension and therefore exactly one deletion."
   ],
   "unknowns": [],
   "seams": [],
@@ -64,6 +65,11 @@
       "ts": "2026-08-29",
       "author": "cas_rs_plan",
       "body": "FALSIFIER OWED IN validation_plan. MUTATION: delete the branch comparison, keeping artifact_id and snapshot. TEST THAT MUST GO RED: the branch-mismatch row of the three-dimension table. Repeat once per dimension - deleting the artifact_id comparison must redden the artifact row and deleting the snapshot comparison must redden the snapshot row. A single mutation that reddens all three proves the table is one assertion, not three, and the droplet is then mis-cut."
+    },
+    {
+      "ts": "2026-09-01T18:00:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "OWED NON-WRITABLE FIELD EDIT - objective. The objective says admit refuses when ANY OF THE THREE scope dimensions differs, while acceptance[0] grades branch only and acceptance[3] defers artifact_id to D25-A2b and snapshot to D25-A2c. The objective overstates what this node delivers, and that overstatement is what produced the un-runnable per-dimension falsifier repetition in the 2026-08-29 comment. EXACT REPLACEMENT for the final sentence of objective, from: This droplet gives admit a requested-scope argument and refuses when any of the three differs from the admitted row. TO: This droplet gives admit a requested-scope argument and refuses when the BRANCH differs from the admitted row; artifact_id is D25-A2b and snapshot is D25-A2c, each with its own deletion falsifier."
     }
   ],
   "outcome": null

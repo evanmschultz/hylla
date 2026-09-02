@@ -67,7 +67,7 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(decode)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: replace the typed error mapping on the decode with an expect, so a malformed declaration panics instead of returning Err. The well-formed-JSON-but-not-a-workflow case MUST FAIL while the valid-definition control stays green. This mutation is chosen because it COMPILES: WorkflowDefinition has no Default and no impl Default anywhere in crates/hylla-workflow/src/def.rs, so any unwrap_or_default mutation is a type error rather than a falsifier. Revert before reporting."
+    "FALSIFIER, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING. MUTATION: replace the typed error mapping on the serde_json decode with .expect(\"decode\"), so a malformed declaration panics instead of returning Err. RESULTING STATE: the decode entry point has no failure return at all on this path; a well-formed declaration still decodes and returns the WorkflowDefinition unchanged. REACHED, and here is why it is not absorbed: this mutation is chosen precisely because it COMPILES - the obvious alternative, unwrap_or_default, is a TYPE ERROR that would never reach any assertion, since WorkflowDefinition (crates/hylla-workflow/src/def.rs:42) has no derived Default and re-derived grep for Default across crates/hylla-workflow/src/def.rs returns ZERO, so no impl exists to satisfy the bound. OBSERVATION, stated exactly because the assertion is NOT the thing reached: the malformed case FAILS by panicking inside the decode, so the assert on Err(RuntimeError::...) is never evaluated and the RED signal is nextest reporting that test as failed on a panic. That is a genuine red and it is the only red this mutation can produce; a plan claiming the Err assertion observes it would be claiming something false. nextest runs each test in its own process, so the panic is contained to the malformed case and does not abort the file. STAYS GREEN, with reasons: the valid-definition control, because it never enters the failure branch and still round-trips its id; the pub-mod-run-is-a-file-module guard, because the mutation edits a function body and no module declaration; and the composes-nothing guard, because the mutation constructs no Engine, no run dir and no AuditDb."
   ],
   "unknowns": [],
   "seams": [],
@@ -79,6 +79,11 @@
       "ts": "2026-08-29",
       "author": "cas_rs_plan",
       "body": "FALSIFIER OWED IN validation_plan. MUTATION: make the decode fall back to WorkflowDefinition::default or to serde_json::from_value with a unwrap_or_default instead of propagating the typed error. TEST THAT MUST GO RED: the well-formed-JSON-but-not-a-workflow case. SECOND MUTATION for the no-source guard: attach the serde_json error as a thiserror source. TEST THAT MUST GO RED: the assertion that the rendered chain contains no fragment of the declaration body. Both RUN and observed red."
+    },
+    {
+      "ts": "2026-09-01T18:00:00Z",
+      "author": "cas_rs_plan_repair",
+      "body": "DESIGN FORK, REPORTED FOR THE ORCHESTRATOR, re-derived from real bytes. RuntimeError at crates/hylla-runtime/src/lib.rs:41-45 documents itself TRANSPARENT-ONLY - every variant carries the ORIGINATING crate error unchanged - and all five present variants are error(transparent) with from at :49-62. This node acceptance[0] requires a variant NAMING THE WORKFLOW ID, and D25-N1b requires that variant to carry NO serde_json source. Such a variant is neither transparent nor a from, so it contradicts the enum own docstring. Either the docstring is amended by ruling or the decode refusal lives on a different error type. Not resolved here: it changes what the clause grades."
     }
   ],
   "outcome": null
