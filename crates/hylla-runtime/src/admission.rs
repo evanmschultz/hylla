@@ -136,6 +136,15 @@ pub enum AdmissionError {
         /// Every colliding `workflow_run_id`, as `audit.db` ordered them.
         workflow_run_ids: Vec<String>,
     },
+    /// The lineage is real but was minted for a different scope. Names the COLUMN that
+    /// disagreed and NEITHER value: an artifact id or a branch name is user content, and an
+    /// error travels into logs and `Debug` dumps where that content does not belong.
+    #[error("the presented capability was minted for a different {column}")]
+    ScopeMismatch {
+        /// The disagreeing scope column. `&'static str` so no runtime value is representable
+        /// here at all — a `String` would forbid nothing.
+        column: &'static str,
+    },
     /// Reading `audit.db` failed — a lookup that never ran is not evidence of non-admission.
     #[error(transparent)]
     Audit(#[from] AuditError),
@@ -149,21 +158,40 @@ pub enum AdmissionError {
 /// Hashes through [`capability_hash`] — the same digest [`mint_root_admission`] stored — so the
 /// raw token never crosses the storage boundary on the verify path either.
 ///
-/// SCOPE AND ANCESTRY ARE NOT CHECKED HERE. A `Unique` lineage is returned unnarrowed; a caller
-/// that treats this as the authority gate grants every capability its full minted reach.
+/// `requested_branch` is the branch the caller intends to work on, and a lineage minted for
+/// another one is REFUSED: a capability that admits on any branch reaches every line of
+/// development the artifact has.
+///
+/// The requested scope is passed dimension by dimension rather than as a struct, so no field
+/// exists here that nothing reads.
+///
+/// ARTIFACT, SNAPSHOT AND ANCESTRY ARE STILL NOT CHECKED. A `Unique` lineage on the requested
+/// branch is returned otherwise unnarrowed; a caller that treats this as the authority gate
+/// grants every capability its full minted reach across artifacts and snapshots.
 ///
 /// # Errors
 /// [`AdmissionError::NotAdmitted`] when no admission binds the token;
-/// [`AdmissionError::AmbiguousLineage`] when several do; [`AdmissionError::Audit`] when the
-/// lookup itself failed.
-pub async fn admit(audit: &AuditDb, token: &str) -> Result<AdmissionRecord, AdmissionError> {
+/// [`AdmissionError::AmbiguousLineage`] when several do; [`AdmissionError::ScopeMismatch`] when
+/// the admitted branch is not the requested one; [`AdmissionError::Audit`] when the lookup
+/// itself failed.
+pub async fn admit(
+    audit: &AuditDb,
+    token: &str,
+    requested_branch: &str,
+) -> Result<AdmissionRecord, AdmissionError> {
     // Exhaustive, NO wildcard: a lineage arm added later must be a compile error here, because
     // the default a wildcard would pick is "admit".
     match audit
         .admission_by_capability_hash(&capability_hash(token.as_bytes()))
         .await?
     {
-        AdmissionLineage::Unique(record) => Ok(record),
+        AdmissionLineage::Unique(record) => {
+            if record.branch == requested_branch {
+                Ok(record)
+            } else {
+                Err(AdmissionError::ScopeMismatch { column: "branch" })
+            }
+        }
         AdmissionLineage::Absent => Err(AdmissionError::NotAdmitted),
         AdmissionLineage::Ambiguous { workflow_run_ids } => {
             Err(AdmissionError::AmbiguousLineage { workflow_run_ids })
@@ -212,13 +240,13 @@ mod tests {
         let never_minted = Uuid::new_v4().to_string();
         assert_ne!(never_minted, minted.token);
 
-        let err = match admit(&db, &never_minted).await {
+        let err = match admit(&db, &never_minted, "main").await {
             Err(err) => err,
             Ok(record) => panic!("admitted a capability nobody minted: {record:?}"),
         };
         assert!(matches!(err, AdmissionError::NotAdmitted), "got {err:?}");
 
-        let admitted = admit(&db, &minted.token)
+        let admitted = admit(&db, &minted.token, "main")
             .await
             .expect("the minted capability admits");
         assert_eq!(admitted, minted.record);
@@ -229,7 +257,9 @@ mod tests {
     async fn admit_refusal_never_carries_the_presented_token() {
         let (_dir, db) = on_disk().await;
         let token = Uuid::new_v4().to_string();
-        let err = admit(&db, &token).await.expect_err("nothing is minted");
+        let err = admit(&db, &token, "main")
+            .await
+            .expect_err("nothing is minted");
         let rendered = format!("{err:?} / {err}");
         assert!(!rendered.contains(&token), "{rendered}");
         // Non-vacuity: an empty render would pass the check above without saying anything.
@@ -250,7 +280,9 @@ mod tests {
         assert!(before.len() >= 11, "got {before:?}");
 
         let unminted = Uuid::new_v4().to_string();
-        let err = admit(&db, &unminted).await.expect_err("nobody minted it");
+        let err = admit(&db, &unminted, "main")
+            .await
+            .expect_err("nobody minted it");
         assert!(matches!(err, AdmissionError::NotAdmitted), "got {err:?}");
 
         assert_eq!(
@@ -282,7 +314,7 @@ mod tests {
             .await
             .expect("colliding admission");
 
-        let err = admit(&db, &minted.token)
+        let err = admit(&db, &minted.token, "main")
             .await
             .expect_err("a collision is a refusal, never a result");
         match err {
@@ -320,13 +352,106 @@ mod tests {
                     .expect("colliding admission");
             }
 
-            match admit(&db, &minted.token).await {
+            match admit(&db, &minted.token, "main").await {
                 Err(AdmissionError::AmbiguousLineage { workflow_run_ids }) => {
                     assert_eq!(workflow_run_ids, expected, "{collisions} colliding rows");
                 }
                 other => panic!("{collisions} colliding rows: {other:?}"),
             }
         }
+    }
+
+    /// THE SCOPE ORACLE. A branch is a line of development, so a capability minted on one and
+    /// spent on another reaches work nobody granted. The matching presentation runs against the
+    /// SAME row, so the refusal cannot be an artefact of a token that never admitted at all.
+    #[tokio::test]
+    async fn admit_refuses_a_capability_presented_outside_its_branch() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(&db, "wf-admit-scope", "def-a", "art-1", "main", 5, 1)
+            .await
+            .expect("mint and record");
+
+        let err = match admit(&db, &minted.token, "dev").await {
+            Err(err) => err,
+            Ok(record) => panic!("admitted a capability outside its branch: {record:?}"),
+        };
+        match err {
+            AdmissionError::ScopeMismatch { column } => assert_eq!(column, "branch"),
+            other => panic!("got {other:?}"),
+        }
+
+        let admitted = admit(&db, &minted.token, "main")
+            .await
+            .expect("the minted branch admits");
+        assert_eq!(admitted, minted.record);
+    }
+
+    /// A branch name and an artifact id are user content, and the refusal travels into logs and
+    /// `Debug` dumps. The column may be named; neither value may.
+    #[tokio::test]
+    async fn admit_scope_refusal_names_the_column_and_never_either_value() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-scope-echo",
+            "def-a",
+            "art-s3cr3t-id",
+            "release/s3cr3t-branch",
+            5,
+            1,
+        )
+        .await
+        .expect("mint and record");
+
+        let err = admit(&db, &minted.token, "dev-s3cr3t-request")
+            .await
+            .expect_err("a foreign branch is a refusal");
+        let rendered = format!("{err} {err:?}");
+        // Positive control: the rendering IS non-vacuous, so the negative below cannot pass
+        // merely because nothing was rendered.
+        assert!(rendered.contains("branch"), "vacuous rendering: {rendered}");
+        assert!(
+            !rendered.contains("s3cr3t"),
+            "the refusal echoed a scope value: {rendered}"
+        );
+    }
+
+    /// A scope refusal must be as free of durable trace as any other — an attacker holding a
+    /// real token for the wrong branch can provoke this arm at will.
+    #[tokio::test]
+    async fn admit_writes_nothing_when_it_refuses_a_foreign_branch() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-scope-nowrite",
+            "def-a",
+            "art-1",
+            "main",
+            5,
+            1,
+        )
+        .await
+        .expect("mint and record");
+        let before = db
+            .admission_cells("wf-admit-scope-nowrite")
+            .await
+            .expect("read the persisted admission row back");
+        assert!(before.len() >= 11, "got {before:?}");
+
+        let err = admit(&db, &minted.token, "dev")
+            .await
+            .expect_err("a foreign branch is a refusal");
+        assert!(
+            matches!(err, AdmissionError::ScopeMismatch { column } if column == "branch"),
+            "got {err:?}"
+        );
+
+        assert_eq!(
+            db.admission_cells("wf-admit-scope-nowrite")
+                .await
+                .expect("read back again"),
+            before
+        );
     }
 
     #[tokio::test]
