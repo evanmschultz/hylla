@@ -10762,9 +10762,22 @@ inside it. **A gate nobody can pass is a gate nobody reads.** Separately, the ru
 serialization of every proof twin against its own probe, costing exactly the parallelism the
 standing order demands.
 
-**THE FIX, and it is small: gate the twin-as-writer rule on the twin's PERSONA CAPABILITY rather
-than on its `kind` being a twin at all.** `kind: qa-falsification` is a writer (Sol holds
-`workspace-write`); `kind: qa-proof` is a reader. **It is NOT yet applied**, because
+**⚠ CORRECTION, SAME DAY, BEFORE THE FIX WAS WRITTEN — MY FIRST PROPOSED FIX WAS ITSELF WRONG AND
+GATING ON `kind` WOULD HAVE BEEN A HEURISTIC DRESSED AS A RULE.** I proposed gating the rule on
+`kind`: `qa-falsification` a writer, `qa-proof` a reader. **Byte-verified against
+`.claude/agents/`: `cas_rs_qa_falsification` and `cas_rs_qa_proof` carry the IDENTICAL tool list,
+and NEITHER holds `Edit` or `Write`.** The writer is not the falsification PERSONA at all — it is
+**Sol**, reached through `codex exec -s workspace-write`, which is a DISPATCH ROUTE and not a
+property of the record. **A record cannot say which route graded it**, so no field on the node
+distinguishes a mutating lens from a reading one. The honest fix is therefore narrower than I
+claimed: the rule is over-broad for EVERY twin run through a Claude persona, and correct only for a
+twin executed via Sol. Either the checker stops treating twins as writers and the collision is
+enforced by the orchestrator's dispatch discipline instead, or the record must start carrying the
+lens route as a field. **That is a design call, not a one-line patch.**
+
+**THE ORIGINAL FIX AS FIRST STATED, retained because the measurement above still stands: gate the
+twin-as-writer rule on capability rather than on `kind` being a twin at all.** **It is NOT yet
+applied**, because
 `check_nodes.py` is executed by concurrent agents and HYLLA.md §11 records a measured torn-read from
 editing cascade tooling mid-flight — the edit waits for a quiet tree. **The 1314 `both write` FAILs
 that do NOT involve a proof twin are NOT covered by this fix and remain unexamined.**
