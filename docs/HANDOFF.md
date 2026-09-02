@@ -913,15 +913,27 @@ reads correct in every case; nothing runs it.
   `crates/hylla-enrich/src/scc.rs:20` uses `petgraph::algo::tarjan_scc` — so never state the absence
   unqualified.
 
-**HEAD IS `3fcffac9` AND THE LOCAL `origin/main` REF IS THE SAME COMMIT — 0 COMMITS AHEAD.**
-Re-derive before acting: `git fetch origin` then `git rev-list --count origin/main..HEAD`. The count
-above was taken against the LOCAL ref without a fetch, so it establishes only that nothing local is
-unpushed. This is the file's ONLY push-state block.
-**DO NOT PUSH on the strength of this file.** **THE §2.1 GATE IS UNRUN, NOT PASSED.** The full
-workspace SUITE was executed on a quiet tree at this HEAD — `cargo nextest run --workspace
---all-features --no-fail-fast` → `2935 tests run: 2935 passed, 17 skipped` — but a green suite is
-NOT `GATE_RESULT: PASS`: §2.1 additionally requires env-guard, fmt, `clippy -D warnings`, six
-partitions, doctests, coverage, size, and the two blind surfaces (`app/src-tauri`, Playwright).
+**THE §2.1 GATE WAS RUN IN FULL AND PASSED AT `4837f570`, WHICH WAS THEN PUSHED (2026-09-02).**
+`GATE_RESULT: PASS`, exit 0 — the only thing §2.1 accepts. Every tier executed: env-guard · fmt ·
+`clippy -D warnings --all-targets --all-features --workspace` · discovery · six partitions ·
+doctests · coverage · size · and BOTH blind surfaces. **Measured: 3005 tests run / 3005 passed
+(1 leaky) / 17 env-gated skips; coverage 93.73% lines against the 70% floor; `app/src-tauri` 363
+passed / 0 skipped; Playwright 115 passed / 68 skipped.** Hosted `ci` concluded **success on
+`4837f570`**, the exact pushed SHA.
+**THE SKIPPED TIERS, NAMED — a reported SKIP is not a false pass, but it is not a pass either.**
+(1) **slim-sidecar size check SKIPPED** — "pending Q4 feature matrix"; the full-CLI check PASSED at
+**37.83 MiB against a 38 MiB goal, 0.17 MiB of headroom**, which is tight enough that the next
+sizeable feature trips it (DL-111: a measured goal, so that is a rebaseline conversation, never a
+veto). (2) **Playwright's 68 skips are the documented default-run skips** — `search.spec.ts` and
+`graph-scale.spec.ts` need the devserver run with `--db` on the DL-104 fixture, so **a green e2e
+tier is NOT evidence for FE2 search or FE3b scale**. (3) 17 env-gated workspace skips.
+**`coverage` IS A SEPARATE NIGHTLY-SCHEDULED WORKFLOW AND DID NOT RUN ON THIS SHA** — the 93.73%
+above is the LOCAL gate's measurement. Do not read hosted `ci` success as covering it; that exact
+conflation has produced a false claim in this file before.
+**RE-DERIVE BEFORE ACTING ANYWAY:** `git fetch origin` then `git rev-list --count origin/main..HEAD`,
+and `gh run list --limit 5 --json conclusion,headSha,name`. A count read without a fetch establishes
+only that nothing LOCAL is unpushed. This is the file's ONLY push-state block, and the numbers above
+are a dated measurement, not a standing claim.
 **A SOL-REPORTED RED ON THAT SAME TREE WAS A SANDBOX ARTIFACT, NOT A REGRESSION** — 31 failures that
 reproduced ZERO times outside the sandbox, because port binding is denied there (DL-248).
 
