@@ -1,0 +1,48 @@
+{
+  "id": "PT-M-build-qa-falsification",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification lens by execution on the layered resolution ladder",
+  "objective": "REFUTE, BY EXECUTION, PT-M at commit 8268e21e: resolve_layered in crates/hylla-config/src/layered.rs, the layer ladder claimed to be built ONCE and used twice. hylla-config is the SOLE reader of env and config in this repository and its cascade is fail-loud and provenance-tracked, so a silent precedence, a silent default, or a mis-stamped provenance here is a FIRST-RULE defect (HYLLA.md section 1: no silent precedence, shadowing or default-coercion; a compiled constant a user cannot override by declaration is a violation even when its VALUE is the one we want).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-M"
+  ],
+  "paths": [
+    "crates/hylla-config/src/layered.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "THE LADDER CANNOT BE SILENTLY REORDERED. Mutate the precedence - swap the settings and declaration arms - and confirm a NAMED assertion goes RED. If the suite stays green, the order is not actually graded and that is BLOCKING.",
+    "THE ALL-MISS ARM CANNOT DEGRADE TO A DEFAULT. Substitute any silent fallback for the MissingKey error and confirm a named assertion reddens. This is the pre-DL-262 defect class and the one the crate exists to prevent.",
+    "THE PROVENANCE DISCRIMINANT IS LOAD-BEARING SEPARATELY FROM THE VALUE. Keep the settings VALUE but stamp a different Provenance, and confirm something reddens. A ladder that returns the right bytes under the wrong provenance is a provenance lie and the crate's whole contract is provenance.",
+    "ATTACK THE DEVIATION THE BUILDER DECLARED. It passes the declaration layer through as Resolved<T> UNSTAMPED rather than stamping Provenance::File, arguing that layer may carry a HYLLA_* env override. DECIDE BY EXECUTION whether that is sound or whether it lets a File-provenance value and an Env-provenance value become indistinguishable to a caller that needs to tell them apart. If they ARE indistinguishable and some caller needs the difference, that is a real finding.",
+    "BUILT ONCE, VERIFIED NOT ASSERTED. Search the whole tree for a second hand-rolled implementation of this ladder. State the search. A second implementation refutes the droplet's title.",
+    "GUARD, LABELLED: no unrelated test moved and the crate is green. An inert change satisfies this too."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config. Re-derive the clean baseline yourself before mutating.",
+    "EVERY mutation MUST be restored. Report run/passed/failed BEFORE and AFTER, and finish with git status --porcelain -- crates/hylla-config EMPTY.",
+    "READ-ONLY on git. Do NOT write under docs/. Keep scratch OUTSIDE the repository. Other agents are active in crates/hylla-llm and docs/cascades/18-2026-08-29-d25 - do NOT touch either."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-M",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

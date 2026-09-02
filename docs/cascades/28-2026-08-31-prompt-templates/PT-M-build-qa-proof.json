@@ -1,0 +1,45 @@
+{
+  "id": "PT-M-build-qa-proof",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof lens on the layered resolution ladder",
+  "objective": "Grade PT-M, landed at commit 8268e21e. THE CLAIM: resolve_layered is the layer ladder built ONCE in hylla-config and used twice, never reimplemented. Ladder order is settings then declaration then builtin, with an all-miss producing a FAIL-LOUD ConfigError::MissingKey naming the key - no silent default. You are the PROOF half. YOU HOLD NO WRITE TOOL: do not claim an executed mutation, and REPORT any clause you cannot discharge by reading rather than proving it analytically and letting SUPPORTED imply it ran.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-M"
+  ],
+  "paths": [
+    "crates/hylla-config/src/layered.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "THE LADDER ORDER IS WHAT THE CODE DOES, re-derived from bytes not from the report. Read resolve_layered and confirm the precedence is settings over declaration over builtin, that the settings arm stamps Provenance::Settings(key), and that the all-miss arm returns ConfigError::MissingKey carrying the key. Cite file:line for each arm, RE-DERIVED.",
+    "BUILT ONCE IS TRUE REPO-WIDE. The title claims the mechanism is built ONCE and used twice. SEARCH for a second implementation of the same ladder anywhere in crates/ and app/src-tauri/ - a hand-rolled settings-then-file-then-default chain under any name. STATE THE SEARCH YOU RAN. A narrow grep gives a false negative and that mistake has been made repeatedly here. If a second implementation exists, that REFUTES the droplet's central claim.",
+    "THE PROVENANCE DEVIATION IS SOUND, AND THIS IS THE CLAUSE THAT MATTERS MOST. The builder did NOT stamp Provenance::File on the declaration arm; it passes Resolved<T> through unstamped, arguing that the declaration layer may be served from a file OR a HYLLA_* env override, so stamping File unconditionally would report a provenance the value does not have. VERIFY that the declaration layer really can carry an env-sourced value - re-derive the Cascade layer that feeds it - and rule whether the deviation is correct or whether it silently drops a provenance the acceptance required. Say which.",
+    "GUARD, LABELLED AND IT CANNOT BE THE ORACLE: -p hylla-config is green and no unrelated test moved. An INERT change satisfies this too, so it can only say NO."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config. Report run/passed/skipped verbatim.",
+    "READ-ONLY on git. Do NOT write under docs/. Keep scratch OUTSIDE the repository. A sibling builder is active in crates/hylla-llm - do not touch it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-M",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
