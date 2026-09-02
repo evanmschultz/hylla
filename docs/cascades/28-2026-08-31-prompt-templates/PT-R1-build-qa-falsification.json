@@ -1,0 +1,47 @@
+{
+  "id": "PT-R1-build-qa-falsification",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification lens by execution on the fenced template body",
+  "objective": "REFUTE, BY EXECUTION, PT-R1 at commit 3b8df390. This seam is where untrusted corpus content meets a model prompt, and HYLLA.md section 1 requires the render path FAIL LOUD if a custom template interpolates untrusted content without the fence. Nothing here is claimed as a defence against prompt injection (SPEC: explicitly NOT defended, the fence reduces the surface and does not close it) - do not grade it as one, and do not let a docstring claim it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-R1"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/mod.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A BODY CAN BE STRIPPED OF ITS FENCE AND THE SUITE MUST NOTICE, FOR EVERY KIND NOT JUST ONE. Remove a fence marker from a body other than the one the builder used (it used Paper(Page)) and confirm a named assertion reddens naming THAT kind. If only one kind is actually graded, the range is decorative.",
+    "THE ENUMERATION LOCK IS REAL. Add a variant to PromptKind AND to a SUB-ENUM, each with a registered lookup arm but omitted from the next chain, and confirm E0004 in BOTH cases. A wildcard arm hiding anywhere defeats this - hunt one.",
+    "THE ONE-SLOT CLAIM IS GRADED. Give a body TWO untrusted slots, and separately give one ZERO slots, and confirm each reddens. Exactly-one is a stronger claim than at-least-one and a suite that only checks presence passes the two-slot body.",
+    "ATTACK THE WHY-STRIPPING DEVIATION. The render strips everything before CLAUSE_MARKER. Construct a body whose WHY region contains text that looks like a marker, and a body with NO clause marker at all, and report what render does. The builder already hit and fixed one instance of this (prose quoting a marker literal broke find()); establish whether the fix holds under adversarial bodies or whether a user can still author a body that renders wrongly.",
+    "GUARD, LABELLED: no unrelated test moved; 56 passed, 2 skipped at baseline."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm. Re-derive the clean baseline before mutating. cargo test --doc -p hylla-llm for doc changes.",
+    "EVERY mutation MUST be restored. Report before/after counts and finish with git status --porcelain -- crates/hylla-llm EMPTY.",
+    "READ-ONLY on git. Do NOT write under docs/. Scratch OUTSIDE the repository. Other agents are active in crates/hylla-config - do NOT touch it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-R1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

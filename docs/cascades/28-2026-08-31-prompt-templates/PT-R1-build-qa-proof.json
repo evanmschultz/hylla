@@ -1,0 +1,46 @@
+{
+  "id": "PT-R1-build-qa-proof",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof lens on the fenced template body",
+  "objective": "Grade PT-R1, landed at commit 3b8df390 in crates/hylla-llm/src/fence.rs and src/prompts/mod.rs. THE CLAIM: every registered template BODY carries, in the bytes an editor sees, an editor-facing WHY, a positional CLAUSE_MARKER, the HYLLA_DATA fence pair, and exactly ONE untrusted content slot. PromptKind::ALL was DELETED rather than rebuilt, and enumeration is now forced by rustc through per-enum FIRST/next chains. You are the PROOF half. YOU HOLD NO WRITE TOOL: do not claim an executed mutation; REPORT any clause you cannot discharge by reading.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-R1"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/mod.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "THE ORACLE RANGES, IT DOES NOT SAMPLE. every_registered_body_carries_the_fence_clause_and_one_untrusted_slot must quantify over PromptKind::all(), not over a literal list. Confirm from bytes that all() is derived from the FIRST/next chains and that the cardinality pin (19) is asserted SEPARATELY as a pin rather than being the range itself - a test that iterates a hand-written list of 19 is a sample wearing a universal's clothes.",
+    "THE ENUMERATION IS FORCED BY THE COMPILER. The builder claims a new variant fails to compile until enumerated, evidenced by two E0004 non-exhaustive-pattern falsifiers. Verify from bytes that the next chains really are exhaustive matches with NO wildcard arm and NO rest pattern - a single _ => arm anywhere silently converts this from compiler-enforced to reviewer-enforced, which is the whole claim.",
+    "PromptKind::ALL IS GONE AND NOT REBUILT. Confirm it is deleted and that no second inventory of the 19 kinds exists anywhere - macro, const, test fixture or doc. STATE THE SEARCH. Two inventories that can disagree is the defect the deletion exists to prevent.",
+    "THE WHY IS EDITOR-VISIBLE AND NEVER RENDERED, and rule whether that is right. The builder strips everything before CLAUSE_MARKER from the rendered prompt, arguing INV-100 forbids filler in prompts and editor documentation inside a model prompt is filler. HYLLA.md section 1 requires the fence live IN the body WHERE AN EDITOR WILL SEE IT, carrying a short WHY. Confirm the WHY genuinely survives in the stored body and only the RENDER strips it - if the WHY is absent from the body itself, the section 1 requirement is broken, not satisfied.",
+    "GUARD, LABELLED: -p hylla-llm is green (56 tests) and doctests pass. An INERT change satisfies this too."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm, and cargo test --doc -p hylla-llm. Report verbatim.",
+    "READ-ONLY on git. Do NOT write under docs/. Keep scratch OUTSIDE the repository."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-R1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
