@@ -795,6 +795,30 @@ mod tests {
             .is_some_and(|rest| rest.trim_start().starts_with('='))
     }
 
+    /// Whether `line`'s `doc` attribute takes its value from something other
+    /// than a string literal — `include_str!`, `concat!`, a constant.
+    ///
+    /// rustdoc RENDERS such a body; a byte scan cannot read it, because the
+    /// text lives in another file or is assembled by expansion. Reading the
+    /// first literal of a `concat!` would be worse than reading none: the
+    /// fragment differs from what ships, so both halves would decide over prose
+    /// no reader sees. An empty tail is not macro form — the value may open on
+    /// the next source line.
+    fn doc_attribute_macro_value(line: &str) -> bool {
+        let Some(rest) = line
+            .strip_prefix("#![doc")
+            .or_else(|| line.strip_prefix("#[doc"))
+        else {
+            return false;
+        };
+        let value = rest
+            .trim_start()
+            .strip_prefix('=')
+            .unwrap_or_default()
+            .trim_start();
+        !value.is_empty() && !value.starts_with('"') && raw_string_open(value).is_none()
+    }
+
     /// Opening length and hash count of a raw string literal at the head of
     /// `rest`, else `None`. `b` prefixes count: a byte string ends the same way
     /// and a scanner that missed one would read its body as code.
@@ -820,9 +844,25 @@ mod tests {
     /// The body comes from the scanner rather than from the line, so an
     /// attribute whose string spans two source lines is one body instead of a
     /// dropped one.
+    ///
+    /// A macro-valued attribute yields NO body — see
+    /// [`doc_attribute_scan`] for what is reported instead.
     fn doc_attribute_bodies(source: &str) -> Vec<&str> {
+        doc_attribute_scan(source).0
+    }
+
+    /// [`doc_attribute_bodies`], plus every `doc` attribute head whose value is
+    /// macro form and therefore contributes no readable prose.
+    ///
+    /// The second list is the observable
+    /// [`no_gated_file_supplies_documentation_through_a_macro`] holds. Silence
+    /// is the danger here: a claim written through `concat!` renders to a
+    /// reader while both halves decide over a file that appears to say nothing,
+    /// so the form is refused at gated sites rather than half-resolved.
+    fn doc_attribute_scan(source: &str) -> (Vec<&str>, Vec<&str>) {
         let bytes = source.as_bytes();
         let mut bodies = Vec::new();
+        let mut macro_heads = Vec::new();
         let mut state = Lex::Code;
         let mut pending = false;
         let mut body_start = 0usize;
@@ -834,8 +874,12 @@ mod tests {
                 Lex::Code => {
                     if at_line_head {
                         at_line_head = false;
-                        let line = source[i..].lines().next().unwrap_or_default();
-                        pending = doc_attribute_head(line.trim_start());
+                        let line = source[i..].lines().next().unwrap_or_default().trim_start();
+                        pending = doc_attribute_head(line);
+                        if pending && doc_attribute_macro_value(line) {
+                            macro_heads.push(line);
+                            pending = false;
+                        }
                     }
                     if bytes[i] == b'\n' {
                         at_line_head = true;
@@ -928,7 +972,7 @@ mod tests {
                 }
             }
         }
-        bodies
+        (bodies, macro_heads)
     }
 
     /// THE ONE PROSE SOURCE BOTH HALVES READ: every comment, line and block
@@ -947,6 +991,11 @@ mod tests {
     /// the lock reads its own file, so admitting code would match the literals
     /// above and be unsatisfiable. Asserts NO position — see the lock's own
     /// statement of its bound.
+    ///
+    /// An attribute whose value is macro form supplies nothing here and is
+    /// refused at gated sites by
+    /// [`no_gated_file_supplies_documentation_through_a_macro`], because its
+    /// rendered text is not in these bytes at all.
     fn documentation_prose(source: &str) -> String {
         let comments = normalise(
             comment_spans(source)
@@ -997,6 +1046,14 @@ mod tests {
     /// sentence. Rustdoc's own JSON output computes the rendered documentation
     /// and would decide it, but is nightly-only while Hylla is stable, so the
     /// deciding implementation is out of reach rather than merely unbuilt.
+    ///
+    /// The last of those four forms is not read at all, and neither is any
+    /// other macro-valued `doc` attribute: the rendered text lives in another
+    /// file or in an expansion. Both halves would be blind to a claim written
+    /// that way, so
+    /// [`no_gated_file_supplies_documentation_through_a_macro`] refuses the
+    /// form at these sites instead — the blindness is turned into a loud
+    /// precondition rather than left silent.
     ///
     /// Nor does it decide whether the prose is honest: a denial written beside
     /// the guarantee passes both halves.
@@ -1058,6 +1115,43 @@ mod tests {
                  halves"
             );
         }
+    }
+
+    /// RANGES over every `doc` attribute in every gated file rather than over a
+    /// list of macro names: the test asks whether the value is a string
+    /// literal, so `include_str!`, `concat!` and any future spelling are
+    /// refused alike.
+    ///
+    /// The refusal is the honest half of a hole that cannot be closed here.
+    /// Resolving such a value means reading another file or expanding a macro,
+    /// and a `concat!` of anything but literals is not resolvable from bytes at
+    /// all. Left unrefused the form is a SILENT miss in the denial half — the
+    /// claim renders to a reader and matches nothing — which is the one failure
+    /// direction this lock has no other defence against.
+    #[test]
+    fn no_gated_file_supplies_documentation_through_a_macro() {
+        for (path, source) in GATE_DOC_SITES {
+            let heads = doc_attribute_scan(source).1;
+            assert!(
+                heads.is_empty(),
+                "{path}: {heads:?} renders as documentation that these bytes do not \
+                 carry, so both halves decide over a file that appears to say nothing"
+            );
+        }
+        let claim = FALSE_ORDERING_CLAIMS[0];
+        let split = format!("#![doc = concat!(\"The gate runs \", \"{claim}\", \".\")]");
+        let source = synthetic_site(&split, "// note");
+        assert_eq!(
+            false_claim_present(&source),
+            None,
+            "the claim really is unreachable across expansion — refusing the form \
+             is the whole defence"
+        );
+        assert_eq!(
+            doc_attribute_scan(&source).1.len(),
+            1,
+            "and the refusal fires on the shape it exists for"
+        );
     }
 
     /// A synthetic file in the shape of the real sites: `module_doc` verbatim,
