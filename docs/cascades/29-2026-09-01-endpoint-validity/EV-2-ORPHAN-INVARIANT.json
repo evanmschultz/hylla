@@ -6,11 +6,11 @@
   "kind": "build",
   "lens": null,
   "title": "Reassert the out-of-scope orphan AFTER the promotion, not only before it",
-  "objective": "THE FIXTURE CHECKS ITS OWN PRECONDITION AND THEN STOPS CHECKING IT. promote_sweep_scope.rs asserts before the promotion that S2 has zero open node rows and one open embedding - so it is genuinely an orphan - and asserts after the promotion that the S2 EMBEDDING is still open. It never re-asserts after the promotion that S2 still has ZERO OPEN NODE ROWS. A cross-family lens exploited exactly that: a production mutation that REOPENED closed nodes outside the promoted artifact during the promotion made S2 stop being an orphan, and the whole suite stayed green at 411/411, because an embedding whose node is open is legitimately left alone. THE ASSERTION S2 REMAINS AN UNTOUCHED ORPHAN IS STRONGER THAN WHAT THE TEST EXECUTES. A fixture that verifies its precondition only at the start cannot distinguish the sweep correctly leaving an orphan alone from the sweep leaving a NON-orphan alone for a different reason - and the second case is a silent pass for the wrong reason, which is the failure mode this whole cascade exists to catch.",
+  "objective": "THE FIXTURE CHECKS ITS OWN PRECONDITION AND THEN STOPS CHECKING IT, FOR EVERY BYSTANDER. promote_sweep_scope.rs asserts BEFORE the promotion that each out-of-scope bystander has zero open node rows and one open embedding - so each is genuinely an orphan - and asserts AFTER the promotion that each bystander EMBEDDING is still open. It never re-asserts after the promotion that those identities still have ZERO OPEN NODE ROWS. A cross-family lens exploited exactly that, on ALL THREE bystanders: production-side reopen mutations for the artifact, branch and scope_kind bystanders EACH left the entire suite green, because an embedding whose node is OPEN is legitimately left alone. THE ASSERTION EACH BYSTANDER REMAINS AN UNTOUCHED ORPHAN IS STRONGER THAN WHAT THE TEST EXECUTES. A fixture that verifies its precondition only at the start cannot distinguish the sweep correctly leaving an orphan alone from the sweep leaving a NON-orphan alone for an entirely different reason - and the second is a silent pass FOR THE WRONG REASON, which is the failure mode this whole cascade exists to catch. Originally scoped to the single S2 bystander; widened after the lens showed all three carry the same hole.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EV-2-SCOPE-AXES"
+    "EV-2-EXACT-MATCH"
   ],
   "paths": [
     "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
@@ -19,9 +19,9 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "THE ORPHAN PRECONDITION IS RE-ASSERTED AFTER THE PROMOTION: S2 still has ZERO open node rows AND its embedding is still open. ORACLE: a production mutation that reopens a closed node outside the promoted scope turns this red. Executed today it stays green.",
-    "THE TWO HALVES ARE DISTINGUISHABLE. The post-promotion failure message must say WHICH invariant broke - the orphan ceased to be an orphan, or the embedding was retired - because they have different causes and a single merged assertion sends the next reader to the wrong place.",
-    "NO BEHAVIOUR CHANGE AND NO PRODUCTION EDIT: test file only. Confirm by git diff."
+    "THE ORPHAN PRECONDITION IS RE-ASSERTED AFTER THE PROMOTION, FOR EVERY BYSTANDER: each still has ZERO open node rows AND its embedding is still open. ORACLE: a production mutation that reopens a closed node outside the promoted scope turns this red - run it separately for the artifact, branch and scope_kind bystanders, because a lens showed all three pass today.",
+    "THE TWO HALVES ARE DISTINGUISHABLE PER BYSTANDER. The post-promotion failure message must say WHICH invariant broke and for WHICH scope - the orphan ceased to be an orphan, or the embedding was retired. They have different causes, and a single merged assertion sends the next reader to the wrong place.",
+    "NO PRODUCTION CHANGE AND NO PRODUCTION EDIT: test file only, git diff over crates/hylla-storage-libsql/src EMPTY, both probe blobs at their anchors. GUARD."
   ],
   "context_blocks": [],
   "sizing": {

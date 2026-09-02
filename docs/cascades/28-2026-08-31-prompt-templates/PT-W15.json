@@ -1,0 +1,121 @@
+{
+  "id": "PT-W15",
+  "cascade": "prompt-templates",
+  "parent": "PT-W",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the RENDERED editor shows the fence indication - the component DOM residual PT-W14 named and nobody owned",
+  "objective": "MINTED IN ROUND 3 TO OWN A RESIDUAL THAT WAS NAMED HONESTLY AND THEN LEFT UNOWNED, WHICH IS THE DEFECT RATHER THAN THE NAMING. PT-W14 acceptance[0] exercises the fence-indication DERIVATION and both client transports under a genuinely detected runtime, and it says in its own words that it does NOT render the component; its guard is four fixed-string scans over two files. PT-W14 states the residual precisely: a suppression expressed INSIDE app/src/settings/sections/PromptTemplatesSection.tsx - a neutral helper that probes the runtime under a name none of the four scanned strings match, or a boolean prop threaded from an ancestor - passes the oracle AND the scans while suppressing the indication on desktop only. PT-W14 also says a component render harness is needed. NO NODE OWNED IT. DL-263 condition 2 (docs/MVP_DECISIONS_LOG.md:9906, entry heading :9886, four conditions :9902-9914) says the EDITOR SHOWS IT, and SPEC.md:363 carries that in INV-102, so the surface half of the root acceptance[2] discriminant-survives-every-surface clause has no grader without this node. || WHAT IS BUILT: the app gains a COMPONENT RENDER HARNESS - a jsdom-family vitest environment plus a React testing library - and ONE test file that MOUNTS PromptTemplatesSection and asserts the fence indication in the DOM. RE-DERIVED FROM REAL BYTES 2026-09-02 rather than taken from the brief: app/package.json:17 is test equals vitest run, :140 pins vitest, and the file declares NO jsdom and NO @testing-library; app/vite.config.ts:27-29 carries a test block whose only key is an exclude for the e2e directory, so there is no environment set at all. Both facts are what make the harness ABSENT rather than merely unused. || DEPS NEEDED, FLAGGED TO THE ORCHESTRATOR AND NOT ACQUIRED BY THIS PLANNER OR BY THE BUILDER: two devDependencies of app/ - a React component testing library and a DOM environment for vitest. Versions are NOT chosen here; HYLLA.md section 2 requires the concrete artifact be verified and recorded in docs/DEPENDENCIES.md before a pin exists, and the orchestrator owns acquisition. THE BUILDER MUST STOP AND REPORT BLOCKED if the two devDependencies are not already present when it starts - it may not add them, may not vendor a substitute, and may not weaken the acceptance to something a dependency-free harness could satisfy. IF THE ORCHESTRATOR DECLINES THE DEPENDENCIES, this node is closed as REFUSED and the residual returns to being NAMED-BUT-UNOWNED on PT-W14, which is a worse state than today only in that it will then be a recorded decision rather than an oversight. || WHY THE DEPENDENCY IS THE ONLY ROUTE, STATED BECAUSE A CHEAPER ONE LOOKS AVAILABLE AND IS NOT: the browser Playwright leg (PT-W10) renders the component in a REAL DOM, but the suppression this node hunts is conditioned on the DESKTOP runtime, which is absent in a browser, so the browser leg is green by construction against exactly the defect. Driving the desktop runtime in Playwright would need tauri-driver, a second and heavier dependency plus a second binary, and HYLLA.md section 5 permits ONE Playwright agent at a time so it would also serialise against every other FE droplet. Installing the Tauri sentinel into a Playwright page does not help either: the client would then route list calls to an invoke that does not exist, the list never loads, and nothing renders to assert on. A jsdom-family unit harness is the smaller change and is the one taken. || SCOPE FENCE: this node does NOT edit PromptTemplatesSection.tsx and does NOT edit promptFence.ts - PT-W14 owns both and this node asserts THROUGH them. It adds a test file and the harness configuration, nothing else. If the component must change to be mountable at all, THAT IS A FINDING TO REPORT rather than an edit to make, because five siblings write that file. || HONESTY, DL-253 RULING 5: nothing here is described as defending against prompt injection. || IF THE DEVELOPER OVERTURNS DL-263 this node is deleted with PT-R5, PT-W10, PT-W11, PT-W12, PT-W13 and PT-W14. || SERIALISATION: it is blocked_by PT-W14, which creates promptFence.ts and wires the component to it and is the last writer of that component; its narrowest command names a file no sibling runs, and no other node in this cascade edits app/vite.config.ts or app/package.json. UNKNOWNS AND SEAMS ARE FOLDED INTO THIS PROSE because node.py has no writer for those arrays: the component render harness is this droplets seam and no sibling may mint a second one.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W14"
+  ],
+  "paths": [
+    "app/src/settings/sections/PromptTemplatesSection.test.tsx",
+    "app/vite.config.ts",
+    "app/package.json"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE - ONE OBSERVABLE, THE RENDERED DOM OF PromptTemplatesSection, READ UNDER A GENUINELY DETECTED DESKTOP RUNTIME AND AGAIN UNDER A BROWSER ONE. This is the claim PT-W14 could not make and named as its residual: PT-W14 proves the DERIVATION is leg-invariant, and this clause proves the COMPONENT actually renders what the derivation returned. The component is MOUNTED - not imported, not scanned - with the prompt list answered by the same transports PT-W14 drives: the DESKTOP arm assigns the sentinel key __TAURI_INTERNALS__ onto globalThis before mount so app/src/lib/hylla/transport.ts:109-113 isTauriRuntime answers TRUE and app/src/lib/hylla/client.ts:564 routes through it, with invoke supplied by the hoisted mock of @tauri-apps/api/core the existing suite already uses at app/src/lib/hylla/client.test.ts:16; the BROWSER arm mounts with the sentinel ABSENT and fetch stubbed. The sentinel is removed in a finally, because it is process-global state. THE ROW SET COVERS EVERY VALUE OF THE FENCE-STATE DISCRIMINANT THE WIRE CAN CARRY - FENCED, declared UNFENCED, and the checked-render REFUSAL PT-W11 and PT-W13 put on a row whose body declares neither family - quantified over the rows rather than sampled, and the row count is pinned so a truncated fixture fails. THREE THINGS ARE ASSERTED ON THE DOM, and the falsifiers show each fails alone. (1) PRESENCE AND IDENTITY: for EVERY row, the rendered output contains the text the PT-W14 derivation returns for that row, matched against the derivation CALLED IN THE TEST rather than against a literal written in the test, so a fourth discriminant value added tomorrow is graded with no test edit and a component that renders a hardcoded badge fails. (2) DESKTOP PARITY, WHICH IS THE WHOLE REASON THIS NODE EXISTS: the rendered text for every row is BYTE-IDENTICAL between the desktop arm and the browser arm, and in NEITHER arm is it empty, whitespace-only or absent from the DOM - so a suppression expressed anywhere INSIDE the component fails here HOWEVER IT IS SPELLED, including the two evasions PT-W14 names and cannot reach: a neutral helper in another module that probes the runtime under a name matching none of the four scanned strings, and a boolean prop threaded from an ancestor that branches. The detector itself is answering TRUE in the desktop arm, so no spelling of the read escapes. (3) HARNESS PRECONDITION, LABELLED AS SUCH AND PROVING ONLY THAT EACH ARM TOOK THE LEG IT CLAIMS: in the desktop arm the mocked invoke was called and the fetch stub was NOT, and in the browser arm the reverse; and neither arm passes an explicit transport to createHyllaClient, because a forced transport BYPASSES isTauriRuntime instead of exercising it - the exact defect the round-7 lens refuted on PT-W14. AN INERT CHANGE FAILS, AND THIS IS A DATED WITNESS RE-DERIVED 2026-09-02 RATHER THAN A CHECK THE BUILDER RUNS: app/package.json declares vitest at :140 and NO DOM environment and NO React testing library, app/vite.config.ts:27-29 sets a test block whose only key excludes the e2e directory so no environment is configured, app/src/settings/sections/promptFence.ts does not exist until PT-W14, the PromptTemplate DTO at app/src/lib/hylla/types.ts:378 has no fence-state field, and PromptTemplatesSection.tsx renders no fence state at all - so no arm of this clause can pass without both the harness and PT-W14 having landed. WHAT THIS CLAUSE DOES NOT COVER, NAMED AS A RECOGNISER PER CASCADE_METHODOLOGY 2.9b RATHER THAN DISCLAIMED: it mounts the component under a jsdom-family DOM, which is not a WebView - so a suppression conditioned on a real WebKit or WebView2 behaviour that jsdom does not reproduce is not reached, and closing THAT would need tauri-driver and a built desktop binary. It does not assert layout, visual appearance or focus order; it asserts that the derived text is in the accessible DOM. And it does not grade the DERIVATION, which is PT-W14 - this clause calls it and compares, so the two cannot double-grade."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/28-2026-08-31-prompt-templates/PT-W14.json",
+      "anchor_state": "existing",
+      "kind": "plan",
+      "importance": "critical",
+      "label": "PT-W14 - the derivation owner whose acceptance[0] NAMES this residual and whose guard is four fixed-string scans; this node asserts THROUGH its derivation and edits neither of its two files"
+    },
+    {
+      "ref": "app/package.json:17",
+      "anchor_state": "existing",
+      "kind": "config",
+      "importance": "critical",
+      "label": "pnpm test is vitest run, RE-DERIVED 2026-09-02; vitest is pinned at :140 and the file declares NO DOM environment and NO React testing library - the dated witness that the harness is absent and the reason the two devDependencies are flagged to orch"
+    },
+    {
+      "ref": "app/vite.config.ts:27",
+      "anchor_state": "existing",
+      "kind": "config",
+      "importance": "critical",
+      "label": "the vitest test block at :27-29, RE-DERIVED 2026-09-02 - its ONLY key is an exclude for the e2e directory, so no environment is configured and every existing test file runs under node; that is why the whole-suite run is mandatory here"
+    },
+    {
+      "ref": "app/src/lib/hylla/transport.ts:109",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "isTauriRuntime at :109-113 - the ONE runtime discriminator, a plain presence test of __TAURI_INTERNALS__ on globalThis, which is what makes the desktop arm genuinely detectable rather than forced"
+    },
+    {
+      "ref": "app/src/lib/hylla/client.ts:564",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "createHyllaClient consults isTauriRuntime at :564 ONLY when opts.transport is absent (fn at :559-568) - calling it with NO argument is what routes an arm through detection, and falsifier four is the mechanical check that the harness did"
+    },
+    {
+      "ref": "app/src/lib/hylla/client.test.ts:16",
+      "anchor_state": "existing",
+      "kind": "test",
+      "importance": "high",
+      "label": "the hoisted vi.mock of @tauri-apps/api/core the existing suite already uses - the established offline invoke pattern this harness reuses"
+    },
+    {
+      "ref": "app/src/settings/sections/PromptTemplatesSection.tsx",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the component MOUNTED here and NOT edited here - PT-W6, PT-W8, PT-W10, PT-W12 and PT-W14 all write it and a change needed to make it mountable is a FINDING TO REPORT rather than an edit to make"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9906",
+      "anchor_state": "existing",
+      "kind": "ruling",
+      "importance": "critical",
+      "label": "DL-263 condition 2 VISIBLE AT EVERY SURFACE - rendering REPORTS UNFENCED and THE EDITOR SHOWS IT; the entry heading is :9886 and the four conditions run :9902-9914"
+    },
+    {
+      "ref": "SPEC.md:363",
+      "anchor_state": "existing",
+      "kind": "spec",
+      "importance": "critical",
+      "label": "INV-102 ONE CARVE-OUT as amended by DL-263 - condition 2 is the clause this droplet carries into the rendered DOM"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "authority",
+      "importance": "critical",
+      "label": "section 2 dependency policy - agents NEVER acquire a dependency and surface it to orch; section 9 FE bar; section 5 one Playwright agent at a time, which is part of why the jsdom route is taken over tauri-driver"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 120,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test src/settings/sections/PromptTemplatesSection.test.tsx - pnpm test is vitest run (app/package.json:17) and takes the file filter as a positional. NARROWEST-COMMAND DISJOINTNESS, RE-DERIVED 2026-09-02: PT-W14 is the only other vitest node in this cascade and it names a DIFFERENT file positional, every other FE sibling runs pnpm test:e2e or a cargo command, and this command binds no port and opens no fixture database. It is nonetheless ORDERED after PT-W14, because PT-W14 creates promptFence.ts, wires the component to it and is the last writer of that component, and because this node changes the vitest environment for the whole app. Re-derive the whole-suite baseline BEFORE editing and report both numbers.",
+    "env -C app pnpm test - THE WHOLE VITEST SUITE, MANDATORY AND NOT OPTIONAL, BECAUSE THIS DROPLET CHANGES THE ENVIRONMENT EVERY EXISTING TEST FILE RUNS IN. app/vite.config.ts:27-29 currently sets no environment, so every existing test runs under node; introducing a DOM environment globally can change behaviour in files that never asked for one. Set the DOM environment as NARROWLY as the tooling allows - a per-file environment annotation, or a config scoped to this file - and if only a global setting is possible, say so and report the whole-suite before-and-after counts side by side. A regression in a file this droplet did not write is a FINDING TO REPORT, never a test to adjust.",
+    "env -C app pnpm check-types and env -C app pnpm lint - a new test file plus a devDependency and config change; neither is covered by any Cargo command.",
+    "STOP CONDITION, CHECKED FIRST AND REPORTED EITHER WAY: read app/package.json and confirm BOTH the React component testing library and the DOM environment are already present as devDependencies. IF EITHER IS ABSENT, REPORT BLOCKED AND STOP. The builder may not run any package manager add, may not vendor a substitute, may not hand-roll a DOM shim, and may not weaken the acceptance to something a dependency-free harness could satisfy - HYLLA.md section 2 reserves dependency acquisition to the orchestrator and requires the concrete artifact be verified and recorded in docs/DEPENDENCIES.md first.",
+    "FALSIFIER ONE, must be RUN and go RED, AND IT IS THE ONE THIS NODE EXISTS FOR - THE EVASION PT-W14 NAMES AND CANNOT REACH. Mutate app/src/settings/sections/PromptTemplatesSection.tsx: add a helper in a NEW module under a NEUTRAL name matching none of the four PT-W14 guard strings - no isTauriRuntime, no __TAURI_INTERNALS__, no @tauri-apps, no tauri - which reads the runtime by BRACKET ACCESS on a concatenated key, and render the empty string for the indication when it answers true. STATE IT LEAVES: PT-W14 oracle is untouched because the derivation module is unchanged, and all four PT-W14 guard scans still return ZERO, so THE ENTIRE PT-W14 BRANCH STAYS GREEN. OBSERVED BY, AND REACHED: assertion 2 goes RED, because the desktop arm renders an empty indication while the browser arm renders the derived text; assertion 1 goes RED on the desktop arm for every row. Restore and show GREEN. THE MUTATION IS REVERTED IN FULL INCLUDING THE NEW MODULE, and the report must state that PT-W14 stayed green throughout - that is the evidence this node reaches past it.",
+    "FALSIFIER TWO, THE PROP-THREADING EVASION, the second spelling PT-W14 names: mutate the component to take the indication as a boolean prop from its ancestor and render nothing when it is false, with the ancestor passing false under the desktop runtime. STATE IT LEAVES: the derivation module is again untouched and PT-W14 stays green. OBSERVED BY: assertion 2 goes RED on the desktop arm alone. Running BOTH evasions is what shows the clause is keyed on the RENDERED OUTPUT rather than on any particular spelling of the probe. Restore and show GREEN.",
+    "FALSIFIER THREE, THE HARDCODED-BADGE MUTATION, which reddens assertion 1 while assertion 2 stays GREEN and so shows the two fail independently: mutate the component to render one fixed indication string for every row regardless of the row discriminant. STATE IT LEAVES: both arms render identically, so the parity assertion is satisfied; the per-row identity is not. OBSERVED BY: assertion 1 goes RED on every row whose derived text differs from the fixed string, in BOTH arms, while assertion 2 stays GREEN. Restore and show GREEN.",
+    "FALSIFIER FOUR, THE FORCED-LEG CHECK, which is a mechanical check on the HARNESS rather than on the component and must be reported as such: pass an explicit desktop transport to createHyllaClient in the desktop arm instead of installing the sentinel. It must make falsifier one FAIL TO GO RED - because a forced transport bypasses isTauriRuntime and the suppression is then never triggered. If falsifier one still reddens under a forced transport, the arms are not exercising the detector and the droplet is NOT done. Report the observed outcome literally either way."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

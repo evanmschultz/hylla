@@ -1,0 +1,47 @@
+{
+  "id": "EV-2-EXACT-MATCH",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Grade exact scope equality, not merely that the column is mentioned",
+  "objective": "THE FIXTURE PROVES COLUMN PRESENCE, NOT EXACT EQUALITY, AND THAT IS A DIFFERENT AND WEAKER PROPERTY THAN THE ACCEPTANCE CLAIMS. A cross-family lens weakened all three caller-scope gates from equality to a prefix or LIKE comparison - keeping every column mentioned - and the suite stayed GREEN. Every bystander artifact id in the fixture is a NON-PREFIX of the promoted one, so a predicate that matches on a prefix behaves identically to one that matches on equality, and no assertion can tell them apart. A LOOSENED COMPARISON IS THE REALISTIC DEFECT SHAPE HERE, far more likely than a dropped column: a hand-written LIKE, a case-insensitive compare, a trailing-slash normalisation, or a NULL-permissive clause all keep the column in the SQL where a reviewer will see it. THE FIX IS A PREFIX-NEIGHBOUR BYSTANDER - an artifact id that EXTENDS the promoted one, such as the promoted id with a suffix appended - so that a prefix match reaches it and an equality match does not.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EV-2-CORRELATION"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/promote_sweep_scope.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "WEAKENING A SCOPE COMPARISON FROM EQUALITY TO A PREFIX OR LIKE MATCH TURNS THE FIXTURE RED, at each caller-scope gate. ORACLE: replace the equality with a prefix match at the candidate gate, the verification gate and the retirement update in turn; each must fail. Executed today, all three stay green.",
+    "A PREFIX-NEIGHBOUR BYSTANDER EXISTS whose artifact id EXTENDS the promoted id, and it is a genuine ORPHAN like the others - an open embedding whose identity has no open node row in its own scope. A live pair would grade nothing, which is the blindness that refuted this plan twice.",
+    "THE EXISTING AXES STILL GRADE and the existing bystanders still isolate one column each. This droplet adds a comparison-STRENGTH bystander alongside the column-PRESENCE ones; it must not weaken either.",
+    "NO PRODUCTION CHANGE: git diff over crates/hylla-storage-libsql/src is EMPTY and both probe blobs are at their anchors. GUARD."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast",
+    "BASELINE: 411 run / 411 passed / 0 failed.",
+    "RUN cargo fmt -p hylla-storage-libsql before reporting; never cargo fmt --all.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -146,6 +146,11 @@
       "ts": "2026-09-02T00:13:00Z",
       "author": "planner-round-9-repair",
       "body": "ROUND-9 MINOR REPAIRED: stale ownership labels after the PT-R5/PT-R10 split. The PT-R8 context block said PT-R8 imports the declaration from THIS DROPLET fence.rs - false since round 8, whose split left this node with crates/hylla-llm/src/prompts/render.rs alone. Re-anchored: PT-R10 owns crates/hylla-llm/src/fence.rs and declares UNFENCED_CONTENT_SLOT UNFENCED_BINDING_PREFIX and unfenced_binding; PT-R8 imports from THERE. The fence.rs:17 block label was corrected the same way, and a PT-R10 block was added so the import source is reachable from this record. paths crates acceptance and validation_plan are UNCHANGED - the verdict ruled the executable half correct and only the labels stale. NOTE FOR THIS NODES BUILDER, not an acceptance change: PT-R10 objective now carries the OFFSET-ZERO placement rule for a declaring body. It does not reach this node - the render is KEY-BLIND and acceptance[0] asserts a binding-bearing body renders BYTE-IDENTICALLY to one carrying the declaration token alone - so a binding at offset zero, at any other offset, or absent is equally ignored here. That remains true and is what PT-R8 falsifier seven relies on."
+    },
+    {
+      "ts": "2026-09-02T10:00:00Z",
+      "author": "planner-round-3-repair",
+      "body": "ROUND-3 REPAIR, TWO FINDINGS, BOTH APPLIED TO THE EXECUTABLE HALF AND NOT ONLY TO PROSE. (1) MAJOR, DL-242: acceptance[2] was LABELLED A GUARD while validation_plan carried its own production mutation - make dual-family bodies resolve by precedence - and REQUIRED that clause to go RED. A clause carrying its own falsifier is an ORACLE, so this droplet held two. THE CLAUSE AND ITS MUTATION MOVED TOGETHER to PT-R12, minted now, which owns crates/hylla-llm/src/prompts/render.rs after this node and after PT-R4 and grades the dual-family refusal over a generated population ranging placement, order and multiplicity, with four falsifiers including an over-refusal one that reddens the CONTROL arms. acceptance here is now two clauses and validation_plan entry seven is replaced by the record of the move. (2) BLOCKING, ROOT CONTRADICTION: read alone, acceptance[0] says a foreign-key declaring body renders UNFENCED, which is the OPPOSITE of PT acceptance[2] requiring a COPIED template to resolve FENCED - and PT-C3 was ordered after this node but NOT after PT-R8, so the store verdict was discarded in production. THE RENDER STAYS KEY-BLIND: that is a property of the PRIMITIVE and it is right. What was missing was an owner for the reconciliation, and it is now PT-R11 - the store-reported state travels on EffectivePrompt and store-FENCED plus render-UNFENCED is a named typed refusal before any prompt leaves a host. acceptance[0] now says so explicitly and adds a STOP condition: no production caller may reach this render without passing through PT-R11, and a builder finding one reports BLOCKED rather than widening the clause. acceptance[1] residual sentence is likewise rewritten from NAMED to OWNED. NOTHING ELSE MOVES: paths stay crates/hylla-llm/src/prompts/render.rs alone, the render signature is unchanged, PT-R10 keeps fence.rs, PT-R8 keeps the store comparison, and PT-R9 keeps the store-side condition 4. ONE OBSERVATION ROUTED UPWARD RATHER THAN ACTED ON, because the round-3 verdict did not name it and acting unbidden is how a repair round turns into a churn round: acceptance[1] PART A also carries its own falsifier in validation_plan - add the declared unfenced slot to ONE shipped builtin body - so by the same DL-242 test it is a second oracle beside acceptance[0]. It was not split, it is not a defect this round found, and it is recorded here so the next lens sees the argument rather than silence."
     }
   ],
   "outcome": null,
@@ -239,6 +244,35 @@
         "test_loc": {
           "recorded": 80,
           "measured": 150
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-02T10:02:00Z",
+      "by": "planner-round-3-repair",
+      "basis": "PLAN-TIME re-derivation after the round-3 DL-242 split. Production is UNCHANGED from the round-8 figure - prod_symbols 2, prod_loc 45, prod_files 1, crates/hylla-llm/src/prompts/render.rs alone - because the dual-family refusal branch moved to PT-R12 together with its clause and its mutation, and the reconciliation is a new module owned by PT-R11. test_loc 150 to 120: the condition-4 arm and its falsifier left with PT-R12.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 45,
+        "test_loc": 120,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 60,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 80,
+          "measured": 120
         },
         "prod_files": {
           "recorded": 2,

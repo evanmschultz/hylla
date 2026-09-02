@@ -115,7 +115,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T09:45:00Z",
+      "author": "planner-round-3-repair",
+      "body": "ROUND-3 MAJOR: THE RESIDUAL THIS NODE NAMES NOW HAS AN OWNER, AND NOTHING IN THIS RECORD IS WITHDRAWN. The lens found that acceptance[0] exercises the derivation and both client transports but never RENDERS PromptTemplatesSection, that the guard is four case-sensitive fixed-string scans, and that this record itself says a component render harness is needed while no node owned it. Every one of those statements is TRUE and re-derived: app/package.json:17 is vitest run, :140 pins vitest, the file declares no DOM environment and no React testing library, and app/vite.config.ts:27-29 sets a test block whose only key excludes the e2e directory - so there is no environment configured at all. THE DEFECT WAS THE UNOWNED HALF, NOT THE NAMING. PT-W15 IS MINTED AND OWNS IT: it mounts the component under a jsdom-family harness in BOTH the sentinel-installed desktop arm and the browser arm, asserts the rendered indication is byte-identical across the two and non-empty in each, and its first falsifier is EXACTLY the evasion this record could not reach - a neutral-named helper reading the runtime by bracket access on a concatenated key, which leaves all four scans at ZERO and this nodes oracle GREEN while reddening PT-W15 assertion 2. PT-W15 is blocked_by this node and edits NEITHER promptFence.ts NOR PromptTemplatesSection.tsx, so no file ownership moves and no clause here changes. THE TWO devDependencies PT-W15 needs are FLAGGED TO THE ORCHESTRATOR on that node and its builder is instructed to report BLOCKED rather than acquire them. NOTHING HERE IS AMENDED: acceptance, guard, paths, validation_plan and sizing stand as written, because the round-7 and round-8 repairs to them were correct and this finding was about coverage that lives outside this droplet."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {
