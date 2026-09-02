@@ -1,0 +1,45 @@
+{
+  "id": "ECR-3-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin over the artifact-identity oracle",
+  "objective": "Is ECR-3's claim SUPPORTED. It claims the spec now asserts IDENTITY MEMBERSHIP of the artifact set rather than cardinality, that the match is PREFIX-SLICED rather than substring, that the tracked set is snapshotted BEFORE page.goto so a sibling ingesting later cannot fail it, that the superseded count oracle was REMOVED rather than left beside its replacement, and that the discriminating red was constructed so the OLD count oracle SURVIVES the mutation while only identity fails. THIS LENS HOLDS NO Edit AND NO Write, so every clause below is executable READ-ONLY OR BY LIVE EXECUTION -- do not write a mutation clause into this node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-3"
+  ],
+  "paths": [
+    "app/tests/e2e/artifacts.spec.ts"
+  ],
+  "crates": [
+    "app"
+  ],
+  "acceptance": [
+    "ORACLE. The oracle is identity, not cardinality, established without mutating the file. Read the assertion and confirm it compares the SET of tracked ids against the rendered set and fails naming the OMITTED members, that the rendered ids are sliced by testid PREFIX rather than matched by contains or substring, and that the superseded at-least-two count assertion is GONE from the oracle path. Then AUDIT the builder's discriminating red against its recorded tool-call stream: the mutation must have filtered the RENDERED read only, must have kept the read-set size at or above two, and BOTH guards placed ahead of the oracle must have PASSED under it. REFUTING OBSERVATION: a contains-style match, a surviving count-based oracle, or a red whose mutation also dropped the count below two -- the last would prove responsiveness only and not discrimination.",
+    "GUARD, may only say NO: the spec still passes at all three viewport projects against the live backend, and the scope-switch arm still works. REFUTING OBSERVATION: any viewport failing, or an error alert appearing where none did."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm exec playwright test tests/e2e/artifacts.spec.ts. Expect 4 passed / 2 skipped, the two skips belonging to the error-surface test's own test.skip. Report per-project results.",
+    "AUDIT, NOT MUTATION, AND THIS IS DELIBERATE. The discriminating red was already executed by the builder, which holds Edit. Reconcile it against the builder's recorded tool-call stream and the real bytes. This persona cannot mutate and shell writes are barred under DL-211, so a fresh mutation belongs elsewhere -- report BLOCKED rather than simulating one.",
+    "LIVE VERIFICATION at all three viewports against the running devserver: confirm the rendered artifact rows match what GET /artifacts reports, and record zero error alerts. NOTE pnpm lint does NOT cover app/tests -- biome config-ignores that path -- so do not cite it as evidence for this diff.",
+    "FULL SUITE env -C app pnpm test:e2e. KNOWN: the suite is not deterministically green, roughly one red in five on graph.spec.ts node-detail at desktop-1280x800, cause UNKNOWN and owned by ECR-4. If you see it, report it and do NOT attribute it to this droplet."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

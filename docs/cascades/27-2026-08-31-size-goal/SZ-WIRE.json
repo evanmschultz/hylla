@@ -1,0 +1,44 @@
+{
+  "id": "SZ-WIRE",
+  "cascade": "SZ",
+  "parent": "SZ",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "make a size-gate operand swap impossible or caught",
+  "objective": "A PRODUCTION OPERAND SWAP INVERTS THE SIZE GATE AND NO TEST CATCHES IT. Sol's build-QA falsification mutated the production call site in size() to check_budget(budget_bytes, bytes) -- arguments transposed -- and ALL 36 TESTS STAYED GREEN, confirmed by a package-scoped clean rebuild so it is not a stale artifact. THE CONSEQUENCE IS A FULLY INVERTED GATE: undersized binaries would FAIL and oversized binaries would PASS, which is strictly worse than having no tripwire at all because it reports confidently in the wrong direction. THE CAUSE IS A SEAM GAP, NOT A WEAK ASSERTION. check_budget takes bytes and budget_bytes as two same-typed u64 parameters, so the compiler cannot tell them apart, and SZ-BUMP's oracle validates the COMPARATOR DIRECTLY while never exercising the ORDER IN WHICH size() PASSES ITS OPERANDS. Sol labelled the tier honestly as a GUARD that pins the exact 40 MiB boundary and misses the production wiring. NOTE THE ONE INSTRUMENT THAT DOES CATCH IT, because it explains why this went unseen: SZ-CTRL's control arm would have caught the swap -- at a 37 constant the transposed call returns Ok and the run would have PASSED where a FAIL was required -- but SZ-CTRL was a ONE-TIME MANUAL EXECUTION, not a regression test, so nothing in the suite carries that protection forward.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SZ-BUMP-build-qa-falsification"
+  ],
+  "paths": [
+    "xtask/src/size.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE. Transposing the two operands at the production call site in size() must be CAUGHT. Strongly preferred, and this is the section 2.9 top tier: make it UNCONSTRUCTIBLE by giving the two operands DISTINCT TYPES -- a measured-bytes newtype and a budget-bytes newtype -- so a swap is a COMPILE ERROR rather than a silent behaviour inversion. Two same-typed u64 parameters are the entire reason the defect exists. If a compile-time lock genuinely cannot be built here, fall back to a runtime test that exercises the production operand order and REPORT WHY the stronger tier was not reached rather than choosing the weaker one silently. REFUTING OBSERVATION, MUST BE RUN: apply Sol's exact mutant -- swap the arguments at the call site -- and confirm it now FAILS, by compile error or by a reddening test. A green there means the repair did not close the defect."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask. Expect 36 of 36. Report selected names.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER AN ASSERTION: transpose the operands at the production call site in size() to check_budget(budget_bytes, bytes). Before the repair this leaves 36 of 36 GREEN -- reproduce that first so the starting point is observed rather than taken from this record. After the repair it must FAIL. If the repair is the newtype lock the failure is a COMPILE ERROR, which is a stronger result than a red test and must be reported as such with the compiler message. Restore afterwards.",
+    "CONFIRM NO BEHAVIOUR CHANGE AT THE GATE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size must still report PASS at the real measured size against the 40 MiB goal with the correct headroom, and the reported overage arithmetic on a breach must be unchanged. A type-level repair must be a pure refactor at runtime.",
+    "LINT SOLO per DL-241: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p xtask --all-targets --all-features -- -D warnings, and cargo fmt --all -- --check. No allow(dead_code). Finish with git status --porcelain -- xtask showing ONLY xtask/src/size.rs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
