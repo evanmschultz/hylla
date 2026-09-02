@@ -1,0 +1,47 @@
+{
+  "id": "PT-R2-build-qa-falsification",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification lens by execution on the checked render refusal",
+  "objective": "REFUTE, BY EXECUTION, PT-R2 at commit 054fbf0f. SCOPE FRAMING SO IT IS NOT MISREAD: these delimiters are a TEMPLATE STRUCTURE convention keeping our own generated prompts well-formed; SPEC states prompt-injection resistance is explicitly NOT defended and that the convention reduces the surface without closing it. This is ordinary correctness review of a registry component, not a security control, and you are not asked to defeat one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-R2"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/render.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "THE ENCLOSURE VERDICT IS POSITIONAL. Weaken it to a presence test - both markers appear anywhere - and confirm a named assertion reddens on a body whose slot sits OUTSIDE the fence. If a presence test passes the suite, the droplet grades nothing.",
+    "EVERY OCCURRENCE IS CHECKED. Make the verdict return after validating the FIRST slot occurrence only and confirm a named assertion reddens. The builder reports this required a five-token arrangement (clause, open, slot, close, slot) and that its first grid at depth 4 MISSED IT - verify the shipped grid is deep enough, and if you can find a still-deeper arrangement the grid misses, that is a real finding.",
+    "IT NEVER REPAIRS. Confirm by execution that no input causes checked_render to emit a marker or clause region the body did not carry. Per DL-272 production may never synthesise bytes an editor cannot see; a renderer that quietly fixes a malformed body is the defect this node exists to prevent.",
+    "THE ZERO-SLOT ARM IS ITS OWN REGION. Make a zero-slot body render instead of refusing and confirm a named assertion reddens WITHOUT the other arms absorbing it - the builder observed one mutation short-circuiting into the zero-slot region and had to refine it, so check the regions are genuinely independent.",
+    "GUARD, LABELLED: 57 passed / 2 skipped and 3 doctests at baseline; no unrelated test moved."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm. Re-derive the clean baseline before mutating. Also cargo test --doc -p hylla-llm - nextest does NOT run doctests.",
+    "EVERY mutation MUST be restored. Report before/after counts and finish with git status --porcelain -- crates/hylla-llm EMPTY.",
+    "READ-ONLY on git. Do NOT write under docs/. Scratch OUTSIDE the repository. Another builder is active in crates/hylla-config - do NOT touch it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-R2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

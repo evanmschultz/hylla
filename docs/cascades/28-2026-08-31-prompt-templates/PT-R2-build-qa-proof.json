@@ -1,0 +1,46 @@
+{
+  "id": "PT-R2-build-qa-proof",
+  "cascade": "prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof lens on the checked render refusal",
+  "objective": "Grade PT-R2, landed at commit 054fbf0f: checked_render and unfenced_fault in crates/hylla-llm/src/prompts/render.rs (new, 227 lines) plus PromptError::UnfencedContent in prompts/mod.rs. THE CLAIM: a POSITIONAL enclosure verdict over the PT-R1 declared markers - never a substring match on our wording - refuses any body that interpolates content outside the fence, and NEVER repairs one. You are the PROOF half. YOU HOLD NO WRITE TOOL: do not claim an executed mutation; REPORT any clause you cannot discharge by reading.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-R2"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/prompts/render.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "THE VERDICT IS POSITIONAL, NOT LEXICAL. Read unfenced_fault and confirm it walks slot occurrences IN BODY ORDER and, per occurrence, checks the nearest preceding open marker, a clause marker strictly before it, no close between that open and the slot, and a close after it. A check that merely asks whether the markers are PRESENT would pass a body whose slot sits after the closing marker - confirm from bytes that this is a position test.",
+    "EVERY OCCURRENCE IS CHECKED, NOT JUST THE FIRST. The builder reports its own falsifier was initially GREEN because its test grid only ranged token arrangements to length 4, and the discriminating body needs FIVE (clause, open, slot, close, slot). Confirm the shipped grid ranges deep enough to contain that arrangement, and that the test genuinely compares the verdict against an independent enclosure specification rather than against the implementation's own output.",
+    "IT REFUSES AND NEVER REPAIRS, per DL-272. Confirm checked_render returns Err and does NOT synthesise a marker, a clause region, or a rewritten body under any input. Production may never write bytes a stored body does not carry and an editor cannot see.",
+    "THE PAYLOAD IS HONEST. offset is Option<usize>: Some on every occurrence-bearing refusal, None for a zero-slot body because there is no occurrence to point at. Rule whether that is right or whether it hides information a caller needs - the builder argues fabricating an offset would be production inventing a position the body does not carry.",
+    "GUARD, LABELLED AND NOT THE ORACLE: -p hylla-llm is green at 57 and doctests at 3. An INERT change satisfies this too."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm and cargo test --doc -p hylla-llm. Report verbatim.",
+    "READ-ONLY on git. Do NOT write under docs/. Scratch OUTSIDE the repository."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-R2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
