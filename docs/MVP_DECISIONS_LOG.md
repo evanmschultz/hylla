@@ -10780,3 +10780,53 @@ already applied.**
 *Falsifiable: a `qa-proof` twin shown to mutate production; the persona gaining a write tool without
 this rule being revisited; a cascade reaching `RESULT: GREEN` while a SPLIT VERDICT or TERMINAL
 BLOCKER stands; the 1314 non-proof `both write` FAILs turning out to be the same artifact.*
+
+## DL-278 · A SUPERSEDED SEAL DOES NOT COUNT TOWARD EXACTLY-ONE — the ruling `SZ-SEAL2` asked for, and the missing `retired` status it stands in for (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**A SEAL LENS ASKED FOR THIS RULING BY NAME AND COULD NOT PROCEED WITHOUT IT.** `SZ-SEAL2`'s
+BLOCKING-2 states: *"TWO SEALS VIOLATE DL-236 AND NO WRITER VERB CLEARS IT … `node.py` exposes
+create anchor set replace comment outcome sizing block unblock rerun; none deletes or archives a
+record, and `rerun` refuses a seal. Not clearable by any agent, including me. ORCHESTRATOR RULING
+REQUIRED, two options: (a) relocate `SZ-SEAL.json` out of the cascade dir, losing the refutation
+record on disk; or (b) teach `check_nodes.py` that a failed seal superseded by another seal in the
+same cascade does not count toward exactly-one."*
+
+**RULED: (b). A `failed` SEAL SUPERSEDED BY A LATER SEAL IN THE SAME CASCADE DOES NOT COUNT TOWARD
+DL-236's EXACTLY-ONE.** Option (a) is refused outright: it destroys review history on disk, and
+methodology §8 keeps failed nodes visible in position — sixteen deleted records once had to be
+restored in this repository.
+
+**THE REASONING, because the rule must generalize rather than special-case a wart.** A `failed` seal
+**cannot gate anything**: nothing blocked on it can ever start, so it is not a barrier and counting
+it as one measures a record rather than a state. The checker ALREADY implements exactly this logic
+for QA rounds — a refuted `-r1` superseded by a passing `-r2` does not make the cascade RED. **A seal
+is the same shape and deserves the same treatment.** The counted set should be seals that are NOT
+`failed`; exactly one of those is the invariant DL-236 actually wants.
+
+**THIS IS NO LONGER ONE CASCADE'S WART. It is now at least three:** `27-size-goal` carries
+`SZ-SEAL` + `SZ-SEAL2`; `26-tool-doc-parity` carries `SZ`-style history three deep — `TDP-SEAL`
+(refuted on lens provenance), `TDP-SEAL2` (refuted on three planning findings), `TDP-SEAL3` (live);
+and every future cascade whose seal legitimately needs a second round inherits it. **A cascade that
+re-seals is RED BY CONSTRUCTION today**, which means the rule punishes exactly the behaviour the
+methodology wants.
+
+**THE UNDERLYING GAP IS THE MISSING `retired` STATUS** (owed under DL-275, named in cascade 08's
+R59). `complete` would assert undone work; `failed` is terminal and wedges every successor. Until
+that status exists, this ruling is the workaround and it lives in the checker, not in the records.
+
+**NOT YET APPLIED, AND THE REASON IS ITSELF A RULE:** `check_nodes.py` is EXECUTED by concurrent
+agents, and `HYLLA.md` §11 records a measured torn read from editing cascade tooling mid-flight —
+a planner's `node.py` call died with a traceback that did not match the bytes on disk. **This edit,
+and DL-277's `qa-proof`-is-not-a-writer fix, both wait for a quiet tree and land together.**
+
+**ONE FINDING THAT DISCHARGED ITSELF:** `SZ-SEAL2`'s BLOCKING-1 owed a single command —
+`unblock SZ-BUMP --on SZ-SEAL`. Re-derived before running it: `SZ-BUMP.blocked_by` is already
+`["SZ-SEAL2"]` alone. **Already applied; a sixth stale sweep finding today.** `SZ-BUMP` remains
+wedged, but on `SZ-SEAL2` rather than on two dead seals — and it matters, because `SZ-BUMP` is the
+droplet that raises `xtask/src/size.rs`'s `MAX_CLI_MIB` from **38** to the **40** DL-252 ruled.
+`size.rs:35` still holds 38 while the CLI measures ~37.85, so the gate can fail on a number the
+developer has already superseded.
+
+*Falsifiable: a cascade reporting a seal-count problem while exactly one non-`failed` seal exists; a
+`failed` seal shown to gate a successor that started; `retired` landing without this workaround being
+removed; `SZ-BUMP` shipping while `size.rs` still enforces 38.*
