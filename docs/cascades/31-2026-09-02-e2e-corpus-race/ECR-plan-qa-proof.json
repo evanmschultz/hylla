@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof twin on the ECR decomposition",
   "objective": "Grade a one-droplet cascade whose diagnosis was executed but whose repair has not been. The load-bearing claims to check: that the harness seeds exactly ONE artifact; that the second is a side effect of sibling specs; that the isolated run is red at all three viewports while the full suite is green; and that the proposed self-provisioning fixes the scope-switch arm at :101-103 and not merely the count at :82.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],
