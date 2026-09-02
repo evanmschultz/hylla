@@ -11199,3 +11199,48 @@ independent lens was NOT obtained on this edit and that gap is recorded rather t
 
 *Falsifiable: a configuration file in this environment found to carry the text; an agent holding neither
 `Edit` nor `Write` reporting receipt of it; `CLAUDE_CODE_THRIFTY_SONIC=0` failing to suppress it.*
+
+## DL-283 · THE API-KEY GAP IS AN ASSEMBLY GAP, NOT A WIRING GAP — THERE IS NO PRODUCTION SPAWN PATH TO WIRE ANYTHING INTO (orchestrator ruling 2026-09-02, ⚠ flagged for developer review, ONE FORK NEEDS A DEVELOPER RULING)
+
+**RULED, on a BLOCKED builder report that re-derived the state independently: the D2.5 assembly layer does
+not exist in production, and every claim that the api-key path is "one line from working" rests on
+mistaking a missing LAYER for a missing CALL.** Re-derived with `rg`, never `grep`: `with_resolved_api_key`
+has three call sites, all inside `cfg(test)`; `routes::to_harness_profile` has zero production callers;
+**`AgentRoute` is CONSTRUCTED NOWHERE IN PRODUCTION**, only in two integration test files;
+`WorkflowAgentSpawner::new` is called only from those same files; `Engine::new` has zero production
+callers; and none of `AgentRoute`, `WorkflowAgentSpawner`, `SpawnEngine` or `prepare_with_credentials`
+appears anywhere under `hylla-cli`, `hylla-mcp` or `app/src-tauri`. `hylla workflow run` stops at a
+definition lookup **BY DESIGN** — its own module doc states that engine assembly lives in `hylla-runtime`.
+
+**`hylla-harness`'s spawner IS CORRECT AS WRITTEN and needs zero bytes changed.** It clones the route
+profile and passes it down unresolved because the settled layering forbids it reading settings or the
+environment, and `AgentRoute`'s own doc states the caller resolves everything up front and hands it in
+whole. A droplet that declared that file as a path had nothing there to do.
+
+**THE RE-CUT IS FOUR SEAMS, AND D25-N2d MUST GO FIRST FOR A STRUCTURAL REASON:** it replaces the
+composition argument with an opaque proof type whose only constructor is `admit`, which CHANGES THE
+ASSEMBLY SIGNATURE. Anything assembled before it lands must be re-cut. Then route-table assembly, then
+runtime composition, then CLI dispatch turning the lookup into an execution.
+
+**⚠ ONE FORK IS THE DEVELOPER'S, NOT MINE.** Route-table assembly needs a `base_policy` loaded from a
+declared sealed policy and `pin_tools` sourced from a live `tools/list`. `hylla-runtime` carries no
+`hylla-mcp` edge, and compiling in a policy path would breach the first rule of HYLLA.md §1. That seam
+owns a DESIGN DECISION about where declared policy enters the assembly, and it is not an implementation
+detail to be settled by whichever builder reaches it first.
+
+**THE FAILURE MODE THIS ENTRY EXISTS TO STOP, and I committed it TWICE IN ONE SESSION ON ONE SEAM.** A
+lens reported "the resolver has no production caller". I read that as a WIRING gap and minted a wiring
+droplet, inheriting the finding's framing instead of re-deriving the surrounding state — the same
+compression defect that, an hour earlier, let strong unit evidence carry an outcome record from "the
+mechanism works" to "API-key routes now spawn". **A capability-PRESENCE claim needs a production CALL
+PATH, not a passing test.** §12 already blocks capability-ABSENCE claims pending an accept-vs-control
+probe plus a second lens; the mirror case needs the same bar.
+
+**AN HONEST `BLOCKED` OUTRANKS A SATISFIED ORACLE.** The builder declined to write an assembly function
+that would have passed the oracle's letter — a real non-`cfg(test)` call site — while being reached by
+nothing, which is the very defect the droplet was minted to fix, one layer up. That refusal is the
+deliverable, and per HYLLA.md §5 a builder BLOCKED this way is a PLANNER defect to re-plan, never a
+builder failure to route around.
+
+*Falsifiable: a production construction of `AgentRoute` outside `cfg(test)` and outside `tests/`; a
+production caller of `Engine::new`; a reachable path from a CLI or MCP surface to `prepare_with_credentials`.*

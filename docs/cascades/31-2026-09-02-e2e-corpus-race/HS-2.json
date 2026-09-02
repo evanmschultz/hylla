@@ -1,0 +1,50 @@
+{
+  "id": "HS-2",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a failing spawned agent surfaces its own stderr, with the paths to do it",
+  "objective": "RE-CUT OF HS-1, WHICH WAS BLOCKED ON A PLANNER PATHS UNDER-CUT -- MINE. Same seam, same oracle, paths widened to the files the fix actually touches. THE DEFECT, ALREADY OBSERVED BY EXECUTION: crates/hylla-harness/src/spawn.rs sets stderr to Stdio null on the PRODUCTION agent spawn while piping stdout, so a spawned harness agent that fails returns its exit code and NOTHING ELSE, with an empty transcript. HYLLA.md section 1 requires hard-failing and passing the REAL error up; section 8 forbids swallowing without a why-comment. THE DOCSTRING DEFENCE IS ALREADY DISMANTLED, DO NOT RE-LITIGATE IT: the nearby docstring DESCRIBES the choice and gives no why, the module invariants concern env inheritance, tree-kill and transcript verbatimness rather than stderr, and all three plausible reasons fail -- volume is answered by a bound, interleaving by a carrier separate from the transcript, and RunDir containment does not apply because stderr is the child own stream exactly as stdout already is. WHY THE PATHS MUST BE WIDE: a non-zero exit is an Ok outcome and never an error, so the text must ride on the outcome type in outcome.rs, which breaks three finalize constructors in the parse modules, and a carrier needs a crate-root re-export to reach callers. TWO IN-SCOPE SHORTCUTS ARE FORBIDDEN AND HS-1 REJECTED BOTH CORRECTLY: teeing stderr into the transcript violates the transcript guard, and minting a synthetic result event is a LIE that corrupts the exit-zero cross-check.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/spawn.rs",
+    "crates/hylla-harness/src/outcome.rs",
+    "crates/hylla-harness/src/parse/codex_jsonl.rs",
+    "crates/hylla-harness/src/parse/text.rs",
+    "crates/hylla-harness/src/parse/claude_json.rs",
+    "crates/hylla-harness/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE, AND HS-1 HANDED YOU A PROVEN RED -- USE IT RATHER THAN INVENTING ONE. Drive a child that writes a distinctive marker to stderr and exits non-zero, and assert the outcome reports Failed, carries the exit code, AND contains the marker. HS-1 ran this shape and observed the marker ABSENT with an empty transcript. Reproduce that RED FIRST, then repair. REFUTING OBSERVATION: the marker still unreachable from the caller.",
+    "GUARD, may only say NO, AND IT IS THE ONE MOST LIKELY TO BITE: the capture is BOUNDED and the bound ANNOUNCES ITSELF. A chatty or looping agent must not exhaust memory. Carry a truncated-byte count that is ALWAYS populated, so truncation is visible rather than inferred. HYLLA.md section 1 forbids silent caps -- a larger buffer that truncates silently is the same defect with a nicer number. REFUTING OBSERVATION: an unbounded read, or truncation with no signal.",
+    "GUARD, may only say NO: the transcript stays byte-EMPTY for a child that wrote only to stderr, and stdout piping, the transcript file and RunDir isolation are otherwise unchanged. ASSERT THE EMPTY TRANSCRIPT EXPLICITLY -- that assertion is what holds this guard, and without it a tee-into-transcript implementation would pass the oracle. REFUTING OBSERVATION: interleaved or duplicated transcript content, or a changed transcript path.",
+    "GUARD, may only say NO: NO SECRET IS RENDERED. A spawned agent environment can now carry a resolved API key, and a child stderr could echo one. Surface ONLY the child own stream; never render the profile env alongside it. The manual redacting Debug impls on HarnessProfile and SpawnRequest must remain intact and must not be re-derived. REFUTING OBSERVATION: any env value reaching the surfaced text, or a restored derive.",
+    "GUARD, may only say NO: classify_exit behaviour is unchanged. Do NOT mint a synthetic result event to carry the text -- that corrupts the exit-zero cross-check. REFUTING OBSERVATION: a fabricated event, or a changed exit classification."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness. Expect 196 passed, 6 skipped. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass. NOTE: concurrency_is_bounded_by_the_semaphore is RESOLVED as LOAD-INDUCED, proven passing alone and in a full baseline. Do NOT report it as a defect.",
+    "FALSIFIER, MUST GO RED, MUST MUTATE PRODUCTION CODE NOT A TEST: restore the null stderr and confirm the diagnostic disappears again. Restore and confirm.",
+    "cargo clippy -p hylla-harness --all-targets --all-features -- -D warnings, and cargo check --workspace --all-targets --all-features -- the outcome type is consumed beyond this crate and a per-crate command is blind to that. Capture each exit status on its own line with NOTHING after the command."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
