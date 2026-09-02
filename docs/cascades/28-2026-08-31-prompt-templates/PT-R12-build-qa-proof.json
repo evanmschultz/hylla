@@ -1,0 +1,44 @@
+{
+  "id": "PT-R12-build-qa-proof",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "PT-R12 build-QA proof",
+  "objective": "IS PT-R12 SUPPORTED? It was minted to close a seam a plan-QA refutation found UNOWNED - the children contradicted the root rather than composing into it. A droplet minted to answer a refutation carries a specific risk: it can satisfy the WORDS of the finding while leaving the seam open, because the finding named a symptom and the fix must close the cause. Verify the seam is closed, not that the clause is quoted.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-R12"
+  ],
+  "paths": [],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "CLAUSE 1: the oracle is a genuine ORACLE - an INERT change FAILS it. Name the inert change you considered and say why it fails. A clause an empty diff satisfies is a GUARD and mislabelling is itself the defect.",
+    "CLAUSE 2: the observable is ONE observable, and the cross-product or population it ranges over is the FULL set rather than a sample. If it enumerates, say what it misses - a DECLARED SCOPE WIDER THAN THE ACTUAL RECOGNISER is the dominant defect class in this repository.",
+    "CLAUSE 3: the seam the plan-QA refutation named is actually CLOSED. Re-derive the original reproduction and confirm it now fails where it previously succeeded. Quoting the finding is not closing it.",
+    "CLAUSE 4: no sibling contract was silently changed to make this pass. Confirm the neighbouring droplets acceptance clauses and signatures are as they were, or name what moved and why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY on git and code - you hold NO write tool. Do not accept any clause requiring a code mutation; those belong to the falsification twin, and a clause requiring one that reaches you is a PLANNING DEFECT to report rather than to prove analytically.",
+    "Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status.",
+    "RE-DERIVE EVERY LINE NUMBER. They are hints, not facts."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-R12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

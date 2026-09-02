@@ -1,0 +1,49 @@
+{
+  "id": "PT-S0-SPLIT-SCOPE-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "PT-S0-SPLIT-SCOPE build-QA falsification",
+  "objective": "Executed attack on the stated boundary.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "PT-S0-SPLIT-SCOPE-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "Executed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Executed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-SPLIT-SCOPE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/PTS0SCOPE_BQA_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/sol/PTS0SCOPE_sol.jsonl",
+      "VERDICT: REFUTED\n\nBLOCKING\n\n- The documented boundary is inaccurate. Two-site coordinated edits\u2014not the admitted three-site minimum\u2014left both guards and all 144 package tests green over false Unicode classifications.\n\nMAJOR\n\nNone.\n\nMINOR\n\nNone.\n\n1. THE THREE ESCAPES REALLY CLOSE \u2014 CONFIRMED\n\nExecuted with:\n\n```text\nCARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run \\\n  -p hylla-settings -E 'test(hangul_position_spans)'\n```\n\n- `U+11A7` Medial\u2192Trailing split move:\n  - Agreement guard: PASS\n  - Unicode-name guard: FAIL\n  - Panic:\n\n```text\n'\u11a7' is Medial by Unicode name, Trailing by span\nSummary: 2 tests run: 1 passed, 1 failed\n```\n\n- Two-site `U+D7C8..=U+D7CA` addition to the Medial arm and `CONJOINING_JAMO`:\n  - Agreement guard: PASS\n  - Unicode-name guard: FAIL\n  - Panic:\n\n```text\n'\\u{d7c8}' is None by Unicode name, Medial by span\nSummary: 2 tests run: 1 passed, 1 failed\n```\n\n- Leading arm narrowed from `U+A97C` to `U+A97B`:\n  - Agreement guard: PASS\n  - Unicode-name guard: FAIL\n  - Panic:\n\n```text\n'\ua97c' is Leading by Unicode name, None by span\nSummary: 2 tests run: 1 passed, 1 failed\n```\n\nEach mutation was reversed immediately. After every reversal:\n\n```text\nSummary: 2 tests run: 2 passed, 142 skipped\ngit status --porcelain -- crates/hylla-settings\n<empty>\n```\n\n2. THE ADMITTED DEFEAT REALLY DEFEATS IT \u2014 CONFIRMED\n\nApplied the exact three-site change:\n\n- Medial arm: add `U+D7C8..=U+D7CA`\n- `CONJOINING_JAMO`: add the same range\n- `JAMO_NAME_TABLE`: change those three cells from `.` to `V`\n\nExecuted full package output:\n\n```text\nStarting 144 tests across 2 binaries\nPASS ... hangul_position_spans_agree_with_the_conjoining_jamo_table\nPASS ... hangul_position_spans_match_the_unicode_name_of_every_scalar\nSummary: 144 tests run: 144 passed, 0 skipped\n```\n\nOfficial UCD 16.0 and 17.0 both report `U+D7C8..U+D7CA` as unassigned with no Hangul syllable type. Thus the suite was green over a false classification.\n\n3. IS THE ADMITTED DEFEAT MINIMAL? \u2014 REFUTED\n\nThe `U+D7C7`-inclusive variant behaved as documented:\n\n```text\nPASS hangul_position_spans_agree_with_the_conjoining_jamo_table\nPASS hangul_position_spans_match_the_unicode_name_of_every_scalar\nFAIL hangul_syllables_and_jamo_beside_content_stay_valid\n\nlegitimate Hangul must be accepted: Blank { input: \"\\u{d7c7}\" }\n\nSummary: 21 tests run: 20 passed, 1 failed, 123 skipped\n```\n\nHowever, three sites are not minimal.\n\nTwo-site assigned-scalar defeat:\n\n- Move `U+11A7` from Medial to Trailing in `jamo_position`.\n- Change its `JAMO_NAME_TABLE` cell from `V` to `T`.\n- Leave `CONJOINING_JAMO` unchanged because the Medial/Trailing union is unchanged.\n\nExecuted output:\n\n```text\nPASS hangul_position_spans_agree_with_the_conjoining_jamo_table\nPASS hangul_position_spans_match_the_unicode_name_of_every_scalar\nSummary: 144 tests run: 144 passed, 0 skipped\n```\n\nBut both UCD versions say:\n\n```text\nU+11A7: name=HANGUL JUNGSEONG O-YAE HST=V\n```\n\nThis also creates real wrong behavior: filler-led `U+115F U+11A7` is no longer recognized as an incomplete syllable.\n\nAn even closer two-site version of the admitted unassigned-scalar defeat also passed:\n\n- Add `U+D7C8..=U+D7CA` as Leading.\n- Change the corresponding name-table cells from `.` to `C`.\n- No `CONJOINING_JAMO` edit is required because Leading and None both produce `false` in the agreement guard.\n\n```text\nSummary: 144 tests run: 144 passed, 0 skipped\n```\n\nTherefore the admitted three-site defeat is not minimal.\n\n4. LARGER UNMENTIONED DEFEAT CLASS \u2014 CONFIRMED\n\nThere are at least two omitted families:\n\n- Any coordinated Medial\u2194Trailing reassignment plus matching name-table edits preserves the conjoining union and needs only two sites. The assigned `U+11A7` execution above demonstrates this.\n- Any coordinated Leading\u2194None change plus matching name-table edits is invisible to `CONJOINING_JAMO`. Two executed examples both left all 144 tests green:\n  - Remove assigned `U+A97C` from Leading and change its table cell `C\u2192.`.\n  - Add unassigned `U+D7C8..=U+D7CA` as Leading and change `.\u2192C`.\n\nOfficial UCD output confirms the false values:\n\n```text\nU+A97C: HANGUL CHOSEONG SSANGYEORINHIEUH, HST=L\nU+D7C8..U+D7CA: <unassigned>, HST=<none>\n```\n\nThis materially contradicts the implied three-site threshold in \u201cWHAT DEFEATS IT\u201d and \u201cTHE BAR IT RAISES\u201d in [profile_name.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/profile_name.rs:816).\n\n5. THE COUNTS \u2014 CONFIRMED\n\nIndependently parsed the official [UCD 16 UnicodeData](https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt), [UCD 16 HangulSyllableType](https://www.unicode.org/Public/16.0.0/ucd/HangulSyllableType.txt), [UCD 17 UnicodeData](https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt), and [UCD 17 HangulSyllableType](https://www.unicode.org/Public/17.0.0/ucd/HangulSyllableType.txt).\n\n```text\nREPO {'C': 125, 'V': 95, 'T': 137} total 357\n\nUCD 16.0.0 NAMES {'C': 125, 'V': 95, 'T': 137} total 357\nambiguous 0; outside_three_blocks 0\nC/V/T: repo_missing=0 repo_extra=0 hst_missing=0 hst_extra=0\n\nUCD 17.0.0 NAMES {'C': 125, 'V': 95, 'T': 137} total 357\nambiguous 0; outside_three_blocks 0\nC/V/T: repo_missing=0 repo_extra=0 hst_missing=0 hst_extra=0\n```\n\n6. CONTRADICTIONS AND HONESTY \u2014 REFUTED AS A BOUNDARY\n\nNo sentence directly denies the specifically admitted three-site `D7C8..D7CA` defeat.\n\nThe problem is completeness: \u201cWHAT DEFEATS IT,\u201d \u201cstates its own boundary,\u201d and the one-/two-/three-site bar imply that the named escape describes the effective boundary. Execution shows smaller two-site assigned-scalar and Leading-family defeats.\n\nThe text is operationally useful\u2014it identifies both guards, explains local-oracle coordination, and points toward an external UCD check. But it is not an honest authoritative boundary as written. A reader would incorrectly infer that three coordinated sites are required.\n\n7. NO BEHAVIOUR CHANGE \u2014 CONFIRMED\n\nCommit audit:\n\n```text\nchanged_lines {'added': 43, 'removed': 16}\nchanged_non_doc {'added': 0, 'removed': 0}\nall_changed_lines_are_doc_comments True\nnon_doc_source_identical True\nnon_doc_sha256_parent 883f92db...36f9dbf5\nnon_doc_sha256_commit 883f92db...36f9dbf5\ncurrent_file_differs_from_commit False\n```\n\nThus no executable line, table, span, or test body moved.\n\nClean baseline and final restored output were identical:\n\n```text\nBefore: 144 passed, 0 skipped\nBefore profile filter: 21 passed, 123 skipped\nAfter: 144 passed, 0 skipped\nAfter profile filter: 21 passed, 123 skipped\n```\n\nFinal cleanliness:\n\n```text\ngit status --porcelain -- crates/hylla-settings\n<empty>\n\ngit diff --quiet b15e40e9 -- crates/hylla-settings/src/profile_name.rs\nexit 0\n```"
+    ],
+    "ts": "2026-09-02T02:31:35Z"
+  }
+}

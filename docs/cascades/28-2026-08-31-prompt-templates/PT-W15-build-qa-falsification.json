@@ -1,0 +1,47 @@
+{
+  "id": "PT-W15-build-qa-falsification",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "PT-W15 build-QA falsification",
+  "objective": "CAN PT-W15 BE REFUTED? EXECUTED MUTATIONS ARE WHAT YOU ADD - the proof twin holds no write tool and can only reason. Every clause here that names a mutation is yours alone. This cascade has produced FIVE records naming an assertion a mutation never reached because the test aborted earlier; read committed state BEFORE unwrapping so every assertion stays reachable.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "PT-W15-build-qa-proof"
+  ],
+  "paths": [
+    "app/src/settings/sections/PromptTemplatesSection.test.tsx",
+    "app/vite.config.ts",
+    "app/package.json"
+  ],
+  "crates": [
+    "app"
+  ],
+  "acceptance": [
+    "ATTACK 1: find an input in the declared range that the oracle does not actually observe. A cross-product asserted in prose but enumerated in code is the shape to hunt.",
+    "ATTACK 2: weaken the check WITHOUT removing it - a comparison loosened rather than deleted, a refusal downgraded to a warning, a predicate that keeps every column but matches more loosely. An exact-equality test may pass while a looser one leaks, and the loose form survives review because the code still LOOKS right.",
+    "ATTACK 3: does the fix close the CAUSE or only the reported SYMPTOM? Reconstruct the original plan-QA reproduction and any near neighbour of it.",
+    "ATTACK 4: over-refusal - does the new refusal reject something legitimate? A refusal is the one direction a user cannot work around, so an over-refusal is worse than the hole it closes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Every mutation MUST be to PRODUCTION SOURCE, never a loosened test assertion, and MUST be restored. Report run/pass/fail before and after and confirm the worktree is clean for your crate.",
+    "For each mutation state the arm it ACTUALLY reaches, verified by running it, plus the COMPILE-ABSORPTION CHECK - confirm it compiled and ran rather than being swallowed by a compile or dead-code error."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-W15",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
