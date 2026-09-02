@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    /* The e2e tree runs on the Node 22 engine this package requires, and its
+       page.evaluate bodies run in Chromium; the src `lib` describes the shipped
+       bundle target instead and omits AggregateError and the Error cause option. */
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "include": ["tests", "playwright.config.ts", "src/vite-env.d.ts"]
+}

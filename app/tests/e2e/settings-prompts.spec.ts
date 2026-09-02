@@ -322,7 +322,10 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
       async ({ base, nt, action, template }) => {
         // Vite dev serves the source module; force the http transport so the
         // `httpRequest` leg (not the Tauri `invoke` leg) is the code under test.
-        const mod = await import("/src/lib/hylla/client.ts");
+        // The URL is browser-resolved, so it is held in a variable the compiler
+        // cannot resolve on disk and typed from the source module instead.
+        const clientUrl: string = "/src/lib/hylla/client.ts";
+        const mod = (await import(clientUrl)) as typeof import("@/lib/hylla/client");
         const c = mod.createHyllaClient({ transport: { kind: "http", baseUrl: base } });
         await c.promptUpsert(nt, action, template);
         const list = (await c.promptList()) as {
