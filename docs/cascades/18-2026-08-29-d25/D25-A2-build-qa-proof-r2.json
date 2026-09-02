@@ -1,0 +1,37 @@
+{
+  "id": "D25-A2-build-qa-proof-r2",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof lens on the branch-scope refusal",
+  "objective": "Grade D25-A2: AdmissionError::ScopeMismatch{column: &'static str} and admit(audit, token, requested_branch) in crates/hylla-runtime/src/admission.rs. Suite 25 to 28. THE CLAIM: a capability minted for one branch and presented for another is REFUSED, the refusal names the COLUMN and can never carry either value, and admit still writes nothing. YOU HOLD NO WRITE TOOL: do not claim an executed mutation; report any clause you cannot discharge by reading and hand it to the falsification twin.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
