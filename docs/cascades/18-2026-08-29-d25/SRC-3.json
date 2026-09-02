@@ -45,6 +45,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "OBJECTIVE CORRECTION, raised by the round-two plan-QA proof and RATIFIED. The objective NEW-symbol list still describes a per-source CommandFailed error CARRYING ONLY THE EXIT STATUS. That is VERBATIM THE SHAPE ROUND ONE REFUTED, and it is contradicted by this record own guard, which states that spawn failure and timeout have NO child exit status at all and that a single variant carrying only a status cannot represent them. THE ACCEPTANCE CLAUSE GOVERNS AND IS CORRECT; the objective prose is stale and would misdirect a builder who reads it first. READ THE GUARD, NOT THE NEW-SYMBOL LIST: the deliverable is a failure TAXONOMY with distinct typed outcomes for non-zero exit, spawn failure, timeout and kill, none of which may carry child stdout or stderr bytes."
+    }
+  ],
   "outcome": null
 }

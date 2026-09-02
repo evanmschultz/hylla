@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "round-2 proof twin over the repaired secret-source plan",
   "objective": "ROUND TWO, AND IT IS THE LAST AUTHORIZED ROUND UNDER DL-237. Round one split: this proof lens returned SUPPORTED with 32 of 32 symbols resolved, while the cross-family Sol falsification returned REFUTED with FIVE BLOCKING findings THIS LENS MISSED ENTIRELY. That asymmetry is the point of the round -- do not re-verify the symbol table, which held; verify that the five repairs actually CLOSE what was found rather than merely mentioning it.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -42,5 +42,11 @@
   "target_id": "D25-SRC",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "SUPPORTED at round two, the LAST authorized round under DL-237. 0 BLOCKING. All FIVE round-one BLOCKING findings CLOSED AT THE CLAUSE BYTES, each with the closing clause quoted -- not closed in prose while the gradeable clause stood, which is how a repair round fails. THE LENS VERIFIED THE REPAIRS RATHER THAN RE-SURVEYING: it re-derived the CLI rendering site and confirmed the widened paths actually reach it and that dispatch needs no third file; confirmed the timeout clause now BARS the inert satisfier explicitly; confirmed the resolved-secret rendering oracle covers both debug forms and that a derive-restoring falsifier is named, re-deriving the two manual impls that set the precedent; confirmed the enumerated scope set is now an in-code constant a falsifier can delete from; and confirmed no sibling re-asserts the withdrawn any-route claim and that the routing target exists. IT ALSO CHECKED WHAT A REPAIR ROUND MOST OFTEN GETS WRONG -- whether a repair INTRODUCED a defect -- and found none, clause by clause. BOTH OF MY CORRECTIONS WERE VERIFIED TRUE AT THE BYTES, which matters because a correction that is itself wrong is worse than the original error. The desktop secrets module is consumed by ELEVEN importing modules and is LIVE AT RUNTIME rather than type-only, confirmed at a startup call site -- so a keyring source kind connects to a store the app already uses rather than adding capability. And the withdrawn dependency prohibition is correctly withdrawn: the runtime manifest lists no ingest edge, so an ingest-to-runtime edge would create no cycle, leaving the env-guard as the sole and sufficient forcing reason. TWO MAJORS, BOTH STALE OBJECTIVE PROSE CONTRADICTING THE REPAIRED CLAUSE IN THE SAME RECORD, BOTH RATIFIED AND CORRECTED BY COMMENT: the command droplet objective still described the single-exit-status failure variant round one refuted, and the settings sub-plan objective still carried the overstated rationale that refusing command sources keeps DL-164 literally true. Acceptance governs in both, but a builder reading the objective first would have been misdirected. TWO MINORS, BOTH MINE AND BOTH ACTED ON: correction narrative had crept into a GRADED acceptance clause and a validation plan -- the same section 8 defect a sibling droplet had just stripped from code comments, committed by me in records that are equally ingested. Provenance moved to node comments where it belongs; the clauses now state what to check in the present tense. Sizing telemetry drift re-recorded. INJECTED-INSTRUCTION REPORT: ABSENT. The lens also volunteered that one of its own searches used a flag that MANGLED the output, re-ran without it, and cited only the corrected result -- the rendered-output hazard, caught against itself."
+    ],
+    "ts": "2026-09-02"
+  }
 }

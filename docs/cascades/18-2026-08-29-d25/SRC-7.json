@@ -38,14 +38,20 @@
   },
   "validation_plan": [
     "PLAN NODE -- no code. Plan-QA both lenses before any builder, per DL-212.",
-    "LANE, AND THE DISJOINTNESS CLAIM IS NOW NARROWED BECAUSE IT WAS PREMATURE: an earlier version asserted SRC-6 and SRC-7 have disjoint files AND suites. THAT CANNOT BE ESTABLISHED BEFORE EITHER SUB-PLAN HAS CHILDREN OR COMMANDS, and both segment crate inventories in fact include hylla-fe-api while SRC-6 names devserver work and SRC-7 names fe-api and Tauri projection work -- a real potential collision. THE TWO SUB-PLANNERS MUST RECONCILE THEIR fe-api SURFACES EXPLICITLY and order any overlap with blocked_by. Do not assume parallelism; establish it from the actual child file sets.",
-    "BOTH SUB-PLANS ARE ALREADY BLOCKED BEHIND SRC-5, because hylla-cli is the SINK of the dependency chain and path-depends on hylla-config, hylla-ingest, hylla-settings AND hylla-runtime -- exactly the crates these children mutate. Any app/ children must additionally be scheduled against whatever Playwright lane is live."
+    "LANE: the two sub-plans share hylla-fe-api in their crate inventories -- SRC-6 names devserver work and SRC-7 names fe-api and Tauri projection work -- so their disjointness CANNOT be assumed and must be ESTABLISHED from the actual child file sets. The two sub-planners reconcile their fe-api surfaces explicitly and order any overlap with blocked_by.",
+    "BOTH SUB-PLANS ARE BLOCKED BEHIND SRC-5, because hylla-cli is the SINK of the dependency chain and path-depends on hylla-config, hylla-ingest, hylla-settings AND hylla-runtime -- exactly the crates these children mutate. Any app/ children must additionally be scheduled against whatever Playwright lane is live."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "OBJECTIVE CORRECTION, raised by the round-two plan-QA proof and RATIFIED. The objective states that the orchestrator leans to refusing command sources at the settings layer BECAUSE IT KEEPS THE DL-164 INVARIANT LITERALLY TRUE. THAT RATIONALE IS THE EXACT OVERSTATEMENT ROUND ONE REMOVED and it is contradicted by this record own guard, which states that refusing a command source would NOT make an any-route claim true. THE CORRECT GROUND IS NARROWER AND STILL GOOD: refusing command sources at the settings layer keeps the SECRET-SOURCE ROUTE value-free, which is this sub-plan responsibility. ORDINARY HARNESS ARGV REMAINS AN EQUIVALENT ROUTE and is already unguarded today; that pre-existing boundary belongs to D25-ARGV and is not fixed by any choice made here. The developer ruling is still owed on the three options, but it must be taken on the narrow ground rather than on a claim about restoring a whole-record invariant that was never enforced."
+    }
+  ],
   "outcome": null
 }
