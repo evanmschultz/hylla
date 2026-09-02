@@ -10563,3 +10563,220 @@ a loud error — which is why it took a blocker trace rather than a checker run 
 droplet; a mechanism droplet completing with no consumer acceptance naming its call site anywhere;
 `PT-X` closing while `resolve_layered` or `checked_render` has zero production callers; a fourth
 never-wired mechanism entering `HYLLA.md` §10 without a named integration owner.*
+
+## DL-275 · FIVE STALLED CASCADES TAKE THEIR DL-237 EXITS, and the shared root cause is TWIN REGENERATION, not decomposition (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**DL-237 part 2 is quoted here verbatim from `:8263-8265` because it is the operative authority and
+a summary of it has already drifted once:** *"PLAN-QA CAPS AT TWO ROUNDS. A third round is not
+authorized. If round 2 still returns BLOCKING findings, the decomposition is wrong: SPLIT the cascade
+or BUILD the stable half. Both nine-round and eight-round cascades were eventually resolved by
+SPLITTING, never by another round."*
+
+**THE EXITS, one per stalled cascade. None of these is a new plan-QA round.**
+
+1. **`08-2026-08-24-seal-migrate` → CLOSE-AS-SUPERSEDED.** Already ruled — R59 (2026-08-31) in its
+   `cascade.json` comments. Every premise is dead against real bytes: `seal` IS in `node.py` `KINDS`,
+   `cmd_unblock` and `cmd_rerun` both ship, and all four allegedly seal-less dirs already hold one, so
+   `SM-B3` would mint a SECOND and trip exactly-one. **`SM-B1b` is worse than stale — it is a
+   REGRESSION:** its `acceptance[2]` demands that unblocking an absent id become *"a no-op that
+   REPORTS what it did - never silent, never an error"*, and `node.py` deliberately dies there. Building it would DELETE a
+   fail-loud guard. **The close is blocked on a missing `retired` status** — `complete` would assert
+   undone work and `failed` is terminal and would wedge eight healthy records — so it stands as a
+   `comments[]` ruling until cascade 23 Half B lands that status.
+2. **`01-2026-08-09-t0-eviction` → SPLIT.** **NOT superseded by cascade 29**, and the distinction is
+   load-bearing: EV retires EMBEDDING rows when a node window closes; T0 is why the NODE WINDOW never
+   closes for the locator-less kinds. EV CONSUMES T0's evict loop. `HANDOFF.md` R48 retires other
+   eviction work INTO cascade 01 — the opposite of supersession. DL-228 (`:7841`) and
+   `HANDOFF.md:1251` ALREADY ORDER `T0-D1`/`T0-D2` re-planned from the FK-1(c)/FK-2(i) ruling — the
+   split is the orchestrator's new act, and it lands on a plan those rulings have already obsoleted.
+3. **`03-2026-08-10-emb-batch` → BUILD-STABLE-HALF.** The ENFORCEMENT half shipped (`EB-B4`,
+   `37d56ab8`); the DECLARATION half — DL-227's user-editable default definition and fail-loud
+   resolver — is unbuilt and is §1 hardcodes-nothing conformance, not a nicety.
+4. **`05-2026-08-24-tooling` → SPLIT**, with three node-level closures (`TL-B3a/b/c`, doc-consol
+   retired; `TL-B2`, superseded by cascades 07/23). The gate-as-declaration thesis is NOT superseded
+   and got SHARPER: `subagent_gate.py` carries THREE compiled policy constants where §1 permits zero
+   — `WRITE_CONFINED_AGENTS` (`:477`), `KNOWN_UNCONFINED_AGENTS` (`:487`) and `WRITE_ROOT` (`:491`).
+5. **`07-2026-08-24-seal-enforce` / `SE-B27M` → SPLIT OUT of cascade 07.** It is a whole cascade
+   wearing a droplet's clothes: zero decomposition (no record has `parent: "SE-B27M"`), an inventory
+   that is PROVABLY stale though its multiplier is not yet re-derived — `SE-B27M.json:9` enumerates
+   nine directories ending at `18-d25` and names no cascade from `19` onward, while 23 cascade
+   directories now carry `anchor_state: "existing"` blocks (2019 blocks, 465 files, only 39
+   `anchor_text` keys tree-wide); the `852/208/15` figure is a single agent's unverified count and
+   MUST be re-derived by a script before any droplet is sized from it — and, fatally, its
+   nominated oracle `_anchor_miss` accepts ANY SUBSTRING from the cited range, admitting the exact
+   transcription cheat the node exists to prevent. **Fix the substring hole FIRST**, or the migration
+   has no real oracle.
+
+**THE ACTUAL ROOT CAUSE, and it is worth more than all five repairs combined.** Four of the five
+stalls share ONE mechanism and it is NOT decomposition: **a plan-QA twin grading a contract its
+target NO LONGER HAS.** The same 2026-08-30 sweep comment appears verbatim on four of these
+falsification twins — *"repairing a target and regenerating its twins are two acts and only the first
+was being done."* Every round past two was spent re-measuring that gap rather than the plan.
+**Cascade 03's ELEVEN rounds are the proof:** r11 returned SIX findings: FOUR orchestrator-caused
+record defects (24 twins minted with `parent = target` and empty `blocked_by`; refutations written
+`failed` with no reruns minted; two more target-repaired-twin-not-regenerated), exactly ONE genuine
+planner defect (three droplets carrying two oracles each), and one shared-file ordering gap. **The
+loop was measuring its own bookkeeping.** Rounds 3-11 there were nine DL-237 violations.
+
+**Compounding it: three of the five refute on "target `X.json` does not exist"**
+(`T0-plan-qa-falsification-r2`, `TL-plan-qa-falsification`, and `SM-plan-qa-falsification`, whose
+phrasing is *"The target path does not exist. `SM` is stored as `.../cascade.json`"*). **THE CAUSE IS
+A LEGACY SHAPE SPLIT, NOT A GENERATOR THAT IS SIMPLY WRONG.** `FORMAT.md:10` still says the root is
+`cascade.json`, and eight dirs — `00,01,03,05,06,07,08,09` — obey it; the other twenty-two,
+`29-endpoint-validity/EV.json:2-5` among them, put the root at `<ID>.json`. A brief generator
+assuming `<ROOT>.json` is RIGHT for 22 cascades and wrong for exactly the 8 legacy ones, which is
+every one of the five stalls. **Fixing twin regeneration means resolving the root by trying both
+spellings, and it is owned by nobody. `FORMAT.md:10` and its stale `:26-29` directory list are a
+second, separate repair.**
+
+**The `check_nodes_test.py` gap R59 recorded is CLOSED and needs no owner.** R59
+(2026-08-31T19:22Z) named 84/134 on a clean tree as the one genuinely open item. `ad1dd3d0`
+(2026-08-31 13:03 PDT, +41/−11 in `check_nodes_test.py` alone) landed ~40 minutes later; re-run at
+HEAD `7cb7a318` on a clean tree reports **134/134 passed**. R59's closing paragraph is stale and
+cascade 08 may close without re-homing anything.
+
+*Falsifiable: a plan-QA round 3 dispatched on any of these five without a split or a build; a twin
+regenerated from a target's current acceptance that still refutes on a contract the target dropped; a
+twin brief citing `<ROOT>.json` against one of the eight cascades whose root is `cascade.json`.*
+
+> **QA NOTE — DL-275 WAS REFUTED BY AN ADVERSARIAL PASS AND CORRECTED IN PLACE BEFORE RATIFICATION,
+> rather than being left standing and superseded.** It was written from a single agent's triage and
+> byte-verified by a second lens, which returned 1 BLOCKING + 2 MAJOR + 4 MINOR. Corrected above:
+> **(BLOCKING)** `check_nodes_test.py` is **134/134, not 84/134** — `ad1dd3d0` fixed it ~40 minutes
+> after R59 recorded the failure, so the entry imported a two-day-dead figure AND its own falsifiable
+> clause was already true when written; **(MAJOR)** the cascade-root diagnosis was INVERTED — 22 of
+> 30 cascades store the root at `<ID>.json` and only 8 legacy dirs use `cascade.json`, so the
+> generator is right for 22 and the original falsifier would have fired red on healthy cascades;
+> **(MAJOR)** the `852/208/15` inventory is a single unverified count and is no longer stated as
+> re-derived; **(MINOR ×4)** a misquoted `SM-B1b` fragment inside quote marks, TWO→THREE compiled
+> gate constants, FIVE→SIX r11 findings, and DL-228 orders a RE-PLAN rather than a split.
+> **The lens verified the DL-237 quotation character-by-character and it survived**, as did R59, the
+> T0-vs-EV distinction, `EB-B4`/`37d56ab8`, all four seal records, and the `_anchor_miss` substring
+> hole. **The correction is recorded rather than silent because a resume document is acted on without
+> re-derivation, which is what makes a false claim in one more dangerous than a missing one.**
+
+## DL-276 · 113 NODES ARE COMPLETE OVER A REFUTED TWIN; 17 ARE STANDING BLOCKING, and SUBSTRING MATCHING IS THE SINGLE MOST COMMON FAKE ORACLE (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**Full per-case table: `docs/evidence/DISPOSITION_AUDIT_2026-09-02.md`.**
+
+**MOST OF THE SET IS THE METHODOLOGY WORKING, AND THAT MUST BE SAID FIRST** so the headline number
+is not mistaken for 113 defects. §5.3b makes a MAJOR refute **only if not dispositioned as owed on a
+NAMED NODE with an OWNER**, so a refuted twin over a complete target is EXPECTED wherever the finding
+was handed on. Buckets: **33 CLOSED-BY-DISPOSITION · 12 CLOSED-BY-SUCCESSOR-BUILD · 17 STANDING
+BLOCKING · 7 STANDING MAJOR · 44 UNDETERMINABLE.**
+
+**THE 44 UNDETERMINABLE ARE A DATING ARTEFACT, NOT A MYSTERY: 82 of the 113 twins carry no
+BLOCKING/MAJOR/MINOR grading at all**, because §5.3b was ruled 2026-09-01 and cascades
+03/06/10/11/12/13/17 predate it. For those the record CANNOT say whether the refutation was terminal.
+**Do not retro-grade them by reading the prose and guessing** — that manufactures a severity the lens
+never assigned. They are re-graded when their node is next touched, or not at all.
+
+**THE 17 STANDING BLOCKING ARE REAL, and several are PRODUCTION defects rather than bookkeeping:**
+`CM-10` (`locked_dependency_graph()` keys packages by NAME ONLY, so v2 overwrote v1 with both tests
+green) · `CM-3` (claims "PURE - no I/O" while `admission.rs` calls `Uuid::new_v4()`) · `CM-5` ·
+`CM-7-1` · `CM-7-2` · `CM-7-3` · `CW-N1-FIX` · `CW-N1-FIX2` · `CW-N2-FIX2` · `DD-DOC-FIX2` ·
+`DD-DOC-FIX5` · `DD-DOC-FIX6` · `GF-B3` · **`MD-38`** · `MD-39` · `MD-42` · `MV-D-b3`.
+**`MD-38` is the one to fix first: mutating `EnvVarName::parse` to REJECT `GIT_ASKPASS` left 283/283
+GREEN, because the 34-name guard omits names production actually uses.** A guard that cannot notice
+its own subject being rejected is not a guard.
+**`CM-8`'s refutation was dispositioned onto `CM-10`, whose own twin is refuted BLOCKING for the same
+class. A disposition chain that terminates in the same defect closes nothing** — check the successor's
+verdict, not merely its existence.
+
+**THE CROSS-CUTTING DEFECT, and it is the reusable lesson: SUBSTRING MATCHING USED AS AN ORACLE.**
+Independently found in at least five places by three different lenses today —
+`CW-N2-FIX2` (`f"{k}=" in got`: the key `text` matched INSIDE `anchor_text=`, 112/112 green) ·
+`MV-D-b3` (`"timeout_ms = "` is a substring of `"connect_timeout_ms = 5000"`, so deleting the real
+declaration stayed green) · `DD-DOC-FIX6` (`normalise` never strips a leading `*`, so a
+leading-asterisk block comment cannot red) · `SE-B27M`'s `_anchor_miss` (accepts ANY substring from
+the cited range, admitting the exact transcription cheat the node exists to prevent) ·
+`DD-DOC-FIX2` (searches file-wide and concedes it proves nothing about reader-visible docs).
+**A substring test answers "does this text occur somewhere" when the claim is "this exact thing is
+declared here". The two differ precisely on the inputs a falsifier will choose.** Any acceptance whose
+oracle is `in`, `contains`, or an unanchored regex must anchor it or match a parsed token — and a
+lens that cannot construct the shadowing string has not graded the clause.
+
+**ONE OPERATIONAL HAZARD, recorded because it will recur:** `MV-B6a`'s target comment records that it
+SHIPPED A RED SUITE (381 tests, 5 failed, orchestrator-executed) and that its complete-over-refuted
+shape is FORCED by `node.py` refusing `complete → in_progress`. **A write-once status machine with no
+reverse edge converts an honest re-open into a lie.** That missing transition belongs with the
+`retired` status owed under DL-275.
+
+*Falsifiable: any of the 17 closing without either a repair or a named owner; a disposition chain
+accepted because the successor EXISTS while its own twin stands refuted; a new acceptance clause
+graded by an unanchored substring match; an UNDETERMINABLE twin assigned a severity by prose reading
+rather than by re-running its lens.*
+
+> **CORRECTION, SAME DAY, FROM THE FIRST REPAIR DISPATCHED AGAINST THIS LIST: THE 17 ARE CANDIDATES,
+> NOT CONFIRMED DEFECTS, BECAUSE THE AUDIT GRADED RECORDS AGAINST RECORDS AND NEVER AGAINST CURRENT
+> BYTES.** `DD-DOC-FIX6` **does not reproduce at HEAD.** The audit reported that `normalise` never
+> strips a leading gutter asterisk, citing `gate.rs:656-667`. That range is `strip_gutter`'s own
+> DOCSTRING; the real `normalise` at `:680-689` CALLS `strip_gutter` at `:686`, and `git log -S`
+> shows one commit, `59d73762`, introducing both the strip and its test. Executed: mutating
+> `strip_gutter(line)` → `line` reddens exactly `gate.rs:1242` (40 passed → 39 passed / 1 failed),
+> restored clean with an empty diff. **The defect was fixed before the audit ran and the record was
+> never updated.**
+> **THIS IS THE SAME FAILURE AS DL-275's BLOCKING correction** — a figure true when written into a
+> record, dead by the time it was read out of one. **Every remaining candidate MUST be reproduced by
+> execution before any repair is dispatched against it**, and every repair brief must say so; a
+> builder that trusts the record instead would have "repaired" working code and broken it. The one
+> dispatched here was told to reproduce first and correctly reported NO-REPRO with the tree
+> byte-identical to HEAD.
+> **A narrow real finding survived anyway, which is why the pass was still worth running:** the
+> guttered-comment RANGE at `gate.rs:1375` is REACHED under the mutation but stays GREEN, because its
+> renderer places the gutter outside the needle — so five-form coverage proves the form is READ, not
+> that the gutter is STRIPPED, and the discrimination rests solely on `:1242`.
+
+## DL-277 · HALF OF EVERY CASCADE FAILURE IN THE REPO IS ONE OVER-BROAD CHECKER RULE — `RESULT: RED` CURRENTLY CARRIES ALMOST NO SIGNAL (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**MEASURED, tree-wide, by running `check_nodes.py` over every directory under `docs/cascades/`:**
+
+```
+  3810  ALL_FAILS
+  3311  BOTH_WRITE
+  1997  BOTH_WRITE_INVOLVING_A_PROOF_TWIN
+  1314  BOTH_WRITE_NO_PROOF_TWIN
+   171  BOTH_BUILD
+    82  SPLIT_VERDICT
+    85  TERMINAL_BLOCKER
+   161  OTHER
+```
+
+**87% of all FAILs are the `both write` collision rule, and 1997 of them — 52% of every failure in
+the repository — name a `qa-proof` twin.** The rule reads:
+
+> *"a build-QA twin re-runs the target's required REDs, which MUTATE PRODUCTION, so a twin is a
+> WRITER and not a reader."*
+
+**THAT IS TRUE OF A FALSIFICATION TWIN AND FALSE OF A PROOF TWIN.** The `cas_rs_qa_proof` persona
+**holds no `Edit` and no `Write` tool** — it is read-only by construction. This session's proof lens
+said so explicitly and handed its unexecutable clause to the falsification twin, which is the
+DESIGNED behaviour, not a shortfall. A proof twin cannot mutate production even when its record
+names a RED.
+
+**THE CONSEQUENCE IS WORSE THAN NOISE, AND IT CUTS BOTH WAYS.** Cascade 15 reports 81 FAILs of which
+70 are `both write`; its genuinely actionable set is **9**. When RED is dominated by a rule that
+cannot be satisfied, RED stops being a signal and the real failures — 82 SPLIT VERDICTs and 85
+TERMINAL BLOCKERs, which are liveness failures that wedge droplets permanently — become invisible
+inside it. **A gate nobody can pass is a gate nobody reads.** Separately, the rule FORCES a false
+serialization of every proof twin against its own probe, costing exactly the parallelism the
+standing order demands.
+
+**THE FIX, and it is small: gate the twin-as-writer rule on the twin's PERSONA CAPABILITY rather
+than on its `kind` being a twin at all.** `kind: qa-falsification` is a writer (Sol holds
+`workspace-write`); `kind: qa-proof` is a reader. **It is NOT yet applied**, because
+`check_nodes.py` is executed by concurrent agents and HYLLA.md §11 records a measured torn-read from
+editing cascade tooling mid-flight — the edit waits for a quiet tree. **The 1314 `both write` FAILs
+that do NOT involve a proof twin are NOT covered by this fix and remain unexamined.**
+
+**A RELATED DEFECT IN THE SAME FILE, already byte-verified: `check_nodes.py:1188`'s own comment
+claims `paths`, `crates`, `blocked_by`, `seams` and `unknowns` have NO `node.py` writer.** Only
+`seams`/`unknowns` is correct — `paths`/`crates` are writable via `replace`, and `blocked_by` has
+`block`/`unblock`. The advisory repeats the false claim to the operator, minting **phantom** owed
+items forever; the tree already refutes it in three separate node comments (`D25-A2` c2, `D25-S` c2,
+`WI` c5). Of 128 OWED-FIELD-EDIT advisories, **44 are applicable via `node.py` today and 20 are
+already applied.**
+
+*Falsifiable: a `qa-proof` twin shown to mutate production; the persona gaining a write tool without
+this rule being revisited; a cascade reaching `RESULT: GREEN` while a SPLIT VERDICT or TERMINAL
+BLOCKER stands; the 1314 non-proof `both write` FAILs turning out to be the same artifact.*
