@@ -1,0 +1,44 @@
+{
+  "id": "CW-GATE",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a shell keyword must reopen command position in the write gate",
+  "objective": "A REAL BYPASS OF OUR OWN WRITE BOUNDARY, found by a triage pass over a refuted twin and BYTE-CONFIRMED AT HEAD BY THE ORCHESTRATOR. .claude/hooks/subagent_gate.py generates command-word indices, and it reopens command position ONLY on punctuation -- a frozen set holding just the parentheses. The opening brace is in the shell-keyword set but is NOT punctuation, so after a function NAME is yielded as the command word, command position never reopens and THE FUNCTION BODY IS NEVER EXAMINED. THE PAREN FORM IS SAFE FOR AN ACCIDENTAL REASON: a name followed by parens is DENIED because the word-splitter breaks the paren suffix and that hits the punctuation set. THE KEYWORD FORM HAS NO PARENS AND IS NOT COVERED -- a function declared with the function keyword, whose body performs a shell write into a repository path, then invoked. Searching the test file for the keyword form and for coproc finds only paren forms. The most recent commit on this file added a keyword SKIP but did not make a keyword REOPEN command position. HYLLA.md section 6 names this hook THE BOUNDARY that fails closed, distinguishing it from the fmt guard which is a convenience -- so this is the one place where a gap is a capability question rather than an ergonomics one. RANGE OVER THE KEYWORD SET; DO NOT ENUMERATE TWO SPELLINGS. The dominant defect class in this project is a check that samples where it claims to range, and patching function and coproc while leaving do, then, else and brace-groups open would BE that defect, committed inside the fix for it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. A shell write into a repository path is DENIED when it stands behind a compound-construct keyword, for EVERY spelling in the keyword set rather than for an enumerated pair. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED RED FIRST: the keyword-declared function whose body writes into a tracked path is ALLOWED today. Reproduce that BEFORE repairing and record the exact command string; do not cite this record for it.",
+    "GUARD, may only say NO: the paren form stays DENIED and its existing test still passes UNMODIFIED. That test currently passes for an accidental reason -- the word-splitter, not the keyword logic -- so a fix that reworks command-position tracking could silently break it. REFUTING OBSERVATION: any edit to that existing case, or its regression.",
+    "GUARD, may only say NO: legitimate commands are not newly refused. A gate that denies ordinary work is a worse failure than one that misses a spelling, because agents will route around it. Exercise a representative set of ALLOWED commands and show the allow-set is unchanged. REFUTING OBSERVATION: any previously-allowed command now denied.",
+    "GUARD, may only say NO: the fix RANGES over the keyword set rather than enumerating spellings. REFUTING OBSERVATION: a hardcoded list of two or three keywords, or any keyword in the set that still fails to reopen command position."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "SCHEDULING, AND IT IS A HARD SERIALIZER NAMED BY HYLLA.md SECTION 11: EVERY SUBAGENT EXECUTES THIS HOOK ON EVERY TOOL CALL. A near-miss is already recorded where a file was edited while four agents ran it and a torn read produced a traceback that did not match the bytes on disk. THIS DROPLET MUST RUN ON A QUIESCED TREE WITH NO OTHER AGENT IN FLIGHT. The orchestrator owns that scheduling.",
+    "Run the hook test suite before and after; report SELECTED test names and counts, not just a pass. python3 -B is the working form; python3 -c is blocked by the command classifier.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE HOOK NOT THE TEST: revert the keyword-reopen and confirm the new DENY cases go green-to-allowed again. Restore and confirm.",
+    "A TRACEBACK THAT DISAGREES WITH THE BYTES ON DISK DURING THIS WORK IS A TORN READ TO RETRY, NEVER A DEFECT TO REPORT -- treating one as a real finding would mint work against a file that was never broken."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
