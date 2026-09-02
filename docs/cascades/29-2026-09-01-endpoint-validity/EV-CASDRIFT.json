@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EV-1-FIX6-build-qa-falsification"
+    "EV-1-FIX6-build-qa-falsification",
+    "EV-EDGE-OVERLAP"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/lib.rs",

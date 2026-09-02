@@ -9,9 +9,7 @@
   "objective": "IS EV-1-FIX5 SUPPORTED? It is the FIFTH repair of one invariant and every previous repair was passed by a proof lens then refuted by the falsification twin. It adds a fail-loud refusal when an open embedding lies inside MORE THAN ONE node window - the shape that previously produced a SILENT WRONG COMMIT, with one embedding reaching both the live-generation skip and the retirement update. RE-DERIVE EVERY LINE NUMBER: the refusal around crates/hylla-storage-libsql/src/vector.rs:825, the ordering around :808, the corrected verification docstring around :855-874, the new tests around :4795 and :4843. THE CENTRAL QUESTION IS WHETHER THIS IS A REFUSAL OR A DISGUISED PICK. Selecting among multiplied rows is how the aggregate re-entered FOUR TIMES on this seam, so grade the comparison carefully: it must never yield a chosen row.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "EV-1-FIX5"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-storage-libsql/src/vector.rs"
   ],

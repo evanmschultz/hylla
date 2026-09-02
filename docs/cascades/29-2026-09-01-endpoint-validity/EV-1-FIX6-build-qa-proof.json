@@ -45,7 +45,13 @@
   "require_children_complete": false,
   "target_id": "EV-1-FIX6",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T02:35:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS EVIDENCE, recorded here because the outcome was landed with an EMPTY evidence array and an empty comments array - which made the handoff claim that this lens independently re-derived the suite unfalsifiable from the record. EXECUTED BY THIS LENS: cargo nextest run -p hylla-storage-libsql --no-fail-fast reported 410 tests run, 409 passed, 1 failed, the sole failure probe_gdd_commit_route_deleted_node_still_returned_by_top_k at tests/probe_deleted_node_vector_leak.rs:211, red by design and EV-2 scope. Named tests in isolation: apply_overlapping_a_closed_window_is_refused_and_commits_nothing PASS, two_multiplied_embeddings_fail_loud_however_their_matches_are_ordered PASS, forward_applies_around_a_closed_window_still_succeed PASS. It SKIPPED clippy and said so rather than omitting it, because a QA lane holding the cargo lock blocks the parallel falsifier. IT DECLINED TO RUN THE REORDER EXPERIMENT because the dispatch made it read-only on code and that mutation belongs to falsifier 3 - stating the limit instead of inferring past it. IT ALSO VERIFIED THE SAME-START CARVE-OUT NOT BY ARGUMENT BUT BY THE CONFLICT KEY: ON CONFLICT over (scope_kind, artifact_id, branch, node_id, version_start) means a same-start write rewrites in place and cannot multiply."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [],

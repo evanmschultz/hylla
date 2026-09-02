@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "EV-1-FIX6-build-qa-falsification"
+    "EV-1-FIX6-build-qa-falsification",
+    "EV-1-FIX6-DOC"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/apply.rs"
@@ -19,9 +20,10 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "FIRST, ESTABLISH REACHABILITY BY EXECUTION: commit an overlapping EDGE window for one identity through a PUBLIC route and read the committed rows back. If it CANNOT be constructed, report BLOCKED with the routes you drove and the states they produced - do NOT build a guard against a state you could not reach, and do NOT reason from the writers, which is the error that cost this cascade two rounds.",
-    "GIVEN REACHABILITY, a committed apply placing an edge window that overlaps an EXISTING CLOSED window for that identity is REFUSED with a typed error naming the identity and BOTH windows, and nothing is committed. ORACLE - an inert change leaves the silent overlap in place.",
-    "THE LEGITIMATE FORWARD CASES ARE UNTOUCHED: strictly after, abutting exactly at the end (touching is not overlapping, windows are half-open), and the ordinary close-then-open re-stamp all still succeed. GUARD."
+    "REACHABILITY IS ALREADY ESTABLISHED BY EXECUTION - DO NOT RE-ESTABLISH IT. The cross-family lens committed overlapping EDGE windows through the PUBLIC apply route and recorded it at docs/evidence/EV1FIX6_BQA_SOL_FALSIFICATION.txt:62-74, test falsification_probe_public_apply_commits_closed_edge_overlap, committed state [(1, Some(5)), (3, None)]. READ THAT EVIDENCE FIRST. Your job is the repair, not the demonstration; re-derive the construction only as the seed of your own oracle.",
+    "A committed apply placing an edge window that overlaps an EXISTING CLOSED window for that identity is REFUSED with a typed error naming the identity and BOTH windows, and nothing is committed. ORACLE - an inert change leaves the silent overlap in place.",
+    "THE LEGITIMATE FORWARD CASES ARE UNTOUCHED: strictly after, abutting exactly at the end (touching is not overlapping, windows are half-open), and the ordinary close-then-open re-stamp all still succeed. GUARD.",
+    "THE NODE-BAND REPAIR IS THE TEMPLATE, NOT A THING TO COPY BLINDLY: EV-1-FIX6 threaded an enforce_non_overlap flag so the test-only raw seed can still construct corrupt histories on purpose. Establish whether the edge band has the same fixture need before mirroring the design, and say what you found either way."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +42,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T02:35:00Z",
+      "author": "orchestrator",
+      "body": "ACCEPTANCE CLAUSE 1 REWRITTEN. It previously ordered the builder to establish reachability by construction and to report BLOCKED if it could not. That was correct when minted and is now STALE: the cross-family lens established it while grading EV-1-FIX6, committing overlapping EDGE windows through the public apply route. Leaving the clause would have made a RISKY builder redo the construction or stall against an instruction that had already been satisfied - the prose-repaired-executable-half-stale defect this cascade keeps producing, caught here by adversarial QA on the orchestrator own handoff edit rather than by a builder wasting a round."
+    }
+  ],
   "outcome": null
 }

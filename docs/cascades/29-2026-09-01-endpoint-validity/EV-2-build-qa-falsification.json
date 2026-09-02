@@ -8,7 +8,7 @@
   "title": "EV-2 build-QA falsification: find the promote-leg form that still leaks",
   "objective": "CAN EV-2 CLAIM BE FALSE? THIS INVARIANT HAS BEEN BROKEN TWICE ON THE OTHER ROUTE AND BOTH TIMES A PROOF LENS HAD ALREADY PASSED THE NODE. EV-1 was refuted on CALL-SITE coverage: apply_cas never called the sweep. EV-1-FIX was refuted on INPUT-FORM coverage: a batch mixing a committed node with a working sibling skipped the sweep because the gate keyed on the batch MAXIMUM version_start. The distilled lessons are that a route-agnostic helper called from one route is a helper and not an invariant, and that an aggregate over a heterogeneous batch cannot express a per-node property. YOU ARE GRADING THE THIRD ROUTE, promote_working, WITH THAT HISTORY AS YOUR BAR. RE-DERIVE EVERY LINE NUMBER cited by EV-2 - crates/hylla-storage-libsql/src/promote.rs at :300-315, :342-357, :363-371 and :482, and the helper beside crates/hylla-storage-libsql/src/vector.rs:623 - as hints only. Note there is a SECOND promote.rs in this workspace, crates/hylla-harness/src/promote.rs, which is NOT the target. THE TWO PROBE FILES ARE OFF LIMITS AND ARE THIS CASCADE ORACLE: crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs and tests/probe_control_evict_retires_embedding.rs, anchored OUTSIDE this repository as f1018ede99508abc98dee435b558fe92a3cbeee5 and 98e6054362a0830adec18631e7acc7f867ae52f3. Confirm with git ls-files -s and REPORT BOTH IDS YOU OBSERVE; if either differs, STOP and say so first.",
   "status": "pending",
-  "risky": false,
+  "risky": true,
   "blocked_by": [
     "EV-2",
     "EV-2-build-qa-proof"

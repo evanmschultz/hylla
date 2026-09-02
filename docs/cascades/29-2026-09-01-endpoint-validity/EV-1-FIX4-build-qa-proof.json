@@ -9,9 +9,7 @@
   "objective": "IS EV-1-FIX4 SUPPORTED? It is the FOURTH repair of one invariant and each previous repair was passed by a proof lens and then refuted by the falsification twin - call-site coverage, then input-form, then batch endpoint, then a per-IDENTITY max standing in for a per-GENERATION value. DO NOT TREAT A GREEN SUITE AS THE ANSWER; all three earlier repairs had green suites. The claim is that each open embedding now correlates to the UNIQUE node window CONTAINING its version_start, leaving no aggregate anywhere on the sweep path. RE-DERIVE EVERY LINE NUMBER: the correlation around crates/hylla-storage-libsql/src/vector.rs:770-793, the four-case classification around :881-935, the independent verification read around :825. THE DISCRIMINATING CONSTRUCTION is an identity closed, reopened and closed AGAIN with a first-generation embedding: a single-closed-window identity CANNOT distinguish the fix from the bug, because max and the correlated value are then the SAME NUMBER - which is exactly why three rounds missed it. THIS NODE ALSO EXECUTED A SEMANTIC FORK THE ORCHESTRATOR RULED, INVERTING AN EXISTING ASSERTION, and grading that inversion is part of your job rather than something to take on trust.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "EV-1-FIX4"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-storage-libsql/src/vector.rs"
   ],

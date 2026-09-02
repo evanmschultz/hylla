@@ -10,7 +10,6 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "EV-1-FIX5",
     "EV-1-FIX5-build-qa-proof",
     "EV-1-FIX3-build-qa-proof"
   ],

@@ -10071,9 +10071,19 @@ later are documented residuals against a bounded contract, **not defects against
 **WHY.** The predicate was repaired FIVE times, each round excluding one further class —
 White_Space, Default_Ignorable, `Cc`, `Mark`, then `Cf` minus Default_Ignorable — and each was found
 by a falsification lens AFTER a proof lens had passed. The sixth round refuted the fix again, and
-refuted the proposed remedy with it. Executed: `U+1161..U+11FF`, the conjoining Hangul jungseong and
-jongseong, **parse successfully and measure ZERO columns** under Darwin `wcwidth`. All 159 are
+refuted the proposed remedy with it. Executed: the conjoining Hangul jungseong and jongseong
+**parse successfully and measure ZERO columns** under Darwin `wcwidth`, and they are
 `General_Category=Lo` — **they are letters**.
+
+**THE CLASS IS 232 SCALARS, NOT THE 159 OF THE RANGE THE LENS HAPPENED TO SWEEP.** It is every
+scalar whose Unicode name carries `JUNGSEONG` or `JONGSEONG`: `U+1160..U+11FF`, `U+D7B0..U+D7C6`
+and `U+D7CB..U+D7FB` — the third and fourth ranges are Hangul Jamo Extended-B, which the swept
+range misses. Derived independently three times (UCD `UnicodeData.txt`; Python `unicodedata`;
+Grapheme_Cluster_Break V/T tables, where V ∪ T is exactly this set) with **missing 0, extra 0**.
+The unassigned gap `U+D7C7..U+D7CA` is excluded, and CHOSEONG is excluded because a syllable-initial
+OPENS a cluster rather than attaching to one. **A RANGE SOMEONE SWEPT IS NOT THE CLASS** — building
+to the reported range would have shipped a sample of a property while claiming the property, which
+is the defect this file's own rulings keep naming.
 
 **THAT KILLS THE ALLOWLIST, which was the standing plan.** The proposed remedy was to require one
 scalar of `L/N/P/S`; every one of these counterexamples is `L` and would pass it. The allowlist
