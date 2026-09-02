@@ -38,7 +38,8 @@ pub enum ProfileNameError {
     /// EVERY scalar fell in a class [`ProfileName::parse`] enumerates — empty,
     /// whitespace, zero-width formatting, other format controls, control
     /// characters, base-less combining marks, base-less conjoining Hangul
-    /// medials and finals, or any mix of those. Both CLI and SQLite accept such
+    /// medials and finals not spelling an incomplete syllable, or any mix of
+    /// those. Both CLI and SQLite accept such
     /// a string today, and it would bind a profile that fail-louds at every
     /// enrichment — a declaration Hylla cannot enforce. Carries the offending
     /// input so the caller can echo what was typed.
@@ -167,6 +168,111 @@ const CONJOINING_JAMO: &[(char, char)] = &[
     ('\u{d7cb}', '\u{d7fb}'),
 ];
 
+/// The Hangul syllable position a scalar may occupy — the encoding structure a
+/// syllable is spelled in, decidable from the scalar alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JamoPosition {
+    /// Syllable-initial, `U+115F` included: the filler IS a leading element.
+    Leading,
+    /// Syllable-medial, `U+1160` included on the same reasoning.
+    Medial,
+    /// Syllable-final. Has no filler — a syllable with no final simply omits it.
+    Trailing,
+}
+
+/// Stands in for a MISSING syllable-initial.
+const CHOSEONG_FILLER: char = '\u{115f}';
+
+/// Stands in for a MISSING syllable-medial.
+const JUNGSEONG_FILLER: char = '\u{1160}';
+
+/// Which syllable position `c` may occupy, or `None` when it is not a
+/// conjoining jamo.
+///
+/// The three spans are the Hangul Jamo block split at its documented position
+/// boundaries, plus Extended-A leading and the Extended-B medial and trailing
+/// spans. `hangul_position_spans_agree_with_the_conjoining_jamo_table` locks
+/// [`JamoPosition::Medial`] ∪ [`JamoPosition::Trailing`] against
+/// [`CONJOINING_JAMO`] over every scalar, so the split cannot drift from the
+/// table it partitions.
+///
+/// Leading reaches `U+A97C` and stops: `U+A97D..U+A97F` are unassigned.
+fn jamo_position(c: char) -> Option<JamoPosition> {
+    match c {
+        '\u{1100}'..='\u{115f}' | '\u{a960}'..='\u{a97c}' => Some(JamoPosition::Leading),
+        '\u{1160}'..='\u{11a7}' | '\u{d7b0}'..='\u{d7c6}' => Some(JamoPosition::Medial),
+        '\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}' => Some(JamoPosition::Trailing),
+        _ => None,
+    }
+}
+
+/// A syllable block opened by a leading element.
+#[derive(Clone, Copy)]
+struct OpenSyllable {
+    /// A medial element has been seen, so the block has `L V` structure and a
+    /// trailing element would belong to it.
+    medial: bool,
+    /// Some element of the block is a real jamo rather than a filler.
+    content: bool,
+}
+
+/// Whether `s` spells an INCOMPLETE SYLLABLE — a Hangul syllable block whose
+/// missing element is written with a filler and whose remaining elements are
+/// real jamo.
+///
+/// **A CHARACTER-PROPERTY RULE, NOT A RENDERING ONE.** Syllable structure is
+/// part of the ENCODING: a block is a leading element that may be a choseong or
+/// [`CHOSEONG_FILLER`], a medial that may be a jungseong or
+/// [`JUNGSEONG_FILLER`], and an optional trailing jongseong. That grammar is
+/// decidable from the scalar sequence with no shaper and no font, and nothing
+/// here measures width.
+///
+/// Needed because the per-scalar recogniser cannot see a combination: `U+115F`
+/// is default-ignorable and a jungseong is a conjoining medial, so every scalar
+/// of `U+115F U+1161` falls in a refused class while the SEQUENCE is a syllable
+/// missing only its initial. A real choseong never needs this — NFC composes it
+/// with a following jungseong into a precomposed syllable, which no class
+/// refuses. Only the fillers, which compose with nothing, reach here.
+///
+/// **A BLOCK OF NOTHING BUT FILLERS IS NOT CONTENT.** A filler stands in for a
+/// MISSING element, so a name spelled entirely of them declares nothing and must
+/// stay refused exactly as an empty name is — hence `content`. `L V` structure
+/// is likewise required, so a leading element with no medial after it is not a
+/// syllable and a medial or trailing element with no leading element before it
+/// still has nothing to attach to.
+fn carries_incomplete_syllable(s: &str) -> bool {
+    let mut block: Option<OpenSyllable> = None;
+    for c in s.chars() {
+        match jamo_position(c) {
+            Some(JamoPosition::Leading) => {
+                block = Some(OpenSyllable {
+                    medial: false,
+                    content: c != CHOSEONG_FILLER,
+                });
+            }
+            Some(JamoPosition::Medial) => {
+                if let Some(open) = block {
+                    if open.content || c != JUNGSEONG_FILLER {
+                        return true;
+                    }
+                    block = Some(OpenSyllable {
+                        medial: true,
+                        content: false,
+                    });
+                }
+            }
+            Some(JamoPosition::Trailing) => {
+                if block.is_some_and(|open| open.medial) {
+                    return true;
+                }
+                block = None;
+            }
+            None => block = None,
+        }
+    }
+    false
+}
+
 /// Whether `c` is outside every class this recogniser enumerates: `White_Space`,
 /// the transcribed [`DEFAULT_IGNORABLE`] property, the transcribed
 /// [`NON_IGNORABLE_FORMAT`] remainder of `General_Category=Cf`, the `Cc` control
@@ -228,7 +334,10 @@ impl ProfileName {
     /// WHAT THIS GUARANTEES: a name whose every scalar falls in one of the
     /// classes this module enumerates — `White_Space`, `Default_Ignorable`, the
     /// rest of `General_Category=Cf`, `Cc`, `General_Category=Mark`, conjoining
-    /// Hangul medials and finals — is REFUSED with a typed error.
+    /// Hangul medials and finals — is REFUSED with a typed error, UNLESS those
+    /// scalars spell an incomplete Hangul syllable
+    /// ([`carries_incomplete_syllable`]). Both halves are decided from character
+    /// properties alone; neither consults a font or a shaper.
     ///
     /// WHAT IT DOES NOT: an ACCEPTED name is NOT guaranteed to render at
     /// non-zero width. Width is a property of a rendered CLUSTER under a font
@@ -240,13 +349,15 @@ impl ProfileName {
     ///
     /// # Errors
     /// [`ProfileNameError::Blank`] when every scalar falls in an enumerated
-    /// class. `trim` alone cannot decide this: it keys on `White_Space`, which
+    /// class and they spell no incomplete syllable. `trim` alone cannot decide
+    /// this: it keys on `White_Space`, which
     /// the format characters, the control characters, the combining marks and
     /// the conjoining jamo are not, so they survive it.
     pub fn parse(raw: &str) -> Result<Self, ProfileNameError> {
         let normalized: String = raw.nfc().collect();
         let trimmed = normalized.trim();
-        if !trimmed.chars().any(is_outside_refused_classes) {
+        if !trimmed.chars().any(is_outside_refused_classes) && !carries_incomplete_syllable(trimmed)
+        {
             return Err(ProfileNameError::Blank {
                 input: raw.to_owned(),
             });
@@ -531,6 +642,79 @@ mod tests {
         }
     }
 
+    /// A filler stands in for a MISSING syllable element, so a block pairing one
+    /// with a real jamo is a syllable Hylla must let a user have — a refusal is
+    /// the one direction a user cannot work around. The per-scalar classes
+    /// cannot see it: `U+115F` is default-ignorable and a jungseong is a
+    /// conjoining medial, so every scalar here is individually refusable. Each
+    /// stores byte-identical to what was typed, because a filler composes with
+    /// nothing.
+    #[test]
+    fn filler_led_incomplete_syllables_are_accepted() {
+        for raw in [
+            "\u{115f}\u{1161}",
+            "\u{115f}\u{119e}\u{11f9}",
+            "\u{1100}\u{1160}",
+            "\u{115f}\u{1160}\u{11a8}",
+            "\u{115f}\u{1160}\u{d7cb}",
+        ] {
+            let name = ProfileName::parse(raw).expect("an incomplete syllable is accepted");
+            assert_eq!(name.as_str(), raw);
+        }
+    }
+
+    /// The clause that stops the incomplete-syllable rule becoming a hole. A
+    /// filler declares a MISSING element, so a block of nothing but fillers
+    /// declares nothing and is as empty as an empty name. `L V` structure is
+    /// required too: a leading element with no medial after it, and a medial or
+    /// trailing element with no leading element before it, are not syllables.
+    #[test]
+    fn names_of_hangul_fillers_without_syllable_content_are_refused() {
+        for raw in [
+            "\u{115f}",
+            "\u{1160}",
+            "\u{115f}\u{1160}",
+            "\u{1160}\u{115f}",
+            "\u{115f}\u{11a8}",
+            "\u{1160}\u{11a8}",
+            "\u{115f}\u{1160} ",
+        ] {
+            let parsed = ProfileName::parse(raw);
+            assert!(
+                parsed.is_err(),
+                "filler-only name {raw:?} must be refused, got {parsed:?}"
+            );
+            assert_eq!(
+                parsed.unwrap_err(),
+                ProfileNameError::Blank {
+                    input: raw.to_owned()
+                }
+            );
+        }
+    }
+
+    /// The position split partitions exactly the table it splits, over EVERY
+    /// scalar rather than a sample: a medial or trailing position and
+    /// [`super::CONJOINING_JAMO`] membership are the same predicate. Without this
+    /// the two transcriptions could drift apart silently, opening either a hole
+    /// in the refusal or an over-refusal on the other side.
+    #[test]
+    fn hangul_position_spans_agree_with_the_conjoining_jamo_table() {
+        for scalar in 0..=0x10_FFFF_u32 {
+            let Some(c) = char::from_u32(scalar) else {
+                continue;
+            };
+            let in_table = super::CONJOINING_JAMO
+                .iter()
+                .any(|&(low, high)| c >= low && c <= high);
+            let by_position = matches!(
+                super::jamo_position(c),
+                Some(super::JamoPosition::Medial | super::JamoPosition::Trailing)
+            );
+            assert_eq!(in_table, by_position, "disagreement at {c:?}");
+        }
+    }
+
     /// NFC composes a choseong-medial-final sequence into ONE syllable, so a full
     /// Old Hangul cluster and its precomposed spelling are the same profile —
     /// the composition identity rule, on the script the jamo class touches.
@@ -542,15 +726,18 @@ mod tests {
         assert_eq!(cluster.as_str(), "\u{ac01}");
     }
 
-    /// The normalisation dependency's UCD as of the last review of ALL THREE
-    /// transcribed tables — [`super::DEFAULT_IGNORABLE`],
-    /// [`super::NON_IGNORABLE_FORMAT`] and [`super::CONJOINING_JAMO`] — whose
-    /// docstrings each record the scalar-set check they passed at this revision.
+    /// The normalisation dependency's UCD as of the last review of every
+    /// transcribed span — [`super::DEFAULT_IGNORABLE`],
+    /// [`super::NON_IGNORABLE_FORMAT`], [`super::CONJOINING_JAMO`] and the
+    /// syllable-position spans in [`super::jamo_position`] — whose docstrings
+    /// each record the scalar-set check they passed at this revision.
     const PINNED_UCD: (u8, u8, u8) = (17, 0, 0);
 
-    /// Every transcribed table is a snapshot, and a UCD revision that ADDS a
+    /// Every transcribed span is a snapshot, and a UCD revision that ADDS a
     /// member to ANY of them leaves it silently permissive — minting the
-    /// blank-looking key the refusal exists to stop. Pinning the normalisation
+    /// blank-looking key the refusal exists to stop — or, for the leading
+    /// span, silently over-refusing a syllable spelled with a new choseong.
+    /// Pinning the normalisation
     /// dependency's own UCD turns that into a build failure at the one event
     /// that can invalidate them. It does NOT detect a UCD release Hylla has not
     /// yet pulled: nothing in the build can see a Unicode version no dependency
@@ -564,9 +751,10 @@ mod tests {
              THREE tables against it — the Default_Ignorable_Code_Point ranges \
              in DEFAULT_IGNORABLE, the General_Category=Cf minus \
              Default_Ignorable_Code_Point ranges in NON_IGNORABLE_FORMAT, and \
-             the JUNGSEONG/JONGSEONG scalars in CONJOINING_JAMO — re-verify \
-             each against an independent source, then update PINNED_UCD and \
-             every provenance docstring"
+             the JUNGSEONG/JONGSEONG scalars in CONJOINING_JAMO, and the \
+             CHOSEONG/JUNGSEONG/JONGSEONG position spans in jamo_position — \
+             re-verify each against an independent source, then update \
+             PINNED_UCD and every provenance docstring"
         );
     }
 
