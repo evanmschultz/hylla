@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
@@ -76,6 +76,29 @@ async function allowCors(page: Page): Promise<void> {
   });
 }
 
+const ROW_TESTID_PREFIX = "artifact-row-";
+
+/**
+ * `artifact_id`s the live corpus tracks. Deduped on id alone because a row's
+ * testid carries no branch, so a per-branch expectation could never be
+ * discharged against the DOM.
+ */
+async function trackedArtifactIds(request: APIRequestContext): Promise<string[]> {
+  const res = await request.get(`http://${BACKEND}/artifacts`);
+  expect(res.ok(), `GET http://${BACKEND}/artifacts → ${res.status()}`).toBe(true);
+  const wire = (await res.json()) as { artifact: { artifact_id: string } }[];
+  return [...new Set(wire.map((a) => a.artifact.artifact_id))];
+}
+
+/** `artifact_id` per rendered picker row, read off each row button's testid. */
+async function renderedArtifactIds(list: Locator): Promise<string[]> {
+  const buttons = list.locator(`li button[data-testid^="${ROW_TESTID_PREFIX}"]`);
+  return buttons.evaluateAll(
+    (els, prefix) => els.map((el) => (el.getAttribute("data-testid") ?? "").slice(prefix.length)),
+    ROW_TESTID_PREFIX,
+  );
+}
+
 /** Parses the leading `nodes: N` from the sr-only graph data summary. */
 function parseNodeTotal(text: string): number {
   return Number(/nodes:\s*(\d+)/.exec(text)?.[1] ?? "NaN");
@@ -98,6 +121,11 @@ test.describe("artifact pane (live devserver)", () => {
     // override beats the largest-artifact default, so the ACTIVE row is known
     // and the inactive row the switch targets is therefore knowable.
     expect(await provisionScopeArtifact(request)).toBeGreaterThan(0);
+    // Snapshot the tracked set BEFORE the page loads: a sibling spec ingesting
+    // afterwards is an artifact this page could not have known about, so a set
+    // read at assertion time would be a scheduling race, not a defect.
+    const tracked = await trackedArtifactIds(request);
+    expect(tracked).toContain(SCOPE_ARTIFACT.artifact_id);
     await page.goto(
       `${GRAPH_URL}?artifact_id=${SCOPE_ARTIFACT.artifact_id}&branch=${SCOPE_ARTIFACT.branch}`,
     );
@@ -121,13 +149,24 @@ test.describe("artifact pane (live devserver)", () => {
     }
     const list = page.getByTestId("artifact-pane-list");
     await expect(list).toBeVisible({ timeout: 30_000 });
-    // The seeded fixture plus this spec's provisioned artifact are both present
-    // by construction, and sibling specs may add more — the picker must list
-    // every tracked artifact, not a subset.
     const rows = list.locator("li");
     await expect(rows).not.toHaveCount(0);
+    // Membership, never cardinality: the picker must list every tracked
+    // artifact, and a count is satisfied by a set that swaps one member for
+    // another. The polled value is the OMITTED set, so a failure names it.
+    await expect
+      .poll(
+        async () => {
+          const rendered = await renderedArtifactIds(list);
+          return tracked.filter((id) => !rendered.includes(id));
+        },
+        {
+          message: `artifact picker omits tracked artifacts (tracked: ${tracked.join(", ")})`,
+          timeout: 15_000,
+        },
+      )
+      .toEqual([]);
     const rowCount = await rows.count();
-    expect(rowCount).toBeGreaterThanOrEqual(2);
 
     await page.screenshot({
       path: `.playwright-mcp/fe3-${testInfo.project.name}.png`,
