@@ -10518,3 +10518,48 @@ test — against code, which is the better oracle the cap was protecting.
 edited, deleted or relabelled to make a seal pass; `PT-SEAL` or `D25-SEAL` losing a `blocked_by` edge
 to a refuted plan-QA twin; either cascade reported GREEN; a branch root lacking its repair inventory;
 findings from the two unauthorized rounds discarded rather than carried into build.*
+
+## DL-274 · A WIRING OBLIGATION IS AN INTEGRATION GATE, NEVER A COMPLETION GATE ON THE NODE THAT BUILDS THE MECHANISM (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**THE DEADLOCK I CREATED, STATED FIRST BECAUSE IT IS MINE.** Sol refuted `PT-M` with one BLOCKING:
+`resolve_layered` has **zero production callers**. The finding is correct and important — this
+repository already ships THREE mechanisms built correctly and never wired (`routes::to_harness_profile`,
+`apply_token_budget`, `WorkflowAgentSpawner`, inventoried in `HYLLA.md` §10), and **a crate suite is
+GREEN when a mechanism has no callers, so no ordinary gate can notice.** So I ruled that `PT-M` may not
+complete until a production caller exists. **That ruling deadlocked the cascade within the hour.**
+
+**WHY IT DEADLOCKED, AND WHY THE SHAPE IS GENERAL RATHER THAN A SLIP.** `PT-M`'s named consumers are
+`PT-T`, `PT-C2`, `PT-G4`, `PT-R3` and `PT-X`. **`PT-T.blocked_by` contains `PT-M`.** The caller is
+DOWNSTREAM of the thing it must call — and it must be, because you cannot write a call to a function
+that does not exist yet. **Every mechanism droplet has this property by construction**, so
+"complete only when called" is not a strict rule I applied too harshly; it is a rule that can NEVER be
+satisfied by the node it is applied to. Tracing it out, `PT-T3`, `PT-R5`, `PT-R10` and `PT-R3` all sat
+behind `PT-M` and `PT-R2`, so one badly-placed condition froze the entire R and T lanes.
+
+**RULED, three parts.**
+1. **A DROPLET COMPLETES WHEN ITS OWN ACCEPTANCE IS MET.** `PT-M`'s acceptance is two clauses, both
+   about the resolver's ARMS — the three-layer ladder with its provenance stamps, and fail-loud only
+   when every layer misses. Both were graded: proof lens SUPPORTED, and Sol CONFIRMED the reorder,
+   all-miss, provenance-discriminant and no-second-implementation items by execution. **The acceptance
+   never mentioned callers; "used twice" lived only in the title.** A node is graded against its
+   acceptance, never against its title's ambition.
+2. **THE WIRING OBLIGATION MOVES TO AN INTEGRATION OWNER AND IS NOT DROPPED.** It binds `PT-X`, the
+   cascade's RISKY closeout probe, which is downstream of every consumer and is the only node
+   positioned to observe whether the mechanism is actually reached. **The cascade may not CLOSE with a
+   never-wired mechanism, even though the droplet may COMPLETE without one.** That is the distinction
+   the three §10 defects were missing: each was a node that completed honestly while nobody owned
+   asking whether anything called it.
+3. **THE SAME APPLIES TO `PT-R2`,** whose `checked_render` exists while `Template::render`
+   (`prompts/mod.rs:273`) still calls `render_body` unchecked. Its routing owner is `PT-R6`; the
+   condition binds `PT-R6` and `PT-X`, not `PT-R2`'s own completion.
+
+**THE GENERAL RULE, because this will recur:** when a lens correctly finds a mechanism unreached,
+**do NOT convert that into a completion gate on the builder's node.** Put a CALL-SITE CLAUSE in the
+acceptance of the CONSUMER droplet, and an integration clause on the closeout. A wiring obligation
+placed upstream of its own caller is unsatisfiable, and the failure mode is a frozen lane rather than
+a loud error — which is why it took a blocker trace rather than a checker run to see it.
+
+*Falsifiable: a droplet held from completion pending a caller that is itself downstream of that
+droplet; a mechanism droplet completing with no consumer acceptance naming its call site anywhere;
+`PT-X` closing while `resolve_layered` or `checked_render` has zero production callers; a fourth
+never-wired mechanism entering `HYLLA.md` §10 without a named integration owner.*
