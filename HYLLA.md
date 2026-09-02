@@ -475,8 +475,21 @@ ordering exists to prevent.
 and why startup REFUSES without `models.embed_content`. Hylla ships no default embedding route (first
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
+**⚠ HOSTED CI IS STRICTLY WEAKER THAN THIS GATE, SO A GREEN CI CONFIRMS ONLY PART OF IT.** Re-derived
+from `.github/workflows/ci.yml` 2026-09-02: root CI runs **exactly five commands** — `xtask
+env-guard`, `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features --workspace -D
+warnings`, `cargo nextest run --no-run`, and `cargo nextest run --no-fail-fast`. **It does NOT run
+doctests, coverage, `xtask size`, `tauri-check`, `tauri-test`, or `pnpm test:e2e`.** So CI adds
+INDEPENDENT-MACHINE confirmation of the Rust suite and nothing else: a `compile_fail` seam lock, a
+size regression, a Tauri arity break, and every FE contract are invisible to it. **Never treat a
+green CI as evidence for anything outside that list — the local `GATE_RESULT: PASS` is the only
+thing that covers them.**
+
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read
-the `GATE_RESULT` token out of it** — the token is the verdict. Note `set -o pipefail` above protects
+the `GATE_RESULT` token out of it** — the token is the verdict. **Measured 2026-09-02: a wrapper
+ending `; echo "gate exit=$?"` reported exit 0 over a FAILING gate**, because the shell's status is
+the echo's. Push is standing-authorized behind a passing gate, so that reads as permission to push
+over red. Put NOTHING after the script in the command list. Note `set -o pipefail` above protects
 a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, because the pipefail
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
