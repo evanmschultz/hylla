@@ -1,0 +1,38 @@
+{
+  "id": "TDP-CLI-build-qa-falsification",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin on TDP-CLI",
+  "objective": "Attack the rendered-help lock. The specific hypotheses to break: that the control arm actually discriminates a looser substring rule; that no production edit sneaked in; and that the assertion reads the RENDER rather than the source string. Cascade 26's seal refuted four times on planning, so this leaf's oracle deserves the same scrutiny its siblings got.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-CLI"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A looser rule that either warning sentence alone satisfies, or a rule reading the SOURCE string rather than rendered clap help, is shown to RED the control arm - or the control is shown NOT to discriminate, which refutes.",
+    "No production change was made and none is disguised as a test change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli; mutations MUST be restored"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-CLI",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

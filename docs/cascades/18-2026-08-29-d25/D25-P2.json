@@ -74,7 +74,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "SECOND LENS LANDED (D25-P2-lens2, Sol cross-family, docs/evidence/D25_P2_LENS2_SOL.jsonl). VERDICT: REFUTED. The \u00a712 obligation this probe named as OWED in its own U1 is now DISCHARGED, and it did not confirm the probe.\n\nTwo corrections to the outcome above, which is write-once and therefore stands uncorrected in place:\n\n1. CLAIM 2 IS FALSE AS WRITTEN. The probe said `auth_source` has no legal source. A legal channel DOES exist: the caller supplies `SpawnCredentials::Subscription { auth_source }` through `AgentRoute::credentials`. What is absent is a production CALLER or configuration RESOLVER that populates that channel \u2014 a different and narrower claim. The lens also refuted the absolute-path invariant BY EXECUTION: it passed a RELATIVE path through Codex preparation and successfully materialized it. `seed.rs`'s \"absolute path\" is documentation, not an enforced invariant.\n\n2. CLAIM 1's HEADLINE SURVIVES, ITS RATIONALE DOES NOT. `api_key_env_var` \u2014 the key NAME \u2014 DOES survive the settings read (`harness.rs:368`). The missing item is the key VALUE in `env` (`harness.rs:398`). `SpawnCredentials::ApiKey` is a unit variant and is constructible; it is merely inert without that value. The lens independently confirmed no production env-injection leg and no second production settings-row decoder, and confirmed `from_settings_json` (`settings_boundary.rs:80`) has no production caller and cannot retain env because `profile.rs:137` marks it `#[serde(skip)]`. It also graded the deferral of value validation to `prepare_with_credentials` as a LEGITIMATE two-stage boundary rather than a \u00a71 fail-loud violation, closing U5.\n\nTHIRD, UNRELATED, GATE-BLOCKING: the lens's full-workspace nextest baseline hit one REPRODUCIBLE failure in the hylla-harness semaphore concurrency test \u2014 reproducible, not the load-flake previously assumed. Not this node's scope; owned separately."
+    }
+  ],
   "outcome": {
     "verdict": "hypothesis-supported",
     "evidence": [

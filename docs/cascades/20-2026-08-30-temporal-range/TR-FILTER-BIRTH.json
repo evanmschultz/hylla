@@ -15,11 +15,14 @@
   "paths": [
     "crates/hylla-model/src/query.rs",
     "crates/hylla-storage-libsql/src/reads.rs",
-    "crates/hylla-storage-libsql/src/search.rs"
+    "crates/hylla-storage-libsql/src/search.rs",
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs"
   ],
   "crates": [
     "hylla-model",
-    "hylla-storage-libsql"
+    "hylla-storage-libsql",
+    "hylla-test-support"
   ],
   "acceptance": [
     "THE ORACLE: seed real libsql with node A opened at committed 1 and still open, node C opened at committed 3 and still open. BornWithin{lo:Some(committed 2), hi:Some(committed 4)} returns C and NOT A; Overlaps{lo:Some(committed 2), hi:Some(committed 4)} over the same rows returns BOTH. One assertion pair separates the two variants; an inert change cannot produce it because BornWithin does not exist and no existing single predicate excludes A while including C on a two-sided window.",

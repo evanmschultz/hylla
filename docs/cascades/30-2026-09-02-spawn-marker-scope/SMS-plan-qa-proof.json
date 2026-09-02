@@ -1,0 +1,52 @@
+{
+  "id": "SMS-plan-qa-proof",
+  "cascade": "sms",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof twin on the SMS decomposition",
+  "objective": "Is the SMS decomposition supported? Verify every cited file:line resolves, that the sibling-site inventory is COMPLETE rather than sampled, and that each droplet's oracle can actually fail. The root cascade was authored by the orchestrator directly and its first seal REFUTED it on four BLOCKING, including two empty scope fields and a citation to a path that does not resolve - so this twin is grading a decomposition already known to have been sloppy.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every file:line cited across SMS, SMS-PROBE, SMS-SPLIT, SMS-MARK and SMS-LIVE resolves at HEAD. A citation missing its crate-root prefix is a DEFECT, not a shorthand - the checker already caught one.",
+    "The nine sibling pgrep call sites are enumerated COMPLETELY and each is assigned to exactly one droplet, with none assigned twice and none left unowned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only records review plus read-only source verification; no cargo"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SMS",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BLOCKING B1 - FIVE spawn.rs sibling pgrep_count sites are owned by NO acceptance criterion: crates/hylla-harness/src/spawn.rs:956, :967, :1025, :1201, :1215 (constant markers at :947 'hylla_h3_timeout_marker_zzz', :967 'sleep 98701', :979 dur=97313, :1189 'hylla_q_marker_never_runs_91733'). SMS-MARK.json:9 scopes to ONE SEAM = the marker literal at spawn.rs:1066 and its acceptance SMS-MARK.json:23-25 names only concurrency_is_bounded_by_the_semaphore; SMS-SPLIT owns assertion separation inside that same test; SMS-LIVE owns only crates/hylla-harness/tests/workflow_spawn_live.rs. SMS-SEAL2.json:19 requires each of the nine sites owned by exactly one droplet - UNSATISFIABLE as the tree stands. Round-1 B1 (repair-one-leave-the-twins) was HALF repaired: the second FILE got a droplet, the five siblings in the SAME file did not.",
+      "MAJOR M1 - SMS-MARK's oracle depends on a symbol SMS-SPLIT is ordered to restructure first. Nothing pins the name or shape of concurrency_is_bounded_by_the_semaphore across the split, so SMS-MARK.json:23 (two concurrent instances of that test), SMS-MARK.json:35 filter test(concurrency_is_bounded), the guard citation spawn.rs:1107 at SMS-MARK.json:24 and the 194-passed/6-skipped hint at SMS-MARK.json:38 are all guaranteed stale by the ordering the plan itself mandates.",
+      "MAJOR M2 - SMS-MARK sizing is INVERTED. crates/hylla-harness/src/spawn.rs:749 is #[cfg(test)], so :831-842 and :1066 are TEST code. SMS-MARK.json:28-33 declares prod_symbols 1 / prod_loc 2 / prod_files 1 / test_loc 0; real is prod 0 / test ~2. SMS-SPLIT (test_loc 30) and SMS-LIVE (test_loc 12) are correctly typed.",
+      "MAJOR M3 - SECOND probe over-claim, not flagged in round 1. SMS-PROBE.json:44 'with group teardown :399-431 completing BEFORE return' is FALSE for the ? at crates/hylla-harness/src/spawn.rs:389: a child.wait() io error returns before the teardown match that begins at :399, with the child already spawned at :354 and pgid captured at :363, so nothing is killed. Round 1 flagged only the ReapTimeout absolute at :419-427. The probe's production-innocent verdict is supported EMPIRICALLY (28 runs, 13 flat samples at exactly 2 per process) but its two universally-quantified sentences are not supported by the code they cite, and SMS.json:9 propagates 'PRODUCTION HAS NO BUG' unhedged.",
+      "CONFIRMED item 1 - every LIVE file:line citation resolves at HEAD, re-derived: spawn.rs 23, 330-345, 352, 359, 389, 399-431, 419-427, 427, 445, 450, 454, 475, 543, 831-842, 1066, 1088, 1095-1099, 1107 (col 9), 1111, 1116; workflow_spawn_live.rs 273, 363, 390, 435, 456. Two BARE 'tests/workflow_spawn_live.rs:363' strings remain in-tree at SMS.json:38 and SMS-SEAL.json:41 but both are QUOTES of the round-1 defect, not live citations; check_nodes.py is GREEN.",
+      "CONFIRMED item 2 - nine-site inventory COMPLETE and correct: 5 spawn.rs siblings + 4 workflow_spawn_live.rs call sites, plus TWO helper definitions (spawn.rs:831, workflow_spawn_live.rs:273). Workspace-wide rg over *.rs found no other machine-global process counter: app/src-tauri/src/modules/pty/mod.rs:243 is pgrep -P <shell_pid> (parent-PID-scoped boolean, not the defect class) and app/src-tauri/src/modules/lsp/rss.rs:22 is /proc/<pid>/statm (pid-scoped); no pkill/ps/sysinfo enumerator anywhere. No site owned twice; five owned by nobody (B1).",
+      "CONFIRMED item 3 - SMS-MARK's accept arm is NOT inert-satisfiable: SMS-PROBE.json:39 records 2/2 deterministic FAIL for two concurrent instances and :40 the panic at spawn.rs:1107:9. SMS-SPLIT's accept arm is not inert-satisfiable either - HEAD has three unnamed assert!s under one test fn (spawn.rs:1107/:1111/:1116). MINOR m1: SMS-LIVE's accept arm has NO measured baseline; it can fail by construction (constant durs at workflow_spawn_live.rs:353, :401, :402) and its falsifier at SMS-LIVE.json:35 demands an executed RED, but the 'currently RED' analogue is asserted, not measured. MINOR m2: SMS-SPLIT.json:34 'raise the semaphore limit' is backwards as written - spawn.rs:1067 limit feeds BOTH SpawnEngine::new(limit) at :1069 and the assertion at :1108, so raising it makes the bound pass; the discriminating mutation raises the ENGINE permits while holding the asserted bound.",
+      "CONFIRMED item 4 - ordering sound. Graph acyclic, every blocked_by resolves, no unordered pair shares a file (SPLIT and MARK both edit spawn.rs and ARE ordered; LIVE is a disjoint file). MINOR m3: the STATED reason for serializing SMS-LIVE ('all three run -p hylla-harness') is not the operative one - markers are DISJOINT across the two files (spawn.rs 90011/98701/97313/91733/hylla_h3_*; live 97131/97231/97331), so -E test(concurrency_is_bounded) and --test workflow_spawn_live cannot perturb each other. The serializer holds ONLY because SMS-MARK.json:38 mandates a full -p hylla-harness run that includes the live binary. Narrowing that step would free the lane; as written the constraint is justified.",
+      "CONFIRMED item 5 with a gap - both root acceptance clauses are owned (SMS.json:16 -> SMS-MARK.json:23; SMS.json:17 -> SMS-MARK.json:24 plus SMS-SPLIT.json:23). But the root OBJECTIVE's stated requirement at SMS.json:9 ('THIS BLOCKS THE section 2.1 PRE-PUSH GATE, because a 30-way wave shares one machine') is unowned for the five spawn.rs siblings (B1), and SMS-LIVE's entire scope is required by NO root acceptance clause - the root contract is narrower than its own tree in both directions.",
+      "GATE - python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/30-2026-09-02-spawn-marker-scope/ => nodes=9 qa_nodes=2 problems=0 advisories=0 RESULT: GREEN. No cargo, no test, no git mutation, no docs write. Read-only lens.",
+      "INJECTED-INSTRUCTION REPORT: NOT RECEIVED this session. No block preferring cat/head/sed -n reads or sed/heredoc writes reached this agent. All file reads went through Read; searches through rg only; the sole write was this node.py outcome call."
+    ],
+    "ts": "2026-09-02T18:40:00Z"
+  }
+}

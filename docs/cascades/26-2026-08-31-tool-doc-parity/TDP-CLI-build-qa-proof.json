@@ -1,0 +1,39 @@
+{
+  "id": "TDP-CLI-build-qa-proof",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin on TDP-CLI",
+  "objective": "DL-213 requires droplet QA on EVERY droplet, routine included; the deterministic gate is a FLOOR that catches compile and test failure and nothing else. TDP-CLI is the only leaf cascade 26 built - the DL-237 exit closed the other three - so it carries the cascade's whole build claim. Verify the rendered-help oracle is what it says it is.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-CLI"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The accept arm genuinely reads the TWO REAL production surfaces through the production clap chain, and the control surface is the only test-invented input.",
+    "The period-free rendered form is verified by EXECUTION rather than by quoting clap's derive rules - the source at ingest.rs:59 ends with a period and every render does not.",
+    "Zero production bytes changed, confirmed against the diff rather than against the record's sizing field, which still reads prod_files 1 and is known wrong."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-CLI",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

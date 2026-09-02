@@ -1,0 +1,45 @@
+{
+  "id": "SMS-SIB",
+  "cascade": "sms",
+  "parent": "SMS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the five sibling counters in spawn.rs that no acceptance owned",
+  "objective": "SMS-plan-qa-proof found this BLOCKING and it is a real gap I left: crates/hylla-harness/src/spawn.rs:956, :967, :1025, :1201 and :1215 all call the same machine-global pgrep_count, and NO acceptance criterion in this cascade owned them. SMS-MARK scopes to the target test's marker; SMS-LIVE scopes to the OTHER FILE. These five sat between the two. That is the repair-one-leave-the-twins defect recurring inside the cascade minted to cure it, which is why SMS-SEAL2's acceptance was unsatisfiable as the tree stood. Every one of these sites is inside the test module - spawn.rs:749 is #[cfg(test)] - so this droplet changes ZERO production bytes. Every line number is a HINT to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SMS-MARK",
+    "SMS-SEAL2"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE OBSERVABLE: every pgrep_count call in crates/hylla-harness/src/spawn.rs observes only the calling process's own children, so two concurrent runs of the whole -p hylla-harness suite both pass. REFUTING OBSERVATION: any assertion in this file reporting a process count it did not create.",
+    "GUARD, may only say NO: no assertion is weakened to buy green, and no cleanup check is made vacuous by a marker that stops matching the children it is counting. REFUTING OBSERVATION by review of the diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 10,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --lib. Report SELECTED names AND count - a zero-selection run is a FAILED run, never a pass.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, MUTATING CODE NEVER AN ASSERTION: revert the scoping at ONE of the five sites, run two concurrent instances of the suite, and confirm that site REDS by observing a foreign process. Restore and confirm green. Repeat for a second site to show the repair is not point-fixed.",
+    "SCHEDULING: shares crates/hylla-harness/src/spawn.rs with SMS-SPLIT and SMS-MARK, so it is ORDERED behind SMS-MARK - same file, named serializer."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

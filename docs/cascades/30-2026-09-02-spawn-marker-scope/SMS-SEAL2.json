@@ -1,0 +1,40 @@
+{
+  "id": "SMS-SEAL2",
+  "cascade": "sms",
+  "parent": "SMS",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "round 2: the whole-tree barrier, after the round-1 refutation was acted on",
+  "objective": "SMS-SEAL refuted with four BLOCKING and every one was correct: SMS-MARK was a repair-one-leave-the-twins plan over nine sibling sites; the DL-241 three-oracles-under-one-name split had no owner; the deterministic checker was RED with the root plan-QA twins missing and no valid confluence; and SMS-MARK shipped with EMPTY paths and crates. All four are now addressed - SMS-SPLIT owns the split and ORDERS BEFORE SMS-MARK, SMS-LIVE owns the duplicate helper and its four call sites in a different file, the plan-QA twins exist, and SMS-MARK carries real scope. SMS-SEAL is failed and terminal and node.py rerun REFUSES seals, so this is a NEW record rather than a rerun; that leaves the cascade with two seal records, which is the DL-278 wart and is expected. GRADE THE REPAIR, and re-derive the nine sites yourself rather than trusting the count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SMS-plan-qa-proof-r2",
+    "SMS-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The nine sibling pgrep call sites are each owned by exactly one droplet, none twice and none unowned. Re-derive the count - the first decomposition said five in one field and seven in another and both were wrong.",
+    "SMS-SPLIT ordering before SMS-MARK is either CONFIRMED as necessary or REFUTED as an over-constraint. It was asserted by the round-1 seal and has not been independently attacked.",
+    "Acyclic, no orphans, every blocked_by resolves, no duplicate id, and the deterministic checker's remaining problems are each either fixed or named as a ruled wart."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only records review plus read-only source verification; no cargo mutation"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

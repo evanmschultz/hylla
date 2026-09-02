@@ -14,7 +14,8 @@
   ],
   "paths": [
     "crates/hylla-mcp/src/authority_gate.rs",
-    "crates/hylla-mcp/src/tools/search.rs"
+    "crates/hylla-mcp/src/tools/search.rs",
+    "crates/hylla-mcp/src/tools/resolve.rs"
   ],
   "crates": [
     "hylla-mcp"

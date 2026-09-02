@@ -17,7 +17,8 @@
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/route_wire.rs",
-    "crates/hylla-cli/src/cmd/mod.rs"
+    "crates/hylla-cli/src/cmd/mod.rs",
+    "crates/hylla-cli/tests/route_wire.rs"
   ],
   "crates": [
     "hylla-cli"
@@ -77,6 +78,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "SEAL-ADVISORY B3 AND B5 BYTE-VERIFIED BY THE ORCHESTRATOR AND ACTED ON. This node is NOT DISPATCHABLE AS WRITTEN and must be RE-PLANNED before any builder receives it. Recording that here so the finding sits on the node a dispatcher reads, not only in the advisory.\n\nB5 \u2014 APPLIED. `paths` named only `cmd/route_wire.rs` and `cmd/mod.rs` while `validation_plan` puts every test in `crates/hylla-cli/tests/route_wire.rs`, a file no node owned. That file is now in `paths`. `D25-W1b` already got this right. (This is also the class DL-277 established IS writable: `replace --field paths` works, contrary to `check_nodes.py:1188`'s comment.)\n\nB3 \u2014 NOT FIXABLE BY A FIELD EDIT. RE-PLAN REQUIRED. Re-derived at HEAD, both halves:\n- `crates/hylla-cli/Cargo.toml` carries `hylla-mcp` (`:29`) and `hylla-runtime` (`:34`) and **NO `hylla-harness`**. CONFIRMED.\n- `hylla-runtime` does **NOT** re-export `AgentRoute`. The only occurrence in `lib.rs` is prose at `:30` \u2014 a docstring, not a `pub use`. CONFIRMED.\n\nTHE CONTRADICTION IS INTERNAL TO THIS RECORD, AND IT IS A REAL ONE, NOT A STYLE POINT. The objective asserts that \"a Rust value of a type from a non-dependency crate is usable without being nameable\" and that the wire \"binds the resolved value with `let`\" and \"never NAMES AgentRoute or ToolDef\". **That is TRUE for a `let` binding and FALSE for a function's RETURN TYPE.** A `pub fn` must annotate what it returns, and `crates/hylla-cli` cannot name `hylla_harness::AgentRoute`. The tests are INTEGRATION tests under `crates/hylla-cli/tests/`, so `pub` is forced \u2014 the escape of making it a private fn with a `#[cfg(test)]` unit test is closed by this node's own validation_plan. And `impl Trait` in return position does not rescue it: the oracle asserts `route.pin_tools` by FIELD ACCESS, and `impl Trait` exposes only trait methods, never fields. So every route out is blocked by a different clause of this same record.\n\nTHE THREE WAYS OUT, none of which this node may take unilaterally \u2014 the re-plan picks one and OWNS it:\n1. Add a `pub use hylla_harness::AgentRoute;` re-export in `hylla-runtime`, which already depends on `hylla-harness`. Cheapest and keeps the dependency graph honest \u2014 but it edits a crate OUTSIDE this node's `paths`, so it needs its own droplet and its own `blocked_by`, and per DL-259 a workspace-internal path dependency is a build-ORDERING event even though it is not a dependency-policy event.\n2. Add `hylla-harness` to `crates/hylla-cli/Cargo.toml` \u2014 **REFUSED by this node's own guard 3**, which names exactly that manifest and makes `hylla-harness` appearing there a refuting observation. Not available without repealing the guard, and the guard is right.\n3. Re-scope the wire so it does not return `AgentRoute` at all. This is the one that deserves real thought rather than dismissal, because it may be the honest answer: if the wire's job is to SOURCE the inventory and hand it to the resolver, the thing worth returning may be narrower than the whole route.\n\nA BUILDER DISPATCHED AGAINST THIS RECORD TODAY WOULD REPORT BLOCKED ON ARRIVAL \u2014 a burned dispatch \u2014 and under DL-152/DL-242 that is a PLANNER/plan-QA defect to fix, never a builder failure to route around. This node stays `pending` and its blockers stay in place; the re-plan is owed before its blockers clear.\n\nRELATED AND STILL OPEN, recorded so the re-plan does not close half the problem: advisory B2 says the connector minted to cure an unowned connector is ITSELF unconsumed \u2014 `route_wire` appears only in `D25-R3g.json` and `D25-R.json`, and `D25-W2`, the CLI handler that would use a resolved route, names neither and is ORDERED BEFORE IT. Fixing B3's nameability without giving `route_wire` a consumer reproduces the exact seam deferral this node was minted to cure. **Repair every field, not the one you read.**\n\nLENS PROVENANCE, carried forward from the advisory and not to be forgotten when weighing these: the advisory ran on the OPUS FALLBACK, same family as the planners it graded. No independent cross-family lens has seen this tree. B3 and B5 are now orchestrator-verified against real bytes, which is stronger than the advisory alone, but B1/B2/B4 are not."
+    }
+  ],
   "outcome": null
 }

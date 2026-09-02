@@ -1,0 +1,79 @@
+{
+  "id": "SMS-MARK",
+  "cascade": "sms",
+  "parent": "SMS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "scope the spawn-concurrency marker to the calling process",
+  "objective": "ONE SEAM: the marker literal at crates/hylla-harness/src/spawn.rs:1066, consumed by pgrep_count at :831-842. It is a CONSTANT, and pgrep -f matches machine-wide, so a second instance of this same test counts the first instance's children as its own. Make the marker process-scoped so the count observes only this process's children. PRODUCTION SEMAPHORE LOGIC IS CORRECT AND MUST NOT CHANGE - the probe verified the permit binds for the whole run body across eight exit paths and measured exactly 2 per process across 13 samples. Every line number is a HINT to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SMS-SPLIT",
+    "SMS-SEAL2"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE OBSERVABLE: two CONCURRENT instances of the semaphore concurrency test both PASS. This is the exact fault the probe injected and it is currently 2 of 2 RED, so the accept arm is not satisfied by an inert tree. REFUTING OBSERVATION: either instance reporting a child count it did not spawn.",
+    "GUARD, may only say NO: the upper-bound assertion is NOT loosened and the semaphore limit is NOT raised. REFUTING OBSERVATION by review of the diff - any change that buys green by weakening what the assertion claims rather than by scoping what it observes.",
+    "GUARD, may only say NO: the cleanup assertion that the marker count returns to zero keeps its meaning under the new marker. REFUTING OBSERVATION: a scoped marker that no longer matches the spawned children at all, which would make the cleanup check pass vacuously.",
+    "GUARD, may only say NO, AND IT EXISTS BECAUSE SMS-SPLIT RUNS FIRST: this droplet's oracle is stated against whatever assertion names SMS-SPLIT produces, not against a name assumed to survive. SMS-SPLIT is ordered ahead of this node and is licensed to restructure the very test this oracle observes, so a clause pinned to the pre-split name concurrency_is_bounded_by_the_semaphore would be graded against a symbol that no longer exists. REFUTING OBSERVATION: a builder unable to locate the named assertion, which means this clause was written against a stale name and the droplet must be re-stated rather than forced through."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 2,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness -E 'test(concurrency_is_bounded)'. Report SELECTED test names AND count - nextest test() is a substring match that selects nothing SILENTLY, so a zero-selection run is a FAILED run, never a pass.",
+    "THE ORACLE, RUN IT: launch TWO concurrent instances of the test and confirm BOTH pass. Baseline BEFORE the repair must be reproduced as 2 of 2 RED with the panic text, or the repair is unmotivated and you must say so.",
+    "FALSIFIER, MUTATE CODE NOT THE ASSERTION, RUN IT AND OBSERVE RED: revert the marker to a constant and confirm the two-instance run goes RED again. Restore and confirm green.",
+    "EXACTLY ONE full CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, with the pre-edit baseline re-derived BEFORE any edit. Probe measured 194 passed / 6 skipped - a HINT to re-derive."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T00:00:00Z",
+      "by": "orchestrator, landing SMS-plan-qa-proof BLOCKING/MAJOR",
+      "basis": "THE CREATE-TIME SIZING WAS INVERTED AND THE ERROR WAS MINE. I recorded prod_symbols 1 / prod_loc 2 / prod_files 1, which reads to a builder as a licence to edit production. Re-derived: crates/hylla-harness/src/spawn.rs:749 is #[cfg(test)] and :750 opens mod tests, so EVERY pgrep_count definition and call site in this file - :831, :956, :967, :1025, :1097, :1116, :1201, :1215 - is TEST-MODULE code. This droplet changes ZERO production bytes. prod_files 0 is the load-bearing number. test_loc 2 because the change is the marker expression itself. Counts are TELEMETRY per DL-241 and nothing gates on them; read sizing_rederived as current.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 2,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 0
+        },
+        "prod_loc": {
+          "recorded": 2,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    }
+  ]
+}

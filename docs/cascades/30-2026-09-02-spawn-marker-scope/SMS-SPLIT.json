@@ -1,0 +1,44 @@
+{
+  "id": "SMS-SPLIT",
+  "cascade": "sms",
+  "parent": "SMS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "split the three oracles sharing one test name",
+  "objective": "DL-241/DL-242: a droplet is one seam with one oracle, and a clause carrying its own falsifier is a second oracle however labelled. concurrency_is_bounded_by_the_semaphore asserts THREE independent properties under ONE name - an upper bound (max_seen <= limit), a liveness floor (max_seen >= 2) and a cleanup check (marker count returns to zero). The cross-family seal ruled this must be owned BEFORE the marker repair, because the marker is SHARED by the upper-bound and cleanup assertions while liveness supplies the non-vacuity check, so the three are entangled with the very thing SMS-MARK changes. Splitting after the repair would mean grading a marker change against an oracle nobody had yet separated. Every line number is a HINT to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SMS-SEAL2"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE OBSERVABLE: each of the three properties is a SEPARATELY NAMED assertion, so a mutation that breaks exactly one reddens exactly one. REFUTING OBSERVATION: any mutation that reddens two of the three, which would show they are still one entangled observable rather than three.",
+    "GUARD, may only say NO: no property is DROPPED in the split. REFUTING OBSERVATION: fewer than three assertions after the split, or a liveness floor silently weakened from its current value. Splitting is not licence to shed the inconvenient half."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness -E 'test(concurrency)'. Report SELECTED names AND count - nextest test() selects nothing SILENTLY, so a zero-selection run is a FAILED run.",
+    "FALSIFIER, MUTATE CODE NOT THE ASSERTION, RUN IT: raise the semaphore limit so the upper bound alone is violated, and confirm EXACTLY ONE of the three reddens. Restore. Then a second perturbation breaking only cleanup, again exactly one red. Two mutations, ONE observable - the separation itself.",
+    "RUN THE TEST ALONE, NEVER CONCURRENTLY WITH ANOTHER INSTANCE - a second instance is the machine-global perturbation SMS-MARK exists to fix and it is not fixed yet."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -17,11 +17,14 @@
   "paths": [
     "crates/hylla-model/src/query.rs",
     "crates/hylla-storage-libsql/src/reads.rs",
-    "crates/hylla-storage-libsql/src/search.rs"
+    "crates/hylla-storage-libsql/src/search.rs",
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs"
   ],
   "crates": [
     "hylla-model",
-    "hylla-storage-libsql"
+    "hylla-storage-libsql",
+    "hylla-test-support"
   ],
   "acceptance": [
     "THE ORACLE (one observable, both read paths): seed real on-disk libsql with node A opened at committed snapshot 1 and still open (version_end IS NULL), node B opened at committed 5. Query with snapshot: Some(SnapshotPredicate::Overlaps{lo:Some(committed 2), hi:Some(committed 3)}). Storage::nodes returns A and NOT B; LibsqlStorage::search over the same predicate returns the same row set. The SAME query with SnapshotPredicate::AtOrAfter(committed 2) returns B and NOT A -- the birth-axis-vs-overlap contrast in one assertion pair. An inert change cannot satisfy this: today the variant does not exist and A is unreachable by any single predicate.",
