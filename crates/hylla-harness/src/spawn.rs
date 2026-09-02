@@ -164,7 +164,7 @@ impl LineParser for RawLineParser {
 /// is deliberately primitive (a bare argv + env + cwd + deadline + transcript
 /// target) so the spawn engine is testable with a plain `sh` fixture, decoupled
 /// from full [`HarnessProfile`] construction.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SpawnRequest {
     /// Full argv INCLUDING the program at index 0. `prefix ++ [cmd] ++
     /// headless_cmd ++ args` for a real harness; e.g. `["sh", "-c", "…"]` in
@@ -172,6 +172,8 @@ pub struct SpawnRequest {
     pub argv: Vec<String>,
     /// The COMPLETE environment for the child. Applied after `env_clear()` — the
     /// child inherits nothing else. Empty is legal (a truly bare process).
+    /// Manual [`std::fmt::Debug`] prints the KEYS only — values are redacted,
+    /// so a log line or panic backtrace cannot disclose a resolved key.
     pub env: std::collections::BTreeMap<String, String>,
     /// Working directory for the child.
     pub cwd: Utf8PathBuf,
@@ -182,6 +184,24 @@ pub struct SpawnRequest {
     /// Transcript sink — child stdout is appended here verbatim. Normally the
     /// seeded run dir's [`SeededRunDir::transcript`] (exists + fsynced).
     pub transcript: Utf8PathBuf,
+}
+
+impl std::fmt::Debug for SpawnRequest {
+    /// Every field renders as derived EXCEPT [`Self::env`], whose values are
+    /// redacted — a resolved API-key value rides there and `Debug` is an output
+    /// surface (tracing, panic backtraces).
+    ///
+    /// Scope is `Debug` only: this says nothing about any other rendering of
+    /// `env`, which callers own.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnRequest")
+            .field("argv", &self.argv)
+            .field("env", &crate::profile::RedactedEnv(&self.env))
+            .field("cwd", &self.cwd)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("transcript", &self.transcript)
+            .finish()
+    }
 }
 
 impl SpawnRequest {
@@ -805,6 +825,52 @@ mod tests {
             cwd: dir.workspace(),
             timeout_ms,
             transcript: dir.transcript(),
+        }
+    }
+
+    /// A value no accidental fixture or environment could produce, so a hit in
+    /// rendered output is the credential and nothing else.
+    const SYNTHETIC_SECRET: &str = "zzsynthetic-secret-4f1c9ae2-never-a-real-key";
+
+    #[test]
+    fn debug_redacts_env_values_and_keeps_keys_visible() {
+        let mut env = path_env();
+        env.insert(
+            "ANTHROPIC_API_KEY".to_string(),
+            SYNTHETIC_SECRET.to_string(),
+        );
+        let r = SpawnRequest {
+            argv: vec!["claude".to_string(), "-p".to_string()],
+            env,
+            cwd: Utf8PathBuf::from("/work/run"),
+            timeout_ms: 120_000,
+            transcript: Utf8PathBuf::from("/work/run/transcript.jsonl"),
+        };
+
+        for rendered in [format!("{r:?}"), format!("{r:#?}")] {
+            assert!(
+                !rendered.contains(SYNTHETIC_SECRET),
+                "env VALUE leaked through Debug: {rendered}"
+            );
+            assert!(
+                !rendered.contains("/usr/bin:/bin"),
+                "non-secret env values leak too — redaction must not be key-selective: {rendered}"
+            );
+            let anth = rendered.find("ANTHROPIC_API_KEY").expect("key visible");
+            let path = rendered.find("PATH").expect("key visible");
+            assert!(anth < path, "keys sorted: {rendered}");
+            for field in [
+                "argv",
+                "cwd",
+                "timeout_ms",
+                "transcript",
+                "claude",
+                "/work/run",
+                "transcript.jsonl",
+                "120000",
+            ] {
+                assert!(rendered.contains(field), "{field} missing from: {rendered}");
+            }
         }
     }
 

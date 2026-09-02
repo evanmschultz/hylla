@@ -19,6 +19,7 @@
 //!   authority; the caller injects the resolved `env` map.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
@@ -115,7 +116,7 @@ pub struct ConfigSeed {
 /// re-serialization deterministic). `env` is `#[serde(skip)]` — a spawn-time
 /// map that never persists (credential hygiene), so it is absent from the wire
 /// form and empty on a freshly-deserialized profile.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessProfile {
     /// argv PREFIX prepended VERBATIM (wrappers: `nice`, sandbox launcher).
@@ -133,7 +134,9 @@ pub struct HarnessProfile {
     /// VALUE the caller pulled from env/keychain). `#[serde(skip)]`: NEVER
     /// serialized — a persisted profile holds no `env`, so no secret can leak
     /// into `settings.db` (SPEC §14.1 credential hygiene). The caller re-injects
-    /// it at spawn; empty on a freshly-deserialized profile.
+    /// it at spawn; empty on a freshly-deserialized profile. Manual
+    /// [`fmt::Debug`] prints the KEYS only — values are redacted, so a log line
+    /// or panic backtrace cannot disclose the resolved key.
     #[serde(skip)]
     pub env: BTreeMap<String, String>,
     /// Working directory for the spawned process. `None` ⇒ the SEEDED RunDir
@@ -154,6 +157,44 @@ pub struct HarnessProfile {
     pub timeout_ms: u64,
     /// Provider API config.
     pub api: ApiConfig,
+}
+
+/// Renders an env map as sorted KEYS with every value redacted.
+///
+/// Values are the credential-bearing half; keys are the declaration and stay
+/// visible so the map is still debuggable. `BTreeMap` iteration supplies the
+/// deterministic order.
+pub(crate) struct RedactedEnv<'a>(pub(crate) &'a BTreeMap<String, String>);
+
+impl fmt::Debug for RedactedEnv<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.0.keys().map(|k| (k, "<redacted>")))
+            .finish()
+    }
+}
+
+impl fmt::Debug for HarnessProfile {
+    /// Every field renders as derived EXCEPT [`Self::env`], whose values are
+    /// redacted — the resolved API-key value rides there and `Debug` is an
+    /// output surface (tracing, panic backtraces).
+    ///
+    /// Scope is `Debug` only: this says nothing about any other rendering of
+    /// `env`, which callers own.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessProfile")
+            .field("prefix", &self.prefix)
+            .field("cmd", &self.cmd)
+            .field("headless_cmd", &self.headless_cmd)
+            .field("args", &self.args)
+            .field("env", &RedactedEnv(&self.env))
+            .field("cwd", &self.cwd)
+            .field("config_seed", &self.config_seed)
+            .field("output_mode", &self.output_mode)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("api", &self.api)
+            .finish()
+    }
 }
 
 /// Validation failures for a [`HarnessProfile`].
@@ -253,6 +294,52 @@ mod tests {
         // Re-serialize the decoded value: BTreeMap + preserve_order ⇒ identical bytes.
         let json2 = serde_json::to_string(&back).unwrap();
         assert_eq!(json, json2);
+    }
+
+    /// A value no accidental fixture or environment could produce, so a hit in
+    /// rendered output is the credential and nothing else.
+    const SYNTHETIC_SECRET: &str = "zzsynthetic-secret-4f1c9ae2-never-a-real-key";
+
+    #[test]
+    fn debug_redacts_env_values_and_keeps_keys_visible() {
+        let mut p = profile();
+        p.env.insert(
+            "ANTHROPIC_API_KEY".to_string(),
+            SYNTHETIC_SECRET.to_string(),
+        );
+
+        for rendered in [format!("{p:?}"), format!("{p:#?}")] {
+            assert!(
+                !rendered.contains(SYNTHETIC_SECRET),
+                "env VALUE leaked through Debug: {rendered}"
+            );
+            assert!(
+                !rendered.contains("/usr/bin") && !rendered.contains("\"1\""),
+                "non-secret env values leak too — redaction must not be key-selective: {rendered}"
+            );
+            // Keys stay visible, deterministically ordered (BTreeMap order).
+            let anth = rendered.find("ANTHROPIC_API_KEY").expect("key visible");
+            let hylla = rendered.find("HYLLA_RUN").expect("key visible");
+            let path = rendered.find("PATH").expect("key visible");
+            assert!(anth < hylla && hylla < path, "keys sorted: {rendered}");
+            // Every other field still renders.
+            for field in [
+                "prefix",
+                "cmd",
+                "headless_cmd",
+                "args",
+                "cwd",
+                "config_seed",
+                "output_mode",
+                "timeout_ms",
+                "api",
+                "claude",
+                "sonnet",
+                "120000",
+            ] {
+                assert!(rendered.contains(field), "{field} missing from: {rendered}");
+            }
+        }
     }
 
     #[test]
