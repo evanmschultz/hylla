@@ -35,14 +35,14 @@ const DEFAULT_PROFILE_LITERAL: &str = "default";
 /// Why a string cannot be a profile key.
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum ProfileNameError {
-    /// The name carried no visible character — empty, whitespace, zero-width
-    /// formatting, other format controls, control characters, base-less
-    /// combining marks, or any mix of
-    /// those. Both CLI and SQLite accept such a string today, and it would bind
-    /// an invisible profile that fail-louds at every enrichment — a declaration
-    /// Hylla cannot enforce. Carries the offending input so the caller can echo
-    /// what was typed.
-    #[error("profile name {input:?} carries no visible character")]
+    /// EVERY scalar fell in a class [`ProfileName::parse`] enumerates — empty,
+    /// whitespace, zero-width formatting, other format controls, control
+    /// characters, base-less combining marks, base-less conjoining Hangul
+    /// medials and finals, or any mix of those. Both CLI and SQLite accept such
+    /// a string today, and it would bind a profile that fail-louds at every
+    /// enrichment — a declaration Hylla cannot enforce. Carries the offending
+    /// input so the caller can echo what was typed.
+    #[error("profile name {input:?} is made entirely of characters Hylla refuses as invisible")]
     Blank {
         /// The rejected input, exactly as supplied.
         input: String,
@@ -69,8 +69,8 @@ pub struct ProfileName(String);
 ///
 /// That is a transcription check against those two revisions and NOTHING more:
 /// a later revision may add ranges, and the version pin in
-/// `ignorable_table_is_pinned_to_the_reviewed_unicode_version` is the only thing
-/// that detects the drift.
+/// `transcribed_tables_are_pinned_to_the_reviewed_unicode_version` is the only
+/// thing that detects the drift.
 ///
 /// Hand-written because no crate this one already depends on exposes the
 /// property, and the whole range set is transcribed rather than the code points
@@ -136,10 +136,47 @@ const NON_IGNORABLE_FORMAT: &[(char, char)] = &[
     ('\u{13430}', '\u{1343f}'),
 ];
 
-/// Whether `c` is outside all five invisibility classes this recogniser knows:
-/// `White_Space`, the transcribed [`DEFAULT_IGNORABLE`] property, the transcribed
+/// Conjoining Hangul jungseong and jongseong, transcribed in full.
+///
+/// Derived by taking every scalar whose Unicode name carries `JUNGSEONG` or
+/// `JONGSEONG` from `UnicodeData.txt` at UCD 17.0, cross-checked against Python
+/// `unicodedata` at 16.0: the same 232 scalars at both, coalescing into the
+/// three ranges here, none of them outside the Hangul Jamo and Hangul Jamo
+/// Extended-B blocks, and none in the Hangul Compatibility Jamo block whose
+/// letters stand alone.
+///
+/// A jungseong is a syllable MEDIAL and a jongseong a syllable FINAL: each
+/// attaches to a PRECEDING syllable-initial, so one standing as a whole name has
+/// nothing to combine with — the argument that already refuses a base-less
+/// combining mark and a lone `U+0600`. Choseong are deliberately NOT here: a
+/// syllable-initial OPENS a cluster instead of attaching to one, and refusing it
+/// would refuse a name that begins a Hangul cluster.
+///
+/// A `General_Category` test cannot stand in for this table. All 232 are `Lo` —
+/// they are LETTERS — so any rule that admits a letter admits every one of them.
+///
+/// Starts at `U+1160`, the jungseong FILLER, not at `U+1161`: the filler is
+/// itself a jungseong and the property is what defines this set. It is also
+/// default-ignorable, so this table and [`DEFAULT_IGNORABLE`] overlap by one
+/// scalar — deliberately, because a boundary at `U+1161` would rest on the OTHER
+/// table's membership rather than on the property, and would open silently if
+/// that table ever moved.
+const CONJOINING_JAMO: &[(char, char)] = &[
+    ('\u{1160}', '\u{11ff}'),
+    ('\u{d7b0}', '\u{d7c6}'),
+    ('\u{d7cb}', '\u{d7fb}'),
+];
+
+/// Whether `c` is outside every class this recogniser enumerates: `White_Space`,
+/// the transcribed [`DEFAULT_IGNORABLE`] property, the transcribed
 /// [`NON_IGNORABLE_FORMAT`] remainder of `General_Category=Cf`, the `Cc` control
-/// category, and `General_Category=Mark`.
+/// category, `General_Category=Mark`, and the transcribed [`CONJOINING_JAMO`]
+/// medials and finals.
+///
+/// **It decides CLASS MEMBERSHIP, never rendered width.** Width belongs to a
+/// rendered cluster under a font and a shaper; nothing about one scalar decides
+/// it, so `true` here means only "in none of the enumerated classes" and must
+/// never be read as "draws something".
 ///
 /// The mark class is exactly what `unicode_normalization::char::is_combining_mark`
 /// answers, so it is `Mn` ∪ `Mc` ∪ `Me` and this recogniser DOES NOT separate
@@ -151,20 +188,21 @@ const NON_IGNORABLE_FORMAT: &[(char, char)] = &[
 /// being 220 — so a zero class excludes no category and a nonzero one selects no
 /// category, and it cannot stand in for the category test.
 ///
-/// A BOUNDED recogniser, not a judgement about rendering, and those five classes
-/// are ALL it covers. Still reading as visible: unassigned and private-use
-/// scalars, which no font draws; anything invisible only in the font at hand; and
-/// any class a Unicode revision newer than the tables introduces. It also says
-/// nothing about clusters: a mark's WIDTH depends on the base it attaches to, and
-/// this looks at one scalar at a time.
+/// A BOUNDED recogniser, and the enumerated classes are ALL it covers. Reading as
+/// OUTSIDE them, and so able to carry a name on their own: unassigned and
+/// private-use scalars, which no font draws; anything invisible only in the font
+/// at hand; and any class a Unicode revision newer than the tables introduces.
+/// It also says nothing about clusters — this looks at one scalar at a time. Such
+/// a scalar is a RESIDUAL of a bounded contract, not a breach of it; closing one
+/// means enumerating a new class here, deliberately.
 ///
-/// The rule is about visible CONTENT, never about forbidden characters: ZWNJ
-/// and ZWJ carry meaning inside Indic words and compose emoji sequences, a
-/// control character can sit inside an otherwise-visible name, and marks are how
-/// most of the world's scripts spell — a name holding ANY visible base keeps
-/// every mark it was typed with. Only a name made ENTIRELY of such characters is
-/// unenforceable.
-fn is_visible(c: char) -> bool {
+/// The rule is about the WHOLE name, never about forbidden characters: ZWNJ and
+/// ZWJ carry meaning inside Indic words and compose emoji sequences, a control
+/// character can sit inside an otherwise-ordinary name, marks are how most of the
+/// world's scripts spell, and a jongseong closes a Hangul syllable — a name
+/// holding ANY scalar outside every class keeps every one of them. Only a name
+/// made ENTIRELY of enumerated scalars is refused.
+fn is_outside_refused_classes(c: char) -> bool {
     !c.is_whitespace()
         && !c.is_control()
         && !is_combining_mark(c)
@@ -172,6 +210,9 @@ fn is_visible(c: char) -> bool {
             .iter()
             .any(|&(low, high)| c >= low && c <= high)
         && !NON_IGNORABLE_FORMAT
+            .iter()
+            .any(|&(low, high)| c >= low && c <= high)
+        && !CONJOINING_JAMO
             .iter()
             .any(|&(low, high)| c >= low && c <= high)
 }
@@ -184,15 +225,28 @@ impl ProfileName {
     /// surface that displays the name, so keeping it would mint a second
     /// profile indistinguishable from the first.
     ///
+    /// WHAT THIS GUARANTEES: a name whose every scalar falls in one of the
+    /// classes this module enumerates — `White_Space`, `Default_Ignorable`, the
+    /// rest of `General_Category=Cf`, `Cc`, `General_Category=Mark`, conjoining
+    /// Hangul medials and finals — is REFUSED with a typed error.
+    ///
+    /// WHAT IT DOES NOT: an ACCEPTED name is NOT guaranteed to render at
+    /// non-zero width. Width is a property of a rendered CLUSTER under a font
+    /// and a shaper, not of a scalar, so no per-scalar check can decide it —
+    /// unassigned scalars, private-use scalars, and any zero-width class a newer
+    /// Unicode revision introduces are all accepted here. Those are RESIDUALS of
+    /// a bounded contract; each is closed, if it is worth closing, by
+    /// enumerating another class.
+    ///
     /// # Errors
-    /// [`ProfileNameError::Blank`] when no character is visible. `trim` alone
-    /// cannot decide this: it keys on `White_Space`, which the format
-    /// characters, the control characters and the combining marks are not, so
-    /// they survive it and would key a profile nothing renders.
+    /// [`ProfileNameError::Blank`] when every scalar falls in an enumerated
+    /// class. `trim` alone cannot decide this: it keys on `White_Space`, which
+    /// the format characters, the control characters, the combining marks and
+    /// the conjoining jamo are not, so they survive it.
     pub fn parse(raw: &str) -> Result<Self, ProfileNameError> {
         let normalized: String = raw.nfc().collect();
         let trimmed = normalized.trim();
-        if !trimmed.chars().any(is_visible) {
+        if !trimmed.chars().any(is_outside_refused_classes) {
             return Err(ProfileNameError::Blank {
                 input: raw.to_owned(),
             });
@@ -416,14 +470,86 @@ mod tests {
         }
     }
 
-    /// The normalisation dependency's UCD as of the last review of BOTH
-    /// transcribed tables — [`super::DEFAULT_IGNORABLE`] and
-    /// [`super::NON_IGNORABLE_FORMAT`] — whose docstrings each record the
-    /// scalar-set check they passed at this revision.
+    /// A conjoining medial or final standing as a WHOLE name has no preceding
+    /// syllable-initial to attach to, so it keys a profile on a fragment that
+    /// cannot form a syllable — the base-less-mark argument, applied to Hangul.
+    /// None of the other classes reaches these: all 232 are `General_Category=Lo`
+    /// letters, not whitespace, not `Cc`, not marks, not format characters, and
+    /// only `U+1160` is default-ignorable. The refusal is that character
+    /// property; no rendered measurement decides it.
+    #[test]
+    fn names_of_only_conjoining_jamo_are_refused() {
+        for raw in [
+            "\u{1160}",
+            "\u{1161}",
+            "\u{11a8}",
+            "\u{11ff}",
+            "\u{1161}\u{11a8}",
+            "\u{d7b0}",
+            "\u{d7c6}",
+            "\u{d7cb}",
+            "\u{d7fb}",
+            "\u{1161} ",
+        ] {
+            let parsed = ProfileName::parse(raw);
+            assert!(
+                parsed.is_err(),
+                "jamo-only name {raw:?} must be refused, got {parsed:?}"
+            );
+            assert_eq!(
+                parsed.unwrap_err(),
+                ProfileNameError::Blank {
+                    input: raw.to_owned()
+                }
+            );
+        }
+    }
+
+    /// The over-refusal guard, and the reason the jamo class stops where it does:
+    /// Korean names keep working. A composed syllable, a precomposed syllable
+    /// carrying a further jamo, a jamo alongside other content, and a lone
+    /// CHOSEONG — which opens a cluster rather than attaching to one — all
+    /// construct and store byte-identical to what was typed. The bounds are
+    /// pinned from both sides: `U+115E` below, `U+1200` above, `U+D7A3` below the
+    /// Extended-B ranges, and `U+D7C7` in the unassigned gap BETWEEN them, so
+    /// coalescing the two into one range fails here.
+    #[test]
+    fn hangul_syllables_and_jamo_beside_content_stay_valid() {
+        for raw in [
+            "\u{ac00}",
+            "\u{ac00}\u{1161}",
+            "papers-\u{1161}",
+            "\u{1100}",
+            "\u{a960}",
+            "\u{115e}",
+            "\u{1200}",
+            "\u{d7a3}",
+            "\u{d7c7}",
+        ] {
+            let name = ProfileName::parse(raw).expect("legitimate Hangul must be accepted");
+            assert_eq!(name.as_str(), raw);
+        }
+    }
+
+    /// NFC composes a choseong-medial-final sequence into ONE syllable, so a full
+    /// Old Hangul cluster and its precomposed spelling are the same profile —
+    /// the composition identity rule, on the script the jamo class touches.
+    #[test]
+    fn a_conjoined_hangul_cluster_is_the_precomposed_syllable() {
+        let cluster = ProfileName::parse("\u{1100}\u{1161}\u{11a8}").expect("cluster");
+        let precomposed = ProfileName::parse("\u{ac01}").expect("precomposed");
+        assert_eq!(cluster, precomposed);
+        assert_eq!(cluster.as_str(), "\u{ac01}");
+    }
+
+    /// The normalisation dependency's UCD as of the last review of ALL THREE
+    /// transcribed tables — [`super::DEFAULT_IGNORABLE`],
+    /// [`super::NON_IGNORABLE_FORMAT`] and [`super::CONJOINING_JAMO`] — whose
+    /// docstrings each record the scalar-set check they passed at this revision.
     const PINNED_UCD: (u8, u8, u8) = (17, 0, 0);
 
-    /// Both transcribed tables are snapshots, and a UCD revision that ADDS a
-    /// member to EITHER leaves it silently permissive — minting the
+    /// Every transcribed table is a snapshot, and a UCD revision that ADDS a
+    /// member to ANY of them leaves it silently permissive — minting the
     /// blank-looking key the refusal exists to stop. Pinning the normalisation
     /// dependency's own UCD turns that into a build failure at the one event
     /// that can invalidate them. It does NOT detect a UCD release Hylla has not
@@ -434,12 +560,13 @@ mod tests {
         assert_eq!(
             unicode_normalization::UNICODE_VERSION,
             PINNED_UCD,
-            "normalisation dependency moved to a new UCD: re-transcribe BOTH \
-             tables against it — the Default_Ignorable_Code_Point ranges in \
-             DEFAULT_IGNORABLE and the General_Category=Cf minus \
-             Default_Ignorable_Code_Point ranges in NON_IGNORABLE_FORMAT — \
-             re-verify each against an independent source, then update \
-             PINNED_UCD and both provenance docstrings"
+            "normalisation dependency moved to a new UCD: re-transcribe ALL \
+             THREE tables against it — the Default_Ignorable_Code_Point ranges \
+             in DEFAULT_IGNORABLE, the General_Category=Cf minus \
+             Default_Ignorable_Code_Point ranges in NON_IGNORABLE_FORMAT, and \
+             the JUNGSEONG/JONGSEONG scalars in CONJOINING_JAMO — re-verify \
+             each against an independent source, then update PINNED_UCD and \
+             every provenance docstring"
         );
     }
 
