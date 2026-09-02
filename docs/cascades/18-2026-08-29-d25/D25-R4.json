@@ -1,0 +1,229 @@
+{
+  "id": "D25-R4",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "DL-206/DL-229 spawn-time credential resolution in hylla-runtime",
+  "objective": "THE SEAM AND WHY IT EXISTS. A stored harness profile can NEVER carry a credential value: crates/hylla-settings/src/harness.rs:295 PROFILE_COLUMNS omits env by design and crates/hylla-settings/src/harness.rs:398 row_to_profile reconstructs env: BTreeMap::new(), which is CORRECT (HYLLA.md section 1 secrets rule) and is NOT a defect to repair. crates/hylla-runtime/src/routes.rs:45-47 states the consequence in its own docs -- 'the caller re-injects resolved values at spawn' -- and NOBODY is that caller. So crates/hylla-harness/src/adapters/mod.rs:319-325 require_api_key finds nothing under api.key_env_var and every api-key route dies as AdapterError::MissingApiKeyValue (crates/hylla-harness/src/adapters/mod.rs:177). NOTE: the variant is MissingApiKeyValue; 'MissingApiKeyEnv' has ZERO bytes in crates/. THIS DROPLET IS THAT CALLER. DL-229 (docs/MVP_DECISIONS_LOG.md:7844) re-homed DL-206 (docs/MVP_DECISIONS_LOG.md:6959) from hylla-harness to hylla-runtime by moving the VALUE up rather than the READER down, so NO new env reader is written: crates/hylla-config/src/providers.rs:165 EnvVarName::parse(declared_by, name) is the public validated constructor and crates/hylla-config/src/providers.rs:417 resolve_secret_from_env(&EnvVarName) is the sole env read. ENV-GUARD IS SATISFIED BY CONSTRUCTION AND THIS WAS RE-DERIVED, NOT ASSUMED: xtask/src/env_guard.rs:48 BANNED_SUBSTRINGS is exactly ['env::var(' , 'env::var_os(' , 'env::vars(' , 'env::vars_os('] matched as TEXT per file (xtask/src/env_guard.rs:228 scan_file), so a CALL to hylla_config::resolve_secret_from_env contains none of them and cannot trip the gate; the actual std::env::var stays at crates/hylla-config/src/providers.rs:421 inside the exempt hylla-config path component (xtask/src/env_guard.rs:138). NO CYCLE: crates/hylla-config/Cargo.toml declares ZERO hylla-* dependencies. THE MANIFEST EDIT IS AUTHORIZED AND OWNED HERE: crates/hylla-runtime/Cargo.toml:15-39 carries no hylla-config today; DL-259 makes a workspace-internal path dependency a builder-legal edit when paths names the manifest, and D25.unknowns entry 2 already ruled that hylla-runtime GAINS hylla-config. D25-N2a needs that same edge for its composition config values while its own paths carry only compose.rs and lib.rs -- landing the edge here discharges that gap, which is why D25-N2a must be ordered AFTER this node. DELIBERATELY OUT OF SCOPE: crates/hylla-runtime/src/routes.rs is NOT touched (four siblings serialize on it) and RuntimeError gains NO variant (an enum-variant addition triggers the HYLLA.md section 2.1 devserver blindness rule); the function returns hylla_config::ConfigError verbatim, which is the honest typed error for both refusals.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R3e",
+    "D25-S0"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/credentials.rs",
+    "crates/hylla-runtime/src/lib.rs",
+    "crates/hylla-runtime/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "THE ORACLE, ONE OBSERVABLE, AND AN INERT CHANGE FAILS IT. A hylla-runtime test sets HYLLA_D25_API_KEY_PROBE to a value it mints itself, builds a HarnessProfile with api.auth_mode = AuthMode::ApiKey and api.key_env_var = HYLLA_D25_API_KEY_PROBE and an EMPTY env -- exactly what crates/hylla-settings/src/harness.rs:398 hands every stored profile -- calls the new hylla_runtime::credentials::inject_api_key on it, then drives the REAL adapter path hylla_harness::adapters::adapter_for(kind).prepare_with_credentials with SpawnCredentials::ApiKey at crates/hylla-harness/src/adapters/mod.rs:232 against a REAL RunDir::seed dir. THE SINGLE OBSERVATION: prepared.request.env lookup of HYLLA_D25_API_KEY_PROBE equals the exact value the test put in the process environment. crates/hylla-harness/src/spawn.rs:175 documents that map as the COMPLETE child environment and :193 takes it verbatim from profile.env. That one equality is simultaneously the spawnability claim -- an un-injected profile cannot reach an Ok PreparedSpawn at all, crates/hylla-harness/src/adapters/mod.rs:319-325 -- the NAME claim, since a different key fails the lookup, and the DERIVATION claim, since a hardcoded or constant value fails the equality and mere responsiveness cannot satisfy it. SECTION 6.4b, THE COMPLETE TUPLE. MUTATION: inside inject_api_key delete the single profile.env insert statement so the function still parses the name and still resolves the secret and still returns Ok while writing nothing. RESULTING STATE: profile.env remains empty and profile.api.key_env_var still names the variable, byte-identical to the input profile. WHICH ASSERTION OBSERVES IT AND WHY IT IS REACHED: the equality above, in api_key_value_reaches_the_prepared_spawn_env; REACHED because the test sets the variable BEFORE the call so EnvVarName::parse returns Ok and resolve_secret_from_env returns Ok, therefore inject_api_key returns Ok and no early return absorbs the mutation, and the adapter call is the next statement -- it reddens as AdapterError::MissingApiKeyValue rather than as a mismatched value. WHICH ASSERTIONS STAY GREEN AND WHY: the unset-variable guard stays GREEN because it returns Err at resolve_secret_from_env, strictly before the deleted statement; the Subscription no-op guard stays GREEN because it never enters the ApiKey arm; the name-refusal guard stays GREEN because it returns Err at EnvVarName::parse, also strictly before it.",
+    "GUARD, MAY ONLY SAY NO: a DECLARED name whose variable is unset is a typed refusal that names the VARIABLE and never a value. inject_api_key returns Err of ConfigError::SecretEnvVarUnset carrying var, minted at crates/hylla-config/src/providers.rs:424-426, with profile.env still empty; the rendered Display of that error contains the variable NAME and contains no other token the test minted. SECTION 6.4b: MUTATION replace the propagated Err with Ok so an unset variable silently proceeds; RESULTING STATE the function returns Ok with an empty env; OBSERVING ASSERTION the match on ConfigError::SecretEnvVarUnset in unset_declared_variable_is_a_typed_refusal, REACHED because the test removes the variable first so the resolve call is the first fallible step to fail; GREEN the oracle test, whose variable IS set so this branch is never taken, and the Subscription no-op guard.",
+    "GUARD, MAY ONLY SAY NO: a name that is not a name is refused BEFORE the environment is touched, and the rejected string is never rendered. A profile declaring api.key_env_var as a pasted-credential-shaped string returns Err of ConfigError::InvalidProviderKeyEnvVar from crates/hylla-config/src/providers.rs:187-190 via EnvVarName::parse, and the rendered error contains neither the rejected string nor any substring of it. SECTION 6.4b: MUTATION bypass EnvVarName::parse and hand the raw declared string to the resolver; RESULTING STATE the malformed name reaches the environment lookup and surfaces as SecretEnvVarUnset carrying the pasted string in its var field; OBSERVING ASSERTION the assertion that the rendered error does not contain the pasted string, in malformed_declared_name_is_refused_without_rendering_it, REACHED because parse is the first statement on the ApiKey arm; GREEN the oracle test, whose declared name is well-formed and passes parse, and the unset guard, whose name is well-formed too.",
+    "GUARD, MAY ONLY SAY NO: a Subscription profile is left byte-identical. inject_api_key on a profile whose api.auth_mode is AuthMode::Subscription returns Ok and the profile compares equal to a clone taken before the call, with env still empty. SECTION 6.4b: MUTATION make the function resolve unconditionally, ignoring auth_mode; RESULTING STATE a Subscription profile gains an env entry keyed by an empty key_env_var; OBSERVING ASSERTION the equality against the pre-call clone in subscription_profile_is_untouched, REACHED because the call is unconditional in the test and the mutation removes the only branch that would have skipped it; GREEN the oracle and both refusal guards, all of which declare AuthMode::ApiKey and therefore take the same arm before and after.",
+    "GUARD, MAY ONLY SAY NO: NO NEW ENV READER AND NO WIDENED SURFACE. crates/hylla-runtime/src/credentials.rs contains no env::var, env::var_os, env::vars or env::vars_os call site outside a cfg(test) block, and crates/hylla-runtime/Cargo.toml gains exactly ONE line, hylla-config as a workspace-internal path dependency, and nothing else. REFUTING OBSERVATION: cargo xtask env-guard reporting a violation under crates/hylla-runtime/src, or any manifest line beyond that single path dependency, or a RuntimeError variant added in crates/hylla-runtime/src/routes.rs, a file this droplet does not open."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/providers.rs:165",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "EnvVarName::parse - the public validated constructor DL-229 called for; takes declared_by then name"
+    },
+    {
+      "ref": "crates/hylla-config/src/providers.rs:417",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "resolve_secret_from_env - the sole env read; returns the value and never retains it"
+    },
+    {
+      "ref": "crates/hylla-config/src/providers.rs:421",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "the std::env::var call itself - inside the exempt hylla-config path component"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs:45-47",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "env is copied always empty on a read row - the caller re-injects resolved values at spawn. This droplet is that caller. DO NOT EDIT THIS FILE"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:398",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "row_to_profile synthesizes env BTreeMap::new. CORRECT BY DESIGN not a defect - HYLLA.md section 1 secrets rule"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:295",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "PROFILE_COLUMNS omits env deliberately; eleven columns test-locked at :609"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs:319-325",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "require_api_key reads profile.env under api.key_env_var - the consumer this droplet feeds"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs:177",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "AdapterError::MissingApiKeyValue - the ACTUAL variant name. MissingApiKeyEnv has zero bytes in crates/"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs:232",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "HarnessAdapter::prepare_with_credentials - public trait method the oracle drives; adapter_for at :243"
+    },
+    {
+      "ref": "crates/hylla-harness/src/spawn.rs:175",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "SpawnRequest.env is the COMPLETE child environment; :193 takes it verbatim from profile.env"
+    },
+    {
+      "ref": "crates/hylla-harness/src/profile.rs:138",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "HarnessProfile.env BTreeMap String String; api at :156; ApiConfig.key_env_var at :80"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:25-39",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "module list - pub mod credentials is added here. pub mod run is still empty braces at :39 and is NOT this droplet"
+    },
+    {
+      "ref": "crates/hylla-runtime/Cargo.toml:15-39",
+      "anchor_state": "existing",
+      "kind": "config",
+      "importance": "critical",
+      "label": "dependencies block with no hylla-config today; this droplet adds exactly one path line"
+    },
+    {
+      "ref": "crates/hylla-config/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "config",
+      "importance": "high",
+      "label": "declares ZERO hylla-* dependencies so the new edge cannot cycle"
+    },
+    {
+      "ref": "xtask/src/env_guard.rs:48",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "critical",
+      "label": "BANNED_SUBSTRINGS is four literal call-site strings matched as text; a call to resolve_secret_from_env matches none of them"
+    },
+    {
+      "ref": "xtask/src/env_guard.rs:138",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "high",
+      "label": "is_exempt_path exempts the hylla-config and tests path components only"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:7844",
+      "anchor_state": "existing",
+      "kind": "decision",
+      "importance": "critical",
+      "label": "DL-229 - move the VALUE up not the READER down; resolution site is hylla-runtime. Its own :7857 citation of providers.rs:287 is STALE; the real line is :417"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:6959",
+      "anchor_state": "existing",
+      "kind": "decision",
+      "importance": "critical",
+      "label": "DL-206 - resolve the declared NAME against the live process environment at spawn; key_command DEFERRED as RCE. Its seed.rs placement is superseded by DL-229"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:9585",
+      "anchor_state": "existing",
+      "kind": "decision",
+      "importance": "high",
+      "label": "DL-259 - a workspace-internal path dependency is builder-legal when paths names the manifest"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/credentials.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "critical",
+      "label": "THE NEW FILE - inject_api_key plus its four tests"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 34,
+    "test_loc": 95,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND COVERING THIS CHANGE, and it is the ONLY cargo test command this droplet runs: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(credentials)'. Report the SELECTED test names. nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero tests is a FAILED run, never a pass; the four expected names are api_key_value_reaches_the_prepared_spawn_env, unset_declared_variable_is_a_typed_refusal, malformed_declared_name_is_refused_without_rendering_it and subscription_profile_is_untouched.",
+    "COLLISION DISCLOSURE, and it is why this node carries blocked_by D25-R3e: -p hylla-runtime is NOT disjoint from D25-R3, D25-R3b, D25-R3c, D25-R3d, D25-R3e or D25-N2a through D25-N2f, every one of which runs the same crate suite against the same standing gate dir. This droplet is serial with all of them. The serializer is D25-R3e, the last node of the R chain; D25-N2a MUST additionally gain a blocked_by on D25-R4 because it writes crates/hylla-runtime/src/lib.rs, which this droplet also writes, and because it needs the hylla-config manifest edge this droplet lands. That edit is OWED and is recorded as a comment on this node.",
+    "GUARD INSTRUMENT, RUN AND REPORTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask env-guard. It must print the clean line; a violation under crates/hylla-runtime/src refutes the fourth guard clause. Also report the diff of crates/hylla-runtime/Cargo.toml, which must be exactly one added dependency line for hylla-config.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, AND IT MUTATES PRODUCTION CODE NEVER A TEST: delete the profile.env insert statement inside inject_api_key in crates/hylla-runtime/src/credentials.rs, re-run the narrow command, and confirm api_key_value_reaches_the_prepared_spawn_env reddens with AdapterError::MissingApiKeyValue while the three guard tests stay GREEN. Then restore. A red obtained by weakening an assertion is not evidence.",
+    "TEST-PROCESS HAZARD, STATED SO THE BUILDER DOES NOT DISCOVER IT: setting a process environment variable is global and unsafe in edition 2024. cargo nextest runs each test in its OWN process, which is what makes this admissible; the same tests under cargo test would share one process and race. Every variable this droplet sets is prefixed HYLLA_D25_ so it cannot collide with a real credential name, and no test reads a variable it did not itself set."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-01T21:41:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT, and it is the ONLY ordering edge this node cannot set itself. D25-N2a MUST gain a blocked_by on D25-R4. TWO independent reasons: (1) FILE - D25-N2a.paths carries crates/hylla-runtime/src/lib.rs and so does D25-R4; unordered same-file writes are exactly what check_nodes.py flags. (2) DEPENDENCY - D25.unknowns entry 2 ruled hylla-runtime GAINS hylla-config for D25-N2a's composition config values, but D25-N2a.paths carries only compose.rs and lib.rs, so it cannot make that manifest edit; D25-R4 lands it. EXACT COMMAND: python3 -B .claude/skills/cascade/node.py block docs/cascades/18-2026-08-29-d25 --id D25-N2a --on D25-R4. NOTHING ELSE IS OWED: D25-AUD is already blocked_by D25-N2f which is downstream of D25-N2a, so once that edge exists AUD runs after this manifest edit, which its own acceptance clause at D25-AUD line 35 already anticipates by name."
+    },
+    {
+      "ts": "2026-09-01T21:42:00Z",
+      "author": "planner",
+      "body": "RE-DERIVATION OF THE BRIEF, EVERY LINE CHECKED AGAINST REAL BYTES. SURVIVED: the r7 BLOCKING finding is GENUINE at HEAD. D25-R0 is kind research, D25-P2 and D25-P1B are kind probe, D25-P1 is a FAILED probe; a search across all 103 records for routes.rs, Cargo.toml, resolve_secret_from_env, EnvVarName and hylla-config found no kind build node scoping the credential seam, so the only owning-looking nodes really are read-only. CORRECTED: the brief names MissingApiKeyEnv; the real variant is AdapterError::MissingApiKeyValue at crates/hylla-harness/src/adapters/mod.rs:177 and MissingApiKeyEnv has ZERO bytes under crates/. CONFIRMED: crates/hylla-settings/src/harness.rs:398 is env BTreeMap::new, so the brief line is right and HYLLA.md section 10 plus DL-206 citing :364 are both STALE - :364 reads mcp_seed inside PROFILE_COLUMNS. CONFIRMED: crates/hylla-config/src/providers.rs:165 EnvVarName::parse and :417 resolve_secret_from_env both exist as reported; DL-229 at docs/MVP_DECISIONS_LOG.md:7857 cites providers.rs:287 for the resolver and :81 :83 for EnvVarName, all three STALE against :417 :124 :126. THE ENV_GUARD ANSWER, WITH EVIDENCE: the orchestrator direction is CORRECT and is NOT an escalation. xtask/src/env_guard.rs:48 defines BANNED_SUBSTRINGS as exactly the four literals env::var( env::var_os( env::vars( env::vars_os( and xtask/src/env_guard.rs:228 scan_file matches them as TEXT over non-cfg-test code lines of files under crates/*/src and app/src-tauri/src. It bans the CALL SITE SPELLING, not env access in the abstract, so hylla_runtime calling hylla_config::resolve_secret_from_env contains no banned substring and cannot trip the gate; the real read stays at crates/hylla-config/src/providers.rs:421 whose path carries the exempt hylla-config component per is_exempt_path at :138. DL-206 taken LITERALLY - a reader in crates/hylla-harness/src/seed.rs - WOULD have tripped it, which is precisely why DL-229 re-homed it; nothing here needs a developer ruling. NO CYCLE: crates/hylla-config/Cargo.toml declares zero hylla-* dependencies, so the new hylla-runtime to hylla-config edge is acyclic, and DL-259 at docs/MVP_DECISIONS_LOG.md:9585 makes it builder-legal because D25-R4.paths names the manifest. NOT SPLIT, AND WHY: the brief offered the settings env column as a possible second seam. It is not one. crates/hylla-settings/src/harness.rs:295 omitting env and :398 synthesizing an empty map are the SECRETS INVARIANT working as designed - HYLLA.md section 1 forbids persisting a value and crates/hylla-runtime/src/routes.rs:45-47 already documents that the caller re-injects at spawn. Adding an env column would be a defect, not a repair. So there is exactly ONE seam and ONE oracle, and D25-R4 is one droplet."
+    },
+    {
+      "ts": "2026-09-01T21:55:00Z",
+      "author": "planner",
+      "body": "CHECK_NODES DELTA AFTER MINTING D25-R4, STATED SO NOTHING IS ATTRIBUTED TO THE WRONG CAUSE. Before: nodes=103 problems=8 in the state I found. After: nodes=104 problems=6. Minting this node introduced FOUR problems and I cleared TWO of them myself: I added blocked_by D25-S0 to order the shared crates/hylla-runtime/Cargo.toml write behind the research node that names the manifest edits, and I removed hylla-config from crates because the reachability check reads the manifest as it is TODAY and the edge does not exist until this droplet lands it -- the edge is documented in the objective and in the Cargo.toml context block instead. TWO REMAIN, BOTH ON crates/hylla-runtime/src/lib.rs, and NEITHER is mine to write. (1) D25-N2a vs D25-R4: the remedy is the OWED EDIT already recorded above, one command, block --id D25-N2a --on D25-R4. (2) D25-N vs D25-R4: D25-N is structural_type drop, kind PLAN -- it builds nothing, and its paths entry for lib.rs is the DESCENDANT SCOPE its children build in, discharged by D25-N2a. It MUST NOT be blocked on D25-R4: D25-R is ordered behind D25-N1 which is D25-N's child, so a D25-N to D25-R4 edge would close a cycle D25-N to D25-R4 to D25-R3e to D25-R to D25-N1 to D25-N. Applying the N2a edge is therefore the whole remedy and the D25-N pair is a plan-scope artifact of the checker, to be dispositioned by the orchestrator rather than wired. THERE WAS NO WAY TO AVOID lib.rs: a new module must be declared there, and every OTHER file in crates/hylla-runtime/src is already owned -- routes.rs by R3c R3 R3b R3d R3e, compose.rs by N2a, run.rs by N2e and N2f."
+    },
+    {
+      "ts": "2026-09-02T14:30:00Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR DISPOSITION on the D25-N vs D25-R4 lib.rs pair, which the minting agent correctly declined to wire. D25-N is structural_type drop / kind plan carrying require_children_complete - it is NOT a build writer, and its paths are an AGGREGATE over its children rather than bytes it edits itself. Wiring D25-N behind D25-R4 would close the cycle D25-N -> D25-R4 -> D25-R3e -> D25-R -> D25-N1 -> D25-N, and an acyclic blocker graph is a SEAL precondition, so the wire is not available. The real writers under D25-N are its children and they ARE ordered. RULED: this pair is a checker FALSE POSITIVE arising from aggregate paths on a plan node, not an unordered write, and it is NOT to be 'fixed' by adding the edge. If a future round re-raises it, the answer is the same and the remedy - if one is wanted - is that plan nodes should not carry aggregated build paths at all, which is a check_nodes/FORMAT question and not a D25 question. The D25-N2a edge WAS applied, because N2a is a genuine build writer of the same file."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-01T21:40:00Z",
+      "by": "planner",
+      "basis": "MEASURED not estimated. prod_symbols 1: one pub fn inject_api_key. NO new error type - crates/hylla-config/src/providers.rs:187-190 and :424-426 already mint both refusals, and RuntimeError gains nothing because adding an enum variant triggers the HYLLA.md section 2.1 devserver-blindness rule. prod_loc 34 = the fn body is a match on api.auth_mode with one arm calling EnvVarName::parse then resolve_secret_from_env then one BTreeMap insert, about 14 code lines, plus rustdoc explaining WHY the value is never persisted, plus one use block, plus the pub mod line in lib.rs, plus one manifest line. prod_files 3 exactly as paths lists. test_loc 95 = four tests sharing one profile builder; the oracle test drives RunDir::seed and adapter_for so it carries the most weight, the three guards are short. Test weight is high relative to production because the oracle binds to the REAL adapter path rather than to the map shape.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 34,
+        "test_loc": 95,
+        "prod_files": 3
+      },
+      "drift": {}
+    }
+  ]
+}
