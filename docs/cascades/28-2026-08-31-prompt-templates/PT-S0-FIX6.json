@@ -42,6 +42,43 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-02T02:10:00Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR. Falsification twin owed - NOT accepted yet. THE CLAUSE THAT MATTERED IS SETTLED AGAINST ME: the orchestrator brief cited U+1161..U+11FF and 159 scalars, and that was a SAMPLE. The lens derived the class independently - no network, so from unicode-segmentation Grapheme_Cluster_Break V and T tables at UNICODE_VERSION (17,0,0), where GCB V and T are exactly the JUNGSEONG and JONGSEONG named scalars - obtaining 1160..11FF plus D7B0..D7C6 plus D7CB..D7FB, 160 plus 23 plus 49 equals 232, and found CONJOINING_JAMO BYTE-IDENTICAL to it: count 232, missing 0, extra 0. The unassigned gap D7C7..D7CA is genuinely excluded and pinned by an ACCEPT assertion, and CHOSEONG is genuinely absent and also accept-pinned. THE BUILDER DERIVED FROM THE UCD INSTEAD OF TRANSCRIBING MY HINT, WHICH IS THE ONLY REASON THE TABLE IS A CLASS. THE GUARD IS DISCRIMINATING, verified three ways: widening to 1100..11FF fails on U+1100, coalescing D7B0..D7FB fails on U+D7C7, and a contains-any-jamo rule fails on a jamo beside content. The Blank Display no longer claims the name carries no VISIBLE character and nothing in the workspace string-matches the old text - the single remaining hit is a prior cascade record quoting it, not a caller. TWO MINOR, neither blocking: rendering-register language survives in three OLDER test docstrings, and the Display labels the class invisible while stating membership rather than asserting non-rendering. DL-267 falsifiable clause bounds the ACCEPTANCE direction only, so both sit outside the ruling."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02T02:10:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from the diff at 17b98b9a; executable prod LOC 8 (table plus predicate arm) with about 90 further rustdoc lines, planner recorded all zeros",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 8,
+        "test_loc": 51,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 8
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 51
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
