@@ -22,10 +22,26 @@
 >   coverage 93.79/89.60/94.34, CLI 37.82 MiB, tauri 363 passed, e2e 115 passed / 68 skipped. CI
 >   green on the pushed SHA. Commits have landed since; `git rev-list --count origin/main..HEAD` is
 >   the only trustworthy count.
-> - **THE CLI SIZE GOAL IS 40 MiB (DL-252), NOT 38.** Explicitly NOT a hard limit: the gate still
->   fails on a breach because that failure is the review trigger, but a breach is answered by
->   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
->   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
+> - **THE CLI SIZE GOAL IS 40 MiB (DL-252), AND `xtask/src/size.rs` NOW HOLDS 40 — the code no longer
+>   contradicts the ruling.** Explicitly NOT a hard limit: the gate still fails on a breach because
+>   that failure is the review trigger, but a breach is answered by correcting bloat or by an honest
+>   measured rebaseline, never by cutting a spec'd capability. **Headroom moved from 0.15 MiB to
+>   2.15 MiB (measured 37.85 MiB), so the tripwire is no longer inside the noise of one dependency
+>   bump.** The tripwire was proven to still BITE by an executed control arm: at a 37 constant
+>   `cargo xtask size` exits non-zero with `full CLI: FAIL` naming the overage, and both that line and
+>   the bail are on **stderr** — so the wiring is confirmed, not just the comparator.
+> - **THE SIZE-GATE OPERAND SEAL IS AN HONESTLY-LABELLED GUARD, NOT `UNCONSTRUCTIBLE` — two rounds
+>   claimed the top §2.9 tier and BOTH claims were refuted.** Transposing the comparator's two
+>   arguments once inverted the gate (undersized FAIL, oversized PASS) with all tests green. Distinct
+>   newtypes behind a private submodule now make a bare transposition, direct field access, tuple
+>   construction from outside, and a same-named impostor all compile errors — **that is the realistic
+>   accident and it is closed.** What it does NOT close, established by execution: safe composition
+>   through the two sanctioned constructors (**the newtypes brand the UNIT, never the PROVENANCE** —
+>   `of` accepts any file's metadata, `mib` any `u64`), re-wrapping integers read out of derived
+>   `Debug` or the result types' `pub(super)` fields, widening the seal, and `transmute`.
+>   **`UNCONSTRUCTIBLE` is unreachable here BY CONSTRUCTION** — the call site must be able to name both
+>   quantities, so anything it can build legitimately it can build illegitimately. Do not open a third
+>   round.
 > - **⏱ 2026-09-02 — A MULTI-LANE WAVE, GATED AND PUSHED. FOUR DROPLETS FULLY PROVEN, EIGHT REPAIRS
 >   LANDED, AND ON ALMOST EVERY ONE THE DEFECT WAS THE ORACLE, NOT THE PRODUCTION CODE.** The
 >   exceptions are `DD-DOC` (a real production repair) and the spawn-teardown gap cascade 30 now owns.
@@ -49,32 +65,63 @@
 >   tauri-check, tauri-test or `pnpm test:e2e`** — so a `compile_fail` seam lock, a size regression, a
 >   Tauri arity break and every FE contract are invisible to it. The local gate is the only thing that
 >   covers those.
->   **⚠ 0.15 MiB OF HEADROOM MAKES `SZ-BUMP` URGENT** — it raises `xtask/src/size.rs`'s
->   `MAX_CLI_MIB` from 38 to the 40 DL-252 ruled, and it is wedged on `SZ-SEAL2`.
->   **THE PRIOR RUN FAILED ON ONE PRE-EXISTING e2e TEST** — `artifacts.spec.ts` expected ≥2 artifact
->   rows and saw 1 — **and that is now FIXED and verified at all three viewports.**
->   **CAUSE, ESTABLISHED BY EXECUTION AND OWNED BY CASCADE 31 — a cross-spec shared-corpus ordering
->   race, not a corpus guard and not a responsive defect; both of those were REFUTED.**
->   `crates/hylla-fe-api/src/bin/devserver.rs:215` seeds exactly ONE artifact. The second,
->   `graph-e2e-growth@main`, is a SIDE EFFECT of sibling specs POSTing `/ingest`, and under
->   `fullyParallel` with six workers whether `artifacts.spec.ts` observes it is scheduling luck.
->   Measured both ways on one machine: **isolated → 3 failed at 1 row each, at EVERY viewport; full
->   suite → 115 passed, 0 failed.** **Intermittent and viewport-independent — it will recur and can
->   hit any arm.** A skip is REFUSED as the remedy: it would surrender the whole artifact-pane e2e
->   surface on every default run, trading an intermittent red for permanent zero coverage.
->   **THE NEXT WAVE IS ALREADY QUEUED AND ITS RECORDS EXIST — it is deliberately NOT bundled into this
->   push, because every item below CHANGES CODE and would put a fresh tree in front of a gate that is
->   finally clean.** `CM-10-build-qa-falsification-r4` (round 4 authorized and BOUNDED: extend the
->   range from the 234 versioned entries to all edges; if it returns BLOCKING the DL-237 exit is taken
->   and the oracle closes as an honestly-labelled §2.9 GUARD naming the edges it misses) ·
->   `DD-DOC-FIX2-build-qa-falsification-r3` (the repair landed at `5d45a3ae`; its twin was still
->   `failed`, and minting r3 auto-repointed `DD-DOC-FIX3`, which had been wedged on a terminal record) ·
->   `MD-38-build-qa-falsification-r2` · `TDP-CLI`'s two build-QA twins · **`ECR-1`'s two build-QA
->   twins, which are the DL-213 gap on the very droplet that unblocked this push** — its builder set
->   the node `complete` with both twins `pending`, and the checker flags both as UNRUN · the three
->   UNRUN proof twins in cascade 17 (`MD-39`, `MD-41`, `MD-42`) — all DL-213 gaps. **They are serial against each other
->   through `hylla-config → hylla-doc → hylla-mcp → hylla-cli`: the co-scheduling rule is TRANSITIVE
->   through path dependencies, and a builder in a dependency SINK blocks every leaf lane behind it.**
+>   **THE `artifacts.spec.ts` FAILURE — ≥2 artifact rows expected, 1 seen — IS FIXED and verified at
+>   all three viewports.** Cause, established by execution: `devserver.rs` seeds exactly ONE artifact,
+>   the second was a SIDE EFFECT of sibling specs POSTing `/ingest`, and under `fullyParallel` whether
+>   this spec observed it was scheduling luck. The spec now PROVISIONS ITS OWN artifact. A skip was
+>   REFUSED as the remedy: it would surrender the artifact-pane e2e surface on every default run,
+>   trading an intermittent red for permanent zero coverage.
+>   **THAT SPEC'S ORACLE WAS ALSO FALSE AND IS NOW FIXED: it asserted `rowCount >= 2` while CLAIMING
+>   the fixture and its own artifact both list.** A picker omitting the seeded fixture while rendering
+>   two others passed green with the claim false — a property of the SET standing in for a property of
+>   its MEMBERS. It now compares rendered artifact identities against `GET /artifacts` and names any
+>   omission.
+>   **⚠ THE SUITE IS NOT DETERMINISTICALLY GREEN, AND THE CAUSE IS NOT A CORPUS RACE — THAT
+>   HYPOTHESIS WAS REFUTED BY AN ACCEPT-VS-CONTROL PROBE.** The intermittent `graph.spec.ts`
+>   node-detail red is a **30-second TIMEOUT inside that spec's own brute-force hover sweep** (up to
+>   11×29 = 319 grid points, each a `mouse.move` plus five `requestAnimationFrame` waits). **No
+>   assertion fails**; the reported line is merely where the clock ran out, which is why two runs blamed
+>   two different lines. It is CPU-bound and load-sensitive, and it **reproduced with the concurrent
+>   ingests removed** (control arm, `artifacts.spec.ts` excluded), so cascade 31 did NOT cause it and
+>   did not trade one flake for another. At N=8/arm the exact-test rate (2/8 vs 0/8) is **not
+>   separable** — that was declared before running, not after.
+>   **THERE ARE AT LEAST THREE DISTINCT e2e FLAKES, not one**: the `graph.spec.ts` timeout above;
+>   `settings-harness.spec.ts:197` at 2/16, failing in OPPOSITE directions (a row missing after a
+>   write, a row surviving a delete — both non-durable under load); and `graph-data.spec.ts:85` at
+>   1/16 reporting `renderer: missing`. **None is owned by any cascade node.**
+>   **⚠ NO PLAYWRIGHT TRACE IS OBTAINABLE FROM THE STANDARD COMMAND, AND THIS IS WHY THE ABOVE WENT
+>   UNDIAGNOSED FOR SO LONG.** `playwright.config.ts` sets `trace: "on-first-retry"` while local
+>   `retries` is 0, so ZERO trace archives are ever written, and `error-context.md` is wiped by the
+>   next run's outputDir clean. Diagnosing the next intermittent failure requires changing that first.
+>   **THAT QUEUE IS NOW DISCHARGED — the items below RAN, and most were REFUTED.** `CM-10` round 4
+>   returned two BLOCKING and **the DL-237 exit was taken as pre-declared**: the oracle ranges over
+>   target NAMES across all 1964 edges but never target VERSIONS for the 1730 versionless ones (a
+>   `lazy_static 999.999.999` mutant passed 481/481 across a clean rebuild), so it closes as a §2.9
+>   GUARD naming exactly that. The production keying fix is unaffected. · `DD-DOC-FIX2` round 3
+>   REFUTED; **the refinement was STOPPED rather than taken to a round 4** — a lexical predicate cannot
+>   decide whether prose RENDERS TO A READER (that belongs to rustdoc's visibility and `cfg` rules), and
+>   it is now wrong in BOTH directions: it accepts docs on private `cfg(test)` items that render to
+>   nobody and rejects a `#[doc]` that is not first on its line and renders to everybody. Round 3 DID
+>   finally EXECUTE the mutation round 2 could only DERIVE — round 2 died on the shared gate-dir build
+>   lock, and giving the lens its own `CARGO_TARGET_DIR` was the fix. **A lens reporting it could not
+>   get past that lock has produced a DERIVED verdict; re-run it before treating it as measured.** ·
+>   `TDP-CLI`'s twins both ran: proof SUPPORTED, falsification REFUTED. Its BLOCKING is instructive —
+>   **the mitigation created the defect**: whitespace flattening exists so clap's line WRAPPING cannot
+>   fake an absence, but it also erased PARAGRAPH boundaries, so splitting the two warning sentences
+>   into separate paragraphs reconstructed the span and `repo --help` escaped unreported. Both halves
+>   are now repaired — a paragraph ends a candidate span, and the surface set is DERIVED FROM CLAP'S
+>   COMMAND TREE rather than enumerating two objects, so a future subcommand or alias is covered
+>   without editing the test. · `ECR-1`'s twins ran: proof SUPPORTED, falsification REFUTED (see the
+>   identity-oracle note above).
+>   **STILL OPEN AND UNRUN: `MD-38-build-qa-falsification-r2` and the three UNRUN proof twins in
+>   cascade 17 (`MD-39`, `MD-41`, `MD-42`) — all DL-213 gaps.** `MD-39`'s record has been repaired (its
+>   `paths`/`crates` were empty and its `validation_plan` asserted a FALSE parity claim) but its
+>   proof twin must NOT be dispatched to grade the node as it stands: one lens refuting IS the verdict
+>   per DL-236, and a passing proof would manufacture the SPLIT VERDICT the checker already flags on six
+>   sibling nodes. **These remain serial through `hylla-config → hylla-doc → hylla-mcp → hylla-cli`:
+>   the co-scheduling rule is TRANSITIVE through path dependencies, and a builder in a dependency SINK
+>   blocks every leaf lane behind it.** Note `hylla-config` is ALSO blocked by any live Playwright lane,
+>   because the devserver Playwright starts depends on it.
 >   **⚠ FOR THE DEVELOPER — `docs/evidence/` IS 100 MB IN GIT AND GROWS ~1 MB PER SOL DISPATCH.**
 >   Measured 2026-09-02: **97 MB of it is 125 raw `.jsonl` transcripts**, largest 4.0 MB
 >   (`ES_ES_SEAL_R10_SOL_FALSIFICATION.jsonl`). Every clone pays it, permanently, and this session

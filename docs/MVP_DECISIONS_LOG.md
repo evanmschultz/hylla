@@ -11072,3 +11072,74 @@ mechanism is working as designed; the instrument reporting on it is not.
 
 *Falsifiable: a `check_nodes.py` path that distinguishes a ruled exit from an unclosed plan; an exit
 cascade reaching GREEN without a record being deleted or a verdict misrepresented.*
+
+## DL-281 · A TIER CLAIM IS A UNIVERSAL CLAIM, AND I RATIFIED A FALSE ONE TWICE ON ONE SEAM — the second time after verifying the bytes myself (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**RULING: an §2.9 `UNCONSTRUCTIBLE` claim asserts something about ALL constructions, so it may be
+established only by a HUNT, never by confirming that the escape someone already found is now blocked.
+Route the hunt to a lens that can actually attempt compiles. Where the top tier is unreachable, say so
+and land an honestly-labelled GUARD that NAMES what it misses.**
+
+**THE MEASURED CASE, `xtask/src/size.rs`.** `check_budget` compares a MEASURED byte count against a
+BUDGET. Both were `u64`, so transposing them at the production call site INVERTED the gate —
+undersized binaries FAIL, oversized PASS — and all 36 tests stayed green. An inverted tripwire is
+worse than none, because it reports confidently in the wrong direction.
+
+**ROUND 1.** A builder gave the operands distinct newtypes and claimed the swap was now
+unconstructible. **I ratified that from its report without deriving it.** FALSE: both types were
+declared in the call site's own module, and a tuple struct with a private field is still constructible
+inside its own module, so `check_budget(MeasuredBytes(budget.0), BudgetBytes(measured.0))` compiled and
+re-inverted the gate.
+
+**ROUND 2, AND THIS IS THE INSTRUCTIVE ONE.** A private-submodule seal moved both types out of the call
+site's scope, with the comparator placed INSIDE the seal so no accessor need exist. **I verified this
+one MYSELF at the bytes** — module spans, constructor inventory, absence of any accessor, and the
+location of every tuple construction — and ruled the tier justified. **Still false.** A cross-family
+lens inverted the gate using ONLY THE TWO SANCTIONED CONSTRUCTORS: it sized a scratch file to the goal
+and took a measurement OF THAT, then converted the real measurement's byte count to MiB and passed it as
+the budget. No tuple fields, no accessor, no `unsafe`. It compiled and the real command reported
+`full CLI: FAIL 40.00 MiB / current goal 40 MiB`, and it reproduced after a package-scoped clean.
+
+**THE NEWTYPES BRAND THE TYPE, NOT THE PROVENANCE.** A measurement constructor accepting any file's
+`&Metadata` cannot distinguish the release binary from a scratch file; a budget constructor accepting an
+unbranded `u64` cannot distinguish the declared constant from a converted measurement. Three further
+escapes are each independently sufficient: the result types launder operands back out through their
+`pub(super)` fields and through what the comparator RETURNS; **derived `Debug` exposes both private
+integers**, and safe `From`/`Into`/`Deref`/`AsRef` adapters built on it compile; and `transmute` compiles
+at the call site. **A derive nobody thinks of as an accessor is an accessor.**
+
+**WHY NO THIRD ROUND IS AUTHORIZED, AND THIS IS THE GENERAL FORM.** The production call site MUST be
+able to name both quantities — it has to obtain a measurement and a budget. Anything it can construct
+legitimately it can therefore construct illegitimately. `UNCONSTRUCTIBLE` was never available for this
+seam; it is a CONTRADICTION here rather than an unmet goal. Recognising that a tier is unreachable BY
+CONSTRUCTION is what stops the loop: two repairs failed for one reason, and a third would have failed
+for the same one.
+
+**MY OWN ERROR, NAMED PRECISELY BECAUSE THE ROUND-2 VERSION IS THE SUBTLE ONE.** The round-2
+verification was CORRECT AS FAR AS IT WENT and still produced a false conclusion, because I confirmed
+that the PREVIOUS mutant was closed and generalised that to the CLASS. **That is the
+enumerate-instead-of-range defect — committed by me, about a claim of unconstructibility, while grading
+other people's enumerations.** Checking the instances one has thought of never establishes a universal.
+
+**WHAT THE GUARD GENUINELY BUYS, and it should not be undersold either.** Bare transposition, direct
+field access, tuple construction and destructuring from outside the seal, and a same-named impostor type
+are ALL compile errors. That is the realistic accident — someone editing this file and swapping two
+arguments — and it is fully closed. The seal buys **the accident, not the adversary**, and its
+docstrings now say exactly that.
+
+**A SECOND, RELATED FINDING, NOW AT SIX INSTANCES IN ONE DAY: DOCSTRINGS ASSERTING GUARANTEES THE CODE
+DOES NOT PROVIDE.** In this file the test's docstring claimed it "catches an inverted operand order" — it
+did not, and **that false sentence is why the gap survived three prior adversarial passes**: every reader
+was told the property was already held. The round-1 repair then ADDED TWO MORE of the same class, and
+those were the load-bearing argument for the tier I ratified. Sibling instances: `hylla-mcp`'s fixture
+docstring claiming built names are "non-special-caseable" when `generated_duplicate_names()` is callable;
+`MD-39`'s `validation_plan` asserting both production search paths rank through `search_weighted` when
+MCP vector mode never enters the blend; and a size-goal docstring predicting that one dependency bump
+"cannot" turn the goal into a veto — an absolute claim about future measurements no code can guarantee.
+**A false guarantee is worse than no comment, because it TERMINATES THE SEARCH for exactly the defect
+that is present.** When a droplet touches a file, sweep the WHOLE file's docstrings against the code, not
+only the sentences it edited.
+
+*Falsifiable: an `UNCONSTRUCTIBLE` tier established without a hunt that survives an adversarial compile
+attempt; a docstring in this repository asserting a guarantee that a reader can falsify from the same
+file.*
