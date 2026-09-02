@@ -28,8 +28,8 @@ const MIB: u64 = 1024 * 1024;
 /// Current full-CLI measured size goal in MiB.
 ///
 /// A bloat TRIPWIRE, never a functionality cap: it exists so accidental growth
-/// is visible, and it sits far enough above the measured binary that one
-/// dependency bump cannot turn it into a veto on spec'd capability. Honest floor
+/// is visible, and it is set with headroom over the measured binary so ordinary
+/// growth reports long before it could veto spec'd capability. Honest floor
 /// is ~20 MiB — libsql-ffi, rustls, the tree-sitter grammars and pdfium are
 /// statically linked by design. Adjustable by honest measured rebaseline when a
 /// spec'd capability needs it (HYLLA.md §3).
@@ -43,36 +43,47 @@ const SLIM_SIDECAR_MIB: u64 = 22;
 /// The size comparator and its two operand types.
 ///
 /// An inverted size gate reports confidently in the WRONG direction — undersized
-/// binaries fail, oversized ones pass — so pairing a value to the right parameter must
-/// be a compiler obligation. Distinct types alone do not carry that obligation wherever
-/// their tuple constructors are in scope, because re-wrapping each value in the other
-/// type is then a legal edit. This module is that scope: outside it the fields are
-/// unreachable, so `size` reaches the operands only through the two named constructors,
-/// and neither accepts the other's quantity. The tests below sit INSIDE the scope and do
-/// use the tuple constructors — that is what lets them feed the comparator boundary
-/// values without a real build, and it is why the seal is a module rather than a type.
+/// binaries fail, oversized ones pass — and the realistic way in is an edit to this file
+/// that swaps two arguments. Distinct types make that swap a compile error, and the module
+/// seal puts the tuple constructors, the private fields and pattern-destructuring out of
+/// reach outside it, so a same-named impostor declared elsewhere cannot be passed either.
+///
+/// A GUARD, not a proof: it brands the TYPE, never the PROVENANCE. Still legal from
+/// outside, each independently sufficient to invert the gate — sizing any file to the goal
+/// and measuring THAT, or converting a real measurement to MiB and handing it back as the
+/// budget, because neither sanctioned constructor can see where its input came from;
+/// re-wrapping integers taken out of the derived `Debug` or out of the result types'
+/// `pub(super)` fields, including through safe `From`/`Deref`/`AsRef` adapters built on
+/// them; widening the seal itself; and `transmute` at the call site. The guard buys the
+/// accident, not the adversary.
+///
+/// The tests below sit INSIDE the scope and do use the tuple constructors — that is what
+/// lets them feed the comparator boundary values without a real build, and it is why the
+/// seal is a module rather than a type.
 mod budget {
     use super::MIB;
 
-    /// Size of the artifact actually on disk.
+    /// Byte count standing in for the emitted artifact's size. Brands the ROLE; any file's
+    /// metadata satisfies it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct MeasuredBytes(u64);
 
-    /// Size goal an artifact is judged against.
+    /// Size goal an artifact is judged against. Brands the ROLE; any MiB value satisfies
+    /// it, a converted measurement included.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct BudgetBytes(u64);
 
     impl MeasuredBytes {
-        /// A measurement comes off the emitted artifact's own metadata; outside this
-        /// module there is no other way in, so a goal cannot pose as one.
+        /// Only way in, so the unit is always metadata bytes. Reads whatever `Metadata` it
+        /// is handed: fixes the UNIT, never the file behind it.
         pub(super) fn of(meta: &std::fs::Metadata) -> Self {
             Self(meta.len())
         }
     }
 
     impl BudgetBytes {
-        /// Goals are stated in MiB; outside this module there is no other way in, so
-        /// a byte count cannot pose as one.
+        /// Only way in, so the unit is always MiB. Takes a bare `u64`: fixes the UNIT,
+        /// never where the number came from.
         pub(super) fn mib(mib: u64) -> Self {
             Self(mib * MIB)
         }
@@ -98,9 +109,9 @@ mod budget {
     /// Pure budget comparator: `Ok(WithinBudget)` when the measurement is at or under
     /// the goal (exactly-at-budget PASSES — the budget is inclusive), else
     /// `Err(OverBudget)` carrying the exact overage. Pure + total so it is unit-tested
-    /// in isolation (under / at / over) without a real build. Lives inside the seal
-    /// because it is the only reader that needs the raw operands; exposing an accessor
-    /// instead would hand every caller the material to re-wrap.
+    /// in isolation (under / at / over) without a real build. Inside the seal because
+    /// unwrapping needs field access; its results hand the raw numbers straight back out,
+    /// so the seal withholds material from nobody — it only makes re-wrapping deliberate.
     pub(super) fn check_budget(
         measured: MeasuredBytes,
         budget: BudgetBytes,
@@ -176,7 +187,8 @@ mod budget {
         /// The goal constant is pinned to 40 MiB THROUGH the real comparator, not by
         /// restating a literal: 40 MiB fits and 40 MiB + 1 does not. Green iff
         /// `MAX_CLI_MIB == 40`, so it also catches an inverted comparison direction in
-        /// [`check_budget`]; the operand PAIRING is held by the seal instead.
+        /// [`check_budget`]. Operand PAIRING is out of reach of any test here — a swapped
+        /// call is a compile error, never a red run.
         #[test]
         fn goal_admits_forty_mib_and_rejects_one_byte_more() {
             check_budget(MeasuredBytes(40 * MIB), goal()).expect("40 MiB is within the goal");
