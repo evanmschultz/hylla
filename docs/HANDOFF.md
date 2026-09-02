@@ -273,9 +273,16 @@
 >   SYLLABLE that HarfBuzz shapes to 865 units of advance width, and Hylla now refuses it, because
 >   both scalars sit in refused classes and the predicate is per-scalar. **DL-267 narrowed what
 >   ACCEPTANCE guarantees; it never licensed refusing something that demonstrably renders.** A user
->   can live with an accepted oddity and cannot work around a refusal. `PT-S0-FIX7` owns the repair —
->   a CHARACTER-PROPERTY rule over Hangul syllable structure, decidable without a shaper, with a
->   filler-only name still refused so the fix does not become a new hole.
+>   can live with an accepted oddity and cannot work around a refusal.
+>   **`PT-S0-FIX7` IS BUILT at `46f8dd4f`; `-p hylla-settings` is 143/143 and the `test(profile_name)`
+>   filter 20/20, both re-derived by the orchestrator.** It adds a SECOND ACCEPTANCE PATH ORed into
+>   the predicate, keyed on Hangul syllable structure — a leading position that may be a choseong or
+>   the choseong filler, a medial that may be a jungseong or the jungseong filler — which is part of
+>   the ENCODING and decidable with no shaper and no font. **`wcwidth` and `unicode_width` appear
+>   ZERO times in the file: width motivated the rule and does not decide it.**
+>   **THE RISK THIS REPAIR CARRIES IS THE OPPOSITE OF THE SIX BEFORE IT.** An OR into an acceptance
+>   predicate is exactly how an empty name gets through, so a filler-ONLY name must stay refused —
+>   that clause, not the acceptance clause, is what the twins must hammer. NOT accepted until they land.
 > - **`DL-259` and `DL-260` landed 2026-09-01, both orchestrator rulings under the standing
 >   delegation, both raised as explicit escalations by planners rather than decided silently** — which
 >   is the behaviour to keep rewarding. DL-259: a workspace-internal `path` dependency is NOT a
