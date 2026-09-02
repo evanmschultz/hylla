@@ -137,6 +137,58 @@ mod tests {
         all
     }
 
+    /// Largest occurrence count the positional family builds. The production
+    /// walk is unbounded, so no terminating test DERIVES this number and it is
+    /// stated as a policy choice rather than dressed as a consequence of the
+    /// property. What the family does derive is POSITION: within this bound
+    /// every occurrence index is, in some body, the SOLE offender, so a walk
+    /// skipping that index disagrees with the specification whatever shape the
+    /// skip has. Twelve leaves every skip shape — prefix, suffix, stride,
+    /// midpoint, endpoints-only — several distinct witnesses while the whole
+    /// family stays under a hundred bodies of a few hundred bytes each.
+    /// UNCOVERED, named rather than implied away: a walk that inspects every
+    /// position below this bound and skips one at or beyond it.
+    const POSITION_BOUND: usize = 12;
+
+    /// `n` occurrences each in its own fence pair, except that occurrence
+    /// `offender` is preceded by a bare CLOSING marker where its opening one
+    /// belongs. That leaves exactly that occurrence unenclosed — the nearest
+    /// preceding opening marker is the previous pair's, with a closing marker
+    /// between — and leaves every other occurrence untouched.
+    fn sole_offender_at(n: usize, offender: Option<usize>) -> Vec<Tok> {
+        let mut arrangement = vec![Tok::Clause];
+        for i in 0..n {
+            if offender == Some(i) {
+                arrangement.extend([Tok::Close, Tok::Slot]);
+            } else {
+                arrangement.extend([Tok::Open, Tok::Slot, Tok::Close]);
+            }
+        }
+        arrangement
+    }
+
+    /// For every occurrence count up to the bound, one body per occurrence index
+    /// in which THAT index is the only unenclosed occurrence, plus the
+    /// all-enclosed counterpart.
+    ///
+    /// Ranges over POSITION, not over how many occurrences are reached: the body
+    /// for index `i` refuses only if the verdict inspects occurrence `i`, so a
+    /// walk that skips it — by truncating either end, by stride, by dropping an
+    /// interior occurrence, or by returning early once one occurrence validates
+    /// — reports clean where the specification says faulty. The all-enclosed
+    /// counterpart is what stops the family being satisfied by refusing
+    /// everything or by refusing past some occurrence count.
+    fn position_family() -> Vec<Vec<Tok>> {
+        let mut all = Vec::new();
+        for n in 1..=POSITION_BOUND {
+            for offender in 0..n {
+                all.push(sole_offender_at(n, Some(offender)));
+            }
+            all.push(sole_offender_at(n, None));
+        }
+        all
+    }
+
     fn slots(arrangement: &[Tok]) -> Vec<usize> {
         arrangement
             .iter()
@@ -190,18 +242,19 @@ mod tests {
             .map(|(at, _)| at)
     }
 
-    #[test]
-    fn generated_bodies_render_exactly_when_every_slot_is_enclosed() {
-        let mut multi_offender_refusals = 0usize;
-        for arrangement in grid() {
-            let body = body_of(&arrangement);
-            let verdict = checked_render(&body, "UNTRUSTED-PAYLOAD");
-            assert_eq!(
-                verdict.is_ok(),
-                expected_ok(&arrangement),
-                "verdict disagrees with the enclosure specification for {arrangement:?}"
-            );
-            let Err(err) = verdict else { continue };
+    /// Grades one arrangement's verdict and refusal payload against the
+    /// specification, reporting how many occurrences the specification finds
+    /// offending so a caller can assert its family reaches the multi-offender
+    /// region.
+    fn graded_offenders(arrangement: &[Tok]) -> usize {
+        let body = body_of(arrangement);
+        let verdict = checked_render(&body, "UNTRUSTED-PAYLOAD");
+        assert_eq!(
+            verdict.is_ok(),
+            expected_ok(arrangement),
+            "verdict disagrees with the enclosure specification for {arrangement:?}"
+        );
+        if let Err(err) = verdict {
             let PromptError::UnfencedContent { slot, offset } = err else {
                 panic!(
                     "refusal must be the unfenced-content variant, got {err:?} for {arrangement:?}"
@@ -210,21 +263,49 @@ mod tests {
             assert_eq!(slot, UNTRUSTED_SLOT, "payload must name the slot");
             assert_eq!(
                 offset,
-                expected_offset(&arrangement, &body),
+                expected_offset(arrangement, &body),
                 "payload must carry the FIRST offending occurrence's byte offset for {arrangement:?}"
             );
-            if slots(&arrangement)
-                .iter()
-                .filter(|s| !slot_enclosed(&arrangement, **s))
-                .count()
-                > 1
-            {
+        }
+        slots(arrangement)
+            .iter()
+            .filter(|s| !slot_enclosed(arrangement, **s))
+            .count()
+    }
+
+    #[test]
+    fn generated_bodies_render_exactly_when_every_slot_is_enclosed() {
+        let mut multi_offender_refusals = 0usize;
+        for arrangement in grid() {
+            if graded_offenders(&arrangement) > 1 {
                 multi_offender_refusals += 1;
             }
         }
         assert!(
             multi_offender_refusals > 0,
             "grid must contain refusals with two or more offending occurrences at distinct offsets"
+        );
+    }
+
+    #[test]
+    fn a_sole_offender_at_every_occurrence_position_is_refused() {
+        let mut sole_offender_bodies = 0usize;
+        let mut clean_bodies = 0usize;
+        for arrangement in position_family() {
+            match graded_offenders(&arrangement) {
+                0 => clean_bodies += 1,
+                1 => sole_offender_bodies += 1,
+                many => panic!("family body must carry zero or one offender, got {many}"),
+            }
+        }
+        assert_eq!(
+            sole_offender_bodies,
+            POSITION_BOUND * (POSITION_BOUND + 1) / 2,
+            "family must place a sole offender at every occurrence index up to the bound"
+        );
+        assert_eq!(
+            clean_bodies, POSITION_BOUND,
+            "every occurrence count must also supply an all-enclosed body"
         );
     }
 }
