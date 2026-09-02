@@ -141,8 +141,11 @@ pub enum AdmissionError {
     /// error travels into logs and `Debug` dumps where that content does not belong.
     #[error("the presented capability was minted for a different {column}")]
     ScopeMismatch {
-        /// The disagreeing scope column. `&'static str` so no runtime value is representable
-        /// here at all — a `String` would forbid nothing.
+        /// The disagreeing scope column. Every construction site passes a literal and no path
+        /// assigns a runtime value — an IMPLEMENTATION property, locked by
+        /// `admit_scope_refusal_names_the_column_and_never_either_value`, NOT by the type:
+        /// `String::leak` hands back `&'static str`, so the bound forbids nothing.
+        /// `&'static str` anyway — states the intent and makes an accidental echo awkward to write.
         column: &'static str,
     },
     /// Reading `audit.db` failed — a lookup that never ran is not evidence of non-admission.
