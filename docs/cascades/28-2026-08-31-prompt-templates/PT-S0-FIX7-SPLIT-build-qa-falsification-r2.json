@@ -1,0 +1,48 @@
+{
+  "id": "PT-S0-FIX7-SPLIT-build-qa-falsification-r2",
+  "cascade": "28-2026-08-31-prompt-templates",
+  "parent": "PT-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "sol",
+  "title": "PT-S0-FIX7-SPLIT build-QA falsification: can the position oracle still be fooled",
+  "objective": "CAN PT-S0-FIX7-SPLIT BE REFUTED? The guard it replaces was defeated by TWO coordinated mutations because it pinned two tables to each other rather than to Unicode. Find the equivalent for the NEW oracle: a change that keeps the name-derived table and the spans agreeing while both drift from Unicode, or any construction where the assertion cannot observe a wrong position.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PT-S0-FIX7-SPLIT-build-qa-proof",
+    "PT-S0-FIX7-SPLIT",
+    "PT-S0-BOUNDARY-FIX"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/profile_name.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ATTACK 1, THE NEW COORDINATED MUTATION: the name-derived table is TRANSCRIBED into the test module. Mutate it AND the spans together and see whether anything notices. If nothing does, the droplet moved the blind spot rather than closing it - which is the finding.",
+    "ATTACK 2, THE TRANSCRIPTION ITSELF: is the name table equal to what Unicode says, at both UCD 16.0 and 17.0? Derive independently and report missing and extra. A hand-carried table is exactly where a sample masquerades as a class - five earlier rounds on this file were refuted for that.",
+    "ATTACK 3, COVERAGE OF THE ASSERTION: does it really range over the whole scalar space, including surrogates handling, and does it compare every position class rather than only the two the old guard covered?",
+    "ATTACK 4, NO BEHAVIOUR CHANGE: confirm the droplet is additive and that no currently accepted or refused name moved. If any did, that is BLOCKING - the spans were correct before this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings",
+    "BASELINE: 144 passed / 0 skipped; test(profile_name) 21 passed.",
+    "Every mutation MUST be to PRODUCTION OR TEST SOURCE as the attack requires and MUST be restored; git status --porcelain -- crates/hylla-settings empty at the end."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PT-S0-FIX7-SPLIT",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

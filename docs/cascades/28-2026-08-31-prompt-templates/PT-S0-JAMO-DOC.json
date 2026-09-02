@@ -20,7 +20,8 @@
     "PT-S0-BOUNDARY-FIX-build-qa-proof",
     "PT-S0-BOUNDARY-FIX-build-qa-falsification",
     "PT-S0-FIX7-SPLIT-build-qa-proof",
-    "PT-S0-SPLIT-SCOPE-build-qa-falsification-r2"
+    "PT-S0-SPLIT-SCOPE-build-qa-falsification-r2",
+    "PT-S0-FIX7-SPLIT-build-qa-falsification-r2"
   ],
   "paths": [
     "crates/hylla-settings/src/profile_name.rs"
