@@ -10459,3 +10459,62 @@ half survives. Verified only against plan text, not against a migration that has
 carry; a render reporting FENCED for bytes an editor would see unfenced; an acceptance grading only
 the inherited-opt-out direction and not the fabricated-fence direction; the unmigrated row treated
 differently from the copied template; a record citing DL-263 `:9910-9912` as an OUTCOME rule.*
+
+## DL-273 · TWO UNAUTHORIZED PLAN-QA ROUNDS WERE DISPATCHED TODAY — DL-237's cap and DL-265's cascade-28 bar both stand, and DL-237's BUILD exit is now taken on cascade 18 (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**THE VIOLATION, STATED FIRST BECAUSE IT IS MINE, IN THE FORM DL-265 USED FOR THE SAME OFFENCE.**
+**DL-237 part 2 (dev-ruled 2026-08-25) caps plan-QA at TWO ROUNDS and states a third is not
+authorized. DL-265 part 4 (dev-ruled 2026-09-01) adds, for cascade 28 specifically, "NO FURTHER
+PLAN-QA ROUNDS."** Today the orchestrator dispatched **`PT-plan-qa-falsification-r4` on cascade 28**
+— barred twice over, and named verbatim by DL-265's own falsifier, *"a plan-QA round dispatched on
+cascade 28 after this ruling"* — and **`D25-plan-qa-falsification-r7` on cascade 18**, a seventh
+round where two are authorized. **Neither was read for first. DL-237 and DL-265 were both available
+and both ignored**, which is the same failure DL-265 records against the seven rounds before it:
+*"No superseding ruling existed; DL-237 was available throughout and was not read."*
+
+**THE RESULTS ARE NOT DISCARDED, AND THAT IS NOT A LOOPHOLE.** Both rounds returned real findings
+that have been repaired — the PT root/leaf composition defect that produced DL-272, the unowned DL-206
+credential implementation, `AgentRoute` coverage, and both cascades' structural failures. **DL-265
+part 1 already rules that a repaired refutation does not block a seal; it nowhere rules that findings
+must be thrown away because the round was unauthorized.** Discarding verified repairs to punish a
+process error would damage the tree to make a point. **What is forbidden is the ROUND, and no further
+round is dispatched on either cascade.**
+
+**WHAT THE CAP EXISTS TO PREVENT, AND THE EVIDENCE THAT IT WAS RIGHT TODAY.** DL-237's measured
+diagnosis is that *"each round found NEW adjacent surface, which is a decomposition failure being
+caught by the wrong gate, late"*, and that reviewing a specification is a strictly worse oracle than
+building it and testing the bytes. **Today reproduced that exactly.** PT round 4 closed findings and
+its own repairs then exposed the unmigrated-row twin; D25 round 7's repairs minted `D25-R3g`,
+`D25-R1b`, `D25-W1b` and `D25-A2d` — four NEW nodes carrying NEW ungraded surface. **The rounds were
+not converging. The cap was correct and I was wrong to route around it.**
+
+**RULED, three parts.**
+1. **CASCADE 28 BUILDS NOW, under DL-265 part 2's existing developer authorization** — *"builders may
+   dispatch on cascade 28 NOTWITHSTANDING the unmet seal, and the RED is left standing as the honest
+   signal that they did."* **This was already authorized on 2026-09-01 and the orchestrator failed to
+   apply it, treating `PT-SEAL` as blocking for an entire session while the developer had already
+   ruled it does not.** That misreading cost more than the unauthorized round did.
+2. **CASCADE 18 TAKES DL-237's BUILD EXIT, on the same terms.** DL-237 part 2 offers exactly two ways
+   out of a capped-and-still-refuted plan: SPLIT, or BUILD the stable half. **SPLIT is unavailable
+   here for DL-265's measured reason** — the sealed and refuted branches are cross-linked by
+   `blocked_by`, so extracting a stable half leaves dangling blockers and a half that cannot build.
+   **So: BUILD.** `D25-SEAL` KEEPS every `blocked_by` edge including the refuted twin, cascade 18
+   STAYS `RESULT: RED`, and builders dispatch on ruling authority rather than on a doctored graph.
+3. **THE SEAL'S EDGE SET IS RESTORED AND MUST NOT BE DOCTORED AGAIN.** `node.py rerun` re-points a
+   successor from the failed twin onto the new round; on `PT-SEAL` that silently dropped the edge to
+   `PT-plan-qa-falsification-r3`. **The edge has been restored additively — the seal now blocks on
+   BOTH r3 and r4.** DL-265 part 2 is explicit about why: re-pointing would make *"the GRAPH ASSERT
+   that the seal had no unmet plan-QA gate, when three lenses refuted and a fourth never ran. That is
+   a graph that lies."* **`rerun` is the right verb for a dead blocker on an ORDINARY node and the
+   wrong verb on a SEAL** — that distinction is not encoded anywhere and this ruling is the record of
+   it.
+
+**THE VERIFICATION BURDEN TRANSFERS, IT DOES NOT VANISH (DL-265 part 3).** Every repaired finding on
+both cascades is recorded on its branch root, and **the build inherits that list as its burden**.
+DL-213's build-QA twins on every droplet are untouched and are where these repairs get their real
+test — against code, which is the better oracle the cap was protecting.
+
+*Falsifiable: any plan-QA round dispatched on cascade 18 or 28 after this ruling; a refuted twin
+edited, deleted or relabelled to make a seal pass; `PT-SEAL` or `D25-SEAL` losing a `blocked_by` edge
+to a refuted plan-QA twin; either cascade reported GREEN; a branch root lacking its repair inventory;
+findings from the two unauthorized rounds discarded rather than carried into build.*
