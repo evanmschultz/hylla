@@ -26,9 +26,12 @@
 >   fails on a breach because that failure is the review trigger, but a breach is answered by
 >   correcting bloat or by an honest measured rebaseline, never by cutting a spec'd capability.
 >   `xtask/src/size.rs` still holds 38 — the code change sits behind cascade 27's seal.
-> - **⏱ 2026-09-02 — A SIX-LANE WAVE. FOUR DROPLETS FULLY PROVEN, FOUR REPAIRS LANDED, AND ON EVERY
->   PROVEN DROPLET THE DEFECT WAS THE ORACLE, NEVER THE PRODUCTION CODE — the exception is `DD-DOC`,
->   which was a real production repair.**
+> - **⏱ 2026-09-02 — A MULTI-LANE WAVE, GATED AND PUSHED. FOUR DROPLETS FULLY PROVEN, EIGHT REPAIRS
+>   LANDED, AND ON ALMOST EVERY ONE THE DEFECT WAS THE ORACLE, NOT THE PRODUCTION CODE.** The
+>   exceptions are `DD-DOC` (a real production repair) and the spawn-teardown gap cascade 30 now owns.
+>   The eight: `MD-38`, `DD-DOC`, `DD-DOC-FIX5`, `CM-10` production keying, then `DD-DOC-FIX2`'s
+>   rustdoc-only affirmative half, `TDP-CLI`'s rendered-help lock, `D25-A2`'s two widened admission
+>   guards, and `ECR-1`'s e2e self-provisioning. **Counts here age — re-derive rather than cite.**
 >   **PROVEN (proof lens + cross-family Sol falsification, both SUPPORTED):** `D25-A1` (`admit`
 >   refuses an unminted capability; PLUS an executed probe), `D25-A1b` (every colliding lineage named
 >   at each collision count), `PT-T` (declared node-type taxonomy), `PT-R2` (positional enclosure
