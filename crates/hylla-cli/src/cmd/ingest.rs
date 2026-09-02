@@ -1734,11 +1734,18 @@ mod tests {
     /// spelled once per name it answers to.
     ///
     /// Derived rather than listed, so a subcommand or alias added under `repo`
-    /// later is covered without touching this test. Bounded deliberately: the
-    /// `retractions` and `abandon` legs start no language server and claim no
-    /// such warning. WHAT IT MISSES: anything clap does not parse — a README, a
-    /// man page, an MCP tool definition — is outside this walk, and a warning
-    /// there is not evidence from here.
+    /// later is covered without touching this test.
+    ///
+    /// THE BOUND IS THE WALK'S SHAPE, never the command list of a given day:
+    /// `ingest` is pushed WITHOUT recursion, so EVERY sibling of `repo` is
+    /// outside this check — the ones present now and any added later alike —
+    /// and only the `repo` subtree is followed down. A leg that starts a
+    /// language server therefore has to sit under `repo`, or earn its own
+    /// coverage here.
+    ///
+    /// WHAT IT ALSO MISSES: anything clap does not parse — a README, a man
+    /// page, an MCP tool definition — is outside this walk, and a warning there
+    /// is not evidence from here.
     fn warning_bearing_surfaces(root: &clap::Command) -> Vec<(String, clap::Command)> {
         let ingest = root
             .find_subcommand("ingest")
@@ -1828,7 +1835,8 @@ mod tests {
     struct ControlWarningWithoutImperative {}
 
     #[test]
-    fn every_reachable_ingest_help_invocation_renders_the_whole_untrusted_code_warning() {
+    fn ingest_root_and_every_repo_subtree_help_invocation_renders_the_whole_untrusted_code_warning()
+    {
         use clap::CommandFactory;
 
         let root = crate::cmd::Cli::command();
