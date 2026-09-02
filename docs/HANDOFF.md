@@ -46,13 +46,13 @@
 >   **⚠ READ THE VERDICT AS THE `GATE_RESULT` TOKEN, NEVER AS AN EXIT CODE.** This run's wrapper ended
 >   in `; echo "gate exit=$?"`, so the task reported **exit 0** over a FAILing gate. Push is
 >   standing-authorized behind a passing gate, so trusting that status would have pushed over red.
->   **`PT-R2` TOOK THREE ORACLE ROUNDS AND IS THE INSTRUCTIVE ONE: production never changed once.**
->   r1's grid ranged to length 4 (`take(1)` passed) → deepened to 5; r2 deepened to 8 and was refuted
->   again — *"the repair genuinely ranges over prefix/suffix truncation depth while merely sampling
->   the broader occurrence-walk property. This is the same oracle defect relocated to another
->   axis."* — proven by a **first-and-last-only** walk passing 58/58. r3 rebuilt it to range over **POSITION** (for `n` slots, body `i` has its only
->   unenclosed slot at position `i`), and seven mutations now redden. **Tier: honestly-labelled GUARD;
->   the word RANGE was WITHDRAWN and the gap MEASURED (skip-11 reds, skip-12 passes).**
+>   **`PT-R2` IS THE INSTRUCTIVE ONE — three oracle rounds and PRODUCTION NEVER CHANGED ONCE.** Its
+>   oracle now ranges over **POSITION**: for `n` slots, body `i` has its only unenclosed slot at
+>   position `i`, and seven mutations redden it. **Tier: honestly-labelled GUARD, with the word RANGE
+>   withdrawn and the gap MEASURED (skip-11 reds, skip-12 passes).** The one line worth carrying,
+>   because deepening a grid looks like a fix and is not: a check can range genuinely over one axis
+>   while merely SAMPLING the property it claims, and the relocation is invisible unless the mutation
+>   attacks the other axis.
 >   **THE SAME CLASS FIRED THREE TIMES IN ONE DAY:** grid depth (`PT-R2`), unanchored substring
 >   needles (five sites, `DL-276`), and a **literal fixture name** (`CM-10`: a mutant special-casing
 >   the one fixture named `dupe` passed 479/479 after `cargo clean`). **The tell is always that the
@@ -60,9 +60,8 @@
 >   **FOUR REPAIRS LANDED — `MD-38` at `d19284aa`, `DD-DOC` at `a11ef53b`, `DD-DOC-FIX5` at
 >   `03e63c3f`, `CM-10` at `96d32acf`. ⚠ LANDED IS NOT GRADED — that gap is the DL-213 one, and it is
 >   the reason `CM-10` shipped three separate defects before anyone saw the second and third.**
->   **`CM-10` IS NOW THREE ROUNDS DEEP AND EACH FOUND A NARROWER DEFECT: r1 a real PRODUCTION bug
->   (name-only keying, v2 overwrote v1); r2 the oracle ENUMERATED one literal `dupe` fixture; r3 the
->   oracle RANGES ON THE WRONG AXIS — over the 580 package KEYS when the claim is about EDGES.** A
+>   **`CM-10`'s ORACLE RANGES ON THE WRONG AXIS — over the 580 package KEYS when the claim is about
+>   EDGES.** (Its production keying is correct and not under review.) A
 >   mutant dropping one versionless unique-to-unique edge (`Inflector 0.11.4 -> lazy_static`) passes
 >   **481/481** after `cargo clean -p hylla-mcp` removed 7727 files; **1,667 such edges are ungraded**.
 >   Round 4 is authorized and BOUNDED — extend the range from the 234 versioned entries to all edges —
@@ -82,19 +81,18 @@
 >   error), `DD-DOC-FIX5` (macro-valued doc attributes yielded a PARTIAL WRONG body, now refused),
 >   `CM-10` (packages keyed by NAME ONLY; v2 overwrote v1 — repaired, oracle repair in flight).
 >   **CASCADE 26 `tool-doc-parity`: THE SEAL REFUTED FOUR TIMES AND THE DL-237 EXIT IS TAKEN.
->   ONLY `TDP-CLI` BUILDS.** Each round found different, real defects — r1 lens provenance (it ran on
->   the opus fallback while its own checker said `problems=0, RESULT: GREEN`), r2 three planning
->   BLOCKING a checker cannot see, r3 the zero-edit control injected DOWNSTREAM of router enumeration
->   plus `TDP-LOCK`'s unification being COSMETIC, r4 three more: `TDP-MARK`'s expected sets are static
+>   ONLY `TDP-CLI` BUILDS.** Four seal rounds each found different, real defects a checker cannot see
+>   — the standing repairs are: `TDP-MARK`'s expected sets are static
 >   while its enumeration is dynamic (so a new routed tool forces an edit, which root `TDP.json:19`
 >   forbids), `TDP-SKIP`'s two `message.contains` assertions are satisfied by a fail-fast
 >   implementation that never joined the second name, and the production-only report fn has **no
 >   integration owner** — DL-274's own falsifier. **`TDP-LOCK`, `TDP-MARK` and `TDP-SKIP` stay
->   `pending` with their repairs named; they are not failed and not deleted.** r3 CONFIRMED `TDP-CLI`'s
->   oracle sound and r4 CONFIRMED it shares neither file nor suite with the other three, which is why
->   it is the stable half. **That convergence is exactly why the cap binds: a cap that only holds while
->   rounds are unproductive is not a cap.** Cost of the trade: `check_nodes.py` reports a **FOUR**-seal
->   count until `node.py` gains a `retired` status (DL-278).
+>   `pending` with their repairs named; they are not failed and not deleted.** `TDP-CLI` is the stable
+>   half: its oracle is seal-CONFIRMED sound (production, not the fixture, supplies the accept
+>   evidence) and it shares neither file nor suite with the other three. **The cap binds precisely
+>   BECAUSE each round was productive — a cap that only holds while rounds find nothing is not a cap.**
+>   Cost of the trade: `check_nodes.py` reports a **FOUR**-seal count until `node.py` gains a `retired`
+>   status (DL-278).
 >   **CASCADE 30 `spawn-marker-scope` — THE PRE-PUSH GATE'S BLOCKER IS DIAGNOSED AND PRODUCTION IS
 >   INNOCENT.** `concurrency_is_bounded_by_the_semaphore` counts its children with `pgrep -f` over a
 >   **constant** marker, and `pgrep` is machine-global. Executed probe: **28 consecutive GREEN** solo
