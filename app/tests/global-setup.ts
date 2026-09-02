@@ -18,14 +18,32 @@ import type { FullConfig } from "@playwright/test";
  * the live devserver's db; unset = the orch pre-seeded out-of-band and the
  * kanban live-update leg self-skips, so seeding here would be a no-op target.
  * `cwd` = workspace root (parent of `app/`) so cargo resolves the crate.
+ *
+ * The child's streams are CAPTURED so a failure carries what the child actually
+ * said. This seeds the base corpus for EVERY project, so a discarded stderr
+ * fails the whole run with no diagnostic and nothing can recover it — the bytes
+ * are gone before Playwright exists, and a red here could not distinguish a
+ * build error from a panic from a timeout. Captured, NEVER printed: a green run
+ * stays as quiet as it was.
  */
 export default function globalSetup(_config: FullConfig): void {
   const settingsDb = process.env.HYLLA_SETTINGS_DB;
   if (!settingsDb) return;
   const workspaceRoot = path.resolve(process.cwd(), "..");
-  execFileSync(
-    "cargo",
-    ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb],
-    { cwd: workspaceRoot, stdio: "ignore", timeout: 300_000 },
-  );
+  try {
+    execFileSync(
+      "cargo",
+      ["run", "-p", "hylla-workflow", "--example", "kanban_demo", "--", settingsDb],
+      { cwd: workspaceRoot, stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 },
+    );
+  } catch (cause) {
+    // Only the child's OWN streams — never the environment it ran with, which
+    // carries the devserver's declaration and may carry a key.
+    const failed = cause as { status?: number | null; stdout?: Buffer | null; stderr?: Buffer | null };
+    const said = `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
+    throw new Error(
+      `kanban_demo seed failed (exit ${failed.status ?? "none"}); subprocess said:\n${said}`,
+      { cause },
+    );
+  }
 }
