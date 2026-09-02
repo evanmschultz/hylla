@@ -1,0 +1,40 @@
+{
+  "id": "ECR-1-build-qa-falsification",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin on ECR-1",
+  "objective": "DL-213 requires droplet QA on EVERY droplet. ECR-1 was built under a DL-237 EXIT over an unresolved plan-QA verdict - two rounds refuted looser versions with eight BLOCKING between them - so the build carries more risk than usual and this twin is the only lens that will see the actual bytes. NEITHER PLAN-QA LENS EVER EXECUTED THE ISOLATED RUN: both were barred from the exclusive FE lane, so the red baseline was confirmed by DERIVATION only until the builder reproduced it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-1",
+    "ECR-1-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The isolated run - env -C app pnpm exec playwright test tests/e2e/artifacts.spec.ts - passes at all three viewports, and the builder's reproduction of the PRE-EDIT red is verified from its reported output rather than assumed.",
+    "The three mechanism parts are present in real bytes: the literal artifact_id artifacts-e2e-scope, the ?artifact_id=&branch= starting-scope pin, and a version that is genuinely unique rather than Date.now() modulo 100000.",
+    "The provisioned artifact's measured node_count is comfortably below the seeded fixture, so it cannot capture the default-largest scope. node_count is NOT LOC - verify the measurement, not the proxy."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm exec playwright test tests/e2e/artifacts.spec.ts, then env -C app pnpm test:e2e. PLAYWRIGHT IS EXCLUSIVE - one agent at a time."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
