@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof twin over the tripwire control arm",
   "objective": "Is SZ-CTRL's claim SUPPORTED. It claims that at a 37 constant cargo xtask size exits NON-ZERO with a stderr line naming a 0.85 MiB overage, that both the FAIL line and the bail are on stderr rather than stdout, and that the tree was restored byte-identically. The load-bearing claim is about WIRING, not the predicate: a correct comparator whose Err is never consumed would pass SZ-BUMP's oracle and still fail here. Re-derive by execution.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SZ-CTRL",
@@ -20,7 +20,9 @@
     "xtask"
   ],
   "acceptance": [
-    "ORACLE. Independently re-run the control arm: set the constant to 37, run cargo xtask size, and capture the exit code ON ITS OWN LINE with nothing after the command. It must be NON-ZERO and stderr must carry a line beginning full CLI: FAIL naming the overage. Confirm the stderr placement by re-running with stdout discarded. REFUTING OBSERVATION: a zero exit, or the FAIL text appearing only on stdout, either of which means the tripwire reports failure without failing."
+    "ORACLE. The control arm's claim is established by AUDITING the executed evidence rather than by re-performing it, because this lens holds no Edit and shell writes are barred under DL-211 -- a mutation clause here would be unexecutable by construction. The evidence to reconcile: the SZ-CTRL builder set the constant to 37 and observed cargo xtask size exit NON-ZERO with a stderr line naming a 0.85 MiB overage, and a cross-family Sol falsification independently re-ran the control arm across MULTIPLE budget values and returned SUPPORTED with zero BLOCKING and zero MAJOR. Verify both against their recorded tool-call streams and against the real bytes of the wiring, and check the overage arithmetic equals measured minus budget at every value reported. REFUTING OBSERVATION: a claimed run absent from a stream, an overage figure that does not equal the subtraction, or a wiring path where the comparator's Err could reach a zero exit.",
+    "GUARD, may only say NO: the gate still PASSES at the real measured size against the 40 MiB goal, and the overage arithmetic is unchanged. Re-derive the measured figure from the actual binary rather than copying it. REFUTING OBSERVATION: a changed figure, or a size step that reports PASS when it could not measure anything.",
+    "GUARD, may only say NO, AND IT IS THE ONE MINOR WORTH SETTLING: Sol reported that a ONE-BYTE breach exits non-zero correctly but prints 'over by 0.00 MiB', which sits oddly beside the exact-overage wording elsewhere. Rule on whether that is a display-rounding artifact with the exit status still correct, or a real reporting defect. REFUTING OBSERVATION: a breach that reports 0.00 AND exits zero -- that would be a silent failure rather than a rounding cosmetic."
   ],
   "context_blocks": [],
   "sizing": {
@@ -30,8 +32,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size at the restored constant. Expect PASS 37.85 MiB / 40 MiB. This is the accept arm and the control against which the falsifier is read.",
-    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING THE PRODUCTION CONSTANT AND NEVER AN ASSERTION: constant to 37, cargo xtask size, exit code captured separately, must be non-zero. NEVER read the verdict through a pipeline or a trailing echo -- that has already masked a failing gate in this repo. Restore to exactly 40 and finish with git status --porcelain -- xtask EMPTY."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask. Expect 36 of 36. Report SELECTED names -- nextest test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask size, exit status captured on its own line with NOTHING after the command. Re-derive the measured byte count from the real binary and check the printed MiB figure and headroom against your own arithmetic.",
+    "AUDIT, NOT MUTATION, AND THIS IS DELIBERATE. Reconcile the builder's and Sol's executed runs against their recorded streams. NOTE the audit streams record TRUNCATED tool INPUTS and NO results, so state plainly what they can and cannot corroborate rather than treating matching shape as proof.",
+    "TRACE THE WIRING READ-ONLY: confirm that the comparator's Err reaches a non-zero process exit and that the FAIL line and the bail go to stderr, by reading the code path. Sol proved this by execution; your job is to confirm the path it proved is the path production takes."
   ],
   "unknowns": [],
   "seams": [],

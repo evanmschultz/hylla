@@ -9,12 +9,17 @@
   "objective": "API-KEY ROUTES ARE STRUCTURALLY UNSPAWNABLE, THIS BLOCKS DEMO B, AND SEVEN ROUNDS OF PLAN-QA HAVE NAMED IT WITH NO BUILD NODE EVER OWNING IT. Round seven states it plainly: no build node calls EnvVarName::parse plus resolve_secret_from_env, injects the resulting value into HarnessProfile.env, or owns the runtime dependency and wire; the only owning-looking nodes are READ-ONLY. RE-DERIVED AT THE BYTES BEFORE MINTING THIS, and one widely-repeated citation was WRONG. What is TRUE: hylla-settings/src/harness.rs synthesizes env as an EMPTY map at THREE sites, :398, :438 and :454 -- PROFILE_COLUMNS omits the env column deliberately, because DL-164 forbids storing a secret VALUE in settings.db, and that refusal is correct and must not be undone. The consequence is that every settings.db-sourced profile carries an empty env. The spawn path then refuses: hylla-harness/src/adapters/mod.rs:177 AdapterError::MissingApiKeyValue fires when auth_mode is ApiKey and the resolved key VALUE is absent from profile.env under api.key_env_var, documented there as the caller never injected the spawn-time secret. WHAT WAS FALSE AND IS NOW CORRECTED IN THE HANDOFF: that variant has been cited three times repo-wide as MissingApiKeyEnv, a name that EXISTS NOWHERE IN THE CODE -- rg over crates, app/src and app/src-tauri exits 1. The mechanism is real; the symbol was not. THE RESOLVER ALREADY EXISTS AND IS UNWIRED: EnvVarName and resolve_secret_from_env both live in hylla-config/src/providers.rs, NOT in hylla-settings as some records imply. So this is a WIRING gap, not a missing capability -- the pieces are built and nothing joins them. THE SHAPE OF THE FIX IS CONSTRAINED BY DL-164 AND MUST NOT VIOLATE IT: the key NAME persists in settings.db and the VALUE is resolved from the environment AT SPAWN TIME, never stored, never serialized, never logged.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-CRED-PROBE",
+    "D25-REDACT"
+  ],
   "paths": [
-    "crates/hylla-settings/src/harness.rs"
+    "crates/hylla-runtime/src/lib.rs",
+    "crates/hylla-runtime/Cargo.toml"
   ],
   "crates": [
-    "hylla-settings"
+    "hylla-runtime",
+    "hylla-config"
   ],
   "acceptance": [
     "ORACLE. A profile whose declared auth_mode is ApiKey, loaded from settings.db and carrying only the key NAME, spawns successfully when the named environment variable is present -- and the resolved value reaches profile.env at spawn time WITHOUT ever being written to settings.db. REFUTING OBSERVATION, MUST BE RUN AND GO RED: with the resolution removed, the same profile must fail with AdapterError::MissingApiKeyValue naming the env var. That is the CURRENT behaviour, so reproduce it FIRST and observe it before repairing, rather than taking it from this record.",

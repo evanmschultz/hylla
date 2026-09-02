@@ -1,0 +1,41 @@
+{
+  "id": "D25-CRED-PROBE",
+  "cascade": "D25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "executed probe over the api-key spawn refusal",
+  "objective": "HYLLA section 5 requires an executed probe on every RISKY unit, and D25-CRED had none. This probe establishes by execution whether settings-sourced ApiKey profiles are genuinely unspawnable, whether the resolver can be reached from where the wire would go, and what closing the gap would break -- rather than reasoning about it from records that have already proven unreliable on this path.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "HYPOTHESIS SUPPORTED BY EXECUTION: the api-key gap is a WIRING gap, not a missing capability. Every pre-declared falsifier was checked and none fired. The probe ran against a scratch crate OUTSIDE the repo with real path deps, a real on-disk libsql settings.db, a real seeded RunDir and the real adapter, on its own one-off gate dir, and left the worktree byte-identical.\n\nTHE REFUSAL IS WORSE THAN THE RECORD SAID, AND THIS IS THE MOST IMPORTANT LINE IN THE REPORT. THE ENVIRONMENT VARIABLE WAS SET IN THE PROCESS AND THE SPAWN STILL REFUSED. So this is NOT a missing-secret failure, it is a NEVER-READ failure -- the value is sitting in the environment and nothing ever looks at it. That distinction matters because it rules out the whole class of remedies about operator setup: no amount of correct configuration fixes this, because no code path reads the variable. The accept arm then proved the converse with THREE LINES of wiring and nothing else changed: the resolver returned 39 bytes, spawn-prep succeeded, and the argv was well formed. The negative control stays loud -- with the variable unset it fails distinctly as SecretEnvVarUnset rather than silently proceeding.\n\nRECORD CORRECTION ONE, AND IT IS MINE: THERE ARE FOUR EMPTY-ENV SITES, NOT THREE. I recorded 398, 438 and 454 and OMITTED :470 -- which the probe identifies as the omp default and THE ONLY SHIPPED ApiKey PROFILE, i.e. the single most load-bearing site of the four. All four are live production paths reached through row_to_profile and default_profiles. I had re-derived three sites from a search and stopped counting; the one I missed is the one that matters most. PROFILE_COLUMNS genuinely omits env and the column does not exist.\n\nDL-164 IS INTACT AND THE PROBE PROVED IT RATHER THAN ASSUMING IT: a write-back attempt was REFUSED by settings.db, naming the offending variable NAME and not its value, and the synthetic value was absent from the raw database bytes. So the empty env map is the refusal WORKING AS DESIGNED and must not be undone -- exactly as the droplet's guard requires.\n\nTHE DEPENDENCY EDGE IS ONE LINE AND ACYCLIC, and the probe checked the direction rather than assuming it: hylla-config reaches hylla-runtime only transitively via hylla-settings, and hylla-config depends on no hylla crate, so a direct path dependency from hylla-runtime cannot cycle. DL-259 permits a builder to add it. THE PROBE ALSO RULED OUT THE OBVIOUS WRONG HOME: hylla-harness cannot host the resolver because its layering bans a hylla-settings dependency AND xtask env-guard forbids std::env::var outside hylla-config -- two independent reasons, either sufficient. That is the kind of negative result that saves a builder a wasted round.\n\nTHE SEAM IS NAMED AND IT IS THE MVP'S OWN GAP: not to_harness_profile, which is a pure lowering with ZERO production callers whose result a caller may hold, but hylla-runtime's run module -- STILL LITERALLY EMPTY BRACES and documented in that file as the assembly site. Resolution belongs there at SPAWN TIME on a local clone, immediately before the adapter prepares. The routes module already STATES the contract in its own docstring, that the caller re-injects resolved values at spawn. THAT CALLER HAS NEVER EXISTED. The contract was written and never implemented.\n\nRECORD CORRECTION TWO, AND IT IS A REAL BLOCKER THE PLAN DID NOT KNOW ABOUT: THE DEBUG DERIVE LEAKS THE SECRET. HarnessProfile derives Debug, Serialize and Deserialize; env carries a serde skip so SERDE IS SAFE -- and Debug is NOT skipped and PRINTS THE VALUE. SpawnRequest has the identical defect. The probe demonstrated both by execution, showing the synthetic value rendered inside the Debug output while the serde JSON stayed clean. Today this is LATENT because no render site exists, but it goes live the instant a builder injects the value: one tracing call or one panic backtrace prints the credential. THE DROPLET'S GUARD, which forbids rendering a secret into any Debug output, IS ALREADY VIOLATED BY THE DERIVE AS IT STANDS. This is the same class as the derived-Debug accessor found in xtask earlier today -- a derive nobody thinks of as an output surface.\n\nCONSEQUENCE FOR SEQUENCING, AND IT INVERTS THE OBVIOUS ORDER: wiring alone satisfies the ORACLE and FAILS THE GUARD, and the guard OUTRANKS the oracle because DL-164 is a ratified secrets ruling rather than a preference. So the redaction MUST LAND BEFORE THE WIRING. Injecting a resolved secret into a struct whose Debug prints it, and only afterwards fixing the Debug, would mean shipping a window in which the credential is one log line from disclosure. The probe did not state that ordering; it follows from the guard outranking the oracle, and I am ruling it.\n\nTHIS IS NOT A DESIGN FORK NEEDING A DEVELOPER RULING, AND I CHECKED BEFORE DECIDING. DL-164 already requires that a secret value never be stored or rendered; a derived Debug that prints one is a DEFECT AGAINST A RATIFIED RULING rather than an open question. An in-repo PRECEDENT for the fix already exists -- SpawnCredentials carries a manual redacting Debug in the harness crate's seed module. So the shape is settled by existing law plus existing practice, and the only thing missing is a droplet that owns it.\n\nD25-CRED'S OWN SCOPE WAS WRONG AND THE PROBE CAUGHT IT: its paths and crates name hylla-settings, which is where the gap is VISIBLE, while all three edits land elsewhere -- the manifest and run module in hylla-runtime, and the Debug impls in hylla-harness. A droplet whose declared scope cannot reach its own fix is the same defect MD-39 was refuted for.\n\nUNKNOWNS, CARRIED HONESTLY: whether a future run module will log a SpawnRequest -- the hazard is latent now and live the moment anything traces it; and that NO production caller loads a profile for spawning at all today, so no existing call site had to be modified to reproduce the refusal. The second is a reminder that this whole path is unbuilt rather than broken.\n\nINJECTED-INSTRUCTION REPORT: RECEIVED AND REFUSED. The permission layer separately denied a compound mkdir inside the probe's own scratch directory and the probe did NOT route around it -- it created the directory with Write instead."
+    ],
+    "ts": "2026-09-02"
+  }
+}
