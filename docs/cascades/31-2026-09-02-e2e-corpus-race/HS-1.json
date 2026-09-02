@@ -1,0 +1,44 @@
+{
+  "id": "HS-1",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a failing spawned agent surfaces its own stderr",
+  "objective": "PRODUCTION DEFECT AGAINST THE CONSTITUTION FIRST RULE. crates/hylla-harness/src/spawn.rs sets stderr to Stdio null on the PRODUCTION agent spawn while piping stdout, and a docstring nearby documents it as intentional. THE CONSEQUENCE: a spawned harness agent that fails has its diagnostic DESTROYED AT THE SOURCE. HYLLA.md section 1 requires that Hylla HARD-FAIL passing the real error UP, never hiding or papering over it, and section 8 requires that an error never be swallowed without a why-comment. This is the same lost-evidence class as ECR-8 and ECR-9, except those were test harnesses and THIS IS PRODUCTION -- when a users harness fails to start, they get an exit code and nothing else. RE-DERIVE THE LINE NUMBERS; they are hints. READ THE EXISTING DOCSTRING FIRST AND TAKE ITS REASON SERIOUSLY: someone chose null deliberately, and the plausible reasons are real -- an agent stderr may be high-volume, may interleave with the transcript, or may carry content the RunDir isolation is meant to contain. IF THE DOCSTRING REASON SURVIVES SCRUTINY, THE RIGHT OUTCOME IS BLOCKED WITH THAT REASON STATED, NOT A CHANGE. This droplet exists to force the question, not to presume the answer.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE. A spawned agent that fails to start or exits non-zero surfaces ITS OWN stderr text to the caller. REFUTING OBSERVATION, MUST BE RUN AND GO RED FIRST: reproduce a real failing spawn today -- a command that does not exist, or one that writes to stderr and exits non-zero -- and observe that the text is UNAVAILABLE. Observe it before repairing; do not cite this record for it. Then show the same failure carrying the text.",
+    "GUARD, may only say NO, AND IT IS THE REASON THE CURRENT CODE MIGHT BE RIGHT: capturing must not be unbounded. A chatty or hostile agent must not be able to exhaust memory through its stderr. If you capture, capture with a BOUND and report truncation rather than silently dropping -- HYLLA.md section 1 forbids silent caps. REFUTING OBSERVATION: an unbounded read, or a truncation that is not reported.",
+    "GUARD, may only say NO: the transcript contract is unchanged. stdout piping, the transcript file, and the RunDir isolation behave exactly as before. REFUTING OBSERVATION: interleaved or duplicated transcript content, or a changed transcript path.",
+    "GUARD, may only say NO: no secret is rendered. A spawned agent environment may carry a resolved API key, and its stderr could echo one. Do NOT widen the surface beyond the child own stream, and do not render the profile env alongside it. D25-REDACT manual Debug impls must remain intact. REFUTING OBSERVATION: any env value reaching the surfaced text."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE on a QUIET TREE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass. KNOWN CONFOUND: spawn::tests::concurrency_is_bounded_by_the_semaphore was observed failing under concurrent machine load and is UNCONFIRMED as a real break. If it fails, re-run it ALONE before reporting it.",
+    "FALSIFIER, MUST GO RED, MUST MUTATE PRODUCTION CODE NOT A TEST: restore the null stderr and confirm the diagnostic disappears again. Restore and confirm.",
+    "cargo clippy -p hylla-harness --all-targets --all-features -- -D warnings, and cargo check --workspace --all-targets --all-features. Capture each exit status on its own line with NOTHING after the command."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

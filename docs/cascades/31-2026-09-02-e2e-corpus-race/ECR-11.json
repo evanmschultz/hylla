@@ -1,0 +1,46 @@
+{
+  "id": "ECR-11",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "bound the captured subprocess output and report truncation",
+  "objective": "A CROSS-FAMILY LENS PARTIALLY REFUTED ECR-8 ON A REAL MECHANISM. Both ECR-8 and ECR-9 capture a cargo subprocess stdout and stderr through execFileSync WITHOUT setting maxBuffer. Node applies a default limit INDEPENDENTLY PER STREAM; exceeding it TERMINATES THE CHILD and TRUNCATES the output. A verbose cargo run can therefore lose its FINAL compiler error or panic -- which is precisely the byte the two droplets exist to preserve, so the failure mode is worst exactly when the diagnostic is longest. RE-DERIVE the actual default for the Node in use rather than trusting a number from this record. NOTE THE SECOND HALF, which is the part that makes this more than a constant bump: HYLLA.md section 1 forbids SILENT CAPS. A larger buffer that still truncates silently is the same defect with a bigger number. The deliverable is a bound the reader can see AND a truncation that ANNOUNCES itself. TWO SITES, ONE SEAM: app/tests/e2e/kanban.spec.ts and app/tests/global-setup.ts share the shape; fix both or state why one differs. Whether this command normally reaches the limit is UNVERIFIABLE without execution and the lens said so -- so ESTABLISH IT BY EXECUTION rather than arguing it either way.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-9"
+  ],
+  "paths": [
+    "app/tests/e2e/kanban.spec.ts",
+    "app/tests/global-setup.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. A subprocess whose output EXCEEDS the buffer still yields a usable diagnostic, and the truncation is REPORTED rather than silent. REFUTING OBSERVATION, MUST BE RUN: force a child to emit more than the limit, and observe today that the tail is lost with no notice. Observe it before repairing. Then show the repaired behaviour naming that output was truncated.",
+    "GUARD, may only say NO: a NORMAL failing run is unchanged. The ordinary short cargo error must surface exactly as it does now, with no added noise and no truncation notice. REFUTING OBSERVATION: a truncation message on output that was not truncated.",
+    "GUARD, may only say NO: no unbounded read is introduced. Removing the limit entirely is NOT the fix -- an unbounded capture lets a chatty or looping child exhaust memory. REFUTING OBSERVATION: an unbounded buffer, or a limit so large it is unbounded in practice.",
+    "GUARD, may only say NO: the success path stays quiet and no environment or process value enters the surfaced text. REFUTING OBSERVATION: child output on the green path, or a wider interpolation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "ESTABLISH THE ACTUAL LIMIT BY EXECUTION for the Node version in use -- do not cite a number from a record or from documentation alone.",
+    "Force the overflow with a real child that emits past the limit, and observe both arms. A stubbed string does not exercise the buffer.",
+    "cd app and run pnpm exec tsc --noEmit -p tsconfig.e2e.json and biome directly. NOTE: pnpm lint through the rtk hook MIS-ROUTES to ESLint and biome through rtk has been observed printing no-issues while returning exit 1 -- both are wrapper artifacts, not findings. Capture each status on its own line.",
+    "Run the full e2e suite. KNOWN UNOWNED FLAKE, do NOT attribute it to this droplet: settings-harness.spec.ts fails intermittently on desktop under fullyParallel and passes when re-run alone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

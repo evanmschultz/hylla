@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT RECORDED, AND THE AGREEING HALF IS NOT A PASS. The proof twin returned SUPPORTED; the cross-family Sol falsification returned REFUTED on a real mechanism. One lens refuting IS the verdict, so this droplet must NOT be read as closed on the strength of its proof twin. THE REFUTATION IS NARROW AND CORRECT: maxBuffer is unset, so Node applies a per-stream default limit; exceeding it terminates the child and TRUNCATES output, which can lose the final compiler error or panic -- the exact byte this droplet exists to preserve, and the failure mode bites hardest precisely when the diagnostic is longest. The lens was careful to mark as UNVERIFIABLE whether this command normally reaches the limit, since its sandbox denies loopback bind and it could not execute the suite; that honesty is why the finding is actionable rather than speculative. WHAT SURVIVED: signal death still reaches the catch and carries the streams, though the message says exit none rather than naming the signal; exit-zero-with-stderr stays silent, which the lens judged CORRECT rather than a defect, because treating any stderr as failure would misclassify cargo progress output and break the quiet-success guard. WHAT I AM DOING: the buffer bound is minted as ECR-11 covering BOTH sites, this one and the global-setup site ECR-9 fixed with the same shape, because a per-site fix is how this class reopened twice already. ECR-11 deliberately does NOT accept a bigger constant as the fix -- HYLLA.md section 1 forbids silent caps, so a larger buffer that still truncates silently is the same defect with a nicer number, and the deliverable is a visible bound plus a truncation that announces itself."
+    }
+  ],
   "outcome": {
     "verdict": "SHIPPED",
     "evidence": [

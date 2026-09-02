@@ -56,7 +56,9 @@
 >   and pushed SHA is `docs/HANDOFF.md`; `git diff --name-only 035b9b9e..HEAD -- crates app xtask` is
 >   EMPTY, which §2.1 permits. Every step passed: env-guard, fmt, clippy `-D warnings`, discovery, all
 >   six nextest partitions, doctests, **coverage 3043 passed / 17 skipped / 0 failed**, size
->   (**full CLI PASS 37.85 MiB / 38 MiB, 0.15 MiB headroom**; slim sidecar a NAMED skip), tauri-check,
+>   (**full CLI PASS 37.85 MiB against the 38 MiB goal IN FORCE AT THAT RUN, 0.15 MiB headroom — the
+>   goal is now 40 MiB (`xtask/src/size.rs`, DL-252), so PRESENT headroom is 2.15 MiB**; slim sidecar a
+>   NAMED skip), tauri-check,
 >   **tauri-test 363 passed**, and **e2e 115 passed / 0 failed**.
 >   **✅ HOSTED CI IS GREEN on that exact SHA** — run `33668776078`, both jobs `success`. **But CI is
 >   STRICTLY WEAKER than the gate and confirms only part of it**: `.github/workflows/ci.yml` runs
@@ -93,15 +95,21 @@
 >   the specs that needs it.** `MD-42` diagnosed exactly this mechanism (the grid sweep costing ~12s
 >   serially and inflating to ~29s under six workers against a 30s budget) and mitigated
 >   `graph-canvas.spec.ts` with `test.setTimeout(90_000)` plus `describe.configure({ mode: "serial" })`.
->   **`graph.spec.ts` received the serial mode and NO timeout bump**, so its own copy of `scanForNode`
->   still runs against Playwright's DEFAULT 30s — `playwright.config.ts` sets no top-level `timeout`.
->   **`scanForNode` is duplicated in THREE specs** (`graph.spec.ts`, `graph-canvas.spec.ts`,
->   `graph-scale.spec.ts`), which is why a per-spec mitigation missed one. Raising `graph.spec.ts`'s
->   budget is the obvious next step and is NOT yet done; de-duplicating the helper is the durable fix.
->   **⚠ NO PLAYWRIGHT TRACE IS OBTAINABLE FROM THE STANDARD COMMAND, AND THIS IS WHY THE ABOVE WENT
->   UNDIAGNOSED FOR SO LONG.** `playwright.config.ts` sets `trace: "on-first-retry"` while local
->   `retries` is 0, so ZERO trace archives are ever written, and `error-context.md` is wiped by the
->   next run's outputDir clean. Diagnosing the next intermittent failure requires changing that first.
+>   **THE SWEEP IS NOW DE-DUPLICATED AND CARRIES ITS OWN BUDGET BY CONSTRUCTION.** `scanForNode` no
+>   longer exists anywhere — `rg -n scanForNode app/tests/` returns ZERO. One shared
+>   `app/tests/e2e/hover-sweep.ts` exports `sweepForNode`, whose `SweepBudget` token is UNCONSTRUCTIBLE
+>   outside the module, so `tsc` REJECTS a call that omits `grantSweepBudget()` — and that grant widens
+>   `test.info().timeout` additively by `SWEEP_ALLOWANCE_MS = 60_000`. A spec therefore cannot take the
+>   sweep without taking its budget, which is what made the per-spec mitigation miss one before.
+>   `graph.spec.ts`, `graph-canvas.spec.ts` and `graph-scale.spec.ts` all consume it;
+>   `graph-nav-breakpoints.spec.ts` takes `awaitHoverPick`. The `test.setTimeout(90_000)` still in
+>   `graph-canvas.spec.ts` is now redundant belt-and-braces, not the mitigation.
+>   **✅ TRACES ARE NOW OBTAINABLE FROM THE STANDARD COMMAND.** `playwright.config.ts` sets
+>   `trace: { mode: "retain-on-first-failure", … }`, which needs NO retry, and `outputDir` is
+>   RUN-SCOPED with the last five runs retained — so an archive outlives the run after it instead of
+>   being wiped by the next `outputDir` clean. **`retries` was deliberately left at `CI ? 1 : 0`**:
+>   enabling local retries would have satisfied the old `on-first-retry` setting while MASKING the
+>   flakes, turning intermittent reds green to obtain evidence about them.
 >   **THAT QUEUE IS NOW DISCHARGED — the items below RAN, and most were REFUTED.** `CM-10` round 4
 >   returned two BLOCKING and **the DL-237 exit was taken as pre-declared**: the oracle ranges over
 >   target NAMES across all 1964 edges but never target VERSIONS for the 1730 versionless ones (a
@@ -868,10 +876,11 @@ with a control arm that must still NAME a mint-shaped tool (`crates/hylla-mcp/sr
 
 **THE ENV-VAR-NAME DOOR IS CLOSED AT ALL THREE ENTRANCES. THE REFUSAL ITSELF IS NOT — SEE MD-33.**
 One shared validator serves every door: `EnvVarName::parse`
-(`crates/hylla-config/src/providers.rs:149`) enforces `[A-Z_][A-Z0-9_]*`, a 64-byte `MAX_LEN`
-(`:127`) and the reserved `HYLLA_` prefix, and never renders the rejected string — the label argument
-is admitted only through `declaration_label` (`:181`), which replaces a non-identifier WHOLESALE
-rather than trimming a prefix of it. The settings write path refuses through
+(`crates/hylla-config/src/providers.rs:165`) enforces `[A-Z_][A-Z0-9_]*`, a 64-byte `MAX_LEN`
+(`:134`), a 16-byte `MAX_SEGMENT_LEN` per underscore-run (`:144`) and the reserved `HYLLA_` prefix,
+and never renders the rejected string — the label argument is admitted only through
+`declaration_label` (`:204`), which replaces a non-identifier WHOLESALE rather than trimming a prefix
+of it. The settings write path refuses through
 `SettingsError::InvalidApiKeyEnvVar`, and the v10→v11 migration refuses a row already on disk through
 `SettingsError::StoredApiKeyEnvVarInvalid` (`crates/hylla-settings/src/error.rs:159`, `:179`) —
 checked BEFORE any DDL (`migrate.rs:561-579`, called at `:632`), so the file stays on v10 with zero
@@ -893,11 +902,13 @@ A refusal no longer echoes the credential it refused, whichever argument carried
   that row population is precisely the one that may hold a pasted credential. It reuses the same
   label helper; no second redaction rule was invented.
 
-**⚠ THE ACCEPTANCE LEG IS OPEN, AND IT IS A DIFFERENT PROPERTY — MD-38 OWNS IT.** All three fixes
-above stop a REFUSAL from echoing a secret. None of them stops a secret being ACCEPTED: a name-shaped
-paste that satisfies the character class is taken as a variable NAME and becomes a stored
-declaration, at any size up to `MAX_LEN`. Two lenses in two cascades converged on this independently.
-Do not read the three closed legs as closing the family.
+**⚠ THE ACCEPTANCE LEG IS PARTLY CLOSED, AND IT IS A DIFFERENT PROPERTY — MD-38 OWNS THE REMAINDER.**
+All three fixes above stop a REFUSAL from echoing a secret; none of them stops a secret being
+ACCEPTED. **`MAX_SEGMENT_LEN = 16` (`crates/hylla-config/src/providers.rs:144`) now REFUSES any
+underscore-free run past 16 bytes**, so an opaque token of realistic credential length can no longer
+pass as a variable name. **THE RESIDUAL, which the code's own docstring states:** a SHORT paste whose
+runs all stay under 16 bytes remains indistinguishable from a name. Two lenses in two cascades
+converged on this family independently; do not read the closed legs as closing it.
 
 **A CAPABILITY BOUNDARY IN OUR OWN TOOLING WAS MEASURED OPEN, AND ONE LEG IS NOW CLOSED.**
 `.claude/hooks/subagent_gate.py` is what makes "git is orchestrator-only" and "planner and QA
