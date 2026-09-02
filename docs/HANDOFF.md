@@ -44,8 +44,10 @@
 >   `EV-1`, `EV-1-FIX`, `EV-1-FIX2` and `EV-3` are committed at `4652c323` and `8dd7af6d`;
 >   `EV-3` added `crates/hylla-search/src/analytics/endpoint.rs`, `hylla-search` 71/71.
 >   Re-derive `git status --porcelain` and `git log --oneline -1` anyway.
->   **`EV-1-FIX4` AND `EV-1-FIX5` REMAIN `in_progress` AND ARE SUPERSEDED, NOT ABANDONED** — each was
->   refuted and carried forward; `EV-1-FIX6` holds the surviving repair and nothing depends on them.
+>   **`EV-1-FIX4` AND `EV-1-FIX5` ARE `failed` — SUPERSEDED, NOT ABANDONED.** Each was refuted and
+>   carried forward; `EV-1-FIX6` holds the surviving repair and nothing depends on them. `failed` is
+>   the DL-212 terminal state for a genuinely dead node, and it is the honest one here: neither was
+>   ever completed, and neither will ever run again.
 >   **THREE SIBLINGS ARE OWED AND OWNED:** `EV-EDGE-OVERLAP` (the edge band has the identical
 >   open-row-only blind spot — CONFIRMED BY CONSTRUCTION, Sol committed overlapping edge windows
 >   through public `apply`), `EV-CASDRIFT` (a non-CAS refusal reusing the CAS variant, forcing callers
@@ -260,10 +262,20 @@
 >   unassigned, private-use, noncharacter, mark-only, format-only and control holes; it merely does
 >   not close the jamo case and must never be sold as closing it. Whether to take a
 >   `General_Category` dependency to get it is a §2 decision, **owed and NOT decided by DL-267.**
->   **THE JAMO CLASS IS 232 SCALARS OVER THREE RANGES** — `U+1160..U+11FF`, `U+D7B0..U+D7C6`,
+>   **THE OPERATIVE CHANGE: conjoining Hangul jamo JOIN THE REFUSED SET**, on the same reasoning as
+>   the mark arm and as already ruled for `U+0600` — a conjoining element alone has nothing to combine
+>   with. **THE JAMO CLASS IS 232 SCALARS OVER THREE RANGES** — `U+1160..U+11FF`, `U+D7B0..U+D7C6`,
 >   `U+D7CB..U+D7FB` — independently derived three ways with missing 0, extra 0. A range someone swept
->   is not the class: Hangul Jamo Extended-B sits outside the obvious one. `-p hylla-settings` 140/140.
->   Cross-family falsification is in flight; the droplet is NOT accepted until it lands.
+>   is not the class: Hangul Jamo Extended-B sits outside the obvious one. DL-267 is an orchestrator
+>   ruling under the standing delegation and is **FLAGGED FOR DEVELOPER REVIEW**.
+>   **⚠ ROUND SEVEN REFUTED `PT-S0-FIX6` IN THE OPPOSITE DIRECTION — AN OVER-REFUSAL, WHICH IS THE
+>   WORSE KIND.** `U+115F U+1161` — choseong filler plus jungseong — is a legitimate INCOMPLETE
+>   SYLLABLE that HarfBuzz shapes to 865 units of advance width, and Hylla now refuses it, because
+>   both scalars sit in refused classes and the predicate is per-scalar. **DL-267 narrowed what
+>   ACCEPTANCE guarantees; it never licensed refusing something that demonstrably renders.** A user
+>   can live with an accepted oddity and cannot work around a refusal. `PT-S0-FIX7` owns the repair —
+>   a CHARACTER-PROPERTY rule over Hangul syllable structure, decidable without a shaper, with a
+>   filler-only name still refused so the fix does not become a new hole.
 > - **`DL-259` and `DL-260` landed 2026-09-01, both orchestrator rulings under the standing
 >   delegation, both raised as explicit escalations by planners rather than decided silently** — which
 >   is the behaviour to keep rewarding. DL-259: a workspace-internal `path` dependency is NOT a
@@ -319,8 +331,10 @@
 >   one: an anchor pinned to `anchor_text` would have survived this edit untouched, and a
 >   line-number-only citation cannot.** Prefer `anchor_text` on every new context block.
 > - **📍 GATE STATE, MEASURED 2026-09-01 AFTER A 6-COMMIT CHECKPOINT: everything is committed, the
->   tree is CLEAN, and the ONLY thing standing between here and a push is the deliberate leak probe.**
->   19 commits ahead of `origin/main`, working tree empty. `cargo xtask ci` passes `env-guard`,
+>   tree is CLEAN.** The leak probes that once stood between here and a push are GREEN; what remains
+>   is a full `--no-fail-fast` gate run. **Commit depth goes stale on every commit — re-derive it with
+>   `git rev-list --count origin/main..HEAD` rather than quoting a number from this file.**
+>   `cargo xtask ci` passes `env-guard`,
 >   `doc-counts`, `fmt --check` and `clippy -D warnings`, then reports:
 >   `2687/2959 tests run: 2685 passed, 2 failed, 17 skipped` — both failures in
 >   `probe_deleted_node_vector_leak`, RED BY DESIGN and the oracle for leak 1.

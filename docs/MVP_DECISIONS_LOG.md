@@ -10077,7 +10077,7 @@ refuted the proposed remedy with it. Executed: the conjoining Hangul jungseong a
 
 **THE CLASS IS 232 SCALARS, NOT THE 159 OF THE RANGE THE LENS HAPPENED TO SWEEP.** It is every
 scalar whose Unicode name carries `JUNGSEONG` or `JONGSEONG`: `U+1160..U+11FF`, `U+D7B0..U+D7C6`
-and `U+D7CB..U+D7FB` — the third and fourth ranges are Hangul Jamo Extended-B, which the swept
+and `U+D7CB..U+D7FB` — the SECOND AND THIRD ranges are Hangul Jamo Extended-B, which the swept
 range misses. Derived independently three times (UCD `UnicodeData.txt`; Python `unicodedata`;
 Grapheme_Cluster_Break V/T tables, where V ∪ T is exactly this set) with **missing 0, extra 0**.
 The unassigned gap `U+D7C7..U+D7CA` is excluded, and CHOSEONG is excluded because a syllable-initial
