@@ -1,0 +1,44 @@
+{
+  "id": "TDP-SURF",
+  "cascade": "TDP",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "range over every reachable help invocation",
+  "objective": "THE SURFACE SET IS AN ENUMERATION OF TWO PRESENTED AS A UNIVERSAL CLAIM. The lock asserts that the warning reaches the point of use, and DL-250 makes that warning THE ENTIRE CONTROL for untrusted-code ingestion. But the test enumerates TWO long-help command objects, while Sol re-derived SIX reachable operator invocations: ingest with -h, with --help and via the help subcommand, and the same three for repo. Today all six collapse onto clap's about and long_about metadata so all six are green, which is exactly why an enumeration LOOKS like a range here. THE PARAGRAPH MUTANT PROVED THE COLLAPSE IS NOT GUARANTEED: under it, repo -h omitted the imperative while repo --help retained it in a separate paragraph -- a REAL divergence between short and long help that the two-surface enumeration could not attribute. Enumerate-instead-of-range is the dominant recurring defect in this repository, and this is an instance of it guarding the one control DL-250 relies on.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-SPAN"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE. The reported set ranges over EVERY reachable help invocation rather than two hand-listed command objects, so a divergence between short and long help, or between a subcommand and its parent, is attributed to the specific invocation that lost the text. REFUTING OBSERVATION, MUST BE RUN AND GO RED: produce a state where ONE invocation carries the warning and another does not -- the paragraph split already does this -- and confirm the failing invocation is named. An assertion that merely fails without identifying WHICH surface regressed does not satisfy this."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE and SELECTED names as for TDP-SPAN.",
+    "FALSIFIER, MUST BE RUN AND GO RED: the short-versus-long divergence above, with the failing invocation NAMED in the failure message. Restore.",
+    "STATE THE RESIDUAL HONESTLY in the outcome: if any operator-reachable help path still cannot be enumerated from clap's own command tree, name it rather than implying total coverage.",
+    "LINT SOLO per DL-241, and git status --porcelain -- crates/hylla-cli showing ONLY the one file."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,43 @@
+{
+  "id": "TDP-SPAN",
+  "cascade": "TDP",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "stop whitespace flattening from erasing paragraph boundaries",
+  "objective": "THE MITIGATION CREATED THE DEFECT, WHICH IS WHY THIS IS WORTH ITS OWN DROPLET. The help-warning lock claims to require ONE CONTIGUOUS SPAN covering both warning sentences, and it flattens whitespace before checking so that clap's line WRAPPING cannot fake an absence. That flattening was correct in intent and is too aggressive in effect: splitting the two sentences into SEPARATE DOC-COMMENT PARAGRAPHS is erased by the same flatten, which reconstructs the expected span and lets the surface pass. Sol proved it by execution and re-proved it after a package-scoped clean, so it is not a stale artifact: under the paragraph mutant the rendered repo long help contained the two sentences separated by a blank line, and the pure function DID NOT REPORT that surface. The overall test still went red, but only because a DIFFERENT surface lost the text -- so the failure was incidental and the function failed its own stated claim. A CONTIGUITY CHECK THAT CANNOT DISTINGUISH A LINE BREAK FROM A PARAGRAPH BREAK IS NOT CHECKING CONTIGUITY. Note the correct control also passed: rewrapping the source lines without changing words or order stayed GREEN, so the fix must preserve that insensitivity while regaining sensitivity to a paragraph split.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE. The span check distinguishes a LINE break from a PARAGRAPH break: rewrapping the source without changing words or order stays GREEN, while splitting the two sentences across a paragraph boundary REPORTS every surface whose rendered help no longer carries them contiguously. REFUTING OBSERVATION, MUST BE RUN AND GO RED: apply the paragraph-split mutant and confirm the affected long-help surface is now REPORTED BY NAME. Before this droplet that surface escapes. A red that arises only because a DIFFERENT surface lost the text does NOT satisfy this -- check which labels are reported, not merely that the test failed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "BASELINE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli. Report SELECTED names; nextest test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
+    "REPRODUCE FIRST, BEFORE REPAIRING: apply the paragraph split and confirm the affected surface ESCAPES the report today. Observe it rather than trusting this record. Restore.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION AND NEVER THE ASSERTION: the same paragraph split, which must now report the affected surface by label. Restore.",
+    "CONTROL THAT MUST STAY GREEN: rewrap the source lines without changing words or order. If this reddens, the repair over-corrected and made the check sensitive to formatting, which is the defect the flattening existed to prevent.",
+    "LINT SOLO per DL-241: clippy -p hylla-cli --all-targets --all-features -- -D warnings, and cargo fmt --all -- --check. Finish with git status --porcelain -- crates/hylla-cli showing ONLY the one file."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
