@@ -25,6 +25,7 @@ pub mod layered;
 pub mod layers;
 pub mod models;
 pub mod pdf_gate;
+pub mod prompts;
 pub mod provenance;
 pub mod providers;
 pub mod thresholds;
@@ -41,6 +42,10 @@ pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
+pub use prompts::{
+    NodeType, PROMPT_TAXONOMY_DEFAULTS_TOML, RequiredPrompt, resolve_declared_node_types,
+    resolve_node_type,
+};
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
     EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
@@ -373,6 +378,23 @@ pub enum ConfigError {
         /// reciting every rule at an operator who broke one.
         reason: providers::EnvVarNameRefusal,
     },
+
+    /// A declared required prompt entry named no expected registry key. An
+    /// entry that resolves to something UNSTATED is indistinguishable from one
+    /// mapped wrongly, so a coverage gate reading it back could only prove the
+    /// pair reaches SOME registered template — never the right one. Loud here,
+    /// naming the pair, rather than silently resolved.
+    #[error(
+        "required prompt entry for semantic kind `{kind}` action `{action}` declares no \
+         expected registry key (an unstated expectation is ungradable)"
+    )]
+    MissingExpectedPromptKey { kind: String, action: String },
+
+    /// One raw node kind was declared twice under `{key}`. The later entry would
+    /// silently shadow the earlier, and neither is more specific than the other
+    /// — an operator cannot see which one is live, so it fails loud instead.
+    #[error("config key `{key}` declares raw node kind `{raw}` more than once (no silent shadow)")]
+    DuplicateNodeType { key: String, raw: String },
 
     /// A DECLARED secret variable resolved to nothing usable at call time.
     ///
