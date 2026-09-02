@@ -297,6 +297,38 @@ mod tests {
         }
     }
 
+    /// A refusal that drops colliding identities under-reports the collision it exists to
+    /// surface, and at two rows a dropped id is indistinguishable from a kept one — so the
+    /// completeness property is only observable across a RANGE of collision counts.
+    ///
+    /// Rows are recorded in DESCENDING id order, so insertion order can never pass for the
+    /// ascending order the payload promises.
+    #[tokio::test]
+    async fn admit_names_every_colliding_lineage_at_each_collision_count() {
+        for collisions in 3..=7usize {
+            let (_dir, db) = on_disk().await;
+            let minted = mint_root_admission("wf-collide-00", "def-a", "art", "main", 1, 0);
+            let expected: Vec<String> = (0..collisions)
+                .map(|index| format!("wf-collide-{index:02}"))
+                .collect();
+            for id in expected.iter().rev() {
+                let mut row = minted.record.clone();
+                row.workflow_run_id = id.clone();
+                row.root_workflow_run_id = id.clone();
+                db.record_admission(&row)
+                    .await
+                    .expect("colliding admission");
+            }
+
+            match admit(&db, &minted.token).await {
+                Err(AdmissionError::AmbiguousLineage { workflow_run_ids }) => {
+                    assert_eq!(workflow_run_ids, expected, "{collisions} colliding rows");
+                }
+                other => panic!("{collisions} colliding rows: {other:?}"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn mint_and_record_round_trips_by_capability_hash() {
         let (dir, db) = on_disk().await;
