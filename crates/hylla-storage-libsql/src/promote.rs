@@ -370,6 +370,21 @@ impl LibsqlStorage {
             )
             .await?;
 
+        // Retirement is an invariant of the committed transaction, and this is
+        // the SECOND wiring of the single sweep — never a promote-local copy.
+        // A session DELETE leaves the identity with no open `nodes` row while
+        // `top_k` filters the EMBEDDING window, so without this the vector
+        // survives at HEAD.
+        //
+        // Placed AFTER every node leg deliberately: the sweep reads each
+        // orphan's endpoint off the node window that bounds it, and the
+        // pre-session close re-stamp above is what moves that endpoint from a
+        // GDD working value to `committed(N+1)`. Run earlier, the bounding close
+        // is still working-band and the sweep DEFERS the row to the overlay
+        // lifecycle instead of retiring it. Same txn, so the retirement rolls
+        // back with the promotion.
+        crate::vector::sweep_orphan_embedding_windows(&tx, scope_kind, artifact_id, branch).await?;
+
         // EDGE leg, SAME txn (D3s-2): re-stamp OPEN working edge rows of band N
         // to committed(N+1) — mint-only, so an edge working row's version_start
         // is always inside `(band_scale, next_scale)` and never a committed
