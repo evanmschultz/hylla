@@ -1754,13 +1754,27 @@ locator and evicts correctly.**
 Any fix may only OR-EXTEND the predicate — `contract.rs:5179-5216` asserts a locator-less node
 SURVIVES eviction.
 
-**LANE 2 — the plan re-cuts, concurrent with lane 1.** `d2-5.md` and `emb2.md` are NOT DISPATCHABLE
-until re-cut: 19 dangling `blocked_by` ids, 4 RISKY-evidence cycles (two length-2 self-deadlocks),
-and 17 cross-file id collisions (`S1`–`S7` used in two namespaces). **BOTH RE-CUTS ARE STILL OWED.**
-A 43-node/65-edge `D25-`-prefixed re-cut was DESIGNED but NEVER WRITTEN: `grep -c 'D25-'
-docs/cascades/d2-5.md` = **0**, and the file still reads "OPEN — NOT DISPATCHABLE" at `:3`. Treat the
-43/65 figures as an unverified design intent, not a delivered artifact — the only real file on disk is
-the legacy 32-node one. `emb2` is likewise owed.
+**LANE 2 — the plan re-cuts, concurrent with lane 1. THE TWO HALVES ARE NOW IN DIFFERENT STATES; do
+not treat them as one item.**
+
+**`d2-5.md` — RE-CUT DONE.** It lives at `docs/cascades/18-2026-08-29-d25/` as **103 `D25-`-prefixed
+node records**, verified on disk 2026-09-02. The blocker graph is ACYCLIC and carries **ZERO dead
+blockers**, so the four legacy RISKY-evidence cycles (`R1`↔`PR-R`, `R3d`↔`PR-R` among them) exist ONLY
+in the superseded markdown. **`grep -c 'D25-' docs/cascades/d2-5.md` = 0 proves nothing** — it searches
+the LEGACY file for the NEW prefix and returns 0 whether or not the re-cut exists; the re-cut was
+written as records in a directory, never back into that file. `d2-5.md` remains correctly marked
+"OPEN — NOT DISPATCHABLE" because it is superseded, not because the work is unplanned.
+**What actually blocks D25 now is plan-QA, not the re-cut:** `D25-plan-qa-falsification-r7` is REFUTED
+with 8 BLOCKING, and `check_nodes.py` on that directory is RED.
+
+**`emb2.md` — RE-CUT STILL OWED, and it is a DIFFERENT UNIT from `emb-batch`.**
+`docs/cascades/03-2026-08-10-emb-batch/` is cascade `EB` — the aggregate-batch budget defect
+(DL-227/DL-231) — NOT the EMB2 re-cut. **EMB2 has no node records anywhere**; `emb2.md:5` still says it
+must be re-cut, its six defects are unrepaired since 2026-08-09, and the `S1`–`S7` cross-namespace
+collision is real. **Conflating the two has already produced one bad dispatch brief.**
+⚠ `emb2.md:199`/`:201` mark EMB2-B and EMB2-D SUPERSEDED by DL-239 (replanned into
+`docs/cascades/10-2026-08-26-mcp-vector/`), so the remainder is **C(part) · F2 · F3(part) · F4(part) ·
+H · Z**, plus `SF1b` — not the "B, D, F2, F3, F4, H, Z" listed further down this file.
 
 **RULINGS MADE 2026-08-09 — do NOT re-ask for these:**
 - **FORK-3 is CLOSED by DL-206.** Spawn credentials resolve the declared key NAME against the
@@ -1860,7 +1874,7 @@ Data corruption outranks absent capability; both outrank ergonomics.
 |---|---|---|
 | **0** | **Eviction identity (DL-199, scope SUPERSEDED by DL-208)** | **THE PREDICATE HALF SHIPPED** — `apply.rs:1617-1623` five-arm UNION over `evict_id_bounds`; see WHAT LANDED. The unit is NOT closed: `T0-D1-c` and all of `T0-D2` past `T0-D2-a`/`T0-D2-K` remain. Inventory unchanged: eviction must reach **every locator-less kind, in BOTH the code and doc pipelines** — `code.File`, `registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (EIGHT per DL-208 as AMENDED by DL-214), of which SIX are the in-mechanism target set. **Not doc-only and not PDF-only; `doc.Section` DOES evict.** Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6 — and only ever OR-EXTEND the predicate: `contract.rs:5179-5216` asserts a locator-less node SURVIVES eviction. |
 | **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1046` push inside the `Built` arm. Same family as #0 and still open after #0's predicate half; silent corruption with a green CLI. |
-| **2** | **D2.5, RE-SCOPED (DL-204): link the four crates + build an entrypoint + admission + route resolution** | It was framed as "fill the empty `admission`/`run` modules". That is not sufficient — `hylla-cli` links NONE of `hylla-runtime`/`hylla-workflow`/`hylla-harness`/`hylla-audit`, so ~26,888 LOC ships in no binary. **They ARE built and tested (`xtask ci` is `--workspace`) — unreachable, not unproven**, so the code is likely sound and the missing piece is assembly. The `Cargo.toml` edges are trivial; the entrypoint is the work. ONE lever that unblocks the workflow engine, audit WRITES, and the three dead `hylla_audit_*` MCP tools together. **Blocked on the FORK-3 ruling and the plan re-cut.** |
+| **2** | **D2.5, RE-SCOPED (DL-204): route resolution + admission + engine composition** | **Plan of record = `docs/cascades/18-2026-08-29-d25/` (103 `D25-` records). NEVER `docs/cascades/d2-5.md`, which is the superseded legacy table.** Byte-verified 2026-09-02: `crates/hylla-runtime/src/lib.rs:25` `pub mod admission;` and `:32` `pub mod routes;` are REAL file modules — `admission.rs` is 347 lines with a PRODUCTION caller at `hylla-cli/src/cmd/capability.rs:17,:77` — and **ONLY `:39 pub mod run {}` is empty braces.** `hylla-cli/Cargo.toml:34-35` links `hylla-runtime` AND `hylla-audit`; `hylla-workflow`/`hylla-harness` are reachable transitively. So the gap is route RESOLUTION plus the run entrypoint, NOT crate linkage. **`hylla workflow run` is still a DEFINITION LOOKUP that never executes** (`cmd/workflow.rs:68-85` ends at `db.workflow_get`). **FORK-3 is CLOSED by DL-206 — do not re-ask it.** LIVE BLOCKERS: `D25-SEAL` is refuted at plan-QA (`D25-plan-qa-falsification-r7`, 8 BLOCKING) so no builder may dispatch; and **no build droplet anywhere owns IMPLEMENTING DL-206**, leaving api-key routes unspawnable because `hylla-settings/src/harness.rs:398` synthesizes `env: BTreeMap::new()`. |
 | **3** | Vector read leg (DL-194) — **a LARGE unit** | The MCP read path SHIPS (`tools/search.rs:498`); what is missing is scoping and time-travel. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
 | **4** | DL-195 raw→semantic kind normalization | Prompt axis matches 3 of 92 kinds. Must ship as a user-editable DEFINITION, fail-loud on undeclared kinds — never a compiled map. |
 | **5** | DL-193 generation path through the harness | The OAuth leg is orphaned; `hylla-runtime` has zero reverse deps. Follows #2. |
