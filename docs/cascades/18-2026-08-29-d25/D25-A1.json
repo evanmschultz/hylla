@@ -65,6 +65,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-02T23:45:00Z",
+      "author": "orchestrator",
+      "body": "TWO FINDINGS FROM THE BUILD, THE FIRST OF THEM MINE. (1) MY DISPATCH BRIEF WAS FALSE. I told the builder this record's comments carry a section 6.4b repair naming an Ambiguous-arm falsifier rebuilt from .first().cloned() to dodge a type error. THIS RECORD HAS ZERO COMMENTS - byte-verified - and so does D25-A1b. I CONFLATED THIS NODE WITH D25-A1b. THE BUILDER DID THE RIGHT THING: it did not invent the missing falsifier, said the record carried only the Absent-arm one, ran that, and wrote a test so the Ambiguous arm is not inert while stating plainly that no record-authored falsifier stands behind it. A builder that had quietly manufactured the falsifier I described would have produced a green report over a fiction. (2) THE RECORD'S STAYS-GREEN TUPLE OVER-CLAIMS - a real section 6.4b defect in the RECORD, not in the build. It predicts the no-write guard stays GREEN under the Absent-arm mutation. IT DOES NOT: admit_writes_nothing_when_it_refuses and admit_refusal_never_carries_the_presented_token BOTH redden, because both reach their assertions only through a refusal PRECONDITION (expect_err) that the mutation removes. The mutation reddens 3 of 4, not 1 of 4. The Ambiguous guard behaved exactly as predicted. Direction still discriminates, so this is not a failed falsifier - but 'which assertions stay GREEN and why' is half of section 6.4b, and getting it wrong means the tuple was REASONED rather than RUN. OWED to the build-QA twins: correct the stays-GREEN set to name the two guards sharing the refusal precondition. THE ABSORPTION CHECK WAS DONE PROPERLY and is the model to repeat: the mutant COMPILED, admit has no guard earlier than the lineage match, and the panic text PRINTS the placeholder record - PROVING control entered the mutated arm and reached the observing assertion rather than tripping something upstream. Demonstrated, not argued. WORKSPACE-CHECK SKIP IS SOUND: AdmissionError is a NEW enum, not a variant on an existing one, and hylla-runtime's only reverse dep is hylla-cli."
+    }
+  ],
   "outcome": null
 }

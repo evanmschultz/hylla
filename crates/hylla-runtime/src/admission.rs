@@ -8,7 +8,7 @@
 //! declared-policy load, trust check, refusal when a declared guarantee is unenforceable on the
 //! target adapter. Minting a capability decides nothing about whether a run may proceed.
 
-use hylla_audit::{AdmissionRecord, AuditDb, AuditError};
+use hylla_audit::{AdmissionLineage, AdmissionRecord, AuditDb, AuditError};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -115,11 +115,71 @@ pub async fn mint_and_record_root(
     Ok(minted)
 }
 
+/// Typed refusal of a presented capability.
+///
+/// Refusal is an ERROR, never a falsy value: a bearer token nobody minted must not be
+/// distinguishable from a minted one by anything as easy to drop as an `Option`.
+///
+/// NO variant carries the presented token. The token is a live credential, and an error type
+/// travels into logs, spans and `Debug` dumps that a lineage row deliberately never reaches.
+#[derive(Debug, thiserror::Error)]
+pub enum AdmissionError {
+    /// Nothing binds the presented capability. The refusal names no identity because there is
+    /// none to name — and the presented token is a secret, not a diagnostic.
+    #[error("the presented capability has no admission")]
+    NotAdmitted,
+    /// Two or more admissions bind one digest. Arbitrarily picking one would grant whichever
+    /// scope sorted first, so collision is a refusal and the caller gets the identities to
+    /// disambiguate with.
+    #[error("the presented capability binds {workflow_run_ids:?}: lineage is ambiguous")]
+    AmbiguousLineage {
+        /// Every colliding `workflow_run_id`, as `audit.db` ordered them.
+        workflow_run_ids: Vec<String>,
+    },
+    /// Reading `audit.db` failed — a lookup that never ran is not evidence of non-admission.
+    #[error(transparent)]
+    Audit(#[from] AuditError),
+}
+
+/// Resolve a presented capability token to the lineage that was minted for it.
+///
+/// READ-ONLY: takes `audit` by shared reference and opens no run, so a rejected token leaves no
+/// trace an attacker can provoke and a refusal costs no durable state.
+///
+/// Hashes through [`capability_hash`] — the same digest [`mint_root_admission`] stored — so the
+/// raw token never crosses the storage boundary on the verify path either.
+///
+/// SCOPE AND ANCESTRY ARE NOT CHECKED HERE. A `Unique` lineage is returned unnarrowed; a caller
+/// that treats this as the authority gate grants every capability its full minted reach.
+///
+/// # Errors
+/// [`AdmissionError::NotAdmitted`] when no admission binds the token;
+/// [`AdmissionError::AmbiguousLineage`] when several do; [`AdmissionError::Audit`] when the
+/// lookup itself failed.
+pub async fn admit(audit: &AuditDb, token: &str) -> Result<AdmissionRecord, AdmissionError> {
+    // Exhaustive, NO wildcard: a lineage arm added later must be a compile error here, because
+    // the default a wildcard would pick is "admit".
+    match audit
+        .admission_by_capability_hash(&capability_hash(token.as_bytes()))
+        .await?
+    {
+        AdmissionLineage::Unique(record) => Ok(record),
+        AdmissionLineage::Absent => Err(AdmissionError::NotAdmitted),
+        AdmissionLineage::Ambiguous { workflow_run_ids } => {
+            Err(AdmissionError::AmbiguousLineage { workflow_run_ids })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MintedCapability, capability_hash, mint_and_record_root, mint_root_admission};
+    use super::{
+        AdmissionError, MintedCapability, admit, capability_hash, mint_and_record_root,
+        mint_root_admission,
+    };
     use hylla_audit::{AdmissionLineage, AdmissionRecord, AuditDb};
     use tempfile::TempDir;
+    use uuid::Uuid;
 
     async fn on_disk() -> (TempDir, AuditDb) {
         let dir = TempDir::new().expect("tempdir");
@@ -138,6 +198,102 @@ mod tests {
         {
             AdmissionLineage::Unique(record) => record,
             other => panic!("expected a unique lineage, got {other:?}"),
+        }
+    }
+
+    /// THE ORACLE. The positive control shares the database, so the refusal cannot be an
+    /// artefact of an empty or unreadable store.
+    #[tokio::test]
+    async fn admit_refuses_a_capability_nobody_minted() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(&db, "wf-admit-1", "def-a", "art-1", "main", 9, 7)
+            .await
+            .expect("mint and record");
+        let never_minted = Uuid::new_v4().to_string();
+        assert_ne!(never_minted, minted.token);
+
+        let err = match admit(&db, &never_minted).await {
+            Err(err) => err,
+            Ok(record) => panic!("admitted a capability nobody minted: {record:?}"),
+        };
+        assert!(matches!(err, AdmissionError::NotAdmitted), "got {err:?}");
+
+        let admitted = admit(&db, &minted.token)
+            .await
+            .expect("the minted capability admits");
+        assert_eq!(admitted, minted.record);
+    }
+
+    /// The refusal travels into logs and `Debug` dumps; the token must not ride along.
+    #[tokio::test]
+    async fn admit_refusal_never_carries_the_presented_token() {
+        let (_dir, db) = on_disk().await;
+        let token = Uuid::new_v4().to_string();
+        let err = admit(&db, &token).await.expect_err("nothing is minted");
+        let rendered = format!("{err:?} / {err}");
+        assert!(!rendered.contains(&token), "{rendered}");
+        // Non-vacuity: an empty render would pass the check above without saying anything.
+        assert!(rendered.contains("NotAdmitted"), "{rendered}");
+    }
+
+    /// A rejected token must leave no durable trace an attacker can provoke.
+    #[tokio::test]
+    async fn admit_writes_nothing_when_it_refuses() {
+        let (_dir, db) = on_disk().await;
+        mint_and_record_root(&db, "wf-admit-nowrite", "def-a", "art-1", "main", 2, 3)
+            .await
+            .expect("mint and record");
+        let before = db
+            .admission_cells("wf-admit-nowrite")
+            .await
+            .expect("read the persisted admission row back");
+        assert!(before.len() >= 11, "got {before:?}");
+
+        let unminted = Uuid::new_v4().to_string();
+        let err = admit(&db, &unminted).await.expect_err("nobody minted it");
+        assert!(matches!(err, AdmissionError::NotAdmitted), "got {err:?}");
+
+        assert_eq!(
+            db.admission_by_capability_hash(&capability_hash(unminted.as_bytes()))
+                .await
+                .expect("lookup"),
+            AdmissionLineage::Absent
+        );
+        assert_eq!(
+            db.admission_cells("wf-admit-nowrite")
+                .await
+                .expect("read back again"),
+            before
+        );
+    }
+
+    /// Two lineages behind one digest: picking either would grant a scope nobody proved.
+    #[tokio::test]
+    async fn admit_refuses_an_ambiguous_lineage_rather_than_picking_one() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_root_admission("wf-admit-collide-a", "def-a", "art", "main", 1, 0);
+        let mut twin = minted.record.clone();
+        twin.workflow_run_id = "wf-admit-collide-b".to_owned();
+        twin.root_workflow_run_id = twin.workflow_run_id.clone();
+        db.record_admission(&minted.record)
+            .await
+            .expect("first admission");
+        db.record_admission(&twin)
+            .await
+            .expect("colliding admission");
+
+        let err = admit(&db, &minted.token)
+            .await
+            .expect_err("a collision is a refusal, never a result");
+        match err {
+            AdmissionError::AmbiguousLineage { workflow_run_ids } => assert_eq!(
+                workflow_run_ids,
+                vec![
+                    "wf-admit-collide-a".to_owned(),
+                    "wf-admit-collide-b".to_owned()
+                ]
+            ),
+            other => panic!("got {other:?}"),
         }
     }
 
