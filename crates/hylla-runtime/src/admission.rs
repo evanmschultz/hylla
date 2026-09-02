@@ -221,6 +221,58 @@ mod tests {
         (dir, db)
     }
 
+    async fn reopen(dir: &TempDir) -> AuditDb {
+        AuditDb::open(
+            dir.path()
+                .join("audit.db")
+                .to_str()
+                .expect("utf8 tempdir path"),
+        )
+        .await
+        .expect("reopen the audit db")
+    }
+
+    /// Digest of EVERY file of the audit store, name by name — the whole store, never a row the
+    /// caller already knows about. A refusal that INSERTS carries an identity no per-row read can
+    /// be pointed at, so only a total observable can refuse it.
+    ///
+    /// Callers close every connection first: a write parked in a WAL frame would otherwise pass
+    /// for a quiet store. Digested rather than compared byte-for-byte so a failure prints a
+    /// diff a human can read instead of a database.
+    fn store_digest(dir: &TempDir) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = std::fs::read_dir(dir.path())
+            .expect("read the audit store dir")
+            .map(|entry| {
+                let entry = entry.expect("audit store dir entry");
+                let bytes = std::fs::read(entry.path()).expect("read an audit store file");
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    capability_hash(&bytes),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Every link of an error chain rendered `Display` and `Debug`, to exhaustion.
+    ///
+    /// A check that reads only the top-level error is blind to a value carried in a `source()`,
+    /// and `source()` is exactly where a wrapped store error would put one.
+    fn rendered_chain(err: &dyn std::error::Error) -> String {
+        let mut rendered = String::new();
+        let mut link = Some(err);
+        let mut depth = 0usize;
+        while let Some(current) = link {
+            // A cyclic chain must fail loud, never spin.
+            assert!(depth < 64, "error chain exceeded 64 links: {rendered}");
+            rendered.push_str(&format!("{current} {current:?} "));
+            link = current.source();
+            depth += 1;
+        }
+        rendered
+    }
+
     async fn read_back(db: &AuditDb, minted: &MintedCapability) -> AdmissionRecord {
         match db
             .admission_by_capability_hash(&minted.record.capability_hash)
@@ -270,36 +322,49 @@ mod tests {
     }
 
     /// A rejected token must leave no durable trace an attacker can provoke.
+    ///
+    /// The observable is the WHOLE STORE: a refusal that INSERTS a row perturbs nothing the
+    /// minted row can show, so sampling that row would grade an inserting refusal as quiet.
     #[tokio::test]
     async fn admit_writes_nothing_when_it_refuses() {
-        let (_dir, db) = on_disk().await;
+        let (dir, db) = on_disk().await;
         mint_and_record_root(&db, "wf-admit-nowrite", "def-a", "art-1", "main", 2, 3)
             .await
             .expect("mint and record");
-        let before = db
-            .admission_cells("wf-admit-nowrite")
-            .await
-            .expect("read the persisted admission row back");
-        assert!(before.len() >= 11, "got {before:?}");
+        drop(db);
+        let before = store_digest(&dir);
 
+        let db = reopen(&dir).await;
         let unminted = Uuid::new_v4().to_string();
         let err = admit(&db, &unminted, "main")
             .await
             .expect_err("nobody minted it");
         assert!(matches!(err, AdmissionError::NotAdmitted), "got {err:?}");
-
         assert_eq!(
             db.admission_by_capability_hash(&capability_hash(unminted.as_bytes()))
                 .await
                 .expect("lookup"),
             AdmissionLineage::Absent
         );
-        assert_eq!(
-            db.admission_cells("wf-admit-nowrite")
-                .await
-                .expect("read back again"),
-            before
-        );
+        drop(db);
+        assert_eq!(store_digest(&dir), before, "the refusal wrote to the store");
+
+        // Non-vacuity: a REAL admission does move the digest, so the equality above cannot pass
+        // because the observable never changes.
+        let db = reopen(&dir).await;
+        mint_and_record_root(
+            &db,
+            "wf-admit-nowrite-control",
+            "def-a",
+            "art-1",
+            "main",
+            2,
+            4,
+        )
+        .await
+        .expect("control admission");
+        drop(db);
+        assert_ne!(store_digest(&dir), before, "the digest never moves");
     }
 
     /// Two lineages behind one digest: picking either would grant a scope nobody proved.
@@ -391,6 +456,9 @@ mod tests {
 
     /// A branch name and an artifact id are user content, and the refusal travels into logs and
     /// `Debug` dumps. The column may be named; neither value may.
+    ///
+    /// EVERY link of the chain is read, not the top of it: a value placed in a `source()` reaches
+    /// the same logs, and a guard that stops at the outermost error would never see it.
     #[tokio::test]
     async fn admit_scope_refusal_names_the_column_and_never_either_value() {
         let (_dir, db) = on_disk().await;
@@ -409,7 +477,7 @@ mod tests {
         let err = admit(&db, &minted.token, "dev-s3cr3t-request")
             .await
             .expect_err("a foreign branch is a refusal");
-        let rendered = format!("{err} {err:?}");
+        let rendered = rendered_chain(&err);
         // Positive control: the rendering IS non-vacuous, so the negative below cannot pass
         // merely because nothing was rendered.
         assert!(rendered.contains("branch"), "vacuous rendering: {rendered}");
@@ -421,9 +489,12 @@ mod tests {
 
     /// A scope refusal must be as free of durable trace as any other — an attacker holding a
     /// real token for the wrong branch can provoke this arm at will.
+    ///
+    /// Same total observable as its sibling, and for the same reason: an inserted refusal row
+    /// carries an identity the test cannot know to look up.
     #[tokio::test]
     async fn admit_writes_nothing_when_it_refuses_a_foreign_branch() {
-        let (_dir, db) = on_disk().await;
+        let (dir, db) = on_disk().await;
         let minted = mint_and_record_root(
             &db,
             "wf-admit-scope-nowrite",
@@ -435,12 +506,10 @@ mod tests {
         )
         .await
         .expect("mint and record");
-        let before = db
-            .admission_cells("wf-admit-scope-nowrite")
-            .await
-            .expect("read the persisted admission row back");
-        assert!(before.len() >= 11, "got {before:?}");
+        drop(db);
+        let before = store_digest(&dir);
 
+        let db = reopen(&dir).await;
         let err = admit(&db, &minted.token, "dev")
             .await
             .expect_err("a foreign branch is a refusal");
@@ -448,13 +517,25 @@ mod tests {
             matches!(err, AdmissionError::ScopeMismatch { column } if column == "branch"),
             "got {err:?}"
         );
+        drop(db);
+        assert_eq!(store_digest(&dir), before, "the refusal wrote to the store");
 
-        assert_eq!(
-            db.admission_cells("wf-admit-scope-nowrite")
-                .await
-                .expect("read back again"),
-            before
-        );
+        // Non-vacuity: a REAL admission does move the digest, so the equality above cannot pass
+        // because the observable never changes.
+        let db = reopen(&dir).await;
+        mint_and_record_root(
+            &db,
+            "wf-admit-scope-nowrite-control",
+            "def-a",
+            "art-1",
+            "main",
+            5,
+            2,
+        )
+        .await
+        .expect("control admission");
+        drop(db);
+        assert_ne!(store_digest(&dir), before, "the digest never moves");
     }
 
     #[tokio::test]
