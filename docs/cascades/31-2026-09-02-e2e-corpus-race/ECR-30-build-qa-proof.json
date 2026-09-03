@@ -1,0 +1,33 @@
+{
+  "id": "ECR-30-build-qa-proof",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-30",
+  "objective": "Grade ECR-30: removes the Set dedup so readiness accounting is occurrence-keyed, replaces an unfalsifiable rationale with the effect, narrows the unaccounted docstring and adds the masking mechanism to the uncovered TIER, and deletes three HYLLA section 8 history comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-30",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

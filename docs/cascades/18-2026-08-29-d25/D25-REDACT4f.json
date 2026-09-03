@@ -1,0 +1,43 @@
+{
+  "id": "D25-REDACT4f",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the decoy carries the same bytes it is meant to be distinguished from",
+  "objective": "THE FIXTURE FIX WAS HALF RIGHT AND BOTH TWINS ARE CORRECT ABOUT DIFFERENT HALVES. The previous round added a DECOY authority arg so the pin map holds more than one entry, and its proof twin verified the decoy is NECESSARY -- without it the values().any() falsifier stays green. Keep that. But the falsification twin found the decoy is INSUFFICIENT for the property it was added to lock: it is pinned to THE SAME CONSTANT THE CANDIDATE CARRIES, so within the authority-arg axis the decoy value and this arg value are THE SAME BYTES, and an admission keyed by (arg, value) is indistinguishable from one keyed by value-anywhere-in-this-tool. Quantified: the two-entry condition holds in only 51 of 128 cells, and the declared leg reaches it in 3 of 64. A fixture that expresses the violation only sometimes locks only sometimes. THE COUNTEREXAMPLE THE MATRIX CANNOT SEE, and it has a real credential consequence: reduce admits to require contains_key(arg) AND values().any(w == value). An overlay pinning artifact_id to a scope string and branch to main then ADMITS a record presenting branch pinned to that artifact_id string, which HEAD refuses, and the value is written verbatim to mint.json. That is precisely the property the seam claims to hold. THE REPAIR IS SMALL AND NAMED: give the decoy its OWN distinct constant, and add a third assertion in the loop presenting the DECOY value on arg and asserting it is refused. AND RESTATE THE UNFIXABLE CLAIM, WHICH IS OVER-STRONG. The pragmatic half survives -- there is no clean lock for an exhaustive-but-unexercised match arm. The absolute half is FALSE: a source-text arm count via include_str! of this file is legal and NON-CIRCULAR, because it reads SYNTAX rather than the function semantics and so is not reading its answer off the thing it checks; and separately the drift class can be DELETED by deriving the expectation structurally with matches! and demoting the tag to a Debug label, which removes the parallel inventory entirely. Note carefully that the DOCSTRING is accurate and is NOT the defect -- the over-claim lived in the report and in my node framing. Restate it as: no lock exists that does not assert on source text or delete the tag machinery. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: a record presenting one authority argument value pinned under a DIFFERENT authority argument is REFUSED, and the matrix asserts it. Reducing admits to contains_key plus values().any is GREEN today, which is the finding.",
+    "GUARD, may only say NO: the arg-axis lock and both previously-red falsifiers stay red. REFUTING OBSERVATION: either going green again.",
+    "GUARD: the unfixable claim is restated as the precise pragmatic one, or a source-text arm count is landed. No sentence asserts an impossibility that has a counterexample."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED, baseline 207 reconciled BY NAME with cargo nextest list.",
+    "FALSIFIER, MUST GO RED: replace the admits body with a contains_key(arg) plus values().any(w == value) form. GREEN today, and it is the MAJOR.",
+    "FALSIFIER TWO, MUST STAY RED: the production harvest widened to a non-authority arg. Already red and must remain so."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

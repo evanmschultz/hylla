@@ -1,0 +1,48 @@
+{
+  "id": "D25-REDACT4e-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for D25-REDACT4e",
+  "objective": "Grade D25-REDACT4e: widens the exemption matrix's arg axis to include a non-authority arg that must be REFUSED, fixes the fixture overlay so a cross-arg bind is expressible, and repairs three docstrings. Falsifiers ONE and TWO flipped GREEN to RED; falsifier THREE remains GREEN with a claim that it is unfixable without defeating the check.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "207/207 passed, 6 skipped. Anchor 856d2585..d9249057, 4 hunks, gate.rs only.",
+      "C3/C4 confirmed RED BY ATTRIBUTION, not by colour: the firing assertion is gate.rs:1670-1678 with message 'declared pin/string on query'. Setup death ruled out STRUCTURALLY -- preconditions :1646-1656 and control :1658 never call from_overlay, whose first call is inside the loop at :1671. Collateral ruled out by rg: no policy anywhere pins query.",
+      "THE DECOY IS NECESSARY, VERIFIED not assumed: without it pins.get(hylla_search) is None on the query axis and falsifier TWO stays GREEN. C2 is load-bearing for C4.",
+      "C6 VERIFIED all three docstrings in BOTH directions, the first clean sweep in five rounds: the loud-failure claim is gone; the ordering sentence credits the BODY not the signature (reject_free_form_values :514 precedes File::create :521); and STATED LIMIT's SHAPE-and-IDENTITY matches admits exactly, no under- or over-statement.",
+      "C8 VERIFIED BY DIFF not by current state: hunk ranges 314-329, 1536-1549, 1590-1645, 1655-1670, so is_string :347, the Pin bind :362, the whole from_overlay/admits body :339-369 and admission_case :1518-1537 are untouched.",
+      "MINOR -- C2's phrase 'the pin map holds >=2 entries' is true of the tool args map always, but of the harvested inner map only when the candidate is itself a string Pin. Code correct, claim wording loose. The falsification twin quantified this: false in 77 of 128 cells.",
+      "INFO -- C3's 'production harvest widened' is unambiguous only if the widening was inside from_overlay's loop at :345; widening the AUTHORITY_REQUIRED constant itself would also touch :800/:814/:990 and could produce collateral. It was the loop.",
+      "rustfmt not on the QA allowlist; C7's fmt half routed upward to the orchestrator's xtask ci row rather than worked around."
+    ],
+    "ts": "2026-09-03T10:06:11Z"
+  }
+}

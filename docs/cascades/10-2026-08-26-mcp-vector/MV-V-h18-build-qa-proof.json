@@ -1,0 +1,52 @@
+{
+  "id": "MV-V-h18-build-qa-proof",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MV-V-h18",
+  "objective": "Grade MV-V-h18: floors the guard on the layer that actually asserts, kills the self-licence by stripping backticked spans before the vocabulary scan, and locks both previously-unobservable narrowings via a shared quantifiers helper. All three h17 falsifiers flipped GREEN to RED. Zero seam bytes changed.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h18",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "484/484 hylla-mcp PASS; 4/4 guard tests PASS by name at 70fee0f6",
+      "C7 VERIFIED, the load-bearing honesty claim: seam markers 1938/2273 identical in pre- AND post-image; all three hunk headers at old lines 2386/2412/2437, so lowest touched line is 2386 > 2273. Zero seam bytes changed, no governed sentence reworded. h17's launder pattern is STRUCTURALLY ABSENT from this round, not merely unobserved.",
+      "C1 VERIFIED and the floor is MEANINGFUL, not moved vacuity: independent loose vocabulary sweep finds exactly four /// hits (1950, 2024, 2233, 2237); three carry the word only inside a backticked UnusableBoundary::ALL and are stripped, so checked==1 at :2024, licensed by ACCEPTED_BOUNDARY_FORMS in its OWN sentence, walked at :2153. If that sentence is edited away, checked==0 and the assert at :2532 fires RED -- it does NOT silently drop to a vacuous pass.",
+      "C5 VERIFIED, the positive-control pattern holds BY CONSTRUCTION: :2447-2450 asserts equality against a literal NON-EMPTY vector, so a stub returning vec![] cannot pass.",
+      "C3 VERIFIED, one path not a mirror: guard calls quantifiers() at :2520, fixtures at :2445/:2449/:2459/:2463, and both call walked_domains(). No parallel implementation exists.",
+      "C6 VERIFIED by NAME off the built binary, delta derived from the diff rather than the total: exactly three added #[test] fns and zero removed. 481+3=484.",
+      "MINOR -- C8's category counts are WRONG: actual 11 vocab/fixture strings (claimed 6), 1 code .any( (claimed 2), 5 docstring lines (claimed 9). The substantive halves hold: sweep non-empty, exactly 19 hits, every one at file position >=2386 so none is governed prose.",
+      "MINOR -- UNDOCUMENTED SILENT BLINDNESS INTRODUCED BY h18: prose_outside_backticks at :2411-2413 uses step_by(2), so a sentence with an ODD backtick count inverts parity and the guard reads the INSIDE of spans as prose while real prose goes unscanned. backticked_spans documents this hazard at LINE level (:1894-1896) but prose_outside_backticks works on the SENTENCE unit, which sentences() can cut mid-span. Neither its docstring (:2403-2410) nor the residual (:2494-2502) mentions it. SAME HAZARD FAMILY THAT REFUTED h17 -- it survived the rewrite.",
+      "MINOR -- C8's claim that the remaining docstrings each name their locking fixture is false for one line: VOCABULARY's docstring at :2389-2390 names quantifiers(), not a fixture.",
+      "NIT -- checked>0 floors the assert layer, not the discriminating population; a licence present for an unrelated reason still increments it. Already disclosed at :2501-2502.",
+      "C4 SUSPECTED-BY-DERIVATION ONLY, stated as such: this persona holds no Edit so the three mutations were not re-executed here. The BUILDER executed all three and reported RED; the lens derived RED independently from bytes. Two routes agree, neither is the other's word.",
+      "Sibling WIP crates/hylla-harness/src/gate.rs is dirty but hylla-mcp has no hylla-harness dep, so this lane is NOT blocked by it -- lens checked rather than assumed."
+    ],
+    "ts": "2026-09-03T09:58:24Z"
+  }
+}

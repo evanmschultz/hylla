@@ -1,0 +1,46 @@
+{
+  "id": "MV-V-h20",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the strip and the domain walk both read text they do not understand",
+  "objective": "THREE OPEN h18 FINDINGS THE h19 BUILDER CORRECTLY LEFT ALONE, ALL THE SAME SHAPE: a helper reads text whose structure it does not model, and fails SILENTLY rather than loudly. ONE, ODD-BACKTICK PARITY IN THE STRIP. prose_outside_backticks splits on the backtick and takes every other piece, so on an ODD count every byte after the last backtick is DROPPED and a quantifier there is invisible. The hazard IS documented -- on backticked_spans, at the LINE level -- but the strip works on the SENTENCE unit, which the splitter can cut mid-span, and a span containing a period plus space gives each half an odd count. A CAVEAT DOES NOT FOLLOW THE CALLER THAT CHANGES ITS UNIT. Direction matters: this one is a silent MISS, which is worse than a false alarm because nothing reports it. Accept-vs-control pair: a seam doc line carrying a stray backtick before an unlicensed universal should be caught, and the same line without the backtick is the control. TWO, walked_domains MINTS A DOMAIN OUT OF A STRING LITERAL. It tracks block-comment depth but never string state, and harvests any physical line whose trim starts with the for keyword. A for-in line inside a multi-line string literal therefore becomes a walked domain, letting prose license itself against a loop that iterates nothing. The docstring discloses only the INVERSE hazard, that a comment token inside a string moves the depth counter. THREE, doc_paragraphs IS COVERED BY NO FIXTURE AT ALL. It decides WHAT TEXT IS SCANNED, which is upstream of every licence decision, and its only floor is a paragraph count. All three are in the layer that decides what is scanned and what licenses it -- h19 locked the DECISION and this droplet locks its INPUTS.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h19-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: a quantifier spelled after an odd number of backticks in its sentence is READ, not dropped. It is silently dropped today.",
+    "GUARD, may only say NO: a for-in line inside a string literal does not mint a walked domain. It does today.",
+    "GUARD: doc_paragraphs has at least one fixture that fails when it stops returning the seam prose."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, baseline 486 reconciled BY NAME with cargo nextest list.",
+    "FALSIFIER ONE, MUST GO RED: a seam doc line with a stray backtick ahead of an unlicensed universal. GREEN today, and it is the silent miss.",
+    "FALSIFIER TWO, CONTROL, MUST BE RED BEFORE AND AFTER: the same line with no backtick. This pair discriminates the parity defect from a general failure to detect.",
+    "FALSIFIER THREE, MUST GO RED: a for-in line inside a multi-line string literal plus a doc sentence licensed only by that fabricated domain. GREEN today."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

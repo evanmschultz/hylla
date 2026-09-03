@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-REDACT4e"
+    "D25-REDACT4e",
+    "D25-REDACT4f"
   ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"

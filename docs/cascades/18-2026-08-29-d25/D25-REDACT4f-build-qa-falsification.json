@@ -1,0 +1,35 @@
+{
+  "id": "D25-REDACT4f-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for D25-REDACT4f",
+  "objective": "Grade D25-REDACT4f: gives the decoy authority arg its own constant FAKE_DECOY_PIN, adds a third loop assertion presenting the decoy value on arg and asserting refusal, and restates the over-strong unfixable claim. Test-side only; admits and from_overlay bodies byte-identical to anchor.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

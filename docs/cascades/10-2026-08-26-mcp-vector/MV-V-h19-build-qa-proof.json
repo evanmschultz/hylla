@@ -1,0 +1,35 @@
+{
+  "id": "MV-V-h19-build-qa-proof",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MV-V-h19",
+  "objective": "Grade MV-V-h19: deletes the inverting checked>0 floor, extracts the decision into unlicensed(), moves liveness onto fixtures that own their text, and adds a control whose input places a backticked span AHEAD of the quantifier. Both acceptance observables reported to hold; 486/486.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h19",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
