@@ -36,7 +36,9 @@ use tokio::io::AsyncWriteExt;
 
 use crate::rundir::SeededRunDir;
 
-use lagom_core::{ArgPolicy, DriftError, ToolPolicy, merge, mint, project, validate};
+use lagom_core::{
+    ArgPolicy, DriftError, PolicySources, ToolPolicy, merge, mint, project, validate,
+};
 pub use lagom_core::{MintRecord, Policy, ResolvedPolicy, ToolDef, UpstreamCommand, refire};
 
 /// Filename of the persisted mint record inside `<rundir>/lagom/`.
@@ -183,6 +185,89 @@ pub enum GateError {
         /// What the persisted record actually carried.
         found: String,
     },
+
+    /// A [`MintRecord`] reaching the persist boundary carried environment
+    /// VALUES. `mint.json` is written whole, so any populated `env` becomes a
+    /// resolved credential on disk (HYLLA.md §12: key NAMES persist, values
+    /// stay in the environment and resolve at spawn time). Refused rather than
+    /// scrubbed — a silent drop discards the caller's declaration
+    /// (HYLLA.md §3 forbids default-coercion) and hides a caller still
+    /// expecting the child to receive it. Carries NAMES only; a value here
+    /// would leak exactly what the refusal exists to keep off disk.
+    #[error("mint record cannot persist env values; offending names: {vars:?}")]
+    EnvValuesNotPersistable {
+        /// NAMES of the populated `env` entries across every upstream leg.
+        /// Values deliberately omitted.
+        vars: Vec<String>,
+    },
+}
+
+/// The [`UpstreamCommand`] legs a persisted [`MintRecord`] serializes.
+///
+/// The env vec is reachable through `sources.upstream` AND `resolved.upstream`,
+/// and one `to_vec_pretty` writes both — one array feeding one check is why a leg
+/// cannot be guarded while its twin leaks into the same file.
+///
+/// Completeness is COMPILER-ENFORCED: the destructure below carries no rest
+/// pattern, so a new field on [`MintRecord`], [`PolicySources`] or
+/// [`ResolvedPolicy`] fails to build HERE until someone decides whether it can
+/// carry a credential. The trade, taken deliberately for a credential guard:
+/// these are upstream types from a pinned `lagom-core`, so a version bump adding
+/// a field breaks this build LOUDLY rather than opening a silent leak.
+///
+/// `dynamic_inputs` is bound `_` as a DECISION, not an omission: it is a
+/// free-form value written verbatim by the same serialization call and is NOT
+/// inspected by this guard, so "no credential on disk" stays a wider claim than
+/// "no env VALUE on disk". `run_id`, `config_paths` and `policy` carry no env
+/// table.
+fn upstream_legs(record: &MintRecord) -> [&UpstreamCommand; 2] {
+    let MintRecord {
+        run_id: _,
+        sources:
+            PolicySources {
+                config_paths: _,
+                upstream: sources_upstream,
+                dynamic_inputs: _,
+            },
+        resolved:
+            ResolvedPolicy {
+                policy: _,
+                upstream: resolved_upstream,
+            },
+    } = record;
+    [sources_upstream, resolved_upstream]
+}
+
+/// Refuse a record carrying environment VALUES, before anything is serialized
+/// or created.
+///
+/// [`UpstreamCommand`] is upstream, so no `serde(skip)` is available to us; the
+/// boundary we own is this one. Names are collected across the legs
+/// [`upstream_legs`] enumerates — compiler-enforced complete for the record —
+/// sorted and deduped so one refusal reports the whole offending set.
+///
+/// The leg itself is destructured with no rest pattern for the same reason: a
+/// second env-bearing field on [`UpstreamCommand`] fails to build rather than
+/// slipping past the check.
+fn reject_persisted_env(record: &MintRecord) -> Result<(), GateError> {
+    let mut vars: Vec<String> = upstream_legs(record)
+        .into_iter()
+        .flat_map(|leg| {
+            let UpstreamCommand {
+                command: _,
+                args: _,
+                env,
+            } = leg;
+            env.iter().map(|(name, _)| name.clone())
+        })
+        .collect();
+    vars.sort_unstable();
+    vars.dedup();
+    if vars.is_empty() {
+        Ok(())
+    } else {
+        Err(GateError::EnvValuesNotPersistable { vars })
+    }
 }
 
 /// A minted, persisted, seed-ready gate for one spawn — the bundle
@@ -224,10 +309,16 @@ pub fn mint_gate(
 /// H2) — this never races a half-created tree. Written pretty for auditability;
 /// the refire roundtrip is byte-identical at the [`ResolvedPolicy`] layer
 /// regardless of on-disk formatting.
+///
+/// Refuses with [`GateError::EnvValuesNotPersistable`] before any file is
+/// created when the record carries environment VALUES on either upstream leg —
+/// the record is written whole, so a populated `env` would be a credential on
+/// disk.
 pub async fn persist_mint(
     run: &SeededRunDir,
     record: &MintRecord,
 ) -> Result<Utf8PathBuf, GateError> {
+    reject_persisted_env(record)?;
     let path = run.lagom().join(MINT_FILE);
     let bytes = serde_json::to_vec_pretty(record).map_err(GateError::Serialize)?;
     let persist_err = |source: std::io::Error| GateError::Persist {
@@ -977,6 +1068,121 @@ mod tests {
         assert!(path.is_file(), "mint.json must exist at {path}");
     }
 
+    /// Obviously synthetic; never a real credential.
+    const FAKE_ENV_NAME: &str = "HYLLA_FAKE_TOKEN";
+    /// Obviously synthetic; never a real credential.
+    const FAKE_ENV_VALUE: &str = "placeholder-not-a-credential";
+
+    fn upstream_with_env() -> UpstreamCommand {
+        UpstreamCommand {
+            env: vec![(FAKE_ENV_NAME.into(), FAKE_ENV_VALUE.into())],
+            ..upstream()
+        }
+    }
+
+    /// Env on the `sources` leg ONLY — what a guard written against `resolved`
+    /// alone leaves leaking into the same file.
+    fn record_env_sources_only() -> MintRecord {
+        let mut r = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
+        r.sources.upstream = upstream_with_env();
+        r
+    }
+
+    /// Env on the `resolved` leg ONLY — the mirror case.
+    fn record_env_resolved_only() -> MintRecord {
+        let mut r = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
+        r.resolved.upstream = upstream_with_env();
+        r
+    }
+
+    /// ACCEPTANCE, EXECUTED AGAINST REAL DISK BYTES: an env value on EITHER leg
+    /// never reaches the persisted record.
+    ///
+    /// Two controls stop the absence assertion passing for the wrong reason.
+    /// First, the serializer is proved to WOULD emit that value from that leg.
+    /// Second, an env-free record is persisted through the production writer and
+    /// its path asserted equal to the one read back — so the bytes are read where
+    /// production actually writes, and a file that is simply not found is a loud
+    /// failure rather than an empty string that trivially lacks the value.
+    #[tokio::test]
+    async fn persisted_mint_bytes_carry_no_env_value_from_either_leg() {
+        for record in [record_env_sources_only(), record_env_resolved_only()] {
+            let serialized = serde_json::to_vec_pretty(&record).unwrap();
+            assert!(
+                String::from_utf8_lossy(&serialized).contains(FAKE_ENV_VALUE),
+                "oracle control: this leg must be serializable, else absence proves nothing"
+            );
+
+            let (_tmp, run) = seeded().await;
+            let path = run.lagom().join(MINT_FILE);
+            let clean = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
+            assert_eq!(
+                persist_mint(&run, &clean).await.unwrap(),
+                path,
+                "oracle control: production must write the record where this test reads it"
+            );
+
+            let err = persist_mint(&run, &record).await.unwrap_err();
+            assert!(
+                matches!(err, GateError::EnvValuesNotPersistable { .. }),
+                "got {err:?}"
+            );
+            let on_disk = tokio::fs::read(path.as_std_path())
+                .await
+                .expect("persisted record must exist; absence would make this oracle vacuous");
+            assert!(
+                !String::from_utf8_lossy(&on_disk).contains(FAKE_ENV_VALUE),
+                "env value reached {path}"
+            );
+        }
+
+        // Production route: `mint` copies one upstream into BOTH legs.
+        let (_tmp, run) = seeded().await;
+        let err = mint_and_seed(
+            &run,
+            "r",
+            &sealed_base(),
+            None,
+            upstream_with_env(),
+            "hylla",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, GateError::EnvValuesNotPersistable { .. }),
+            "got {err:?}"
+        );
+        // Ranged over the DIRECTORY, not a filename: a refused persist creates no
+        // file at all, so a rename cannot leave this asserting about the wrong one.
+        let lagom = run.lagom();
+        let mut entries = tokio::fs::read_dir(lagom.as_std_path()).await.unwrap();
+        assert!(
+            entries.next_entry().await.unwrap().is_none(),
+            "refused persist must create no file in {lagom}"
+        );
+    }
+
+    /// POSITIVE CONTROL on the refusal itself: it FIRES, and names the VARIABLE
+    /// and never its value.
+    #[tokio::test]
+    async fn persist_refusal_fires_and_names_variables_only() {
+        let (_tmp, run) = seeded().await;
+        let err = persist_mint(&run, &record_env_sources_only())
+            .await
+            .unwrap_err();
+        let GateError::EnvValuesNotPersistable { vars } = &err else {
+            panic!("expected EnvValuesNotPersistable, got {err:?}");
+        };
+        assert_eq!(vars, &vec![FAKE_ENV_NAME.to_string()]);
+        for rendered in [format!("{err}"), format!("{err:?}")] {
+            assert!(rendered.contains(FAKE_ENV_NAME), "must name the variable");
+            assert!(
+                !rendered.contains(FAKE_ENV_VALUE),
+                "refusal must never carry a value"
+            );
+        }
+    }
+
     /// ACCEPTANCE: mint → persist → refire roundtrip yields a byte-identical
     /// `ResolvedPolicy` (SPEC §8.2).
     #[tokio::test]
@@ -1133,7 +1339,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, GateError::Widen(_)), "got {err:?}");
         // No record written — the widening aborted before persist.
-        assert!(!run.lagom().join("mint.json").exists());
+        assert!(!run.lagom().join(MINT_FILE).exists());
     }
 
     // --- authority mint compiler (G14-D) ----------------------------------
