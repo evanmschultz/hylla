@@ -239,6 +239,9 @@ fn variant_tag(err: &McpError) -> &'static str {
     }
 }
 
+// HYLLA_DOC_SCAN_END — lib.rs checks this file's wire-name prose against the
+// registry down to here; inferring the stop from the module below is inexact.
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;

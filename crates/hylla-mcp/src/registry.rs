@@ -462,6 +462,9 @@ pub fn find(wire_name: &str) -> Option<&'static ToolSpec> {
     REGISTRY.iter().find(|t| t.wire_name == wire_name)
 }
 
+// HYLLA_DOC_SCAN_END — lib.rs checks this file's wire-name prose against the
+// registry down to here; inferring the stop from the module below is inexact.
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
