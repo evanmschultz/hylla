@@ -44,15 +44,23 @@ pub(crate) enum ToolError {
     /// rewriting what the user asked for is not a recovery.
     #[error(transparent)]
     Llm(#[from] hylla_llm::LlmError),
-    /// Vector retrieval cannot honour some part of the request. The vector
-    /// capability is HEAD-only and unpaged, so a historical pin, a carried
-    /// diff window or a resume cursor could only be silently dropped — the
-    /// input-was-ignored half of SPEC §1.1.22 NO SILENT CAPS.
-    #[error("vector mode cannot honour {detail}")]
+    /// Vector retrieval cannot honour one of the caller's request inputs. The
+    /// vector capability is HEAD-only and unpaged, so a historical pin, a
+    /// carried diff window or a resume cursor could only be silently dropped —
+    /// the input-was-ignored half of SPEC §1.1.22 NO SILENT CAPS. The refused
+    /// input travels as the [`VectorRefusal`] itself: a caller BRANCHES on it,
+    /// never on a substring of the rendered sentence.
+    #[error("vector mode cannot honour `{}` — {}", .refusal.param(), .refusal.why())]
     VectorModeUnsupported {
-        /// Which requested combination was refused.
-        detail: String,
+        /// Which inventoried input was refused.
+        refusal: VectorRefusal,
     },
+    /// The embedder answered the query with no vector at all. An upstream
+    /// contract violation, not an input the caller can amend — distinct from
+    /// [`ToolError::VectorModeUnsupported`] so a caller never retries by
+    /// changing a request that was never the problem.
+    #[error("the embedder returned no vector for the query")]
+    EmptyQueryEmbedding,
     /// The caller's [`crate::ScopeBinding`] rejected a write or a listed
     /// tool call.
     #[error(transparent)]
@@ -81,12 +89,26 @@ impl From<ToolError> for rmcp::ErrorData {
     /// via [`crate::McpError`]'s own conversion — reused verbatim rather than
     /// flattened, so a client that branches on `data.hylla_error` still sees
     /// `out-of-scope-write`/`tool-not-enabled`/`filtered-cycle-detected`
-    /// exactly as [`crate::McpError`] defines them. Every other variant maps
-    /// to a generic internal error: none of them are a case a well-behaved
-    /// client should retry-with-different-input, unlike the scope-typed ones.
+    /// exactly as [`crate::McpError`] defines them. A vector refusal carries
+    /// its own tag plus the refused wire param, because an MCP client sits
+    /// behind JSON and would otherwise have nothing but the rendered sentence
+    /// to branch on. Every other variant maps to a generic internal error:
+    /// none of them are a case a well-behaved client should
+    /// retry-with-different-input, unlike the tagged ones.
     fn from(err: ToolError) -> Self {
         match err {
             ToolError::Scope(inner) => inner.into(),
+            ToolError::VectorModeUnsupported { refusal } => rmcp::ErrorData::invalid_params(
+                ToolError::VectorModeUnsupported { refusal }.to_string(),
+                Some(serde_json::json!({
+                    "hylla_error": "vector-mode-unsupported",
+                    "refused_param": refusal.param(),
+                })),
+            ),
+            ToolError::EmptyQueryEmbedding => rmcp::ErrorData::internal_error(
+                ToolError::EmptyQueryEmbedding.to_string(),
+                Some(serde_json::json!({ "hylla_error": "empty-query-embedding" })),
+            ),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
@@ -235,36 +257,37 @@ pub struct VectorMode {
 /// against the surface agents read.
 macro_rules! vector_refusals {
     ($($variant:ident($param:literal) => $why:literal),+ $(,)?) => {
-        /// A retrieval predicate vector mode cannot honour. `VectorIndex::top_k`
+        /// A request input vector mode cannot honour. `VectorIndex::top_k`
         /// takes an embedding, a `k` and a scope and nothing else, so any of
-        /// these could only be dropped while the caller believes it filtered —
-        /// the input-was-ignored half of SPEC §1.1.22 NO SILENT CAPS. One
-        /// variant per predicate, each naming its own wire param: a catch-all
-        /// would tell a caller nothing it did not already know.
+        /// these could only be dropped while the caller believes it was
+        /// honoured — the input-was-ignored half of SPEC §1.1.22 NO SILENT
+        /// CAPS. One variant per wire param, and every refusal the vector arm
+        /// raises lives HERE rather than bespoke at its return site: the
+        /// inventory is what makes the advertised set and the raised set
+        /// provably the same.
+        /// Fieldless: the VARIANT is the whole discriminator, so no caller and
+        /// no raise site can pair one with a param it does not own.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum VectorRefusal {
             $(
                 #[doc = $why]
-                $variant {
-                    /// Wire param name the caller supplied.
-                    param: &'static str,
-                },
+                $variant,
             )+
         }
 
         impl VectorRefusal {
             /// Declaration-order inventory — the iterable the generated tool
             /// description is built from, never a hand-kept parallel list.
-            pub const ALL: &'static [Self] = &[$(Self::$variant { param: $param }),+];
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
 
             /// The refused wire param.
             pub const fn param(self) -> &'static str {
-                match self { $(Self::$variant { param } => param),+ }
+                match self { $(Self::$variant => $param),+ }
             }
 
             /// Why vector retrieval cannot honour it.
             pub const fn why(self) -> &'static str {
-                match self { $(Self::$variant { .. } => $why),+ }
+                match self { $(Self::$variant => $why),+ }
             }
         }
     };
@@ -275,23 +298,32 @@ vector_refusals! {
     Imports("imports") => "the imports facet is a reverse edge lookup, not a nearest-neighbour query",
     Language("language") => "top-k retrieval carries no language predicate; filtering after the fact would silently shrink k",
     Kind("kind") => "top-k retrieval carries no kind predicate; filtering after the fact would silently shrink k",
+    VersionRange("version_range") => "an unpaged HEAD-only top-k has no window to apply a diff range to",
+    Cursor("cursor") => "top-k returns one unpaged result set, so a resume cursor has nothing to resume",
+    VersionPin("version_pin") => "the vector index is HEAD-only; a pin behind HEAD could only be answered from HEAD",
 }
 
-/// First predicate `params` carries that vector retrieval cannot honour, in
-/// [`VectorRefusal::ALL`] declaration order.
+/// First inventoried input `params` carries that vector retrieval cannot
+/// honour, in [`VectorRefusal::ALL`] declaration order.
 ///
-/// Exhaustive match, not a hand-kept list: a variant added to the macro without
-/// a matching wire predicate fails to compile rather than becoming a refusal
-/// nothing ever raises.
+/// Ranges over the inventory rather than testing a remembered list, and the
+/// per-variant match is exhaustive: a variant added to the macro without a
+/// wire test fails to compile rather than becoming a refusal nothing raises.
+/// [`VectorRefusal::VersionPin`] is the one input no request alone decides —
+/// only comparing the resolved pin against HEAD does — so it is raised where
+/// that comparison happens.
 fn refused_vector_filter(params: &SearchParams) -> Option<VectorRefusal> {
     VectorRefusal::ALL
         .iter()
         .copied()
         .find(|refusal| match refusal {
-            VectorRefusal::Fields { .. } => !params.fields.is_empty(),
-            VectorRefusal::Imports { .. } => params.imports.is_some(),
-            VectorRefusal::Language { .. } => params.language.is_some(),
-            VectorRefusal::Kind { .. } => params.kind.is_some(),
+            VectorRefusal::Fields => !params.fields.is_empty(),
+            VectorRefusal::Imports => params.imports.is_some(),
+            VectorRefusal::Language => params.language.is_some(),
+            VectorRefusal::Kind => params.kind.is_some(),
+            VectorRefusal::VersionRange => params.version_range.is_some(),
+            VectorRefusal::Cursor => params.cursor.is_some(),
+            VectorRefusal::VersionPin => false,
         })
 }
 
@@ -401,9 +433,10 @@ impl HyllaServer {
                        requested snapshot pin. Supplying `mode` selects vector nearest-neighbour \
                        over persisted embeddings instead (one query, never a blend of both) and \
                        requires `mode.k`. Vector mode fails loud, never falling back to keyword, \
-                       on a corpus with no embeddings, a historical pin, a `version_range`, or a \
-                       `cursor`. It also refuses, rather than discards, every retrieval \
-                       predicate top-k cannot carry: `fields`, `imports`, `language`, `kind`."
+                       on a corpus with no embeddings. It also refuses, rather than discards, \
+                       every request input an unpaged HEAD-only top-k cannot carry: `fields`, \
+                       `imports`, `language`, `kind`, `version_range`, `cursor`, and a \
+                       `version_pin` behind HEAD."
     )]
     async fn hylla_search_tool(
         &self,
@@ -425,9 +458,7 @@ impl HyllaServer {
         if params.mode.is_some()
             && let Some(refusal) = refused_vector_filter(&params)
         {
-            return Err(ToolError::VectorModeUnsupported {
-                detail: format!("`{}` — {}", refusal.param(), refusal.why()),
-            });
+            return Err(ToolError::VectorModeUnsupported { refusal });
         }
         // Authority mandatory: the read is pinned to ONE artifact+branch at a
         // concrete snapshot BEFORE any storage touch — `bounded.at` (the
@@ -453,22 +484,6 @@ impl HyllaServer {
         let artifact_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let (hits, truncated, next_cursor) = match params.mode {
             Some(mode) => {
-                // `VectorIndex::top_k` takes no snapshot and no cursor, so every
-                // one of these would be answered from HEAD or dropped outright
-                // while the caller believes it was honoured.
-                if let Some(range) = params.version_range.as_deref() {
-                    return Err(ToolError::VectorModeUnsupported {
-                        detail: format!(
-                            "a version_range (`{range}`) — retrieval is unpaged HEAD-only"
-                        ),
-                    });
-                }
-                if params.cursor.is_some() {
-                    return Err(ToolError::VectorModeUnsupported {
-                        detail: "a resume cursor — top-k retrieval returns one unpaged result set"
-                            .to_string(),
-                    });
-                }
                 // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
                 // `@LATEST` through the one authority path, so a pin that already
                 // names HEAD (every lagom-pinned spawn) still succeeds.
@@ -477,10 +492,7 @@ impl HyllaServer {
                     .await?;
                 if head.at != bounded.at {
                     return Err(ToolError::VectorModeUnsupported {
-                        detail: format!(
-                            "a historical pin (`{}` resolves to {:?}, HEAD is {:?})",
-                            params.version_pin, bounded.at, head.at
-                        ),
+                        refusal: VectorRefusal::VersionPin,
                     });
                 }
                 let k = std::num::NonZeroU32::new(mode.k)
@@ -490,11 +502,10 @@ impl HyllaServer {
                     .embedder()
                     .embed(&[params.query.as_str()])
                     .await?;
-                let embedding = embedded.into_iter().next().ok_or_else(|| {
-                    ToolError::VectorModeUnsupported {
-                        detail: "an embedder that returned no vector for the query".to_string(),
-                    }
-                })?;
+                let embedding = embedded
+                    .into_iter()
+                    .next()
+                    .ok_or(ToolError::EmptyQueryEmbedding)?;
                 let hits = hylla_search::vector_search(
                     self.storage(),
                     &embedding,
@@ -897,17 +908,26 @@ mod tests {
         );
     }
 
-    /// One variant per discarded predicate, no catch-all: the caller must learn
-    /// WHICH param was refused.
+    /// One variant per refused input, no catch-all and no shared param: the
+    /// param is the machine-readable tag a wire caller branches on, so two
+    /// variants reporting the same one would collapse the branch.
     #[test]
-    fn vector_refusal_names_every_discarded_predicate_exactly_once() {
+    fn vector_refusal_names_every_refused_input_exactly_once() {
         let params: Vec<&str> = VectorRefusal::ALL.iter().map(|r| r.param()).collect();
         let mut sorted = params.clone();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(
             sorted,
-            ["fields", "imports", "kind", "language"],
+            [
+                "cursor",
+                "fields",
+                "imports",
+                "kind",
+                "language",
+                "version_pin",
+                "version_range"
+            ],
             "{params:?}"
         );
     }
@@ -1001,8 +1021,9 @@ mod tests {
         )
     }
 
-    /// Vector-mode params carrying exactly one refused predicate, applied by
-    /// `mutate` so each caller names its own wire param.
+    /// Vector-mode params carrying exactly one refused input, applied by
+    /// `mutate` so each caller names its own wire param. The corpus has no
+    /// schema, so any refusal that did NOT fire ahead of storage fails loud.
     async fn vector_refusal_error(mutate: impl FnOnce(&mut SearchParams)) -> ToolError {
         let mut params = SearchParams {
             mode: Some(VectorMode { k: 4 }),
@@ -1016,45 +1037,120 @@ mod tests {
             .expect_err("a discarded predicate must be refused, never dropped")
     }
 
-    /// The refusal names the offending param and its own reason — the reason is
-    /// unique per variant, so this pins WHICH variant fired, not just that one did.
-    fn assert_refused_by(err: &ToolError, expected: VectorRefusal) {
-        match err {
-            ToolError::VectorModeUnsupported { detail } => {
-                assert!(detail.contains(expected.param()), "{detail}");
-                assert!(detail.contains(expected.why()), "{detail}");
+    /// A vector-mode call pinned BEHIND head over a two-band corpus — the one
+    /// refusal no request alone decides, so it cannot share the params-only
+    /// driver above.
+    async fn historical_pin_error() -> ToolError {
+        let artifact = artifact();
+        let old = node_at(
+            &artifact,
+            "old.rs",
+            "code.Function",
+            "histprobe",
+            Snapshot::committed(1).unwrap(),
+        );
+        let new = node_at(
+            &artifact,
+            "new.rs",
+            "code.Function",
+            "histprobe",
+            Snapshot::committed(2).unwrap(),
+        );
+        server_with_bands(vec![old, new], ScopeBinding::unrestricted())
+            .await
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                ..params_at("histprobe", &artifact, "snapshot:1000000")
+            })
+            .await
+            .expect_err("a pin older than HEAD must never be answered from HEAD")
+    }
+
+    /// Drives `run_search` into `refusal`. Exhaustive on the inventory: a
+    /// variant added without a request that raises it fails to COMPILE, so
+    /// `ALL` cannot grow a member no return site can produce.
+    async fn raise_refusal(refusal: VectorRefusal) -> ToolError {
+        match refusal {
+            VectorRefusal::Fields => vector_refusal_error(|p| p.fields = vec!["name".into()]).await,
+            VectorRefusal::Imports => {
+                vector_refusal_error(|p| p.imports = Some("serde".into())).await
             }
-            other => panic!("expected a typed vector refusal, got {other:?}"),
+            VectorRefusal::Language => {
+                vector_refusal_error(|p| p.language = Some("rust".into())).await
+            }
+            VectorRefusal::Kind => {
+                vector_refusal_error(|p| p.kind = Some("code.Function".into())).await
+            }
+            VectorRefusal::VersionRange => {
+                vector_refusal_error(|p| {
+                    p.version_range = Some("snapshot:1000000..snapshot:1000000".into());
+                })
+                .await
+            }
+            VectorRefusal::Cursor => {
+                vector_refusal_error(|p| p.cursor = Some("opaque".into())).await
+            }
+            VectorRefusal::VersionPin => historical_pin_error().await,
         }
     }
 
+    /// THE ORACLE: every inventoried refusal reaches the caller as its OWN
+    /// matchable variant. Ranges over `ALL` rather than the conditions someone
+    /// remembered, and compares VARIANTS — a rendered-string check would pass
+    /// for any refusal whose message merely contains the needle.
     #[tokio::test]
-    async fn vector_refusal_fields_is_typed_and_precedes_all_work() {
-        let err = vector_refusal_error(|p| p.fields = vec!["name".into()]).await;
-        assert_refused_by(&err, VectorRefusal::Fields { param: "fields" });
+    async fn every_inventoried_refusal_reaches_the_caller_as_its_own_variant() {
+        for expected in VectorRefusal::ALL {
+            match raise_refusal(*expected).await {
+                ToolError::VectorModeUnsupported { refusal } => assert_eq!(
+                    refusal, *expected,
+                    "{expected:?} raised the wrong variant: {refusal:?}"
+                ),
+                other => panic!("expected a typed vector refusal for {expected:?}, got {other:?}"),
+            }
+        }
     }
 
-    #[tokio::test]
-    async fn vector_refusal_imports_is_typed_and_precedes_all_work() {
-        let err = vector_refusal_error(|p| p.imports = Some("serde".into())).await;
-        assert_refused_by(&err, VectorRefusal::Imports { param: "imports" });
+    /// The variant must survive the JSON boundary an MCP client actually reads:
+    /// a tagged `hylla_error` plus the refused param, so the client branches on
+    /// a field instead of parsing the sentence. Distinctness is asserted here
+    /// too — a shared tag collapses the branch the variants exist to give.
+    #[test]
+    fn every_refusal_reaches_the_wire_as_a_distinct_tagged_param() {
+        let mut tags: Vec<String> = Vec::new();
+        for refusal in VectorRefusal::ALL {
+            let wire: rmcp::ErrorData =
+                ToolError::VectorModeUnsupported { refusal: *refusal }.into();
+            let payload = wire.data.expect("a vector refusal carries branch data");
+            assert_eq!(
+                payload["hylla_error"], "vector-mode-unsupported",
+                "{payload}"
+            );
+            assert_eq!(payload["refused_param"], refusal.param(), "{payload}");
+            tags.push(payload["refused_param"].to_string());
+        }
+        let total = tags.len();
+        tags.sort();
+        tags.dedup();
+        assert_eq!(
+            tags.len(),
+            total,
+            "two refusals share one wire tag: {tags:?}"
+        );
     }
 
-    #[tokio::test]
-    async fn vector_refusal_language_is_typed_and_precedes_all_work() {
-        let err = vector_refusal_error(|p| p.language = Some("rust".into())).await;
-        assert_refused_by(&err, VectorRefusal::Language { param: "language" });
+    /// An embedder returning no vector is NOT a request the caller can amend,
+    /// so it must not arrive wearing the refusal tag that invites a retry.
+    #[test]
+    fn an_empty_query_embedding_is_tagged_apart_from_a_refusal() {
+        let wire: rmcp::ErrorData = ToolError::EmptyQueryEmbedding.into();
+        let payload = wire.data.expect("branch data");
+        assert_eq!(payload["hylla_error"], "empty-query-embedding", "{payload}");
     }
 
-    #[tokio::test]
-    async fn vector_refusal_kind_is_typed_and_precedes_all_work() {
-        let err = vector_refusal_error(|p| p.kind = Some("code.Function".into())).await;
-        assert_refused_by(&err, VectorRefusal::Kind { param: "kind" });
-    }
-
-    /// Arms the STORAGE observer: with no refused predicate the identical call
-    /// reaches the schema-less corpus and fails there. Without this the four
-    /// tests above could pass over a storage nothing ever touched.
+    /// Arms the STORAGE observer: with no refused input the identical call
+    /// reaches the schema-less corpus and fails there. Without this the ranged
+    /// oracle above could pass over a storage nothing ever touched.
     #[tokio::test]
     async fn vector_refusal_storage_observer_is_armed() {
         let err = observed_server(false)
@@ -1128,9 +1224,9 @@ mod tests {
     }
 
     /// Asserts the served description names `refusal`'s param — what a caller
-    /// can observe before spending a call on a predicate that is refused. The
+    /// can observe before spending a call on an input that is refused. The
     /// per-variant REASON is not asserted here: it reaches the caller through
-    /// the typed error, and duplicating four sentences into the string every
+    /// the typed error, and duplicating every sentence into the string every
     /// agent loads would buy staleness, not clarity.
     fn assert_description_names(refusal: VectorRefusal) {
         let description = routed_search_description();
@@ -1139,26 +1235,6 @@ mod tests {
             "`{}` is refused but unadvertised: {description}",
             refusal.param()
         );
-    }
-
-    #[test]
-    fn description_advertises_the_fields_refusal() {
-        assert_description_names(VectorRefusal::Fields { param: "fields" });
-    }
-
-    #[test]
-    fn description_advertises_the_imports_refusal() {
-        assert_description_names(VectorRefusal::Imports { param: "imports" });
-    }
-
-    #[test]
-    fn description_advertises_the_language_refusal() {
-        assert_description_names(VectorRefusal::Language { param: "language" });
-    }
-
-    #[test]
-    fn description_advertises_the_kind_refusal() {
-        assert_description_names(VectorRefusal::Kind { param: "kind" });
     }
 
     /// `#[tool(description = ...)]` takes a literal (rmcp-macros parses it as a
@@ -1171,14 +1247,14 @@ mod tests {
         }
     }
 
-    /// The refusals the vector arm raises WITHOUT an inventory entry — each one
-    /// is bespoke in `run_search`, so only this keeps the advertised set total.
+    /// The one loud vector failure that is NOT an inventoried input refusal:
+    /// a corpus carrying no vectors at all, which surfaces as
+    /// `SearchError::VectorUnavailable` from storage rather than from the
+    /// inventory — so only this keeps the advertised set total.
     #[test]
-    fn description_still_advertises_the_head_only_refusals() {
+    fn description_still_advertises_the_vector_less_corpus_failure() {
         let description = routed_search_description();
-        for named in ["no embeddings", "historical pin", "version_range", "cursor"] {
-            assert!(description.contains(named), "{named}: {description}");
-        }
+        assert!(description.contains("no embeddings"), "{description}");
     }
 
     /// `mode` selects the vector path; the typed refusal on a vector-less
@@ -1340,33 +1416,15 @@ mod tests {
     /// answered from HEAD while the caller believes it asked for history.
     #[tokio::test]
     async fn hylla_search_vector_mode_rejects_a_historical_pin() {
-        let artifact = artifact();
-        let old = node_at(
-            &artifact,
-            "old.rs",
-            "code.Function",
-            "histprobe",
-            Snapshot::committed(1).unwrap(),
-        );
-        let new = node_at(
-            &artifact,
-            "new.rs",
-            "code.Function",
-            "histprobe",
-            Snapshot::committed(2).unwrap(),
-        );
-        let server = server_with_bands(vec![old, new], ScopeBinding::unrestricted()).await;
-
-        let err = server
-            .run_search(SearchParams {
-                mode: Some(VectorMode { k: 4 }),
-                ..params_at("histprobe", &artifact, "snapshot:1000000")
-            })
-            .await
-            .expect_err("a pin older than HEAD must never be answered from HEAD");
+        let err = historical_pin_error().await;
         assert!(
-            matches!(err, ToolError::VectorModeUnsupported { ref detail } if detail.contains("historical pin")),
-            "expected a typed historical-pin refusal, got {err:?}"
+            matches!(
+                err,
+                ToolError::VectorModeUnsupported {
+                    refusal: VectorRefusal::VersionPin
+                }
+            ),
+            "expected the typed VersionPin refusal, got {err:?}"
         );
     }
 
@@ -1387,7 +1445,12 @@ mod tests {
             .await
             .expect_err("a carried version_range must be refused, never dropped");
         assert!(
-            matches!(range_err, ToolError::VectorModeUnsupported { ref detail } if detail.contains("version_range")),
+            matches!(
+                range_err,
+                ToolError::VectorModeUnsupported {
+                    refusal: VectorRefusal::VersionRange
+                }
+            ),
             "got {range_err:?}"
         );
 
@@ -1400,7 +1463,12 @@ mod tests {
             .await
             .expect_err("a carried cursor must be refused, never ignored");
         assert!(
-            matches!(cursor_err, ToolError::VectorModeUnsupported { ref detail } if detail.contains("cursor")),
+            matches!(
+                cursor_err,
+                ToolError::VectorModeUnsupported {
+                    refusal: VectorRefusal::Cursor
+                }
+            ),
             "got {cursor_err:?}"
         );
     }
