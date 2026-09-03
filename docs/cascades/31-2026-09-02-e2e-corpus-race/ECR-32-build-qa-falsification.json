@@ -1,0 +1,33 @@
+{
+  "id": "ECR-32-build-qa-falsification",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-32",
+  "objective": "Grade ECR-32: LiteralSpan now carries its compiled pattern and discounting applies only to spans whose pattern is bound-checked, so the discounting set and the bound-checked set are the same predicate over the same array. Falsifier RED across three viewports, control GREEN. Evidence at docs/evidence/ECR32_*.txt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-32",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

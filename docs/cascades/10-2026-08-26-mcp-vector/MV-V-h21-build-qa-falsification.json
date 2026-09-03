@@ -1,0 +1,35 @@
+{
+  "id": "MV-V-h21-build-qa-falsification",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for MV-V-h21",
+  "objective": "Grade MV-V-h21: deletes a byte-false claim rather than rewording it, locks the spelling enumeration in both directions, and adds a fixture whose escaped-quote parity differs with and without the escape machinery. 492 to 493 by name; diff sweep for quantifiers came back EMPTY. Evidence at docs/evidence/MV-V-h21_*.txt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h21",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
