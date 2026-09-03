@@ -314,16 +314,18 @@ fn carries_text(value: &Value) -> bool {
 /// for THAT tool: an arg NAME alone is a string comparison, and the same name on
 /// an unrelated tool would carry an arbitrary caller value straight to disk.
 ///
-/// [`persist_mint`] takes one, so the check that justifies the exemption is
-/// ordered BEFORE the write by the signature rather than by a caller running a
-/// post-hoc detector. `None` admits nothing: a mint with no authority overlay is
-/// refused all text.
+/// [`persist_mint`] takes one by PARAMETER, so the justification is in hand
+/// before the write rather than being a detector some caller runs against bytes
+/// already fsynced. The signature only makes it available; the ORDER is a body
+/// property, held by [`reject_free_form_values`] preceding `File::create`.
+/// `None` admits nothing: a mint with no authority overlay is refused all text.
 ///
 /// STATED LIMIT: [`AuthorityAdmission::from_overlay`] takes ANY [`Policy`], so
 /// the admitted triples are whatever the caller passed — a hand-built policy, or
 /// a caller's own declared scope carrying secret material, is indistinguishable
-/// here. What this type bounds is the SHAPE of an exemption, and only that:
-/// a string-valued [`ArgPolicy::Pin`] on an [`AUTHORITY_REQUIRED`] arg.
+/// here. What this type bounds is an exemption's SHAPE and its IDENTITY: a
+/// string-valued [`ArgPolicy::Pin`] on an [`AUTHORITY_REQUIRED`] arg, carrying
+/// exactly the value that tool's own overlay pinned for that same arg.
 #[derive(Debug, Clone, Default)]
 pub struct AuthorityAdmission {
     pins: BTreeMap<String, BTreeMap<&'static str, Value>>,
@@ -1534,8 +1536,14 @@ mod tests {
         }
     }
 
-    /// The arms [`admission_case`] enumerates. Equality against the matrix's own
-    /// tags fails loudly when an arm is added there and left unexercised here.
+    /// The arms [`admission_case`] enumerates, written BY HAND so the matrix
+    /// cannot read its answer off the thing it checks.
+    ///
+    /// A new upstream arm is forced in one step away, by the compiler: both
+    /// [`admission_case`] and [`carries_text`] match with no wildcard, so E0004
+    /// lands in the test target before this list is ever consulted. Equality
+    /// against the candidate-derived tags catches the other direction — a
+    /// candidate dropped or duplicated in [`admission_candidates`].
     const ADMISSION_TAGS: [&str; 16] = [
         "pin/string",
         "pin/null",
@@ -1582,27 +1590,56 @@ mod tests {
         ]
     }
 
-    /// `authority_base` with one arg policy declared on its kept tool.
+    /// A FREE-TEXT arg of the upstream tool: declared in `authority_upstream`'s
+    /// schema, absent from [`AUTHORITY_REQUIRED`]. A pin here is caller payload
+    /// wearing an arg name, so it is the arg conjunct's negative side.
+    const FREE_TEXT_ARG: &str = "query";
+
+    /// The arg axis the matrix ranges over: every authority arg, plus the free
+    /// one that must be REFUSED whatever shape it carries.
+    const ADMISSION_ARGS: [&str; 4] = [ARG_ARTIFACT_ID, ARG_BRANCH, ARG_VERSION_PIN, FREE_TEXT_ARG];
+
+    /// `authority_base` with `arg` declared on its kept tool, ALONGSIDE a decoy
+    /// authority arg pinned to the same string.
+    ///
+    /// The decoy is what makes a cross-arg bind EXPRESSIBLE. `authority_base`
+    /// declares zero args, so a single-insert overlay leaves at most one pin per
+    /// tool and an admission that searched the tool's entry by VALUE alone would
+    /// be indistinguishable from one keyed by `(arg, value)`. With two entries,
+    /// presenting the decoy's value on the OTHER arg is a site the pin never
+    /// fixed.
     fn overlay_with(arg: &str, policy: ArgPolicy) -> Policy {
         let mut p = authority_base();
-        p.tools
+        let tool = p
+            .tools
             .get_mut("hylla_search")
-            .expect("authority base keeps `hylla_search`")
-            .args
-            .insert(arg.to_string(), policy);
+            .expect("authority base keeps `hylla_search`");
+        let decoy = AUTHORITY_REQUIRED
+            .into_iter()
+            .find(|a| *a != arg)
+            .expect("AUTHORITY_REQUIRED holds more than one arg");
+        tool.args
+            .insert(decoy.to_string(), ArgPolicy::Pin(json!(FAKE_SCOPE_PIN)));
+        tool.args.insert(arg.to_string(), policy);
         p
     }
 
     /// ACCEPTANCE: the exemption admits ONLY a string-valued [`ArgPolicy::Pin`]
-    /// on an authority arg — the whole admitted domain, ranged over rather than
-    /// sampled, across every `ArgPolicy` arm × every `Value` arm × every
-    /// authority arg.
+    /// on an authority arg carrying that arg's own pinned value — all three
+    /// conjuncts, ranged over rather than sampled, across every `ArgPolicy` arm ×
+    /// every `Value` arm × an arg axis that includes a NON-authority arg.
+    ///
+    /// The arg conjunct needs the negative side or it is untested: an
+    /// authority-only axis never presents a site that must be refused, and
+    /// [`authority_upstream`] declares [`FREE_TEXT_ARG`] free, so a pin there
+    /// would carry caller payload into `mint.json` verbatim.
     ///
     /// Two independent narrowings, so neither can be dropped silently. DECLARED:
     /// the overlay declares the shape itself, so a non-string pin never becomes
     /// an admitted scope. PRESENTED: the overlay pins the string and the record
     /// presents each shape carrying that same value, so a default equal to the
-    /// pin is still refused.
+    /// pin is still refused. [`overlay_with`]'s decoy adds a second pin per tool,
+    /// so a value present under a DIFFERENT arg cannot admit this one.
     #[test]
     fn exemption_admits_only_a_string_valued_pinned_authority_arg() {
         let candidates = admission_candidates();
@@ -1618,9 +1655,16 @@ mod tests {
             "duplicate candidate"
         );
 
-        for arg in AUTHORITY_REQUIRED {
+        assert!(
+            !AUTHORITY_REQUIRED.contains(&FREE_TEXT_ARG),
+            "control: the refused arg axis must be a NON-authority arg"
+        );
+
+        for arg in ADMISSION_ARGS {
+            let authority = AUTHORITY_REQUIRED.contains(&arg);
             for candidate in &candidates {
-                let (tag, want) = admission_case(candidate);
+                let (tag, shape_admits) = admission_case(candidate);
+                let want = shape_admits && authority;
 
                 let declared = overlay_with(arg, candidate.clone());
                 assert_eq!(
