@@ -304,17 +304,74 @@ fn carries_text(value: &Value) -> bool {
     }
 }
 
+/// The exact `(tool, arg, value)` authority pins a persist may write verbatim —
+/// the ONLY exemption from the categorical any-text refusal, and its whole bound.
+///
+/// The exempt values must reach `mint.json`: they ARE the spawn's pinned scope,
+/// and [`refire`] reproduces the projection from those bytes. So the exemption
+/// cannot be dropped — it must instead be bounded by a PROPERTY of the value.
+/// That property is identity with what [`compile_authority_overlay`] pinned for
+/// THAT tool: an arg NAME alone is a string comparison, and the same name on an
+/// unrelated tool would carry an arbitrary caller value straight to disk.
+///
+/// Constructible only from the intended overlay, and [`persist_mint`] takes one,
+/// so the check that justifies the exemption is ordered BEFORE the write by the
+/// signature rather than by a caller running a post-hoc detector. `None` admits
+/// nothing: a mint with no authority overlay is refused all text.
+///
+/// STATED LIMIT: a caller that puts secret material in its OWN declared
+/// `artifact_id`, `branch` or snapshot pins that value here through its own
+/// overlay, and is indistinguishable at this boundary.
+#[derive(Debug, Clone, Default)]
+pub struct AuthorityAdmission {
+    pins: BTreeMap<String, BTreeMap<&'static str, Value>>,
+}
+
+impl AuthorityAdmission {
+    /// Admit exactly the string-scalar [`AUTHORITY_REQUIRED`] pins `overlay`
+    /// compiles. A non-string pinned to an authority arg is NOT admitted — the
+    /// compiler emits scalars, so anything else is payload wearing the name.
+    #[must_use]
+    pub fn from_overlay(overlay: Option<&Policy>) -> Self {
+        let mut pins: BTreeMap<String, BTreeMap<&'static str, Value>> = BTreeMap::new();
+        let Some(overlay) = overlay else {
+            return Self { pins };
+        };
+        for (tool, tool_policy) in &overlay.tools {
+            for arg in AUTHORITY_REQUIRED {
+                if let Some(ArgPolicy::Pin(value)) = tool_policy.args.get(arg)
+                    && value.is_string()
+                {
+                    pins.entry(tool.clone())
+                        .or_default()
+                        .insert(arg, value.clone());
+                }
+            }
+        }
+        Self { pins }
+    }
+
+    /// Whether this exact pin is the admitted scope identity. [`ArgPolicy::Default`]
+    /// is never admitted: the compiler pins, so a default carrying an authority arg
+    /// name is not the compiled scope.
+    fn admits(&self, tool: &str, arg: &str, arg_policy: &ArgPolicy) -> bool {
+        let ArgPolicy::Pin(value) = arg_policy else {
+            return false;
+        };
+        self.pins
+            .get(tool)
+            .and_then(|args| args.get(arg))
+            .is_some_and(|want| want == value)
+    }
+}
+
 /// Collect the `tool`/`arg` sites where a policy's free-form values carry text.
 ///
 /// Nothing bounds a [`ArgPolicy::Pin`]/[`ArgPolicy::Default`] value, so text
 /// there is refused CATEGORICALLY — never by guessing whether it looks like a
-/// credential, which would sample the very cases it needs to catch. The one
-/// exemption is a plain string scalar pinned to an arg of
-/// [`AUTHORITY_REQUIRED`]: those are compiled by [`compile_authority_overlay`]
-/// from the caller's declared [`SpawnScope`] identity and bound by
-/// [`verify_authority_pins`], so they are the spawn's scope, not payload.
-/// STATED LIMIT: a caller that puts secret material in its own `artifact_id`,
-/// `branch` or snapshot is indistinguishable here and is NOT covered.
+/// credential, which would sample the very cases it needs to catch. The single
+/// exemption is whatever `admitted` covers, and nothing else; see
+/// [`AuthorityAdmission`] for its bound and its stated limit.
 ///
 /// [`ToolPolicy`] is destructured with no rest pattern and both enums matched
 /// with no wildcard, so a new upstream field or arm fails to build until someone
@@ -325,7 +382,12 @@ fn carries_text(value: &Value) -> bool {
 /// downstream tool name, integrator-authored description text, a regex — not
 /// free-form JSON. This guard does not inspect them, and they remain a way text
 /// reaches `mint.json`.
-fn free_form_text_sites(policy: &Policy, origin: &str, sites: &mut Vec<String>) {
+fn free_form_text_sites(
+    policy: &Policy,
+    origin: &str,
+    admitted: &AuthorityAdmission,
+    sites: &mut Vec<String>,
+) {
     for (tool, tool_policy) in &policy.tools {
         let ToolPolicy {
             presence: _,
@@ -336,9 +398,7 @@ fn free_form_text_sites(policy: &Policy, origin: &str, sites: &mut Vec<String>) 
         for (arg, arg_policy) in args {
             let offends = match arg_policy {
                 ArgPolicy::Pin(value) | ArgPolicy::Default(value) => {
-                    let scope_identity =
-                        AUTHORITY_REQUIRED.contains(&arg.as_str()) && value.is_string();
-                    !scope_identity && carries_text(value)
+                    !admitted.admits(tool, arg, arg_policy) && carries_text(value)
                 }
                 ArgPolicy::Constrain(Constraint::Enum(values)) => values.iter().any(carries_text),
                 ArgPolicy::Constrain(Constraint::Range { .. } | Constraint::Pattern(_)) => false,
@@ -363,14 +423,22 @@ fn free_form_text_sites(policy: &Policy, origin: &str, sites: &mut Vec<String>) 
 /// byte-identically. [`Policy`] ignores unknown fields, so parsing alone would
 /// silently drop the very payload being hunted; a value that does not
 /// round-trip is refused on the strict any-text rule instead.
-fn reject_free_form_values(record: &MintRecord) -> Result<(), GateError> {
+fn reject_free_form_values(
+    record: &MintRecord,
+    admitted: &AuthorityAdmission,
+) -> Result<(), GateError> {
     let mut sites: Vec<String> = Vec::new();
-    free_form_text_sites(&record.resolved.policy, "resolved.policy", &mut sites);
+    free_form_text_sites(
+        &record.resolved.policy,
+        "resolved.policy",
+        admitted,
+        &mut sites,
+    );
 
     let dynamic = &record.sources.dynamic_inputs;
     match serde_json::from_value::<Policy>(dynamic.clone()) {
         Ok(policy) if serde_json::to_value(&policy).is_ok_and(|round| &round == dynamic) => {
-            free_form_text_sites(&policy, "sources.dynamic_inputs", &mut sites);
+            free_form_text_sites(&policy, "sources.dynamic_inputs", admitted, &mut sites);
         }
         _ if carries_text(dynamic) => sites.push("sources.dynamic_inputs".to_string()),
         _ => {}
@@ -428,12 +496,18 @@ pub fn mint_gate(
 /// text in either free-form JSON path
 /// ([`GateError::FreeFormValuesNotPersistable`]) — the record is written whole,
 /// so both would be a credential on disk.
+///
+/// `admitted` is the ONLY exemption from the text refusal and is taken by
+/// PARAMETER: the exemption's justification cannot be a check some caller runs
+/// afterwards against the bytes already fsynced, so the bound must be in hand
+/// before the first byte is written.
 pub async fn persist_mint(
     run: &SeededRunDir,
     record: &MintRecord,
+    admitted: &AuthorityAdmission,
 ) -> Result<Utf8PathBuf, GateError> {
     reject_persisted_env(record)?;
-    reject_free_form_values(record)?;
+    reject_free_form_values(record, admitted)?;
     let path = run.lagom().join(MINT_FILE);
     let bytes = serde_json::to_vec_pretty(record).map_err(GateError::Serialize)?;
     let persist_err = |source: std::io::Error| GateError::Persist {
@@ -552,7 +626,10 @@ pub async fn mint_and_seed(
     server_name: &str,
 ) -> Result<MintedGate, GateError> {
     let record = mint_gate(run_id, base, overlay, upstream)?;
-    let record_path = persist_mint(run, &record).await?;
+    // The exemption's bound is compiled from the SAME overlay this mint resolved,
+    // so it is established before the write rather than detected after it.
+    let admitted = AuthorityAdmission::from_overlay(overlay);
+    let record_path = persist_mint(run, &record, &admitted).await?;
     let mcp_seed = seed_mcp_config(server_name, &record_path, &record.resolved.upstream);
     Ok(MintedGate {
         record,
@@ -1143,6 +1220,12 @@ mod tests {
         ]
     }
 
+    /// No authority overlay ⇒ nothing exempt: the strict any-text rule applies
+    /// whole, which is what every non-authority persist here is asserting about.
+    fn no_admission() -> AuthorityAdmission {
+        AuthorityAdmission::from_overlay(None)
+    }
+
     async fn seeded() -> (tempfile::TempDir, SeededRunDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let base = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
@@ -1178,7 +1261,7 @@ mod tests {
     async fn persist_writes_to_rundir_lagom_mint_json() {
         let (_tmp, run) = seeded().await;
         let record = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
-        let path = persist_mint(&run, &record).await.unwrap();
+        let path = persist_mint(&run, &record, &no_admission()).await.unwrap();
         assert_eq!(path, run.lagom().join("mint.json"));
         assert!(path.is_file(), "mint.json must exist at {path}");
     }
@@ -1232,12 +1315,14 @@ mod tests {
             let path = run.lagom().join(MINT_FILE);
             let clean = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
             assert_eq!(
-                persist_mint(&run, &clean).await.unwrap(),
+                persist_mint(&run, &clean, &no_admission()).await.unwrap(),
                 path,
                 "oracle control: production must write the record where this test reads it"
             );
 
-            let err = persist_mint(&run, &record).await.unwrap_err();
+            let err = persist_mint(&run, &record, &no_admission())
+                .await
+                .unwrap_err();
             assert!(
                 matches!(err, GateError::EnvValuesNotPersistable { .. }),
                 "got {err:?}"
@@ -1282,7 +1367,7 @@ mod tests {
     #[tokio::test]
     async fn persist_refusal_fires_and_names_variables_only() {
         let (_tmp, run) = seeded().await;
-        let err = persist_mint(&run, &record_env_sources_only())
+        let err = persist_mint(&run, &record_env_sources_only(), &no_admission())
             .await
             .unwrap_err();
         let GateError::EnvValuesNotPersistable { vars } = &err else {
@@ -1352,12 +1437,14 @@ mod tests {
             let path = run.lagom().join(MINT_FILE);
             let clean = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
             assert_eq!(
-                persist_mint(&run, &clean).await.unwrap(),
+                persist_mint(&run, &clean, &no_admission()).await.unwrap(),
                 path,
                 "oracle control: production must write the record where this test reads it"
             );
 
-            let err = persist_mint(&run, &record).await.unwrap_err();
+            let err = persist_mint(&run, &record, &no_admission())
+                .await
+                .unwrap_err();
             assert!(
                 matches!(err, GateError::FreeFormValuesNotPersistable { .. }),
                 "got {err:?}"
@@ -1377,7 +1464,7 @@ mod tests {
     #[tokio::test]
     async fn free_form_refusal_fires_and_names_sites_only() {
         let (_tmp, run) = seeded().await;
-        let err = persist_mint(&run, &record_free_form_policy_pin())
+        let err = persist_mint(&run, &record_free_form_policy_pin(), &no_admission())
             .await
             .unwrap_err();
         let GateError::FreeFormValuesNotPersistable { sites } = &err else {
@@ -1408,9 +1495,93 @@ mod tests {
             !record.sources.dynamic_inputs.is_null(),
             "control: the overlay must actually reach dynamic_inputs"
         );
-        persist_mint(&run, &record)
-            .await
-            .expect("authority pins are the declared scope, not free-form payload");
+        persist_mint(
+            &run,
+            &record,
+            &AuthorityAdmission::from_overlay(Some(&compiled.overlay)),
+        )
+        .await
+        .expect("authority pins are the declared scope, not free-form payload");
+    }
+
+    /// ACCEPTANCE, EXECUTED AGAINST REAL DISK BYTES: an authority arg NAME does
+    /// not admit a value — only the exact pin the intended overlay compiled does,
+    /// and the admission is in hand before the write.
+    ///
+    /// Two shapes an arg-name comparison would have waved through: the name on a
+    /// tool the overlay never pinned, and the pinned tool's arg carrying a value
+    /// the overlay never compiled. Both are the same observable — the placeholder
+    /// is absent from the persisted bytes.
+    ///
+    /// Locks the ORDER as well as the bound: the refusal precedes file creation,
+    /// so running it after the persist lands the placeholder on disk and the last
+    /// assertion fires. Same two controls as the sibling oracles — the serializer
+    /// is proved to WOULD emit the placeholder, and a clean record is persisted
+    /// through the production writer with its path asserted equal to the one read
+    /// back, so a missing file fails loudly rather than trivially lacking a value.
+    #[tokio::test]
+    async fn authority_arg_name_alone_admits_nothing_to_disk() {
+        let compiled =
+            compile_authority_overlay(&scope_snap(5), &authority_base(), &authority_upstream())
+                .unwrap();
+        let admitted = AuthorityAdmission::from_overlay(Some(&compiled.overlay));
+        let minted =
+            || mint_gate("r", &authority_base(), Some(&compiled.overlay), upstream()).unwrap();
+
+        let unpinned_tool = {
+            let mut r = minted();
+            let mut tp = r.resolved.policy.tools["hylla_search"].clone();
+            tp.args.clear();
+            tp.args.insert(
+                ARG_ARTIFACT_ID.to_string(),
+                ArgPolicy::Pin(json!(FAKE_PIN_VALUE)),
+            );
+            r.resolved.policy.tools.insert("notes".to_string(), tp);
+            r
+        };
+        let unpinned_value = {
+            let mut r = minted();
+            r.resolved
+                .policy
+                .tools
+                .get_mut("hylla_search")
+                .expect("authority base keeps `hylla_search`")
+                .args
+                .insert(
+                    ARG_BRANCH.to_string(),
+                    ArgPolicy::Pin(json!(FAKE_PIN_VALUE)),
+                );
+            r
+        };
+
+        for record in [unpinned_tool, unpinned_value] {
+            let serialized = serde_json::to_vec_pretty(&record).unwrap();
+            assert!(
+                String::from_utf8_lossy(&serialized).contains(FAKE_PIN_VALUE),
+                "oracle control: this shape must be serializable, else absence proves nothing"
+            );
+
+            let (_tmp, run) = seeded().await;
+            let path = run.lagom().join(MINT_FILE);
+            assert_eq!(
+                persist_mint(&run, &minted(), &admitted).await.unwrap(),
+                path,
+                "oracle control: production must write the record where this test reads it"
+            );
+
+            let err = persist_mint(&run, &record, &admitted).await.unwrap_err();
+            assert!(
+                matches!(err, GateError::FreeFormValuesNotPersistable { .. }),
+                "got {err:?}"
+            );
+            let on_disk = tokio::fs::read(path.as_std_path())
+                .await
+                .expect("persisted record must exist; absence would make this oracle vacuous");
+            assert!(
+                !String::from_utf8_lossy(&on_disk).contains(FAKE_PIN_VALUE),
+                "unadmitted authority pin reached {path}"
+            );
+        }
     }
 
     /// ACCEPTANCE: mint → persist → refire roundtrip yields a byte-identical
@@ -1420,7 +1591,7 @@ mod tests {
         let (_tmp, run) = seeded().await;
         let record =
             mint_gate("r", &sealed_base(), Some(&narrowing_overlay()), upstream()).unwrap();
-        let path = persist_mint(&run, &record).await.unwrap();
+        let path = persist_mint(&run, &record, &no_admission()).await.unwrap();
 
         let loaded = load_mint(&path).await.unwrap();
         let refired = refire(&loaded);
@@ -1440,7 +1611,7 @@ mod tests {
     async fn refire_is_deterministic_across_retries() {
         let (_tmp, run) = seeded().await;
         let record = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
-        let path = persist_mint(&run, &record).await.unwrap();
+        let path = persist_mint(&run, &record, &no_admission()).await.unwrap();
         let a = refire(&load_mint(&path).await.unwrap());
         let b = refire(&load_mint(&path).await.unwrap());
         assert_eq!(
