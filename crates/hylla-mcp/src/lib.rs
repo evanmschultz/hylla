@@ -1885,9 +1885,17 @@ mod tests {
         names
     }
 
-    /// The raw claim surface. Shared so a coverage floor counts the SAME spans
-    /// the resolver judges — a second span-splitter could drift and report
-    /// coverage the oracle never had.
+    /// The raw claim surface, WIDER than what [`documented_wire_names`] judges:
+    /// it keeps the `::` paths and globs the resolver skips. Shared so a reach
+    /// anchor is asserted against the SAME bytes the resolver reads — a second
+    /// splitter could drift and anchor prose no oracle ever sees.
+    ///
+    /// Reads a line at a time, and takes a line only when its text OPENS with
+    /// `doc_marker`. Two consequences: a span wrapped across lines is dropped
+    /// and an odd backtick count shifts the parity of the rest of that line; and
+    /// a comment trailing code, or a block-comment line that does not itself
+    /// open with the marker, is not read — a fabricated name written there is
+    /// outside this oracle.
     fn backticked_spans<'a>(
         block: &'a str,
         doc_marker: &'a str,
@@ -1927,38 +1935,440 @@ mod tests {
         }
     }
 
+    /// Whitespace-stripped line. A gate is recognised by SHAPE, not by one
+    /// spelling: rustc accepts `# [cfg(test)]`, `#[cfg( test )]` and any
+    /// indented form, and a literal match is blind to each of them.
+    fn squash(line: &str) -> String {
+        line.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// True when a squashed attribute body, taken up to its `]`, is a `cfg`
+    /// whose predicate holds under `test` and nothing else.
+    ///
+    /// `all(`/`any(` wrappers peel because a single-predicate wrapper is the
+    /// same gate written longer, and a trailing comma inside one is legal Rust.
+    /// A wrapper carrying MORE than one predicate is rejected: `any(test, unix)`
+    /// gates a shipped item while `all(test, unix)` gates a test one, and
+    /// separating them needs the paren nesting a text scan does not track.
+    /// Rejecting leaves the region longer than the shipped items, which is the
+    /// cost [`gates_a_test_module`] states.
+    fn is_test_only_cfg(attr: &str) -> bool {
+        let Some(args) = attr.strip_prefix("#[cfg(") else {
+            return false;
+        };
+        let mut predicate = args;
+        while let Some(rest) = predicate
+            .strip_prefix("all(")
+            .or_else(|| predicate.strip_prefix("any("))
+        {
+            predicate = rest;
+        }
+        let Some(rest) = predicate.strip_prefix("test") else {
+            return false;
+        };
+        rest.chars().all(|c| c == ')' || c == ',')
+    }
+
+    /// Comment text removed from one line, `depth` carrying block nesting into
+    /// the next. Comments are whitespace to rustc, so an item's tokens read
+    /// across them; a scan that treats a comment as item text mistakes a gated
+    /// module for something else and stops seeing the gate.
+    ///
+    /// Nesting is tracked because Rust nests block comments. No string state,
+    /// so a delimiter inside a literal is read as a delimiter — the same cost
+    /// [`shipped_region`] states, paid consistently.
+    fn strip_comments(line: &str, depth: &mut usize) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek()) {
+                ('/', Some('/')) if *depth == 0 => break,
+                ('/', Some('*')) => {
+                    chars.next();
+                    *depth += 1;
+                }
+                ('*', Some('/')) if *depth > 0 => {
+                    chars.next();
+                    *depth -= 1;
+                }
+                _ if *depth == 0 => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The gated item's own token run, gathered from the text after the
+    /// attribute's `]` and the lines below it.
+    ///
+    /// rustc lets an item's tokens span lines, so a visibility keyword or a doc
+    /// comment written on its own line puts `mod` out of reach of a per-line
+    /// read — and a gate that goes unseen is what ENLARGES the region. Gathering
+    /// stops at the brace or semicolon closing the head, or once the run is
+    /// longer than the widest module head (`pub(in path) mod name`), so the walk
+    /// is bounded by the text rather than by a chosen line count. Attribute
+    /// lines are skipped: rustc permits any number between a gate and its item.
+    fn item_head_after_gate(tail: &str, rest: &[&str]) -> String {
+        let mut depth = 0usize;
+        let mut head = strip_comments(tail, &mut depth).trim().to_string();
+        for line in rest {
+            if head.contains('{') || head.contains(';') || head.split_whitespace().count() >= 4 {
+                break;
+            }
+            let text = strip_comments(line, &mut depth);
+            let squashed = squash(&text);
+            if squashed.is_empty() || squashed.starts_with('#') {
+                continue;
+            }
+            if !head.is_empty() {
+                head.push(' ');
+            }
+            head.push_str(text.trim());
+        }
+        head
+    }
+
+    /// A `mod` ITEM opening a token run. `pub` and a following parenthesised
+    /// scope are stripped first, which covers `pub`, `pub(crate)`, `pub(self)`,
+    /// `pub(super)` and `pub(in path)`. The keyword must then end at a token
+    /// boundary, or `modular!();` reads as a module and cuts the region at a
+    /// macro call.
+    fn opens_a_module(head: &str) -> bool {
+        let trimmed = head.trim_start();
+        let after_vis = match trimmed.strip_prefix("pub").map(str::trim_start) {
+            Some(rest) => match rest.strip_prefix('(') {
+                Some(scope) => match scope.find(')') {
+                    Some(end) => &scope[end + 1..],
+                    None => return false,
+                },
+                None => rest,
+            },
+            None => trimmed,
+        };
+        after_vis
+            .trim_start()
+            .strip_prefix("mod")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    }
+
+    /// True when `lines[0]` opens a `cfg` gate whose predicate holds under
+    /// `test` alone and whose gated item is a module — the shape that separates
+    /// a file's shipped items from its test prose.
+    ///
+    /// The predicate must BE `test` rather than contain it: `cfg(not(test))`,
+    /// `cfg_attr(test, …)` and `cfg(feature = "testing")` gate SHIPPED items, so
+    /// cutting the region on one hard-fails a legitimate edit while naming a
+    /// cause that is not the real one. The gated item must be a module because
+    /// `#[cfg(test)] use …` gates an import, leaving the prose around it shipped.
+    ///
+    /// The attribute is joined across lines until it closes, because rustc lets
+    /// one span several and a per-line match would miss it. The item below it is
+    /// read RAW through [`item_head_after_gate`], because [`squash`] welds
+    /// `mod tests` into `modtests` and destroys the token boundary
+    /// [`opens_a_module`] needs.
+    ///
+    /// Text matching over lines, NOT a Rust parse, so its reach is bounded. The
+    /// bounds identified so far read as NOT a gate: an attribute macro that
+    /// EXPANDS to one, and a multi-predicate `all(`/`any(` wrapper. Each of
+    /// those leaves the scanned region longer than the file's shipped items,
+    /// which is why [`shipped_region`] treats a file with no detected gate as a
+    /// hard failure rather than scanning it whole. What IS recognised is pinned
+    /// by
+    /// [`a_test_module_gate_is_recognised_by_shape_not_by_spelling`].
+    fn gates_a_test_module(lines: &[&str]) -> bool {
+        let mut head = squash(lines[0]);
+        if !head.starts_with('#') {
+            return false;
+        }
+        let mut consumed = 1usize;
+        while !head.contains(']') && consumed < lines.len() {
+            head.push_str(&squash(lines[consumed]));
+            consumed += 1;
+        }
+        let Some(close) = head.find(']') else {
+            return false;
+        };
+        if !is_test_only_cfg(&head[..close]) {
+            return false;
+        }
+        let tail = lines[consumed - 1]
+            .split_once(']')
+            .map_or("", |(_, rest)| rest);
+        opens_a_module(&item_head_after_gate(tail, &lines[consumed..]))
+    }
+
     /// Test prose deliberately names retired coinages in order to assert their
     /// absence, so only the shipped region carries wire-name claims.
+    ///
+    /// Every line is visited and a second detection panics wherever it sits, so
+    /// the recorded cut is the first one and it moves only through a hard
+    /// failure. Enlargement comes instead from a gate this scan fails to DETECT,
+    /// which folds test prose into the counted population; that is why
+    /// [`gates_a_test_module`] matches by shape. Where a file carries one gate
+    /// and it goes unseen, no cut is recorded and the expect below fires.
+    ///
+    /// Lines are read as TEXT with no lexical state, so text that merely SPELLS
+    /// a gate is one — quoted, inside a macro body and commented out are the
+    /// carriers seen so far, and the reach is the SPELLING rather than that
+    /// list. The false positive is ACCEPTED rather than fixed: tracking string
+    /// and comment state across a whole file needs a Rust lexer hand-rolled
+    /// inside a test helper, more code to get wrong than the defect it removes.
+    /// The cost is paid where it lands — the message ranges over text that reads
+    /// as a gate instead of naming one carrier, so the author is not sent
+    /// hunting a `cfg` attribute that is not there. Pinned by
+    /// [`text_that_merely_spells_a_gate_is_read_as_a_second_gate`].
     fn shipped_region(src: &str) -> &str {
-        src.split_once("\n#[cfg(test)]")
-            .expect("the file separates its shipped items from its test module")
-            .0
+        let lines: Vec<&str> = src.split_inclusive('\n').collect();
+        let mut cut = None;
+        let mut offset = 0usize;
+        for (i, line) in lines.iter().enumerate() {
+            if gates_a_test_module(&lines[i..]) {
+                assert!(
+                    cut.is_none(),
+                    "a second `cfg(test)` module gate would move the cut and \
+                     re-scope the prose this scan claims. This scan reads lines \
+                     as text with no lexical state, so the second one need not \
+                     be an attribute at all: any text that reads as a gate \
+                     counts as one, whatever carries it. Change the text that \
+                     reads as a gate, or move it out of this file"
+                );
+                cut = Some(offset);
+            }
+            offset += line.len();
+        }
+        &src[..cut.expect("the file separates its shipped items from its test module")]
+    }
+
+    /// The ANCHOR surface: spans opening with the wire-name prefix. WIDER than
+    /// what [`documented_wire_names`] resolves, which additionally skips `::`
+    /// paths — so a Rust path may anchor a region it names no tool in. That is
+    /// deliberate, and it is what makes `error.rs` anchorable at all. A bare
+    /// `hylla` crate mention and a `hylla-` hyphenated path are outside the
+    /// prefix, so neither anchors anything.
+    fn wire_name_spans<'a>(
+        prose: &'a str,
+        doc_marker: &'a str,
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        backticked_spans(prose, doc_marker).filter(|span| span.starts_with("hylla_"))
+    }
+
+    /// Whitespace inside a gate does not hide it, and an attribute gating a
+    /// SHIPPED item is not mistaken for one.
+    ///
+    /// The gate arm ranges over the token boundaries of `#[cfg(test)]` — each
+    /// insertion point in turn, and a newline at each — rather than over a chosen
+    /// spelling, because the blind spot found here was one space. A spelling
+    /// earns a place below by compiling under rustc, never by argument.
+    #[test]
+    fn a_test_module_gate_is_recognised_by_shape_not_by_spelling() {
+        for boundary in [1usize, 2, 5, 6, 10, 11] {
+            let mut spaced = String::from("#[cfg(test)]");
+            spaced.insert(boundary, ' ');
+            assert!(
+                gates_a_test_module(&[spaced.as_str(), "mod t {"]),
+                "`{spaced}` is a cfg(test) module gate rustc accepts"
+            );
+            let split = String::from("#[cfg(test)]");
+            let (head, tail) = split.split_at(boundary);
+            assert!(
+                gates_a_test_module(&[head, tail, "mod t {"]),
+                "`{head}` / `{tail}` is a cfg(test) module gate rustc accepts"
+            );
+        }
+        for indent in ["", " ", "    ", "\t"] {
+            let gate = format!("{indent}#[cfg(all(test))]");
+            assert!(
+                gates_a_test_module(&[gate.as_str(), "mod t {"]),
+                "`{gate}` is a cfg(test) module gate rustc accepts"
+            );
+        }
+        // A single-predicate wrapper, and a trailing comma inside one, are the
+        // same gate spelled longer. rustc compiles each and runs the module's
+        // tests, so failing to see one folds that module's prose into the
+        // scanned region.
+        for wrapper in [
+            "#[cfg(all(test))]",
+            "#[cfg(any(test))]",
+            "#[cfg(all(test,))]",
+            "#[cfg(any(test,))]",
+            "#[cfg(all(any(test)))]",
+        ] {
+            assert!(
+                gates_a_test_module(&[wrapper, "mod t {"]),
+                "`{wrapper}` holds only under test and gates a module"
+            );
+        }
+        // Visibility is orthogonal to whether the item is a module; every form
+        // rustc accepts on a `mod` must leave the gate visible.
+        for vis in [
+            "",
+            "pub ",
+            "pub(crate) ",
+            "pub(self) ",
+            "pub(super) ",
+            "pub(in crate) ",
+        ] {
+            let item = format!("{vis}mod t {{");
+            assert!(
+                gates_a_test_module(&["#[cfg(test)]", item.as_str()]),
+                "`{item}` is a module however its visibility is spelled"
+            );
+        }
+        // rustc treats a visibility keyword, a doc comment and a comment as
+        // whitespace around ONE item, so an item's tokens reach across lines.
+        // Every row below was compiled: absent from a `--crate-type lib` build,
+        // present under `--test`, and its `#[test]` fn processed by libtest. So
+        // failing to see one folds a real test module's prose into the region.
+        for item in [
+            &["pub", "mod t {"][..],
+            &["pub(crate)", "mod t {"][..],
+            &["/// why", "mod t {"][..],
+            &["// why", "mod t {"][..],
+            &["/* why */", "mod t {"][..],
+            &["/* why", "still why */", "mod t {"][..],
+            &["/* a /* b */ c */", "mod t {"][..],
+            &["/* why */ mod t {"][..],
+            &["/// why", "pub", "mod t {"][..],
+        ] {
+            let mut lines = vec!["#[cfg(test)]"];
+            lines.extend_from_slice(item);
+            assert!(
+                gates_a_test_module(&lines),
+                "{item:?} is a module whose tokens reach across lines; rustc \
+                 gates it in under test"
+            );
+        }
+        // Each row is kept out by ONE identified check. The first two gate a
+        // MODULE and are excluded by the `test`-itself predicate; `cfg_attr` is
+        // excluded earlier still, by not being a `cfg` attribute at all; the
+        // next two carry a `test` predicate and are excluded by the module
+        // requirement; the last carries both a `test` predicate and a `mod`
+        // PREFIX, and is excluded only by the token boundary after `mod`.
+        for (shipped, item) in [
+            ("#[cfg(not(test))]", "mod t {"),
+            ("#[cfg(feature = \"testing\")]", "mod t {"),
+            ("#[cfg_attr(test, allow(dead_code))]", "mod t {"),
+            ("#[cfg(test)] use std::fmt::Debug;", "pub fn f() {}"),
+            ("#[cfg(test)]", "pub fn f() {}"),
+            ("#[cfg(test)]", "modular!();"),
+        ] {
+            assert!(
+                !gates_a_test_module(&[shipped, item]),
+                "`{shipped}` / `{item}` is not a test-module gate; cutting the \
+                 region here would hard-fail a legitimate edit under a cause \
+                 that is not the real one"
+            );
+        }
+    }
+
+    /// Recognising a gate and CUTTING at it are separate properties, and the
+    /// second is what this scan sells. Asserted on sources whose test prose
+    /// would enter the counted population if the item's tokens put `mod` out of
+    /// reach, since that prose is where retired coinages are named on purpose.
+    #[test]
+    fn a_gate_whose_item_spans_lines_cuts_above_the_test_prose() {
+        for item in [
+            "pub\nmod tests",
+            "/// why\nmod tests",
+            "/* why */\nmod tests",
+        ] {
+            let src = format!(
+                "pub fn shipped() {{}}\n#[cfg(test)]\n{item} {{\n    // `hylla_retired_coinage`\n}}\n"
+            );
+            assert_eq!(
+                shipped_region(&src),
+                "pub fn shipped() {}\n",
+                "the cut must sit above `{item}`, or test prose is counted as \
+                 shipped prose"
+            );
+        }
+    }
+
+    /// The accepted cost of reading lines as text: a gate spelled inside other
+    /// text is indistinguishable from the item it spells. Ranged over the
+    /// carriers rather than one of them, because a message naming the quoted
+    /// case sends the author of a commented-out module hunting a string that is
+    /// not there — the misattributed cause, not the extra detection, is the
+    /// harm. Pinned so the ruling is executable.
+    #[test]
+    fn text_that_merely_spells_a_gate_is_read_as_a_second_gate() {
+        const QUOTED: &str =
+            "const Q: &str = \"\n#[cfg(test)]\nmod quoted {\n\";\n#[cfg(test)]\nmod tests {}\n";
+        const COMMENTED: &str = "/*\n#[cfg(test)]\nmod old {}\n*/\n#[cfg(test)]\nmod tests {}\n";
+        for carrier in [QUOTED, COMMENTED] {
+            let panic = std::panic::catch_unwind(|| shipped_region(carrier))
+                .expect_err("a second spelled gate is a hard failure");
+            let message = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .expect("the assertion panics with a static message");
+            assert!(
+                message.contains("any text that reads as a gate counts as one"),
+                "the failure must range over carriers, not name one: {message}"
+            );
+        }
     }
 
     /// `registry.rs` and `error.rs` name tools in module headers, variant docs
     /// and inline array comments — prose no header oracle reads, where a dotted
     /// or globbed spelling is invisible to a filter matching only the
-    /// underscored form. Scans every comment form in each file's shipped region
-    /// so a fabricated name fails the build at the span that writes it.
+    /// underscored form. A fabricated name in that prose fails the build at the
+    /// span that writes it.
+    ///
+    /// Scope is the shipped region of each file, and within it the comment form
+    /// [`backticked_spans`] reads: a line OPENING with `//`. A comment trailing
+    /// code, and a block-comment line that does not itself open that way, are
+    /// outside it.
     #[test]
     fn every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry() {
-        // Floors are an empty-scan tripwire only: a filter that selects nothing
-        // exits green and is indistinguishable from a clean pass.
-        const SOURCES: &[(&str, &str, usize)] = &[
-            ("registry.rs", include_str!("registry.rs"), 14),
-            ("error.rs", include_str!("error.rs"), 3),
+        // Each anchor is the file's deepest `hylla_`-prefixed span, and the
+        // assertion below holds it in that position rather than merely present.
+        // Presence alone leaves a gap: a span added below the anchor makes the
+        // anchor no longer deepest, and a truncation stopping between them then
+        // drops judged spans while the anchor still matches. A floor cannot hold
+        // the position either — one equal to today's measure passes again as
+        // soon as a span is added and the deepest one is lost.
+        //
+        // The cost is churn: a new `hylla_` span below an anchor fails here and
+        // the anchor must move to it. That is the coverage boundary changing,
+        // and the failure names it.
+        //
+        // AN ESCAPE STAYS OPEN, and it is composed rather than exotic. No
+        // `hylla_` span sits below the anchor in either file, so a truncation
+        // ending anywhere between the anchor and the real gate drops nothing
+        // this scan counts: the anchor is still deepest, the assertion still
+        // matches, and a claim written into that band is never resolved. A
+        // count-based floor moves no more than `last()` does here, for the same
+        // reason. Nothing in this test closes that.
+        //
+        // error.rs yields NO resolvable names: its spans are globs and a `::`
+        // path, so `assert_registered` there iterates zero times and cannot
+        // fail. Its anchor is a `::` path, which `wire_name_spans` keeps and
+        // `documented_wire_names` skips. Its coverage is that anchor plus the
+        // dotted-form and glob-family assertions inside `documented_wire_names`.
+        const SOURCES: &[(&str, &str, &str)] = &[
+            (
+                "registry.rs",
+                include_str!("registry.rs"),
+                "hylla_shadow_delete",
+            ),
+            (
+                "error.rs",
+                include_str!("error.rs"),
+                "hylla_settings::SettingsDb::lsp_set",
+            ),
         ];
 
-        for (path, src, floor) in SOURCES {
+        for (path, src, deepest) in SOURCES {
             let prose = shipped_region(src);
             assert_registered(&documented_wire_names(prose, "//"), path);
-            let claims = backticked_spans(prose, "//")
-                .filter(|span| span.starts_with("hylla_"))
-                .count();
-            assert!(
-                claims >= *floor,
-                "{path} yielded {claims} wire-name spans against a floor of \
-                 {floor}: the scan stopped reaching the prose"
+            assert_eq!(
+                wire_name_spans(prose, "//").last(),
+                Some(*deepest),
+                "{path}: `{deepest}` is no longer the deepest `hylla_` span in \
+                 the scanned region — the scan stopped short of it, it was \
+                 deleted or renamed, or a newer span sits below it and the prose \
+                 between them is unguarded"
             );
         }
     }
