@@ -61,17 +61,20 @@ import { expect, test } from "@playwright/test";
  *
  * TIER, STATED HONESTLY: `LEDGER` makes the FILE set total, and within a
  * claimant every recovered literal is bound-checked and every unaccounted
- * readiness OCCURRENCE is declared — occurrences, not distinct texts, so a
- * second hit repeating a declared entry's bytes still has to be declared.
+ * readiness MATCH START is declared — one entry per `renderer` position paired
+ * with its lazily-nearest `ready`, not per distinct text. So a second hit
+ * repeating a declared entry's bytes still has to be declared, and two
+ * readiness pairs sharing one `renderer` are one entry, not two.
  * What remains uncovered is readiness asserted without both literal words
  * inside `READINESS_CLAIM`'s forty-character single-line window: split across
  * lines, assembled at runtime from fragments, routed through a variable or a
  * computed property, or spelled in any encoding that never puts those bytes
  * near each other. UNCOVERED TOO, and it is a masking mechanism rather than an
- * absence: an assertion sited so close after a recovered literal's own
- * `renderer` that the lazy terminator lands on the literal's own `ready`. That
- * hit is then wholly contained, so it is discounted, and no later start
- * recovers it — a later start needs a fresh `renderer`. THAT SET IS NOT
+ * absence: an assertion whose asserting `ready` sits after a recovered literal
+ * while the only `renderer` within the window is that literal's OWN. The match
+ * starting at that `renderer` terminates lazily on the literal's own `ready`,
+ * wholly inside the span, so it is discounted, and the later `ready` never
+ * pairs — a fresh match start needs a fresh `renderer`. THAT SET IS NOT
  * ENUMERABLE HERE and this file does not pretend otherwise — enumerating it
  * is recognising arbitrary computation, which is the reason the checks below
  * are bookkeeping rather than recognition. A non-match remains evidence of
@@ -107,12 +110,14 @@ interface Claimant {
   readonly matchers: number;
   /**
    * Every `READINESS_CLAIM` hit in the code that no recovered literal wholly
-   * contains, ONE ENTRY PER OCCURRENCE, sorted — a repeat of an entry already
-   * listed is a separate assertion and gets its own entry. A hit reaching out
-   * of a literal into live code lands here only when its lazy terminator lies
-   * OUTSIDE the literal; a nearer `ready` inside makes the hit contained and
-   * therefore discounted, which the header's uncovered set names. Each entry is
-   * text a reviewer read and judged to assert nothing.
+   * contains, ONE ENTRY PER MATCH START, sorted — a repeat of an entry already
+   * listed is a separate assertion and gets its own entry. The discount is
+   * CONTAINMENT, so it is a claim about BOTH endpoints: a literal discounts a
+   * hit only when it starts at or before that hit AND ends at or after it.
+   * A hit straddling a literal's boundary therefore lands here in EITHER
+   * direction — one starting in live code and terminating inside the literal
+   * as much as one starting inside and reaching out. Each entry is text a
+   * reviewer read and judged to assert nothing.
    */
   readonly unaccounted: readonly string[];
 }
@@ -429,10 +434,12 @@ function claimants(): Array<readonly [string, Claimant]> {
 }
 
 /**
- * Readiness text no recovered literal wholly contains, one entry per
- * OCCURRENCE, sorted. Keyed on occurrences because the accounting claim ranges
- * over them: collapsing equal texts would let a second, genuinely asserting hit
- * ride in on an already-declared benign entry. Starts step one byte at a time
+ * Readiness text no recovered literal wholly contains, one entry per MATCH
+ * START, sorted. Keyed on match starts rather than distinct texts because the
+ * accounting claim ranges over them: collapsing equal texts would let a second,
+ * genuinely asserting hit ride in on an already-declared benign entry. The
+ * containment test consults BOTH endpoints, so a hit straddling a span in
+ * either direction survives it. Starts step one byte at a time
  * rather than resuming past each hit, so overlapping hits are EACH classified
  * against the spans instead of only the leftmost. Comments are out of scope —
  * a comment asserts nothing, and requiring every explanatory sentence to be
