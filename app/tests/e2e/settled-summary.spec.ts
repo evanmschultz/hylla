@@ -20,8 +20,12 @@ import { expect, test } from "@playwright/test";
  * and `export`, a type annotation, `let`, a rename or an unusual indent change
  * nothing. WITHIN a claimant file, selection is behavioural: a literal is in
  * scope when it accepts the summary carrying the readiness term and rejects the
- * same summary carrying a different one, which admits readiness matchers and
- * excludes shape-only ones.
+ * same summary carrying a different one. That admits readiness matchers written
+ * against the whole summary and excludes shape-only ones — but it ALSO excludes
+ * a genuine readiness matcher anchored or scoped so it refuses the whole
+ * summary, `/^renderer: ready/` among them. Selection is therefore not a
+ * judgement that a literal asserts nothing, which is why an out-of-scope
+ * literal is denied its discount below rather than trusted.
  *
  * WHICH FILES ARE CHECKED IS DECLARED, NOT INFERRED. Any set derived by
  * recognising readiness can only ever contain what it managed to recognise, so a
@@ -37,9 +41,13 @@ import { expect, test } from "@playwright/test";
  * non-fixture entry and only ever adds failures. Over a `not-readiness` file it
  * reads RAW bytes — comments and prose count, and the file declares none, so the
  * permitted residue is empty. Over a CLAIMANT it reads the comment-stripped code
- * ITSELF and discounts only a hit some recovered literal WHOLLY contains,
- * because a claimant's own matcher and the comments explaining it are readiness
- * text by construction and would otherwise drown the signal. The discount is a
+ * ITSELF and discounts only a hit some BOUND-CHECKED literal WHOLLY contains,
+ * because a claimant's own checked matcher and the comments explaining it are
+ * readiness text by construction and would otherwise drown the signal. A literal
+ * the behavioural selection leaves out buys no discount, so it cannot mask its
+ * own bytes: nothing held it to the bound, and a discount granted on the
+ * strength of a check that never ran is masking wearing bookkeeping's clothes.
+ * The discount is a
  * CLASSIFICATION, never a removal: the sweep reads the code verbatim and
  * consults the spans, so a hit straddling a literal boundary keeps both its
  * words adjacent in what the sweep reads and is surfaced. Removing a literal's
@@ -52,7 +60,8 @@ import { expect, test } from "@playwright/test";
  * messages, log lines, ordinary prose in strings. Both are reconciled in both
  * directions. An assertion smuggled past the tokenizer, such as
  * `toContain("renderer: ready")` or a `new RegExp` over pieces, leaves residue
- * no literal covers and FAILS naming the file; changing it back requires editing
+ * no bound-checked literal covers and FAILS naming the file; so does a readiness
+ * literal written to refuse the whole summary. Changing it back requires editing
  * `LEDGER`, which is a visible declaration, not a silent edit.
  *
  * BOTH INSTRUMENTS ARE KEPT BECAUSE NEITHER SUBSUMES THE OTHER. The residue
@@ -60,7 +69,8 @@ import { expect, test } from "@playwright/test";
  * count cannot see a matcher ADDED in a form it never recovers.
  *
  * TIER, STATED HONESTLY: `LEDGER` makes the FILE set total, and within a
- * claimant every recovered literal is bound-checked and every unaccounted
+ * claimant every recovered literal is either bound-checked or denied its
+ * discount and left to surface as residue, and every unaccounted
  * readiness MATCH START is declared — one entry per `renderer` position paired
  * with its lazily-nearest `ready`, not per distinct text. So a second hit
  * repeating a declared entry's bytes still has to be declared, and two
@@ -70,8 +80,9 @@ import { expect, test } from "@playwright/test";
  * lines, assembled at runtime from fragments, routed through a variable or a
  * computed property, or spelled in any encoding that never puts those bytes
  * near each other. UNCOVERED TOO, and it is a masking mechanism rather than an
- * absence: an assertion whose asserting `ready` sits after a recovered literal
- * while the only `renderer` within the window is that literal's OWN. The match
+ * absence: an assertion whose asserting `ready` sits after a bound-checked
+ * literal while the only `renderer` within the window is that literal's OWN.
+ * The match
  * starting at that `renderer` terminates lazily on the literal's own `ready`,
  * wholly inside the span, so it is discounted, and the later `ready` never
  * pairs — a fresh match start needs a fresh `renderer`. THAT SET IS NOT
@@ -109,8 +120,9 @@ type Disposition = Claimant | "fixture" | "not-readiness";
 interface Claimant {
   readonly matchers: number;
   /**
-   * Every `READINESS_CLAIM` hit in the code that no recovered literal wholly
-   * contains, ONE ENTRY PER MATCH START, sorted — a repeat of an entry already
+   * Every `READINESS_CLAIM` hit in the code that no BOUND-CHECKED literal
+   * wholly contains, ONE ENTRY PER MATCH START, sorted — a repeat of an entry
+   * already
    * listed is a separate assertion and gets its own entry. The discount is
    * CONTAINMENT, so it is a claim about BOTH endpoints: a literal discounts a
    * hit only when it starts at or before that hit AND ends at or after it.
@@ -245,10 +257,16 @@ function readRegex(source: string, start: number): RegexSpan | null {
   return { body, flags: source.slice(i + 1, end), end };
 }
 
-/** Half-open `code` offsets of one recovered literal, delimiters and flags included. */
+/**
+ * Half-open `code` offsets of one recovered literal, delimiters and flags
+ * included, carried WITH the compiled pattern. One array, so the bound check and
+ * the discount cannot come to disagree about which literals they are talking
+ * about.
+ */
 interface LiteralSpan {
   readonly start: number;
   readonly end: number;
+  readonly pattern: RegExp;
 }
 
 interface Scanned {
@@ -257,11 +275,10 @@ interface Scanned {
   /**
    * Where each recovered literal sits in `code`. The sweep reads `code` itself
    * and consults these, so a literal's own bytes are discounted WITHOUT being
-   * removed: a claimant's matcher is not a hit, and a hit half inside it still
-   * is one.
+   * removed: a claimant's checked matcher is not a hit, and a hit half inside it
+   * still is one.
    */
   readonly literals: readonly LiteralSpan[];
-  readonly patterns: readonly RegExp[];
 }
 
 /**
@@ -278,7 +295,6 @@ function scan(source: string, file: string): Scanned {
     offset += text.length;
   };
   const literals: LiteralSpan[] = [];
-  const patterns: RegExp[] = [];
   const nesting: Array<{ template: boolean; depth: number }> = [];
   let prev = "";
   let word = "";
@@ -350,12 +366,13 @@ function scan(source: string, file: string): Scanned {
       if (span) {
         const start = offset;
         emit(source.slice(i, span.end));
-        literals.push({ start, end: offset });
+        let pattern: RegExp;
         try {
-          patterns.push(new RegExp(span.body, span.flags));
+          pattern = new RegExp(span.body, span.flags);
         } catch (cause) {
           throw new Error(`${file}: unreadable regex literal /${span.body}/${span.flags}`, { cause });
         }
+        literals.push({ start, end: offset, pattern });
         i = span.end;
         prev = "/";
         word = "";
@@ -386,7 +403,7 @@ function scan(source: string, file: string): Scanned {
     }
   }
 
-  return { code: code.join(""), literals, patterns };
+  return { code: code.join(""), literals };
 }
 
 function sourceOf(file: string): string {
@@ -434,8 +451,13 @@ function claimants(): Array<readonly [string, Claimant]> {
 }
 
 /**
- * Readiness text no recovered literal wholly contains, one entry per MATCH
- * START, sorted. Keyed on match starts rather than distinct texts because the
+ * Readiness text no BOUND-CHECKED literal wholly contains, one entry per MATCH
+ * START, sorted. Only a literal `readsReadiness` admits discounts anything: a
+ * literal the bound check never sees has been held to nothing, so letting its
+ * span cover its own bytes would retire the one signal left. The discounting set
+ * and the checked set are the SAME predicate over the SAME array, so neither can
+ * drift into covering what the other skipped.
+ * Keyed on match starts rather than distinct texts because the
  * accounting claim ranges over them: collapsing equal texts would let a second,
  * genuinely asserting hit ride in on an already-declared benign entry. The
  * containment test consults BOTH endpoints, so a hit straddling a span in
@@ -447,6 +469,7 @@ function claimants(): Array<readonly [string, Claimant]> {
  */
 function unaccountedReadiness(scanned: Scanned): string[] {
   const sweep = new RegExp(READINESS_CLAIM.source, "g");
+  const checked = scanned.literals.filter((span) => readsReadiness(span.pattern));
   const surfaced: string[] = [];
   let from = 0;
   while (from < scanned.code.length) {
@@ -455,7 +478,7 @@ function unaccountedReadiness(scanned: Scanned): string[] {
     if (hit === null) break;
     const start = hit.index;
     const end = start + hit[0].length;
-    if (!scanned.literals.some((span) => span.start <= start && end <= span.end)) {
+    if (!checked.some((span) => span.start <= start && end <= span.end)) {
       surfaced.push(hit[0]);
     }
     from = start + 1;
@@ -528,12 +551,14 @@ for (const [file, declared] of claimants()) {
   test(`settled-summary readiness text is accounted for in ${file}`, () => {
     expect(
       unaccountedReadiness(scan(sourceOf(file), file)),
-      `${file}: readiness text no recovered regex literal accounts for. An assertion the tokenizer cannot recover — \`toContain\`, \`new RegExp\` over pieces — lands here rather than passing unseen. Declare it in LEDGER only if it asserts nothing`,
+      `${file}: readiness text no bound-checked regex literal accounts for. An assertion the tokenizer cannot recover — \`toContain\`, \`new RegExp\` over pieces — lands here, as does a readiness literal the bound check excludes, such as one anchored so it refuses the whole summary. Declare it in LEDGER only if it asserts nothing`,
     ).toEqual([...declared.unaccounted]);
   });
 
   test(`settled-summary readiness bound holds in ${file}`, () => {
-    const readiness = scan(sourceOf(file), file).patterns.filter(readsReadiness);
+    const readiness = scan(sourceOf(file), file)
+      .literals.map((span) => span.pattern)
+      .filter(readsReadiness);
     expect(
       readiness.length,
       `${file}: LEDGER declares ${declared.matchers} readable readiness literal(s); a deleted matcher lands here, leaving no residue for the accounting check above`,
