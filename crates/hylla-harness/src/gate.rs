@@ -1519,9 +1519,13 @@ mod tests {
     const FAKE_DECOY_PIN: &str = "placeholder-not-a-credential-decoy";
 
     /// Every `(ArgPolicy, Value)` shape the matrix oracle ranges over, with the
-    /// expected admission. TOTAL match, no wildcard at any depth: a new
-    /// [`ArgPolicy`], [`Constraint`] or [`Value`] arm fails to BUILD here rather
-    /// than joining the exemption unobserved.
+    /// expected admission. TOTAL match, no wildcard at any depth, so a new
+    /// [`ArgPolicy`], [`Constraint`] or [`Value`] arm forces an ARM here.
+    ///
+    /// An arm is NOT a candidate: nothing forces [`admission_candidates`] to
+    /// present the new shape, so after the trivial `E0004` fix it can still go
+    /// unexercised. What BOUNDS the exemption is the `Pin`-only destructure in
+    /// [`AuthorityAdmission::admits`] — never this list.
     fn admission_case(policy: &ArgPolicy) -> (&'static str, bool) {
         match policy {
             ArgPolicy::Pin(Value::String(_)) => ("pin/string", true),
@@ -1548,7 +1552,9 @@ mod tests {
     ///
     /// A new upstream arm is forced in one step away, by the compiler: both
     /// [`admission_case`] and [`carries_text`] match with no wildcard, so E0004
-    /// lands in the test target before this list is ever consulted. Equality
+    /// lands before this list is ever consulted — in the TEST target for
+    /// [`admission_case`], in the LIB target for the production [`carries_text`].
+    /// Equality
     /// against the candidate-derived tags catches the other direction — a
     /// candidate dropped or duplicated in [`admission_candidates`].
     const ADMISSION_TAGS: [&str; 16] = [
@@ -1631,6 +1637,65 @@ mod tests {
             .insert(decoy.to_string(), ArgPolicy::Pin(json!(FAKE_DECOY_PIN)));
         tool.args.insert(arg.to_string(), policy);
         p
+    }
+
+    /// The value pinned for `arg`, DISTINCT per arg by construction: one shared
+    /// value collapses "pinned for THIS arg" and "pinned anywhere on this tool",
+    /// and an admission keyed by either then reads identically.
+    /// Obviously synthetic; never a real credential.
+    fn scope_pin_for(arg: &str) -> String {
+        format!("placeholder-not-a-credential-{arg}")
+    }
+
+    /// `authority_base` with exactly `args` pinned on its kept tool, each to its
+    /// own [`scope_pin_for`] value.
+    ///
+    /// The pinned SET is an axis, not a fixture constant: a lookup that falls
+    /// back to some other entry only misbehaves where the presented arg is
+    /// ABSENT, so an overlay pinning every arg cannot express that shape.
+    fn overlay_pinning(args: &[&str]) -> Policy {
+        let mut p = authority_base();
+        let tool = p
+            .tools
+            .get_mut("hylla_search")
+            .expect("authority base keeps `hylla_search`");
+        for arg in args {
+            tool.args.insert(
+                (*arg).to_string(),
+                ArgPolicy::Pin(json!(scope_pin_for(arg))),
+            );
+        }
+        p
+    }
+
+    /// ACCEPTANCE: a value pinned for one authority arg is REFUSED when presented
+    /// on any OTHER arg — ranged over the ORDERED pairs, never sampled.
+    ///
+    /// Ordered because [`AuthorityAdmission::admits`] looks the TARGET up: "source's
+    /// value on target" and "target's value on source" are different lookups, and a
+    /// fixture that only ever makes one arg the source leaves that arg's value
+    /// never presented elsewhere. Such a value reaches `mint.json` verbatim under
+    /// another arg's name, which is the credential consequence the exemption exists
+    /// to bound. [`FREE_TEXT_ARG`] joins the target axis because it is pinned by
+    /// NOTHING, so any admission there is a value the overlay never fixed.
+    ///
+    /// POSITIVE CONTROL in the same loop: the SELF pair must be ADMITTED, so a
+    /// blanket refusal cannot satisfy this oracle.
+    #[test]
+    fn a_value_pinned_for_one_authority_arg_is_refused_on_every_other() {
+        for source in AUTHORITY_REQUIRED {
+            let presented = ArgPolicy::Pin(json!(scope_pin_for(source)));
+            for pinned in [vec![source], AUTHORITY_REQUIRED.to_vec()] {
+                let admitted = AuthorityAdmission::from_overlay(Some(&overlay_pinning(&pinned)));
+                for target in ADMISSION_ARGS {
+                    assert_eq!(
+                        admitted.admits("hylla_search", target, &presented),
+                        source == target,
+                        "`{source}` value presented on `{target}`, pinned set {pinned:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// ACCEPTANCE: the exemption admits ONLY a string-valued [`ArgPolicy::Pin`]
