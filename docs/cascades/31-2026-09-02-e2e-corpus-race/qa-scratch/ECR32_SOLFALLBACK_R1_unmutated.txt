@@ -1,0 +1,2 @@
+[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.24s
+[WebServer]      Running `target/debug/devserver --seed-fixture --settings-db /Users/evanschultz/Developer/hylla/hylla/main/app/test-results/run-2026-09-03T11-00-26-979Z/e2e-settings.db`

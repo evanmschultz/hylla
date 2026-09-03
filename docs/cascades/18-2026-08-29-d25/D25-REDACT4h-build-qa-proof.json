@@ -1,0 +1,35 @@
+{
+  "id": "D25-REDACT4h-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for D25-REDACT4h",
+  "objective": "Grade D25-REDACT4h: the admission axis is now built THROUGH compile_authority_overlay from real Full and Pair fixtures with values derived from the producer, replacing a hand-built axis that enumerated an unemittable cardinality and omitted the only production multi-pin shape. Adds cross-tool and default-declared conjunct tests and un-confounds the disk test. prod bytes 0; 208 to 210 by name. Evidence at docs/evidence/D25_REDACT4H_*.txt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

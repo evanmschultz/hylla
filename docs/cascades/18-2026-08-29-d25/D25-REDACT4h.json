@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T11:00:28Z",
+      "author": "orchestrator",
+      "body": "Builder reported a PRE-EXISTING HYLLA section 8 violation at gate.rs:2110-2115 -- decision-history prose in the compile_rejects_partial_authority_tool fixture -- and correctly did NOT touch it, being outside this acceptance array. Minted as D25-S8-GATE so it is not lost. Reporting a defect you are not authorised to fix, rather than silently widening scope or silently ignoring it, is the behaviour to preserve.\n\nALSO CARRIED FROM ROUND NINE AND NOW FIXED BY THIS ROUND: the orphan /// Equality fragment at the old gate.rs:1557, which I confirmed by my own read last round and deliberately did not repair because a lens was grading those bytes.\n\nA CONTRADICTION FOR THE TWINS TO RESOLVE, FLAGGED BECAUSE IT CHANGES WHAT THE SUITE COVERS: this round reports the six skips are nextest FILTER skips with --ignored=only listing ZERO. An earlier round on this crate described them as an #[ignore] live-harness tier, naming isolation_live times five plus workflow_spawner_live_binary. Those cannot both be right. Both twins have been asked to determine which."
+    }
+  ],
   "outcome": null
 }
