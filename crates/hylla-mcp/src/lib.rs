@@ -1935,6 +1935,8 @@ mod tests {
         }
     }
 
+    // HYLLA_PROSE_SEAM BEGIN
+
     /// The token a scanned file writes to declare where its shipped prose ends.
     ///
     /// Text below the declaration moves the cut only by spelling the token
@@ -1963,11 +1965,12 @@ mod tests {
             enum UnusableBoundary { $($variant,)+ }
 
             impl UnusableBoundary {
-                /// Every cause. Expanded from the variant rows themselves, so it
-                /// is complete BY CONSTRUCTION — completeness is not a property
-                /// a test needs to check. What it does NOT buy is provocation:
-                /// reaching a cause is bought by reconciling the fixture table
-                /// against this list. The panic BODY stays unasserted either way.
+                /// The cause inventory, expanded from the variant rows
+                /// themselves, so it is complete BY CONSTRUCTION — completeness
+                /// is not a property a test needs to check. What it does NOT buy
+                /// is provocation: reaching a cause is bought by reconciling the
+                /// fixture table against this list. The panic BODY stays
+                /// unasserted either way.
                 const ALL: &'static [Self] = &[$(Self::$variant,)+];
 
                 /// The tag its panic message carries, bracket-delimited: the
@@ -2017,11 +2020,10 @@ mod tests {
     /// `//` comment, after prose on its comment line, or with nothing but
     /// whitespace above it panics here naming that file.
     ///
-    /// Which spellings left of the token this accepts, and which it refuses, is
-    /// specified by the two fixture tables that exercise it —
-    /// [`every_row_of_the_accepted_comment_form_table_declares_a_usable_boundary`]
-    /// and [`a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it`].
-    /// Read the rows; prose about them rots, and the rows are machine-checked.
+    /// Which spellings left of the token this accepts is specified by the rows
+    /// of [`ACCEPTED_BOUNDARY_FORMS`], and which shapes it refuses by the rows
+    /// of [`UNUSABLE_BOUNDARY_FIXTURES`]. Read the rows; prose about them rots,
+    /// and the rows are machine-checked.
     ///
     /// The cut is line-granular, so prose left of the token would sit above the
     /// declaration on a `//`-opening line — the form [`backticked_spans`] reads
@@ -2100,11 +2102,18 @@ mod tests {
         }
     }
 
-    /// The rows below ARE the accepted-spelling specification for
-    /// [`shipped_region`]; the refused shapes are the rows of
-    /// [`a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it`].
-    /// Add a row to change the spec — a sentence generalising over them is what
-    /// keeps going stale.
+    /// The bytes [`shipped_region`] tolerates LEFT of the token, one row per
+    /// decision its grammar makes: `whitespace* // slash* bang? whitespace*`.
+    ///
+    /// Rows, not a sentence — a sentence generalising over them is what keeps
+    /// going stale. Add a row to change what the predicate accepts.
+    ///
+    /// The axes: extra slashes, an inner-doc bang, the two TOGETHER, and a
+    /// separator and a leading run that are each a blank, a tab, outside ASCII,
+    /// or absent — `trim_start` and `trim` range over Unicode whitespace, so
+    /// the exotic spellings are DECIDED here rather than merely tolerated. Rows
+    /// fix one axis value at a time; their cross product is not enumerable and
+    /// is not claimed.
     ///
     /// WHY the doc-comment spellings sit here: [`backticked_spans`] reads a
     /// `///` or `//!` line as it reads a `//` one, so prose above such a
@@ -2114,19 +2123,97 @@ mod tests {
     /// [`UnusableBoundary::MidLine`] (`fabricated_left_of_token.rs`), and a
     /// declaration with only whitespace above it as
     /// [`UnusableBoundary::NoProseAbove`] (`first_line.rs`).
+    const ACCEPTED_BOUNDARY_FORMS: &[&str] = &[
+        "// ",
+        "/// ",
+        "//// ",
+        "//! ",
+        "///! ",
+        "////! ",
+        "   // ",
+        "\t/// ",
+        "  //! ",
+        "\u{a0}// ",
+        "//",
+        "//!",
+        "//\t",
+        "//\u{a0}",
+    ];
+
+    /// Each row of [`ACCEPTED_BOUNDARY_FORMS`] declares a usable boundary.
     #[test]
     fn every_row_of_the_accepted_comment_form_table_declares_a_usable_boundary() {
         const SHIPPED: &str = "pub fn shipped() {}\n";
-        for marker in ["//", "///", "////", "//!", "   //", "\t///", "  //!"] {
-            let src = format!("{SHIPPED}{marker} {SCAN_BOUNDARY} why\n#[cfg(test)]\nmod t {{}}\n");
+        for left in ACCEPTED_BOUNDARY_FORMS {
+            let src = format!("{SHIPPED}{left}{SCAN_BOUNDARY} why\n#[cfg(test)]\nmod t {{}}\n");
             assert_eq!(
                 shipped_region("fixture.rs", &src),
                 SHIPPED,
-                "`{marker}` opens a comment the span scanner reads, so it \
+                "{left:?} opens a comment the span scanner reads, so it \
                  declares a usable boundary"
             );
         }
     }
+
+    /// The shapes [`shipped_region`] refuses, each row naming the cause its
+    /// panic must carry.
+    const UNUSABLE_BOUNDARY_FIXTURES: &[(&str, &str, UnusableBoundary)] = &[
+        (
+            "registry.rs",
+            "pub fn shipped() {}\n#[cfg(test)]\nmod t {}\n",
+            UnusableBoundary::Absent,
+        ),
+        (
+            "error.rs",
+            "pub fn shipped() {}\n",
+            UnusableBoundary::Absent,
+        ),
+        (
+            "twice.rs",
+            "// HYLLA_DOC_SCAN_END\npub fn f() {}\n// HYLLA_DOC_SCAN_END\n",
+            UnusableBoundary::Duplicated,
+        ),
+        (
+            "trailing_comment.rs",
+            "pub fn shipped() {} // HYLLA_DOC_SCAN_END\nmod t {}\n",
+            UnusableBoundary::NotComment,
+        ),
+        (
+            "whitespace_prefix.rs",
+            "pub fn shipped() {}\n   HYLLA_DOC_SCAN_END\n",
+            UnusableBoundary::NotComment,
+        ),
+        (
+            "token_only.rs",
+            "HYLLA_DOC_SCAN_END",
+            UnusableBoundary::NotComment,
+        ),
+        (
+            "block_comment.rs",
+            "pub fn shipped() {}\n/* HYLLA_DOC_SCAN_END */\n",
+            UnusableBoundary::NotComment,
+        ),
+        (
+            "fabricated_left_of_token.rs",
+            "pub fn shipped() {}\n// see `hylla_bogus` HYLLA_DOC_SCAN_END why\n",
+            UnusableBoundary::MidLine,
+        ),
+        (
+            "doc_comment_prose_left_of_token.rs",
+            "pub fn shipped() {}\n/// see `hylla_bogus` HYLLA_DOC_SCAN_END why\n",
+            UnusableBoundary::MidLine,
+        ),
+        (
+            "first_line.rs",
+            "// HYLLA_DOC_SCAN_END\npub fn shipped() {}\n#[cfg(test)]\nmod t {}\n",
+            UnusableBoundary::NoProseAbove,
+        ),
+        (
+            "blank_prefix.rs",
+            "\n// HYLLA_DOC_SCAN_END\npub fn shipped() {}\n#[cfg(test)]\nmod t {}\n",
+            UnusableBoundary::NoProseAbove,
+        ),
+    ];
 
     /// A boundary that rots is a scan over the wrong bytes, so an unusable
     /// declaration stops the build and says which file to fix.
@@ -2135,75 +2222,19 @@ mod tests {
     /// of [`UnusableBoundary::ALL`]: a message reworded into another branch's
     /// English still cannot read as that branch.
     ///
-    /// The table's cause column is then reconciled against `ALL`, which buys
-    /// PROVOCATION: a declared cause with no row here would have its branch
-    /// entered by nothing, while still passing the tag sweep by being absent
-    /// from unrelated rows' panics.
+    /// The cause column of [`UNUSABLE_BOUNDARY_FIXTURES`] is then reconciled
+    /// against [`UnusableBoundary::ALL`], which buys PROVOCATION: a declared
+    /// cause with no row here would have its branch entered by nothing, while
+    /// still passing the tag sweep by being absent from unrelated rows' panics.
     ///
     /// UNASSERTED: the English BODY each row declares. [`UnusableBoundary::message`]
-    /// prepends the path and appends the tag, so any check for those two on a
+    /// prepends the path and appends the tag, so a check for those two on a
     /// message it built holds by construction. A body rewritten into a false
     /// claim passes here.
     #[test]
     fn a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it() {
         let mut provoked: Vec<UnusableBoundary> = Vec::new();
-        for (path, src, cause) in [
-            (
-                "registry.rs",
-                "pub fn shipped() {}\n#[cfg(test)]\nmod t {}\n",
-                UnusableBoundary::Absent,
-            ),
-            (
-                "error.rs",
-                "pub fn shipped() {}\n",
-                UnusableBoundary::Absent,
-            ),
-            (
-                "twice.rs",
-                "// HYLLA_DOC_SCAN_END\npub fn f() {}\n// HYLLA_DOC_SCAN_END\n",
-                UnusableBoundary::Duplicated,
-            ),
-            (
-                "trailing_comment.rs",
-                "pub fn shipped() {} // HYLLA_DOC_SCAN_END\nmod t {}\n",
-                UnusableBoundary::NotComment,
-            ),
-            (
-                "whitespace_prefix.rs",
-                "pub fn shipped() {}\n   HYLLA_DOC_SCAN_END\n",
-                UnusableBoundary::NotComment,
-            ),
-            (
-                "token_only.rs",
-                "HYLLA_DOC_SCAN_END",
-                UnusableBoundary::NotComment,
-            ),
-            (
-                "block_comment.rs",
-                "pub fn shipped() {}\n/* HYLLA_DOC_SCAN_END */\n",
-                UnusableBoundary::NotComment,
-            ),
-            (
-                "fabricated_left_of_token.rs",
-                "pub fn shipped() {}\n// see `hylla_bogus` HYLLA_DOC_SCAN_END why\n",
-                UnusableBoundary::MidLine,
-            ),
-            (
-                "doc_comment_prose_left_of_token.rs",
-                "pub fn shipped() {}\n/// see `hylla_bogus` HYLLA_DOC_SCAN_END why\n",
-                UnusableBoundary::MidLine,
-            ),
-            (
-                "first_line.rs",
-                "// HYLLA_DOC_SCAN_END\npub fn shipped() {}\n#[cfg(test)]\nmod t {}\n",
-                UnusableBoundary::NoProseAbove,
-            ),
-            (
-                "blank_prefix.rs",
-                "\n// HYLLA_DOC_SCAN_END\npub fn shipped() {}\n#[cfg(test)]\nmod t {}\n",
-                UnusableBoundary::NoProseAbove,
-            ),
-        ] {
+        for &(path, src, cause) in UNUSABLE_BOUNDARY_FIXTURES {
             provoked.push(cause);
             let panic = std::panic::catch_unwind(|| shipped_region(path, src))
                 .expect_err("an unusable boundary declaration is a hard failure");
@@ -2224,6 +2255,138 @@ mod tests {
                 "{cause:?} has no fixture row, so its branch is entered by \
                  nothing and the sweep above passes it by finding its tag \
                  absent from unrelated rows"
+            );
+        }
+    }
+
+    // HYLLA_PROSE_SEAM END
+
+    /// The token bounding the prose [`the_seams_prose_quantifies_universally_only_over_a_domain_a_test_walks`]
+    /// governs, written as a `// <token> BEGIN` / `// <token> END` pair.
+    ///
+    /// Declared rather than pinned to line numbers so prose inserted between the
+    /// markers is governed without being named.
+    const PROSE_SEAM: &str = "HYLLA_PROSE_SEAM";
+
+    /// The bytes between the seam's two [`PROSE_SEAM`] markers.
+    ///
+    /// A marker count other than one on either side panics: a second marker
+    /// would silently move the region, which is the failure the declaration
+    /// exists to prevent.
+    fn prose_seam(src: &str) -> &str {
+        let (open, close) = (
+            format!("// {PROSE_SEAM} BEGIN"),
+            format!("// {PROSE_SEAM} END"),
+        );
+        for marker in [&open, &close] {
+            assert_eq!(
+                src.matches(marker.as_str()).count(),
+                1,
+                "`{marker}` is written {} times; the seam bounds must be unambiguous",
+                src.matches(marker.as_str()).count()
+            );
+        }
+        let from = src.find(&open).expect("the seam opens") + open.len();
+        let to = src.find(&close).expect("the seam closes");
+        &src[from..to]
+    }
+
+    /// The domains the seam's code walks: what a `for … in <Ident>` iterates.
+    ///
+    /// Read off the seam's own bytes, so a table that stops being walked stops
+    /// licensing prose quantified over it, and a table newly walked starts
+    /// licensing it — no second list to keep in step.
+    fn walked_domains(seam: &str) -> Vec<&str> {
+        seam.lines()
+            .filter_map(|l| l.trim().strip_prefix("for "))
+            .filter_map(|rest| rest.split(" in ").nth(1))
+            .map(|domain| domain.trim_end_matches('{').trim())
+            .filter(|domain| domain.starts_with(char::is_uppercase))
+            .collect()
+    }
+
+    /// Runs of `//`-opening lines, marker stripped and joined: the unit a claim
+    /// and the reference licensing it share.
+    fn doc_paragraphs(seam: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut open = String::new();
+        for line in seam.lines() {
+            let body = line
+                .trim()
+                .strip_prefix("//")
+                .map(|rest| rest.trim_start_matches('/').trim_start_matches('!').trim());
+            match body {
+                Some(text) if !text.is_empty() => {
+                    open.push(' ');
+                    open.push_str(text);
+                }
+                _ if !open.is_empty() => out.push(std::mem::take(&mut open)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// True when `word` occurs in `haystack` bounded by non-alphanumerics, so
+    /// `all` does not read out of `really` nor `any` out of `company`.
+    fn contains_word(haystack: &str, word: &str) -> bool {
+        haystack.match_indices(word).any(|(at, _)| {
+            let before = haystack[..at].chars().next_back();
+            let after = haystack[at + word.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    }
+
+    /// A universal claim about the PREDICATE rots the moment the predicate
+    /// moves, and an author sweeping their own prose catches some and misses
+    /// some BY CONSTRUCTION — writing a universal is the default when
+    /// documenting a predicate, so the sweep is not an oracle. This is.
+    ///
+    /// A quantifier is licensed by binding it to a domain [`walked_domains`]
+    /// resolves: prose backticking a table a test walks quantifies over ROWS,
+    /// which the row-reconciliation tests already check, rather than over the
+    /// predicate's inputs, which nothing checks. So the seam keeps its true
+    /// table-quantified sentences and loses the rest.
+    ///
+    /// RESIDUAL, open: the vocabulary is a closed word list, so a universal
+    /// spelled outside it is invisible here — the quantifier-free completeness
+    /// claim is the shape that reached this seam. Panic bodies inside the
+    /// [`unusable_boundary!`] invocation are string literals rather than
+    /// comment lines, so they are unscanned too.
+    #[test]
+    fn the_seams_prose_quantifies_universally_only_over_a_domain_a_test_walks() {
+        const VOCABULARY: &[&str] = &[
+            "every",
+            "all",
+            "any",
+            "always",
+            "none",
+            "specifies",
+            "specified",
+            "specification",
+        ];
+        let seam = prose_seam(include_str!("lib.rs"));
+        let domains = walked_domains(seam);
+        assert!(
+            !domains.is_empty(),
+            "the seam walks no table, so nothing in it can license a quantifier"
+        );
+
+        let paragraphs = doc_paragraphs(seam);
+        assert!(
+            paragraphs.len() >= 20,
+            "the scan must reach the seam's prose, got {} paragraphs",
+            paragraphs.len()
+        );
+        for paragraph in paragraphs {
+            let lowered = paragraph.to_lowercase();
+            let Some(word) = VOCABULARY.iter().find(|w| contains_word(&lowered, w)) else {
+                continue;
+            };
+            assert!(
+                backticked_spans(&paragraph, "").any(|span| domains.contains(&span)),
+                "`{word}` quantifies over the predicate, not over a table any \
+                 test walks ({domains:?}); state it as rows or drop it: {paragraph}"
             );
         }
     }
