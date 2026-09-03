@@ -2437,6 +2437,50 @@ mod tests {
             .collect()
     }
 
+    /// The quantifier-bearing sentences left unlicensed: what the guard
+    /// REFUSES.
+    ///
+    /// Named so a fixture drives this decision too. Liveness proved on prose
+    /// this file owns cannot depend on what the
+    /// seam happens to say this week, and a floor that did depend on it made
+    /// quantifier-free seam prose — the end state the guard pushes toward —
+    /// the failing case.
+    fn unlicensed<'a>(paragraphs: &'a [String], domains: &[&str]) -> Vec<(&'static str, &'a str)> {
+        paragraphs
+            .iter()
+            .flat_map(|paragraph| quantifiers(paragraph, domains))
+            .filter(|(_, _, licensed)| !licensed)
+            .map(|(word, sentence, _)| (word, sentence))
+            .collect()
+    }
+
+    /// The refusal FIRES on an unlicensed quantifier and HOLDS on a licensed
+    /// one, on text this test owns. Without the firing half, a `quantifiers`
+    /// returning nothing would leave the live-seam guard green.
+    #[test]
+    fn the_licence_decision_refuses_an_unlicensed_quantifier_and_admits_a_licensed_one() {
+        const DOMAINS: &[&str] = &["SPELLINGS"];
+        let refused = vec!["Every row holds.".to_string()];
+        assert_eq!(
+            unlicensed(&refused, DOMAINS),
+            vec![("every", "Every row holds.")]
+        );
+        let admitted = vec!["Every row of `SPELLINGS` holds.".to_string()];
+        assert_eq!(unlicensed(&admitted, DOMAINS), vec![]);
+    }
+
+    /// The strip DROPS the spans and KEEPS the rest, so a quantifier spelled
+    /// AFTER a backticked span still counts. An input with a span ahead of the
+    /// quantifier is what separates the strip from a truncation at the first
+    /// backtick.
+    #[test]
+    fn a_quantifier_spelled_after_a_backticked_span_is_still_read() {
+        assert_eq!(
+            quantifiers("The `SPELLINGS` rows all hold.", &["SPELLINGS"]),
+            vec![("all", "The `SPELLINGS` rows all hold.", true)]
+        );
+    }
+
     /// A word the reader can only find inside a domain token is not a claim the
     /// author made, and the span it would cite as licence is itself.
     #[test]
@@ -2515,24 +2559,16 @@ mod tests {
             "the scan must reach the seam's prose, got {} paragraphs",
             paragraphs.len()
         );
-        let mut checked = 0usize;
-        for paragraph in paragraphs {
-            for (word, sentence, licensed) in quantifiers(&paragraph, &domains) {
-                checked += 1;
-                assert!(
-                    licensed,
-                    "`{word}` quantifies over the predicate, not over a table any \
-                     test walks ({domains:?}); state it as rows or drop it: {sentence}"
-                );
-            }
-        }
-        // The floor on the layer that ASSERTS. `paragraphs.len()` floors the
-        // layer above it, and a sentence layer yielding nothing clears that one
-        // while running zero assertions.
+        // Quantifier-free seam prose is the end state this guard pushes
+        // toward, so it must be the GREEN case. Liveness of the decision is
+        // floored on fixtures by
+        // [`the_licence_decision_refuses_an_unlicensed_quantifier_and_admits_a_licensed_one`];
+        // floored here it would make compliance the failing case.
+        let refused = unlicensed(&paragraphs, &domains);
         assert!(
-            checked > 0,
-            "no sentence in the seam carries a quantifier, so the licence \
-             assertion never ran and this guard checked nothing"
+            refused.is_empty(),
+            "a quantifier here ranges over the predicate, not over a table \
+             a test walks ({domains:?}); state it as rows or drop it: {refused:?}"
         );
     }
 
