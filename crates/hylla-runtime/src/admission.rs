@@ -137,8 +137,9 @@ pub enum AdmissionError {
         workflow_run_ids: Vec<String>,
     },
     /// The lineage is real but was minted for a different scope. Names the COLUMN that
-    /// disagreed and NEITHER value: an artifact id or a branch name is user content, and an
-    /// error travels into logs and `Debug` dumps where that content does not belong.
+    /// disagreed and NEITHER value: an artifact id, a branch name or the snapshot a grant is
+    /// pinned to is user content, and an error travels into logs and `Debug` dumps where that
+    /// content does not belong.
     #[error("the presented capability was minted for a different {column}")]
     ScopeMismatch {
         /// The disagreeing scope column. Every construction site passes a literal and no path
@@ -146,6 +147,31 @@ pub enum AdmissionError {
         /// `admit_scope_refusal_names_the_column_and_never_either_value`, NOT by the type:
         /// `String::leak` hands back `&'static str`, so the bound forbids nothing.
         /// `&'static str` anyway — states the intent and makes an accidental echo awkward to write.
+        column: &'static str,
+    },
+    /// The lineage is real and its scope agrees, but the capability was minted to run a
+    /// DIFFERENT definition. Without this a token minted for a read-only report runs a
+    /// GDD-writing definition at the very same scope.
+    ///
+    /// Carries the REQUESTED id and nothing else: that id came from the caller, so echoing it
+    /// tells the caller only what it already said. The stored ancestry is row content and stays
+    /// out of every rendering.
+    #[error("the presented capability was not minted for {requested_definition_id}")]
+    DefinitionNotInAncestry {
+        /// The definition the CALLER asked to run — never a fragment of the stored column.
+        requested_definition_id: String,
+    },
+    /// The stored ancestry is well-formed JSON — the column's `json_valid` CHECK admits that
+    /// much — but not an array of definition ids, so membership cannot be decided over it and
+    /// the capability grants nothing.
+    ///
+    /// Names the COLUMN and DROPS the decode error. `serde_json`'s `Display` embeds the
+    /// offending value by construction, so forwarding it as a `#[source]` would carry stored
+    /// row content into every log, span and `Debug` dump this refusal reaches.
+    #[error("the admitted {column} is not a JSON array of definition ids")]
+    AncestryNotDecodable {
+        /// The column that failed to decode. Naming the primary key instead would report a
+        /// cause that is not the real one.
         column: &'static str,
     },
     /// Reading `audit.db` failed — a lookup that never ran is not evidence of non-admission.
@@ -161,26 +187,41 @@ pub enum AdmissionError {
 /// Hashes through [`capability_hash`] — the same digest [`mint_root_admission`] stored — so the
 /// raw token never crosses the storage boundary on the verify path either.
 ///
-/// `requested_branch` is the branch the caller intends to work on, and a lineage minted for
-/// another one is REFUSED: a capability that admits on any branch reaches every line of
-/// development the artifact has.
+/// `requested_artifact_id`, `requested_branch` and `requested_snapshot` are the corpus scope the
+/// caller intends to work on, and a lineage minted for another one is REFUSED: a capability that
+/// admits on any artifact reaches every corpus in the store, one that admits on any branch reaches
+/// every line of development the artifact has, and one that admits on any snapshot reaches every
+/// state that line was ever in.
+///
+/// The snapshot grant is PINNED — EQUALITY, never an ordering. An ordering comparison would widen
+/// the grant into a range nobody declared, and a range grant is a ruling to be declared, not a
+/// relation to compile in (HYLLA §1).
 ///
 /// The requested scope is passed dimension by dimension rather than as a struct, so no field
 /// exists here that nothing reads.
 ///
-/// ARTIFACT, SNAPSHOT AND ANCESTRY ARE STILL NOT CHECKED. A `Unique` lineage on the requested
-/// branch is returned otherwise unnarrowed; a caller that treats this as the authority gate
-/// grants every capability its full minted reach across artifacts and snapshots.
+/// `requested_definition_id` is the definition the caller intends to RUN, and it is checked
+/// against the stored ancestry: scope says WHERE a capability reaches, ancestry says WHAT it may
+/// run there. Without the second axis a token minted for a read-only report runs a GDD-writing
+/// definition at the identical artifact, branch and snapshot.
+///
+/// Membership is decided over DECODED elements. A substring test on the raw column would admit
+/// any id that another granted id merely contains.
 ///
 /// # Errors
 /// [`AdmissionError::NotAdmitted`] when no admission binds the token;
 /// [`AdmissionError::AmbiguousLineage`] when several do; [`AdmissionError::ScopeMismatch`] when
-/// the admitted branch is not the requested one; [`AdmissionError::Audit`] when the lookup
-/// itself failed.
+/// the admitted artifact, branch or snapshot is not the requested one;
+/// [`AdmissionError::DefinitionNotInAncestry`] when the stored ancestry does not grant the
+/// requested definition; [`AdmissionError::AncestryNotDecodable`] when that column is not a JSON
+/// array of ids at all; [`AdmissionError::Audit`] when the lookup itself failed.
 pub async fn admit(
     audit: &AuditDb,
     token: &str,
+    requested_definition_id: &str,
+    requested_artifact_id: &str,
     requested_branch: &str,
+    requested_snapshot: i64,
 ) -> Result<AdmissionRecord, AdmissionError> {
     // Exhaustive, NO wildcard: a lineage arm added later must be a compile error here, because
     // the default a wildcard would pick is "admit".
@@ -189,10 +230,36 @@ pub async fn admit(
         .await?
     {
         AdmissionLineage::Unique(record) => {
-            if record.branch == requested_branch {
-                Ok(record)
-            } else {
+            // Widest scope first: an artifact disagreement is reported as such rather than as
+            // whichever narrower column happens to differ alongside it.
+            if record.artifact_id != requested_artifact_id {
+                Err(AdmissionError::ScopeMismatch {
+                    column: "artifact_id",
+                })
+            } else if record.branch != requested_branch {
                 Err(AdmissionError::ScopeMismatch { column: "branch" })
+            } else if record.snapshot != requested_snapshot {
+                // EQUALITY, both directions. `<=` or `>=` here silently grants a range.
+                Err(AdmissionError::ScopeMismatch { column: "snapshot" })
+            } else {
+                let decoded = serde_json::from_str::<Vec<String>>(&record.definition_ancestry);
+                match decoded {
+                    // The decode error is DROPPED, not forwarded: its `Display` carries the
+                    // offending value out of the column.
+                    Err(_) => Err(AdmissionError::AncestryNotDecodable {
+                        column: "definition_ancestry",
+                    }),
+                    Ok(ancestry)
+                        if ancestry
+                            .iter()
+                            .any(|granted| granted == requested_definition_id) =>
+                    {
+                        Ok(record)
+                    }
+                    Ok(_) => Err(AdmissionError::DefinitionNotInAncestry {
+                        requested_definition_id: requested_definition_id.to_string(),
+                    }),
+                }
             }
         }
         AdmissionLineage::Absent => Err(AdmissionError::NotAdmitted),
@@ -295,13 +362,13 @@ mod tests {
         let never_minted = Uuid::new_v4().to_string();
         assert_ne!(never_minted, minted.token);
 
-        let err = match admit(&db, &never_minted, "main").await {
+        let err = match admit(&db, &never_minted, "def-a", "art-1", "main", 9).await {
             Err(err) => err,
             Ok(record) => panic!("admitted a capability nobody minted: {record:?}"),
         };
         assert!(matches!(err, AdmissionError::NotAdmitted), "got {err:?}");
 
-        let admitted = admit(&db, &minted.token, "main")
+        let admitted = admit(&db, &minted.token, "def-a", "art-1", "main", 9)
             .await
             .expect("the minted capability admits");
         assert_eq!(admitted, minted.record);
@@ -312,7 +379,7 @@ mod tests {
     async fn admit_refusal_never_carries_the_presented_token() {
         let (_dir, db) = on_disk().await;
         let token = Uuid::new_v4().to_string();
-        let err = admit(&db, &token, "main")
+        let err = admit(&db, &token, "def-a", "art-1", "main", 1)
             .await
             .expect_err("nothing is minted");
         let rendered = format!("{err:?} / {err}");
@@ -336,7 +403,7 @@ mod tests {
 
         let db = reopen(&dir).await;
         let unminted = Uuid::new_v4().to_string();
-        let err = admit(&db, &unminted, "main")
+        let err = admit(&db, &unminted, "def-a", "art-1", "main", 2)
             .await
             .expect_err("nobody minted it");
         assert!(matches!(err, AdmissionError::NotAdmitted), "got {err:?}");
@@ -382,7 +449,7 @@ mod tests {
             .await
             .expect("colliding admission");
 
-        let err = admit(&db, &minted.token, "main")
+        let err = admit(&db, &minted.token, "def-a", "art", "main", 1)
             .await
             .expect_err("a collision is a refusal, never a result");
         match err {
@@ -420,7 +487,7 @@ mod tests {
                     .expect("colliding admission");
             }
 
-            match admit(&db, &minted.token, "main").await {
+            match admit(&db, &minted.token, "def-a", "art", "main", 1).await {
                 Err(AdmissionError::AmbiguousLineage { workflow_run_ids }) => {
                     assert_eq!(workflow_run_ids, expected, "{collisions} colliding rows");
                 }
@@ -439,7 +506,7 @@ mod tests {
             .await
             .expect("mint and record");
 
-        let err = match admit(&db, &minted.token, "dev").await {
+        let err = match admit(&db, &minted.token, "def-a", "art-1", "dev", 5).await {
             Err(err) => err,
             Ok(record) => panic!("admitted a capability outside its branch: {record:?}"),
         };
@@ -448,10 +515,148 @@ mod tests {
             other => panic!("got {other:?}"),
         }
 
-        let admitted = admit(&db, &minted.token, "main")
+        let admitted = admit(&db, &minted.token, "def-a", "art-1", "main", 5)
             .await
             .expect("the minted branch admits");
         assert_eq!(admitted, minted.record);
+    }
+
+    /// THE ARTIFACT ORACLE. A capability is granted OVER a corpus artifact, so one spent on a
+    /// different artifact reads a body of work nobody granted. The branch and snapshot are held
+    /// IDENTICAL across both presentations, so only the artifact can decide the refusal — and the
+    /// matching presentation runs against the SAME row, so the refusal is not vacuous.
+    #[tokio::test]
+    async fn admit_refuses_a_capability_presented_for_another_artifact() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(&db, "wf-admit-artifact", "def-a", "art-1", "main", 5, 1)
+            .await
+            .expect("mint and record");
+
+        let err = match admit(&db, &minted.token, "def-a", "art-2", "main", 5).await {
+            Err(err) => err,
+            Ok(record) => panic!("admitted a capability for a foreign artifact: {record:?}"),
+        };
+        match err {
+            AdmissionError::ScopeMismatch { column } => assert_eq!(column, "artifact_id"),
+            other => panic!("got {other:?}"),
+        }
+
+        let admitted = admit(&db, &minted.token, "def-a", "art-1", "main", 5)
+            .await
+            .expect("the minted artifact admits");
+        assert_eq!(admitted, minted.record);
+    }
+
+    /// An artifact id is user content, and the refusal travels into logs and `Debug` dumps. The
+    /// column may be named; NEITHER the minted nor the presented artifact id may.
+    ///
+    /// EVERY link of the chain is read, for the same reason the branch guard reads it: a value
+    /// placed in a `source()` reaches the same logs.
+    #[tokio::test]
+    async fn admit_artifact_refusal_names_the_column_and_never_either_artifact_id() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-artifact-echo",
+            "def-a",
+            "art-s3cr3t-minted",
+            "main",
+            5,
+            1,
+        )
+        .await
+        .expect("mint and record");
+
+        let err = admit(
+            &db,
+            &minted.token,
+            "def-a",
+            "art-s3cr3t-presented",
+            "main",
+            5,
+        )
+        .await
+        .expect_err("a foreign artifact is a refusal");
+        let rendered = rendered_chain(&err);
+        // Positive control: the rendering IS non-vacuous, so the negative below cannot pass
+        // merely because nothing was rendered.
+        assert!(
+            rendered.contains("artifact_id"),
+            "vacuous rendering: {rendered}"
+        );
+        assert!(
+            !rendered.contains("s3cr3t"),
+            "the refusal echoed an artifact id: {rendered}"
+        );
+    }
+
+    /// THE SNAPSHOT ORACLE. A grant is PINNED to one snapshot, and pinned means EQUALITY. Spent
+    /// BELOW its snapshot a capability reads a state of the work nobody granted; spent ABOVE it,
+    /// work that did not exist when the grant was made. Both directions refuse — an ordering
+    /// comparison admits one of them and silently widens the grant into a range, and a range grant
+    /// is a ruling to be declared, never a relation to compile in.
+    ///
+    /// Artifact and branch MATCH on every row, so only the snapshot can decide the outcome, and
+    /// the matching row runs against the SAME lineage so the refusals are not vacuous.
+    #[tokio::test]
+    async fn admit_refuses_every_snapshot_but_the_one_it_was_pinned_to() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(&db, "wf-admit-snapshot", "def-a", "art-1", "main", 5, 1)
+            .await
+            .expect("mint and record");
+
+        for (presented, refused) in [(4i64, true), (5, false), (6, true)] {
+            let outcome = admit(&db, &minted.token, "def-a", "art-1", "main", presented).await;
+            match (outcome, refused) {
+                (Err(AdmissionError::ScopeMismatch { column }), true) => {
+                    assert_eq!(column, "snapshot", "presented snapshot {presented}");
+                }
+                (Ok(record), false) => assert_eq!(record, minted.record),
+                (other, _) => panic!("presented snapshot {presented}: {other:?}"),
+            }
+        }
+    }
+
+    /// The snapshot a grant is pinned to is user content, and the refusal travels into logs and
+    /// `Debug` dumps. The column may be named; NEITHER the granted nor the presented snapshot may.
+    ///
+    /// The two values are wide and distinctive, so a digit already present in the rendering for an
+    /// unrelated reason cannot satisfy the negative check.
+    #[tokio::test]
+    async fn admit_snapshot_refusal_names_the_column_and_never_either_snapshot() {
+        let (_dir, db) = on_disk().await;
+        let granted = 123_456_789i64;
+        let presented = 987_654_321i64;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-snapshot-echo",
+            "def-a",
+            "art-1",
+            "main",
+            granted,
+            1,
+        )
+        .await
+        .expect("mint and record");
+
+        let err = admit(&db, &minted.token, "def-a", "art-1", "main", presented)
+            .await
+            .expect_err("a foreign snapshot is a refusal");
+        let rendered = rendered_chain(&err);
+        // Positive control: the rendering IS non-vacuous, so the negatives below cannot pass
+        // merely because nothing was rendered.
+        assert!(
+            rendered.contains("snapshot"),
+            "vacuous rendering: {rendered}"
+        );
+        assert!(
+            !rendered.contains(&granted.to_string()),
+            "the refusal echoed the granted snapshot: {rendered}"
+        );
+        assert!(
+            !rendered.contains(&presented.to_string()),
+            "the refusal echoed the presented snapshot: {rendered}"
+        );
     }
 
     /// A branch name and an artifact id are user content, and the refusal travels into logs and
@@ -474,9 +679,16 @@ mod tests {
         .await
         .expect("mint and record");
 
-        let err = admit(&db, &minted.token, "dev-s3cr3t-request")
-            .await
-            .expect_err("a foreign branch is a refusal");
+        let err = admit(
+            &db,
+            &minted.token,
+            "def-a",
+            "art-s3cr3t-id",
+            "dev-s3cr3t-request",
+            5,
+        )
+        .await
+        .expect_err("a foreign branch is a refusal");
         let rendered = rendered_chain(&err);
         // Positive control: the rendering IS non-vacuous, so the negative below cannot pass
         // merely because nothing was rendered.
@@ -510,7 +722,7 @@ mod tests {
         let before = store_digest(&dir);
 
         let db = reopen(&dir).await;
-        let err = admit(&db, &minted.token, "dev")
+        let err = admit(&db, &minted.token, "def-a", "art-1", "dev", 5)
             .await
             .expect_err("a foreign branch is a refusal");
         assert!(
@@ -536,6 +748,341 @@ mod tests {
         .expect("control admission");
         drop(db);
         assert_ne!(store_digest(&dir), before, "the digest never moves");
+    }
+
+    /// THE ANCESTRY ORACLE. Scope says WHERE a capability reaches; ancestry says WHAT it may run
+    /// there. Artifact, branch and snapshot are IDENTICAL on both presentations, so only the
+    /// requested definition can decide the outcome — and the granted definition runs against the
+    /// SAME lineage, so the refusal is not vacuous.
+    #[tokio::test]
+    async fn admit_refuses_a_capability_presented_for_a_definition_outside_its_ancestry() {
+        let (_dir, db) = on_disk().await;
+        let minted =
+            mint_and_record_root(&db, "wf-admit-ancestry", "wf-report", "art-1", "main", 5, 1)
+                .await
+                .expect("mint and record");
+
+        let err = match admit(&db, &minted.token, "wf-gdd-write", "art-1", "main", 5).await {
+            Err(err) => err,
+            Ok(record) => panic!("admitted a definition outside its ancestry: {record:?}"),
+        };
+        match err {
+            AdmissionError::DefinitionNotInAncestry {
+                requested_definition_id,
+            } => assert_eq!(requested_definition_id, "wf-gdd-write"),
+            other => panic!("got {other:?}"),
+        }
+
+        let admitted = admit(&db, &minted.token, "wf-report", "art-1", "main", 5)
+            .await
+            .expect("the minted definition admits");
+        assert_eq!(admitted, minted.record);
+    }
+
+    /// The stored ancestry is row content and the refusal travels into logs and `Debug` dumps.
+    /// The REQUESTED id may be named — the caller supplied it — and no fragment of the stored
+    /// column may.
+    ///
+    /// EVERY link of the chain is read, for the same reason the scope guards read it: a value
+    /// placed in a `source()` reaches the same logs.
+    #[tokio::test]
+    async fn admit_ancestry_refusal_names_the_request_and_never_the_stored_ancestry() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-ancestry-echo",
+            "wf-report-s3cr3t",
+            "art-1",
+            "main",
+            5,
+            1,
+        )
+        .await
+        .expect("mint and record");
+
+        let err = admit(&db, &minted.token, "wf-gdd-write", "art-1", "main", 5)
+            .await
+            .expect_err("a foreign definition is a refusal");
+        let rendered = rendered_chain(&err);
+        // Positive control: the rendering IS non-vacuous, so the negative below cannot pass
+        // merely because nothing was rendered.
+        assert!(
+            rendered.contains("wf-gdd-write"),
+            "vacuous rendering: {rendered}"
+        );
+        assert!(
+            !rendered.contains("s3cr3t"),
+            "the refusal echoed the stored ancestry: {rendered}"
+        );
+    }
+
+    /// An ancestry refusal must be as free of durable trace as any other — a holder of a real
+    /// token can provoke this arm at will by naming another definition.
+    ///
+    /// Same total observable as its siblings, and for the same reason: an inserted refusal row
+    /// carries an identity the test cannot know to look up.
+    #[tokio::test]
+    async fn admit_writes_nothing_when_it_refuses_a_foreign_definition() {
+        let (dir, db) = on_disk().await;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-ancestry-nowrite",
+            "wf-report",
+            "art-1",
+            "main",
+            5,
+            1,
+        )
+        .await
+        .expect("mint and record");
+        drop(db);
+        let before = store_digest(&dir);
+
+        let db = reopen(&dir).await;
+        let err = admit(&db, &minted.token, "wf-gdd-write", "art-1", "main", 5)
+            .await
+            .expect_err("a foreign definition is a refusal");
+        assert!(
+            matches!(
+                err,
+                AdmissionError::DefinitionNotInAncestry {
+                    ref requested_definition_id
+                } if requested_definition_id == "wf-gdd-write"
+            ),
+            "got {err:?}"
+        );
+        drop(db);
+        assert_eq!(store_digest(&dir), before, "the refusal wrote to the store");
+
+        // Non-vacuity: a REAL admission does move the digest, so the equality above cannot pass
+        // because the observable never changes.
+        let db = reopen(&dir).await;
+        mint_and_record_root(
+            &db,
+            "wf-admit-ancestry-nowrite-control",
+            "wf-report",
+            "art-1",
+            "main",
+            5,
+            2,
+        )
+        .await
+        .expect("control admission");
+        drop(db);
+        assert_ne!(store_digest(&dir), before, "the digest never moves");
+    }
+
+    /// Well-formed JSON that is NOT an array of ids, so the column's `json_valid` CHECK accepts
+    /// it and only the decode can refuse it. The scalar element is what makes the refusal
+    /// observable: `serde_json` interpolates the offending value for a scalar type mismatch and
+    /// names none for a shape mismatch such as a map.
+    const MALFORMED_ANCESTRY: &str = r#"["wf-report", 8675309]"#;
+
+    /// A value with no substring in common with the column NAME, so an absence assertion over
+    /// the stored CONTENT and a presence assertion over the column name cannot satisfy or
+    /// contradict each other.
+    const ANCESTRY_SENTINEL: &str = "8675309";
+
+    /// THE ORACLE. The column's `json_valid` CHECK constrains the text to JSON, which is weaker
+    /// than an array of strings, so a row reaching `admit` can fail the decode. That refusal is
+    /// typed and names the column rather than falling through to the definition mismatch, which
+    /// would report a cause that is not the real one.
+    ///
+    /// The well-formed row shares the database and admits, so the refusal is not a total one.
+    #[tokio::test]
+    async fn admit_refuses_an_ancestry_that_is_not_an_array_of_definition_ids() {
+        let (_dir, db) = on_disk().await;
+        let mut minted = mint_root_admission(
+            "wf-admit-ancestry-undecodable",
+            "wf-report",
+            "art-1",
+            "main",
+            5,
+            1,
+        );
+        minted.record.definition_ancestry = MALFORMED_ANCESTRY.to_string();
+        db.record_admission(&minted.record)
+            .await
+            .expect("the fixture is valid JSON, so the column CHECK admits it");
+
+        let err = match admit(&db, &minted.token, "wf-report", "art-1", "main", 5).await {
+            Err(err) => err,
+            Ok(record) => panic!("admitted an undecodable ancestry: {record:?}"),
+        };
+        match err {
+            AdmissionError::AncestryNotDecodable { column } => {
+                assert_eq!(column, "definition_ancestry");
+            }
+            other => panic!("got {other:?}"),
+        }
+
+        let control = mint_and_record_root(
+            &db,
+            "wf-admit-ancestry-undecodable-control",
+            "wf-report",
+            "art-1",
+            "main",
+            5,
+            2,
+        )
+        .await
+        .expect("mint and record");
+        let admitted = admit(&db, &control.token, "wf-report", "art-1", "main", 5)
+            .await
+            .expect("a well-formed array still admits");
+        assert_eq!(admitted, control.record);
+    }
+
+    /// THE ORACLE'S LEAK ARM, over the SAME refusal the oracle grades. `serde_json` embeds the
+    /// offending value in its own `Display`, so attaching the decode error as a source would
+    /// carry the stored column into every rendering this error reaches.
+    ///
+    /// The whole chain is walked to `source()` exhaustion: `thiserror` does not fold a source
+    /// into its parent's `Display`, so reading the top level alone is blind to exactly the
+    /// placement that would leak.
+    #[tokio::test]
+    async fn admit_undecodable_ancestry_refusal_names_the_column_and_not_its_content() {
+        let (_dir, db) = on_disk().await;
+        let mut minted = mint_root_admission(
+            "wf-admit-ancestry-undecodable-echo",
+            "wf-report",
+            "art-1",
+            "main",
+            5,
+            1,
+        );
+        minted.record.definition_ancestry = MALFORMED_ANCESTRY.to_string();
+        assert!(
+            minted
+                .record
+                .definition_ancestry
+                .contains(ANCESTRY_SENTINEL),
+            "the fixture must carry the sentinel or the absence below is unfalsifiable"
+        );
+        db.record_admission(&minted.record)
+            .await
+            .expect("the fixture is valid JSON, so the column CHECK admits it");
+
+        let err = admit(&db, &minted.token, "wf-report", "art-1", "main", 5)
+            .await
+            .expect_err("an undecodable ancestry is a refusal");
+        let rendered = rendered_chain(&err);
+        // Positive control: the rendering IS non-vacuous, so the absence below cannot pass
+        // merely because nothing was rendered.
+        assert!(
+            rendered.contains("definition_ancestry"),
+            "vacuous rendering: {rendered}"
+        );
+        assert!(
+            !rendered.contains(ANCESTRY_SENTINEL),
+            "the refusal echoed the stored column: {rendered}"
+        );
+    }
+
+    /// THE PREFIX LOCK. `wf-report` is a proper prefix of the granted `wf-report-extended`, so
+    /// element equality and a containment test over the stored column disagree here — this pair is
+    /// what separates the two implementations.
+    ///
+    /// Membership decodes the column into elements and compares them, so a substring match is not
+    /// constructible on this path; the pair exists to DETECT a later swap of that comparison for a
+    /// containment call, and it does not prevent one.
+    ///
+    /// Both directions run against the SAME lineage, because the refusal on its own is satisfied by
+    /// an implementation that refuses every presentation.
+    #[tokio::test]
+    async fn admit_refuses_a_definition_that_is_a_prefix_of_the_granted_one() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-prefix",
+            "wf-report-extended",
+            "art-1",
+            "main",
+            5,
+            1,
+        )
+        .await
+        .expect("mint and record");
+
+        let err = match admit(&db, &minted.token, "wf-report", "art-1", "main", 5).await {
+            Err(err) => err,
+            Ok(record) => panic!("admitted a prefix of the granted definition: {record:?}"),
+        };
+        match err {
+            AdmissionError::DefinitionNotInAncestry {
+                requested_definition_id,
+            } => assert_eq!(requested_definition_id, "wf-report"),
+            other => panic!("got {other:?}"),
+        }
+
+        let admitted = admit(&db, &minted.token, "wf-report-extended", "art-1", "main", 5)
+            .await
+            .expect("the granted definition admits");
+        assert_eq!(admitted, minted.record);
+    }
+
+    /// A definition id carrying a DOUBLE QUOTE is JSON-escaped in the stored column, so the
+    /// decode-then-compare path sees a different byte sequence than the one the caller presents.
+    /// The mint-side round-trip covers the encoding; this covers the ADMIT side.
+    ///
+    /// TWO near misses, because each pins a different half of the compared span. One diverges at
+    /// index 0, ahead of the quoted region, and is refused whether the comparison reads the whole
+    /// id or stops at the first escape — its job is the refusal itself, at equal length and equal
+    /// scope. The other shares the escaped region byte for byte and diverges PAST the closing
+    /// quote: a comparison truncated at the first escape agrees on the span it compared and admits
+    /// it, which is what makes the bytes beyond the escape load-bearing.
+    #[tokio::test]
+    async fn admit_matches_a_quoted_definition_id_exactly() {
+        let (_dir, db) = on_disk().await;
+        let quoted = r#"wf-"report"-quoted"#;
+        let near_miss = r#"xf-"report"-quoted"#;
+        let after_quote_near_miss = r#"wf-"report"-quoted-extended"#;
+        assert_eq!(quoted.len(), near_miss.len());
+        assert!(after_quote_near_miss.starts_with(quoted));
+        let minted = mint_and_record_root(&db, "wf-admit-quoted", quoted, "art-1", "main", 5, 1)
+            .await
+            .expect("mint and record");
+
+        let admitted = admit(&db, &minted.token, quoted, "art-1", "main", 5)
+            .await
+            .expect("the granted quoted definition admits");
+        assert_eq!(admitted, minted.record);
+        // The admitted row still carries the id verbatim: a truncation at the escape would
+        // shorten it here while the equality above stayed green.
+        let ancestry: Vec<String> = serde_json::from_str(&admitted.definition_ancestry)
+            .expect("ancestry must be valid JSON");
+        assert_eq!(ancestry, vec![quoted.to_string()]);
+
+        let err = match admit(&db, &minted.token, near_miss, "art-1", "main", 5).await {
+            Err(err) => err,
+            Ok(record) => panic!("admitted a near miss of the quoted definition: {record:?}"),
+        };
+        match err {
+            AdmissionError::DefinitionNotInAncestry {
+                requested_definition_id,
+            } => assert_eq!(requested_definition_id, near_miss),
+            other => panic!("got {other:?}"),
+        }
+
+        let err = match admit(
+            &db,
+            &minted.token,
+            after_quote_near_miss,
+            "art-1",
+            "main",
+            5,
+        )
+        .await
+        {
+            Err(err) => err,
+            Ok(record) => panic!("admitted an id extending the quoted definition: {record:?}"),
+        };
+        match err {
+            AdmissionError::DefinitionNotInAncestry {
+                requested_definition_id,
+            } => assert_eq!(requested_definition_id, after_quote_near_miss),
+            other => panic!("got {other:?}"),
+        }
     }
 
     #[tokio::test]
