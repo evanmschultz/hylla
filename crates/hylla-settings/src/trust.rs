@@ -71,6 +71,7 @@ use libsql::{Row, Value};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -247,21 +248,28 @@ impl SettingsDb {
                     path: canon.to_string(),
                 })?;
         let now = util::now_rfc3339()?;
-        self.conn()
-            .execute(
-                "INSERT INTO trusted_paths (path, kind, decision, decided_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(path) DO UPDATE SET
-                    kind = excluded.kind, decision = excluded.decision,
-                    decided_at = excluded.decided_at",
-                [
-                    Value::Text(canon.to_string()),
-                    Value::Text(kind.as_str().to_string()),
-                    Value::Text(decision_str.to_string()),
-                    Value::Text(now),
-                ],
-            )
-            .await?;
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(canon.to_string()),
+            Value::Text(kind.as_str().to_string()),
+            Value::Text(decision_str.to_string()),
+            Value::Text(now),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(path) DO UPDATE SET
+                        kind = excluded.kind, decision = excluded.decision,
+                        decided_at = excluded.decided_at",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -273,13 +281,15 @@ impl SettingsDb {
     /// failures otherwise.
     pub async fn trust_revoke(&self, path: impl AsRef<Utf8Path>) -> Result<bool, SettingsError> {
         let canon = normalize_abs(path.as_ref())?;
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM trusted_paths WHERE path = ?1",
-                [Value::Text(canon.to_string())],
-            )
-            .await?;
+        let params = vec![Value::Text(canon.to_string())];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn()
+                    .execute("DELETE FROM trusted_paths WHERE path = ?1", params.clone())
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 
@@ -327,17 +337,21 @@ impl SettingsDb {
         artifact_id: &str,
     ) -> Result<bool, SettingsError> {
         let canon = normalize_abs_gated(path.as_ref())?;
-        let affected = self
-            .conn()
-            .execute(
-                "UPDATE trusted_paths SET artifact_id = ?2, bound_durable = 1
-                 WHERE path = ?1 AND decision = 'trusted'",
-                [
-                    Value::Text(canon.to_string()),
-                    Value::Text(artifact_id.to_string()),
-                ],
-            )
-            .await?;
+        let params = vec![
+            Value::Text(canon.to_string()),
+            Value::Text(artifact_id.to_string()),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "UPDATE trusted_paths SET artifact_id = ?2, bound_durable = 1
+                     WHERE path = ?1 AND decision = 'trusted'",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 
@@ -390,6 +404,10 @@ impl SettingsDb {
         artifact_id: &str,
     ) -> Result<Acquired, SettingsError> {
         let canon = normalize_abs_gated(path.as_ref())?;
+        // The two statements below are the crate's only contended writes NOT
+        // under the shared lock retry: they already sit inside this bounded
+        // classify loop, and nesting the two bounds would make the worst-case
+        // execution count their PRODUCT. A busy lock here stays loud.
         for _ in 0..RESERVE_ACQUIRE_MAX_ATTEMPTS {
             // TOFU bind: claim the still-unbound trusted root (atomic CAS).
             let bound = self
@@ -510,18 +528,22 @@ impl SettingsDb {
         // `reserve_refs = 0` at APPLY time, so a concurrent same-artifact bump
         // landing between the two statements (a fresh co-holder) keeps the
         // binding alive — the unbind simply matches no row.
-        let dec = self
-            .conn()
-            .execute(
-                "UPDATE trusted_paths SET reserve_refs = reserve_refs - 1
-                 WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
-                   AND reserve_refs > 0",
-                [
-                    Value::Text(canon.to_string()),
-                    Value::Text(artifact_id.to_string()),
-                ],
-            )
-            .await?;
+        let params = vec![
+            Value::Text(canon.to_string()),
+            Value::Text(artifact_id.to_string()),
+        ];
+        let dec = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "UPDATE trusted_paths SET reserve_refs = reserve_refs - 1
+                     WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
+                       AND reserve_refs > 0",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         if dec != 1 {
             // Nothing to decrement = not our reservation. Fail loud so a
             // double-settle / double-release surfaces as a bug.
@@ -531,17 +553,18 @@ impl SettingsDb {
             });
         }
         // Unbind ONLY a non-durable root whose last in-flight ref just cleared.
-        self.conn()
-            .execute(
-                "UPDATE trusted_paths SET artifact_id = NULL
-                 WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
-                   AND reserve_refs = 0 AND bound_durable = 0",
-                [
-                    Value::Text(canon.to_string()),
-                    Value::Text(artifact_id.to_string()),
-                ],
-            )
-            .await?;
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "UPDATE trusted_paths SET artifact_id = NULL
+                     WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
+                       AND reserve_refs = 0 AND bound_durable = 0",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -576,18 +599,22 @@ impl SettingsDb {
         artifact_id: &str,
     ) -> Result<(), SettingsError> {
         let canon = normalize_abs_gated(path.as_ref())?;
-        let affected = self
-            .conn()
-            .execute(
-                "UPDATE trusted_paths SET bound_durable = 1, reserve_refs = reserve_refs - 1
-                 WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
-                   AND reserve_refs > 0",
-                [
-                    Value::Text(canon.to_string()),
-                    Value::Text(artifact_id.to_string()),
-                ],
-            )
-            .await?;
+        let params = vec![
+            Value::Text(canon.to_string()),
+            Value::Text(artifact_id.to_string()),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "UPDATE trusted_paths SET bound_durable = 1, reserve_refs = reserve_refs - 1
+                     WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
+                       AND reserve_refs > 0",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         if affected != 1 {
             return Err(SettingsError::TrustReleaseNotHeld {
                 path: canon.to_string(),

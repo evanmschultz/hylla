@@ -20,6 +20,7 @@
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 
+use crate::retry::execute_with_lock_retry;
 use crate::util::Listing;
 use crate::{SettingsDb, SettingsError};
 
@@ -57,23 +58,30 @@ impl SettingsDb {
     /// id is a bug, never a silent no-op) or the `CHECK(json_valid)` guard.
     pub async fn event_append(&self, row: &EventRow) -> Result<(), SettingsError> {
         let payload_text = serde_json::to_string(&row.payload)?;
-        self.conn()
-            .execute(
-                "INSERT INTO workflow_events \
-                 (id, ts_ms, scope, run_id, workflow, step_key, name, payload) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                libsql::params![
-                    row.id.clone(),
-                    row.ts_ms,
-                    row.scope.clone(),
-                    row.run_id.clone(),
-                    row.workflow.clone(),
-                    row.step_key.clone(),
-                    row.name.clone(),
-                    payload_text,
-                ],
-            )
-            .await?;
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(row.id.clone()),
+            Value::Integer(row.ts_ms),
+            Value::Text(row.scope.clone()),
+            opt_text(row.run_id.clone()),
+            opt_text(row.workflow.clone()),
+            opt_text(row.step_key.clone()),
+            Value::Text(row.name.clone()),
+            Value::Text(payload_text),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO workflow_events \
+                     (id, ts_ms, scope, run_id, workflow, step_key, name, payload) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -147,6 +155,12 @@ impl SettingsDb {
             }
         }
     }
+}
+
+/// Nullable column binding — `None` must reach SQLite as NULL, never as an
+/// empty string, or the cursor filters would match a row that has no run.
+fn opt_text(value: Option<String>) -> Value {
+    value.map_or(Value::Null, Value::Text)
 }
 
 /// Reconstructs an [`EventRow`] from a full-column row.

@@ -12,6 +12,7 @@
 
 use libsql::{Row, Value};
 
+use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -34,20 +35,27 @@ impl SettingsDb {
     /// Timestamp-format or driver failures.
     pub async fn skills_set(&self, name: &str, content: &str) -> Result<(), SettingsError> {
         let now = util::now_rfc3339()?;
-        self.conn()
-            .execute(
-                "INSERT INTO usage_skills (name, content, updated_at)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET
-                    content = excluded.content,
-                    updated_at = excluded.updated_at",
-                [
-                    Value::Text(name.to_string()),
-                    Value::Text(content.to_string()),
-                    Value::Text(now),
-                ],
-            )
-            .await?;
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(name.to_string()),
+            Value::Text(content.to_string()),
+            Value::Text(now),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO usage_skills (name, content, updated_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(name) DO UPDATE SET
+                        content = excluded.content,
+                        updated_at = excluded.updated_at",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
