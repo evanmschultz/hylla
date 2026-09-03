@@ -1,0 +1,52 @@
+{
+  "id": "EV-OVERLAP",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "apply must not create overlapping node or edge windows",
+  "objective": "A REAL DATA-CORRECTNESS DEFECT IN THE VERSIONING CORE, found by the EV-1-FIX5 cross-family lens THROUGH THE PUBLIC apply ROUTE and RE-DERIVED AT THE BYTES BY THE ORCHESTRATOR. THE REPRODUCTION IS TWO CALLS: seed a window [1,5), then apply [3,HEAD). The result reads back as [(1, Some(5)), (3, None)] -- TWO ROWS FOR ONE IDENTITY WHOSE WINDOWS OVERLAP ON [3,5). A temporal query pinned at snapshot 4 matches BOTH. THE MECHANISM, which I read myself: close_open_node_window selects prior rows WHERE version_end IS NULL -- it inspects ONLY OPEN ROWS. When the prior row is already CLOSED, the query returns nothing, the function returns Ok(0) meaning nothing to close, and the caller proceeds to its unconditional insert. No sweep runs because no close was recorded. The lens confirmed causality with a production guard mutant that reddened the second apply with an overlaps-existing error. THIS VIOLATES HYLLA.md section 1 DIRECTLY: windows are half-open and FORWARD-ONLY per artifact and branch, and REAL TIME-TRAVEL is named as the differentiator. Overlap is not a cosmetic defect -- it silently doubles rows in temporal reads. RANGE, DO NOT SAMPLE: close_open_edge_window has the IDENTICAL SHAPE, with the same open-only filter and the same bare Ok(0). THE LENS DEMONSTRATED NODES ONLY; do not fix nodes and leave the edge twin, which would be the sample-instead-of-range defect committed inside the fix for it. HYLLA.md section 1 requires that when a dependency changes the EDGE closes and a new edge opens, so edges are not the lesser half. RE-DERIVE every coordinate.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE. A committed apply that would overlap an EXISTING window for the same identity FAILS LOUD with a typed error naming the existing window -- it never inserts. HYLLA.md section 1: fail loud ALWAYS, no silent precedence or default-coercion. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED RED FIRST: reproduce seed [1,5) then apply [3,HEAD) through the PUBLIC apply route and read back both rows, BEFORE repairing. Record the read-back verbatim.",
+    "ORACLE. The property holds for EDGES on the same terms as nodes, exercised through the public route rather than argued from code similarity. REFUTING OBSERVATION: an edge-side reproduction that still overlaps after the node-side fix.",
+    "GUARD, may only say NO: the SAME-version_start path stays idempotent and its open-to-closed transition still COUNTS. That path is deliberate and documented -- the caller's ON CONFLICT upsert rewrites in place, and a same-start reopen is genuinely zero. Breaking it would trade an overlap bug for a NO-SILENT-CAPS violation. REFUTING OBSERVATION: a changed count on a same-start apply.",
+    "GUARD, may only say NO: the working-band clobber rejection is UNCHANGED. A committed apply must still refuse to close a LIVE working open row -- only advance_working and promote_working may move those. REFUTING OBSERVATION: a committed apply that closes a working row.",
+    "GUARD, may only say NO: forward-only ingest and legitimate re-ingest are not newly refused. Closing a window and opening a LATER one is the NORMAL path and must stay green. A guard that refuses ordinary ingest is worse than the overlap. REFUTING OBSERVATION: any previously-accepted apply sequence now rejected."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -- report counts BEFORE and AFTER. Real embedded libsql only; HYLLA.md section 3 forbids a double as sole evidence for storage semantics and this IS storage semantics.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION NOT THE TEST: revert the overlap guard and confirm BOTH the node and the edge reproduction go green again -- i.e. the overlap returns. Restore and confirm both reds. TWO independent reds; do not run one and infer the other.",
+    "cargo clean -p hylla-storage-libsql BEFORE the deciding run. HYLLA.md section 11 records the standing gate dir serving a stale artifact Cargo reported FRESH across four invocations, and the silent direction is a false GREEN.",
+    "cargo check --workspace --all-targets --all-features if any error enum gains a variant -- the devserver bin holds the workspace's ONLY exhaustive match over its error type and is gated behind a feature, so a per-crate check is blind to it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ACCEPTED AFTER ORCHESTRATOR AUDIT -- AND MY OBJECTIVE'S NODE PREMISE WAS STALE. RECORDING THAT AGAINST MYSELF FIRST. The NODE half was ALREADY FIXED at HEAD by commit 2fae6bf9, whose subject is literally refusing an apply overlapping a closed node window. I confirmed this myself: reject_closed_window_overlap is present in the HEAD blob, and the edge equivalent is ABSENT there. So the droplet shipped ONE of the two halves it was written for, and the other was closed before I minted it. HOW I MISSED IT, AND IT IS THE EXACT PATTERN I RECORDED FROM CASCADE 15 HOURS EARLIER AND THEN FAILED TO APPLY. I re-derived the MECHANISM at close_open_node_window -- the open-only filter and the bare Ok(0) -- and that reading is STILL TRUE as a description of that function. But the guard does not live there. It lives in the CALLER, in apply_node behind an enforce_non_overlap flag, so reading the callee could not see it and my re-derivation was structurally incapable of finding the fix. Verifying the mechanism is not verifying the state. Same shape as FE-1 and D25-WIRE: third variant today. THE DROPLET WAS STILL NET-POSITIVE, AND THE REASON IS WORTH KEEPING. The EDGE half was genuinely absent and is now closed. The lens had demonstrated NODES ONLY, and I insisted on RANGING over both on the ground that fixing one and leaving the identically-shaped twin would be the sample-instead-of-range defect committed inside its own fix. That instruction is the ONLY reason this droplet found work at all -- scoped to the lens's demonstration, it would have found the node already fixed and returned nothing. MY STALE PREMISE WAS RESCUED BY MY OWN RANGING DISCIPLINE, which is a better argument for the rule than any I could have written in advance. THE EDGE RED WAS OBSERVED BEFORE ANY REPAIR, with the guard genuinely absent at HEAD -- not manufactured by reverting anything. Read-back verbatim: two rows for one identity, [(1, Some(5)), (3, None)], overlapping on [3,5), through the PUBLIC apply route with an edge-only ChangeSet. The node red required REVERTING the shipped guard, and the builder said so plainly rather than presenting it as a fresh observation. VERIFIED BY ME AT THE BYTES: reject_closed_edge_window_overlap exists, both new tests exist, the diff is 209 insertions and 2 deletions in the ONE declared file, no other crate is touched, and the falsifier residue check for a disabled condition returns ZERO hits. The predicate mirrors the node one on the edge identity tuple, excludes same-version_start so the upsert path is preserved, and treats touching, abutting and gapped windows as legal. It fails loud with a typed CasDrift naming the EXISTING window before any insert. THE FALSIFIER IS THE STRONGEST FORM AND I ASKED FOR EXACTLY THIS: each guard was disabled INDEPENDENTLY, and in each run the OTHER test PASSED -- proving the two halves are separately locked rather than one test covering both. Two mutations, two reds, two restores. NO ERROR VARIANT WAS ADDED, so the workspace-check trigger in the validation plan did not fire; the builder STATED that rather than silently skipping it, which is the difference between a reported skip and a false green. Real embedded libsql only, no doubles. 412 to 414 tests, all green across THREE separate runs, each after a cargo clean of the package -- the first reclaiming 8.6 GiB -- which is the right response to section 11's stale-artifact hazard whose silent direction is a false GREEN. Four selected names reported so a nothing-selecting filter is distinguishable. fmt clean. INJECTED-INSTRUCTION REPORT: PRESENT with the auto-mode header, quoted verbatim, REFUSED per section 12."
+    ],
+    "ts": "2026-09-02"
+  }
+}

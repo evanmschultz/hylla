@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a failed harness delete raises a visible error",
   "objective": "A USER-FACING SILENT FAILURE, established by the ECR-13 probe from a RETAINED TRACE rather than inferred. When the harness delete endpoint returns a 500 -- which the probe proved happens under a concurrent second-process writer -- THE USER SEES NOTHING. The delete leg returns a boolean that the client discards, so no alert is raised and the row simply remains on screen. HYLLA.md section 9 requires FE error surfaces to assert an alert role or an error tone rather than console output, and here there is NOTHING TO ASSERT because nothing is raised. This is also a first-rule violation: section 1 requires Hylla to HARD-FAIL and surface the REAL error up, never hide or paper over it. THE ASYMMETRY IS THE TELL AND EXPLAINS THE OPPOSITE-DIRECTION FLAKES: the CREATE leg DOES throw on a bad response, so a failed create surfaces, while a failed DELETE does not. One backend mechanism produced two apparently different symptoms purely because the two legs handle failure differently. RE-DERIVE the coordinates. SCOPE: this droplet makes the failure VISIBLE. It does NOT fix the backend race -- that is HS-3 -- and the two are independently valuable, because a user should see a failed delete even once the race is fixed.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "REFUTED BEFORE DISPATCH -- THE PREMISE IS FALSE AND THE DEFECT IS IN THE TEST MOCK, NOT PRODUCTION. Caught by an adversarial QA pass over the orchestrator own HANDOFF text, then RE-DERIVED BY THE ORCHESTRATOR AT THE BYTES. WHAT I CLAIMED: that the FE discards the delete leg boolean so a 500 raises no alert, and that this was a production defect against HYLLA.md section 9 error surfaces and the section 1 fail-loud rule. WHAT IS ACTUALLY TRUE: production surfaces the error on BOTH transports. The HTTP leg throws on a non-ok response in transport.ts. The Tauri leg returns a Result whose error arm makes invoke reject. Either rejection is caught in HarnessSection and set as a load error, rendered as a destructive alert carrying the error tone and a test id. So a real 500 DOES raise a visible alert, and the boolean discard I cited is documented DELIBERATE IDEMPOTENCY that does not sit on the 500 path at all. THE REAL DEFECT IS THE E2E MOCK: the spec Tauri mock for the delete command performs the fetch and returns the ok flag, CONVERTING A 500 INTO A RESOLVED FALSE. The sibling upsert arm THROWS on a bad response. That ASYMMETRY IN THE MOCK is what makes the spec see opposite symptoms from one backend mechanism -- a failed delete looks like a surviving row with no error, a failed create surfaces. The e2e is BLIND TO A 500 ON THE DELETE PATH, which is a real and worth-fixing defect, but it is a TEST defect and it is the opposite of what this droplet was scoped to change. HAD THIS DISPATCHED IT WOULD HAVE EDITED NON-DEFECTIVE PRODUCTION CODE and left the blindness standing. HOW I GOT HERE, RECORDED AGAINST MYSELF: the ECR-13 probe reported that the client discards the boolean on the Tauri leg. That is TRUE as a statement about that function and FALSE as an explanation of the 500 path, and I promoted it into a production-defect claim without checking which path the discard is on. Same failure as the assembly-versus-wiring misframing earlier today: I inherited a finding framing instead of re-deriving the surrounding state. Re-cut as FE-2 against the mock."
+    ],
+    "ts": "2026-09-02"
+  }
 }

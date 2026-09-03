@@ -42,24 +42,55 @@
 >   second-process writer produced **289 failures with byte-identical error text** to a retained trace
 >   showing `POST 204` → `DELETE 500 "database is locked"` → `GET 200` with the row still present.
 >   **The suite-level rate (1/54) is NOT separable and nothing rests on it.**
->   **TWO PRODUCTION DEFECTS FALL OUT, AND THE FIRST CONTRADICTS §9.** (1) `harness_upsert`/`delete`/
->   `list` issue BARE calls with no busy timeout and no retry — §9's bounded eight-execution BUSY-retry
->   budget exists ONLY on `setting_create`, so the constitution describes coverage the harness path
->   lacks. Owned by `HS-3`. (2) The FE discards the delete leg's boolean, so a 500 raises NO alert —
->   §9 requires an alert role or error tone. Owned by `FE-1`. **ONE mechanism explains BOTH failure
->   directions**: a failed DELETE leaves the row present and silent, a failed POST/GET leaves it
->   missing, purely because the create leg *does* throw. Trace preserved at
->   `/private/tmp/hylla-gate/ecr13-evidence/` (outside the repo; Playwright retention is 5 runs).
->   **STILL OPEN:** whether other `settings.db`-writing specs collide the same way, whether the libsql
->   builder sets any `busy_timeout`, and whether journal mode is WAL — the last two decide whether the
->   remedy is a retry, a timeout, or WAL, and the permanent DL-164 CI lock ASSERTS journal mode.
+>   **ONE PRODUCTION DEFECT AND ONE TEST DEFECT FALL OUT — AND THE PRODUCTION ONE DOES NOT CONTRADICT
+>   §9.** (1) `harness_upsert`/`delete`/`list` issue BARE calls with no busy timeout and no retry.
+>   §9's bounded eight-execution BUSY-retry budget is scoped BY ITS OWN SENTENCE to create-only
+>   model-setting rows, so the harness path is simply outside what §9 ever claimed: this is a
+>   ROBUSTNESS gap, **not a conformance defect, and no `HYLLA.md` edit is owed.** Owned by `HS-4`.
+>   (2) **The FE IS CORRECT and must not be touched.** The HTTP leg throws on a non-ok response
+>   (`app/src/lib/hylla/transport.ts:200`), the Tauri leg returns `Result<bool, String>`
+>   (`app/src-tauri/src/settings_cmds.rs:245`) so a BUSY rejects, and `HarnessSection.tsx:179` catches
+>   either and renders `data-testid="harness-load-error"` with `data-tone="error"`. **The swallow is in
+>   the E2E MOCK**: `app/tests/e2e/settings-harness.spec.ts:76-82`'s delete arm returns `res.ok`,
+>   converting a 500 into a resolved `false`, while its sibling upsert arm at `:67-74` throws. Owned by
+>   `FE-2`. **That MOCK asymmetry — not any product behaviour — is why ONE backend mechanism produces
+>   BOTH failure directions**: a failed DELETE reads as a surviving row with no error, a failed POST
+>   surfaces. A mock more forgiving than production is a FAKE ORACLE; the suite cannot see the failure
+>   it exists to catch. Trace preserved at `/private/tmp/hylla-gate/ecr13-evidence/` (outside the repo;
+>   Playwright retention is 5 runs).
+>   **ANSWERED BY `HS-3`, WHICH RETURNED BLOCKED ON A `paths` UNDER-CUT AFTER ANSWERING BOTH:** there
+>   is NO `busy_timeout` anywhere in `hylla-settings` (the precedent is one crate over,
+>   `hylla-audit/src/lib.rs:142`), and journal mode is **`delete`, not WAL** — the permanent DL-164 CI
+>   lock ASSERTS `delete` because a WAL switch would relocate bytes into sidecars and make the secret
+>   scan vacuous. So the remedy is a RETRY, and WAL is off the table twice over. `HS-4` extends the
+>   existing module-private `setting_create` retry rather than minting a rival policy.
+>   **STILL OPEN:** whether other `settings.db`-writing specs collide the same way.
+> - **⚠⚠ `apply` CAN CREATE OVERLAPPING NODE WINDOWS — A LIVE DATA-CORRECTNESS DEFECT IN THE VERSIONING
+>   CORE, REPRODUCED THROUGH THE PUBLIC ROUTE.** Seed `[1,5)`, then apply `[3,HEAD)`: the read-back is
+>   `[(1, Some(5)), (3, None)]`, two rows for ONE identity overlapping on `[3,5)`, so **a query pinned
+>   at snapshot 4 matches BOTH**. MECHANISM, orchestrator-verified: `close_open_node_window`
+>   (`crates/hylla-storage-libsql/src/apply.rs:3359`) selects `WHERE version_end IS NULL` — it inspects
+>   ONLY OPEN rows — so an already-CLOSED prior row is invisible, `Ok(0)` returns at `:3379` meaning
+>   "nothing to close", and the caller's unconditional insert proceeds. No sweep runs because no close
+>   was recorded. A cross-family lens confirmed causality with a production guard mutant reddening the
+>   second apply. **This violates §1 directly** — windows are half-open and FORWARD-ONLY per
+>   `(artifact, branch)`, and REAL TIME-TRAVEL is §1's named differentiator. **`close_open_edge_window`
+>   (`:3431`, `Ok(0)` at `:3462`) HAS THE IDENTICAL SHAPE and the lens never exercised it** — fixing
+>   nodes alone would be the sample-instead-of-range defect committed inside the fix for it. Owned by
+>   `EV-OVERLAP`, which ranges over both. It surfaced on `EV-1-FIX5`, which stays `failed` (its own
+>   uniqueness premise was what got refuted, so it is not re-openable) — the defect is now OWNED rather
+>   than stranded. **`hylla-storage-libsql` is a heavy sink: `hylla-cli`, `hylla-mcp` and
+>   `hylla-fe-api` all compile it, so `EV-OVERLAP` cannot share a wave with the Playwright or mcp lanes.**
 > - **THE SHELL-I/O BLOCK'S ORIGIN IS RESOLVED (DL-282) — a first-party Claude Code attachment, not an
 >   attack. We still refuse it**, on auditability grounds. Disable with `CLAUDE_CODE_THRIFTY_SONIC=0`;
 >   only `0`/`false`/`no`/`off` work and any other value SILENTLY falls through. §11 has the gate.
 > - **THE §2.1 GATE PASSED AND THE WAVE WAS PUSHED.** All 16 steps, no skipped tier: 2942 tests,
->   coverage 93.79/89.60/94.34, CLI 37.82 MiB, tauri 363 passed, e2e 115 passed / 68 skipped. CI
->   green on the pushed SHA. Commits have landed since; `git rev-list --count origin/main..HEAD` is
->   the only trustworthy count.
+>   coverage 93.73/89.85/94.24, CLI 37.85 MiB, tauri 363 passed, e2e 115 passed / 68 skipped / 0 failed.
+>   **CI run `33694439457`, pinned to the pushed SHA `8a68e3fd`, is COMPLETE and GREEN on both jobs.**
+>   **IT CONFIRMS LESS THAN THE LOCAL GATE DID** — root CI runs only env-guard, fmt, clippy and
+>   nextest, so doctests, coverage, `xtask size`, tauri-check, tauri-test and e2e are UNCONFIRMED by
+>   it (§2.1). The local `GATE_RESULT: PASS` is the only evidence for those six.
+>   Commits have landed since; `git rev-list --count origin/main..HEAD` is the only trustworthy count.
 > - **THE CLI SIZE GOAL IS 40 MiB (DL-252), AND `xtask/src/size.rs` NOW HOLDS 40 — the code no longer
 >   contradicts the ruling.** Explicitly NOT a hard limit: the gate still fails on a breach because
 >   that failure is the review trigger, but a breach is answered by correcting bloat or by an honest
@@ -1057,10 +1088,40 @@ two-clause contract embedded verbatim in their prompts.
 NEVER `grep`, which is `ugrep` here and whose rejected flags print nothing, reading exactly like a
 clean zero-hit result.** A twin that is `failed` is NOT in that set: it is TERMINAL and needs
 `node.py rerun <dir> --id <failed-twin>`, which mints the `-rN` and REPOINTS dependents.
-**Cascades `00`, `03`, `14`, `16`, `18`, `19`, `27` and `31` sit PAST DL-237's two-round cap**; they
-may NOT take another lens round and need a SPLIT or BUILD-THE-STABLE-HALF ruling instead.
-**18, 27 and 31 have TAKEN their exits** and are therefore RED BY CONSTRUCTION (DL-280) — do not
-"fix" their checker failures and do not mint replacement seals.
+**FIFTEEN cascades sit PAST DL-237's two-round PLAN-QA cap** — `00`, `03`, `14`, `15`, `16`, `17`,
+`18`, `19`, `21`, `22`, `24`, `26`, `27`, `28`, `29`. They may NOT take another lens round and need a
+SPLIT or BUILD-THE-STABLE-HALF ruling instead. **`31` is AT the cap, not past it.** `23` and `25`
+carry `-r3+` files that are BUILD-QA, which DL-237 does not cap — do not read them into this list.
+**Re-derive the list mechanically, never from this sentence:**
+`ls docs/cascades/*/*plan-qa-*-r[3-9].json | cut -d/ -f3 | sort -u`.
+**THE LIST'S FUNCTION IS TO BAR DISPATCH.** Dispatching any target whose plan-QA twin is a pending
+`-r3+` is a DL-237 violation. **TWENTY-SIX such twins are pending right now**, across `14`
+(`TP-2-A-11-r5`, `TP-2-A-11-S1-r5`, `TP-2-A-11-S1-D2{,-1,-2,-3}-r4`, `TP-2-A-8f-r4`), `16` (`CD-r3`,
+`CD-r5`, `CD-3-r4`, `CD-4-r3`, `CD-5-r3`), `17` (`MD-r4`, `MD-r5`), `18` (`D25-proof-r4`,
+`D25-R-{fals-r7,proof-r4}`, `D25-S-{fals-r7,proof-r4}`), `19` (`ES-proof-r7`), `21` (`RA-r4`), `22`
+(`WI-r4`) and `24` (`LI-r3`, `LI-proof-r3`, `LI-F-r3`, `LI-F-r4`). Check the target's own dir before
+dispatching from the split-verdict backlog below.
+**`18`, `26`, `27` and `31` have TAKEN their exits** and are therefore RED BY CONSTRUCTION (DL-280) —
+do not "fix" their checker failures and do not mint replacement seals.
+
+**THE NEXT DISPATCH WAVE, WITH ITS SERIALIZERS DERIVED FROM REAL MANIFEST EDGES (re-derive; do not
+trust this list).** The co-scheduling rule is TRANSITIVE through path deps, and the edges that decide
+everything are: `hylla-settings → hylla-config`; **`hylla-mcp` AND `hylla-cli` each depend on BOTH
+`hylla-config` and `hylla-settings`**; `hylla-fe-api` (the Playwright devserver) depends on
+`hylla-config` + optional `hylla-settings` but **NOT `hylla-mcp`**; and **`hylla-harness` depends on
+NEITHER config nor settings** — only `hylla-audit`, `hylla-workflow`, `hylla-llm`.
+**`CW-GATE` RUNS FIRST AND ALONE** — every subagent EXECUTES `.claude/hooks/subagent_gate.py` on every
+tool call, and §11 records a near-miss where editing a file under four concurrent readers produced a
+traceback that did not match the bytes on disk. No other subagent may be in flight.
+**WAVE 1, four CONCURRENT and mutually conflict-free:** `D25-SEED` (hylla-harness, isolated) ∥
+`MD-VEC` (hylla-mcp; nothing else in the wave compiles mcp) ∥ `FE-2` (the ONE Playwright slot) ∥
+`ECR-10` (`.github/workflows/ci.yml` — no crate, no browser).
+**WAVE 2, each blocked by a NAMED serializer, not by ordering habit:** `HS-4` mutates
+`hylla-settings`, which the Playwright devserver AND `hylla-mcp` both compile — so it cannot run
+beside wave 1. `CM-10-B` is `hylla-mcp`, same crate as `MD-VEC`. `CM-5-DOC` is `hylla-cli`, which
+compiles both mcp and settings. `D25-ARGV` touches `harness.rs`, the SAME FILE as `HS-4`. `ECR-14` is
+the second Playwright agent. **`SRC-1→SRC-5` go LAST**: `hylla-config` is the deepest sink and
+mutating it blocks settings, mcp, cli and fe-api at once.
 
 **SPLIT-VERDICT BACKLOG — the routing surface is 131 DISTINCT TARGETS, and the intuitive query
 OVERSTATES IT BY ~2×.** A node marked `complete` under a twin that REFUTED it is not done: one lens
@@ -1072,10 +1133,62 @@ not the 73 twins a naive count reports.
 **THE SUPERSESSION PASS IS DONE and moved the number again: 20 targets RETIRED, leaving 115 DISTINCT
 TARGETS genuinely open.** The rule: group twins by (cascade, target, lens family), take the LATEST
 round, and if that round is SUPPORTED the earlier refutation is superseded. Spread of the remaining 115:
-`10`=22 · `17`=25 · `23`=16 · `25`=8 · `15`=7 · `12`=5 · `07`=4 · `09`=4 · `29`=4 · `03`=3 · `18`=3 ·
-`27`=3 · `13`=2 · `28`=2 · `31`=2 · `01`=1 · `06`=2 · `11`=1 · `26`=1.
+`10`=**19** · `17`=**21** · `23`=16 · `25`=8 · `15`=**0, fully triaged** · `29`=**7** · `12`=5 · `07`=4 ·
+`09`=4 · `03`=3 · `18`=3 · `27`=3 · `13`=2 · `28`=2 · `31`=2 · `01`=1 · `06`=2 · `11`=1 · `26`=1.
+**THREE of those were re-measured this session and ALL THREE had drifted** — `17` was recorded as 25
+and is 21; `29` was recorded as 4 and is 7; `10` was recorded as 22 and is 19. Re-measure the cascade
+you are about to work; do not trust the row. **Cascade 10's 19 are ALL `complete`-under-refutation**,
+spread `hylla-mcp`=4 · `hylla-ingest`=2 · `hylla-test-support`=2 · `hylla-fe-api`=2 · `hylla-cli`=2 ·
+one each in `hylla-model`, `hylla-storage-libsql`, `app/src-tauri`, plus 3 mixed and 1 crate-less. **Cascade 17's 21 are ALL `complete`-under-refutation**, spread `hylla-cli`=5 · `hylla-config`=4 ·
+no-crate=3 · `hylla-fe-api`=3 · `hylla-settings`=2 · `hylla-model`=2 · two mixed — so it splits into
+clean per-crate lanes, but `hylla-config` is the sink and goes last.
 **So the honest progression is 269 (naive) → 131 (dedup + drop superseded proof twins) → 115 (latest
 round supported). Re-derive rather than trusting any of those three.**
+**CASCADE 15 IS FULLY TRIAGED (all 7) — AND THE RESULT GENERALIZES: A REFUTED VERDICT IS A CLAIM WITH
+A TIMESTAMP, AND THE COORDINATES GO STALE FAST.** Byte-verified at HEAD: `CM-8`'s name-shape oracle,
+`CM-7-2`'s hand-written column list and `CM-7-3`'s undetectable `main`-branch fallback were **ALL
+repaired by LATER nodes without their originating verdict being revisited** — `CM-8` by `CM-10`'s
+`no_dependency_path_reaches_the_minting_crate`, `CM-7-2` by a lock that now SCANS the table's real
+columns off the stored row, `CM-7-3` by a persistence test driving a distinctive non-`main` branch and
+asserting the round-trip. Acting on any of the three unchecked would have "repaired" CORRECT code.
+**RE-DERIVE EVERY FINDING AT HEAD BEFORE DISPATCHING FROM THIS BACKLOG; expect a material fraction to
+be already closed.** What actually survived cascade 15 was RECORD defects — mostly one planner defect
+of mine repeated across `CM-3`, `CM-5`, `CM-7-1/2/3`: **multiple independent ORACLES in one droplet**,
+where splitting the CLAUSES was mistaken for compliance, but DL-241/242 range over OBSERVABLES, not
+clause count. Only TWO real work items came out: `CM-5-DOC` (a docstring justifying the bare-token
+print on shell-history grounds that do not hold — the operator pastes the token into the next command
+anyway) and `CM-10-B` (the lockfile identity oracle leaves ~1,730 versionless edges' target VERSION
+ungraded, and its shared reader can silently SHRINK the graded set — two executed mutants survived it
+across a `cargo clean`). **A 7-target cascade yielded 2 droplets and 5 record corrections; budget the
+remaining ~108 accordingly.**
+**CASCADE 10 TRIAGED AT THE RECORD LEVEL (19 targets, all `complete`-under-refutation). UNLIKE
+CASCADE 15, MOST OF THESE ARE REAL AND OWE WORK** — the already-fixed rate does NOT generalize.
+Two resolved outright: `MV-B6d` needs NO code change (its premise demanded automatic checkpoint
+cleanup, which **DL-234 REPEALED** — hard-fail-until-manual-abandon IS the ratified behaviour, so the
+NODE was stale, not the code); `MV-V-h` owes a re-cut but is **deferred behind `MD-VEC`**, same crate.
+**FOUR ARE PLANNER DEFECTS OF MINE, and all four mean the node was never actually graded:**
+`MV-B4-e2` carries `MV-B4-e1`'s acceptance array VERBATIM — the three observables its own objective
+names appear in NO clause, so an inert migration satisfies it. `MV-B5b` demands a compile-red
+before-state **that never existed** (`LiveFeApi::new` kept one argument; the wiring is a builder
+method), and a clause whose before-state is unreproducible in principle cannot be discharged by any
+twin. `MV-B5h`'s prescribed mutation **cannot go red** — it merely reaches another pre-write refusal —
+and **the node's own record REPORTS the mutant green and the clause was kept anyway.** `MV-V-h`'s five
+clauses all permit prose escape ("say", "state why not").
+**THE REST ARE REAL, and they cluster into one class — a check that cannot fail:** `MV-B6e-1`
+(`contains(1)` is satisfied by the candidate `1000000` — textbook substring oracle), `MV-V-e` (the
+oracle is one-directional plus a `names.len() >= 20` FLOOR, so **removing a real documented name stays
+green** — a floor is not a set comparison), `MV-D-b` (cannot distinguish one cascade from two
+independently rebuilt), `MV-D-c1` (an empty node page proves neither the schema nor that other tables
+are rowless), `MV-D-b3` (substring trap, byte-verified). Plus four behavioural: `MV-B4-e1`/`e1a` — the
+"unreachable from production" claim is **FALSE**, because `test-doubles` is a PUBLIC cargo feature
+exposing `pub mod testing`, so a consumer enabling it reaches the double (the tier-claim class);
+`MV-B4-e4` — the correction **violated its own clause**, replacing a comment with one naming a DL
+number the clause forbids; `MV-B4-e4a` — an uncancellable, sequentially blocking detached thread;
+`MV-B5j` — the gate omits `--cargo-profile release`, and the lock only observes the compiled-out guard
+under that profile, so a `debug_assert!` downgrade passes.
+**⚠ `MV-B6e-2` (remedy string interpolating `artifact_id`/`branch` into a shell command unescaped) is
+NOT YET BYTE-VERIFIED BY ME** — the strings I found are a static example and a description, not an
+interpolated command. Re-derive before believing it either way.
 **A SAMPLING WARNING THAT MATTERS MORE THAN THE COUNT:** a 16-target byte-verified sample skewed
 heavily ALREADY-FIXED, and that is an ARTIFACT — the items cheap to settle are exactly those whose
 defect is a single byte-checkable predicate, which correlates with having been fixed. **The
@@ -1292,8 +1405,10 @@ Owned by `MD-41`. ⚠ **THE "ONE REMAINING e2e FAILURE" CLAIM THAT STOOD HERE IS
 now records AT LEAST THREE distinct intermittent e2e failures.** — the oracle is `idMatches`, never a
 green spec, because the spec already passes at two viewports without measuring anything.
 **AND ONE GENUINE FLAKE, worth separating precisely because its neighbours are not flake:**
-`scanForNode` costs ~12s serial and ~29s under six workers against a 30s budget — passes landed at
-28.8-29.5s, failures at exactly 30.0/30.1s. Owned by `MD-42`.
+the sweep that `scanForNode` USED TO DRIVE cost ~12s serial and ~29s under six workers against a 30s
+budget — passes landed at 28.8-29.5s, failures at exactly 30.0/30.1s. **`scanForNode` itself is GONE**
+(`rg -n scanForNode app/tests/` returns ZERO; see the de-duplication block above), so the timing is
+the surviving evidence, not a live symbol. Owned by `MD-42`.
 The §2.1 gate is what gates a push; the slim-sidecar tier reports **SKIP**, never a pass —
 `xtask/src/size.rs:132` prints it as SKIPPED pending the Q4 feature matrix, so no slim measurement
 exists to have passed. The CLI goal is `MAX_CLI_MIB = 40` (`xtask/src/size.rs`), dev-ruled under
@@ -2199,7 +2314,7 @@ Data corruption outranks absent capability; both outrank ergonomics.
 |---|---|---|
 | **0** | **Eviction identity (DL-199, scope SUPERSEDED by DL-208)** | **THE PREDICATE HALF SHIPPED** — `apply.rs:1617-1623` five-arm UNION over `evict_id_bounds`; see WHAT LANDED. The unit is NOT closed: `T0-D1-c` and all of `T0-D2` past `T0-D2-a`/`T0-D2-K` remain. Inventory unchanged: eviction must reach **every locator-less kind, in BOTH the code and doc pipelines** — `code.File`, `registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (EIGHT per DL-208 as AMENDED by DL-214), of which SIX are the in-mechanism target set. **Not doc-only and not PDF-only; `doc.Section` DOES evict.** Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6 — and only ever OR-EXTEND the predicate: `contract.rs:5179-5216` asserts a locator-less node SURVIVES eviction. |
 | **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1046` push inside the `Built` arm. Same family as #0 and still open after #0's predicate half; silent corruption with a green CLI. |
-| **2** | **D2.5, RE-SCOPED (DL-204): route resolution + admission + engine composition** | **Plan of record = `docs/cascades/18-2026-08-29-d25/` (125 `D25-` records). NEVER `docs/cascades/d2-5.md`, which is the superseded legacy table.** `crates/hylla-runtime/src/lib.rs` `pub mod admission;`, `pub mod routes;` and `run` are ALL real — `admission.rs` is 744 lines with a PRODUCTION caller at `hylla-cli/src/cmd/capability.rs`, and `run` ships `with_resolved_api_key`. `hylla-cli/Cargo.toml` links `hylla-runtime` AND `hylla-audit`; `hylla-workflow`/`hylla-harness` are reachable transitively, so the gap was never crate linkage. **`hylla workflow run` is still a DEFINITION LOOKUP that never executes** — and that is BY DESIGN, its module doc deferring engine assembly to `hylla-runtime`. **FORK-3 is CLOSED by DL-206 — do not re-ask it.** **THE LIVE BLOCKER IS THE ASSEMBLY LAYER ITSELF (DL-283):** `AgentRoute` is constructed nowhere in production, `Engine::new` and `routes::to_harness_profile` have zero production callers, and `admit` likewise — so the resolver, the admission gate and the spawner all exist with nothing joining them. DL-206 IS owned and its mechanism built by `D25-CRED`; what remains is four seams (route-table assembly, resolution at that point, runtime composition, CLI execution), with `D25-N2d` FIRST because it changes the assembly signature. `harness.rs`'s empty `env` is CORRECT and probe-proven as DL-164 working — do not undo it. `D25-SEAL` is blocked behind a terminally-failed r7 and can never pass; **cascade 18 has TAKEN the DL-237 exit, so builders dispatched under that exit did not bypass the seal.** |
+| **2** | **D2.5, RE-SCOPED (DL-204): route resolution + admission + engine composition** | **Plan of record = `docs/cascades/18-2026-08-29-d25/` (**133** `D25-` records; re-derive, this number moves). NEVER `docs/cascades/d2-5.md`, which is the superseded legacy table.** `crates/hylla-runtime/src/lib.rs` `pub mod admission;`, `pub mod routes;` and `run` are ALL real — `admission.rs` is 744 lines with a PRODUCTION caller at `hylla-cli/src/cmd/capability.rs`, and `run` ships `with_resolved_api_key`. `hylla-cli/Cargo.toml` links `hylla-runtime` AND `hylla-audit`; `hylla-workflow`/`hylla-harness` are reachable transitively, so the gap was never crate linkage. **`hylla workflow run` is still a DEFINITION LOOKUP that never executes** — and that is BY DESIGN, its module doc deferring engine assembly to `hylla-runtime`. **FORK-3 is CLOSED by DL-206 — do not re-ask it.** **THE LIVE BLOCKER IS THE ASSEMBLY LAYER ITSELF (DL-283):** `AgentRoute` is constructed nowhere in production, `routes::to_harness_profile` and `admit` have zero production callers, and `Engine::new` has none either — **its ONLY non-`cfg(test)` caller is the example binary `crates/hylla-workflow/examples/kanban_demo.rs:214`, which `--all-targets` compiles but no product path runs, so do not cite it as a call path** — so the resolver, the admission gate and the spawner all exist with nothing joining them. DL-206 IS owned and its mechanism built by `D25-CRED`; what remains is four seams (route-table assembly, resolution at that point, runtime composition, CLI execution), with `D25-N2d` FIRST because it changes the assembly signature. `harness.rs`'s empty `env` is CORRECT and probe-proven as DL-164 working — do not undo it. `D25-SEAL` is blocked behind a terminally-failed r7 and can never pass; **cascade 18 has TAKEN the DL-237 exit, so builders dispatched under that exit did not bypass the seal.** |
 | **3** | Vector read leg (DL-194) — **a LARGE unit** | The MCP read path SHIPS (`tools/search.rs:498`); what is missing is scoping and time-travel. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
 | **4** | DL-195 raw→semantic kind normalization | Prompt axis matches 3 of 92 kinds. Must ship as a user-editable DEFINITION, fail-loud on undeclared kinds — never a compiled map. |
 | **5** | DL-193 generation path through the harness | The OAuth leg is orphaned. `hylla-runtime` HAS a reverse dep — `hylla-cli` — so the gap was never crate linkage; it is the absent assembly layer (DL-283). Follows #2. |
@@ -2566,7 +2681,7 @@ SHIPPED: **J** (`BoundedEmbedder` newtype — an unbounded client has NO type-le
 re-export — DL-163: Tauri reaches the seam through it, NEVER a new `app/src-tauri` dep, and
 `rg 'hylla-ingest' app/src-tauri/Cargo.toml` must stay ZERO) · **F4-a1** (the three-state
 `IngestSummary.embedded` receipt).
-**REMAINING (corrected 2026-09-02): C(part) · F2 · F3(part) · F4(part) · H · Z, plus `SF1b`.**
+**REMAINING: C(part) · F2 · F3(part) · F4(part) · H · Z, plus `SF1b`.**
 **B and D are NOT remaining — `emb2.md:199`/`:201` mark both SUPERSEDED by DL-239 and replanned into
 `docs/cascades/10-2026-08-26-mcp-vector/`.** ⚠ **AND NONE OF THIS BLOCKS A DEMO** — see §0-DEMOS, where
 the circular EMB2-blocks-the-demos claim is refuted by execution.
@@ -2927,7 +3042,10 @@ item 7 (`compiled policy → definitions`).
 - **Every settings.db-sourced profile has an EMPTY env.** `PROFILE_COLUMNS` omits the column and
   `row_to_profile` synthesizes `env: BTreeMap::new()` (`hylla-settings/src/harness.rs:398`). That is
   intended for secret safety, but it also means api-key spawns cannot resolve their key
-  (`MissingApiKeyValue` (`hylla-harness/src/adapters/mod.rs:177`)). **This is FORK-3, open and owed a ruling.**
+  (`MissingApiKeyValue` (`hylla-harness/src/adapters/mod.rs:177`)). **FORK-3 is CLOSED by DL-206 — do
+  not re-ask it.** The empty `env` is CORRECT and stays; the key NAME is what persists, and the VALUE
+  resolves at spawn time via `hylla-runtime`'s `run::with_resolved_api_key`. What remains is the
+  ASSEMBLY gap (DL-283), tracked in the group-2 row above — not a ruling.
 - **LAGOM GATING ITSELF IS SOUND — do not plan against it as if it were.** Three legs, all shipped:
   real removal from `tools/list` (`visible_router_tools`, `crates/hylla-mcp/src/lib.rs:667`), a
   per-call refusal (`self.scope().check_tool(...)` at `:701`, inside the hand-written `call_tool`),

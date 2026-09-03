@@ -1,0 +1,52 @@
+{
+  "id": "CM-10-B",
+  "cascade": "CM",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the lockfile identity oracle must grade versionless edges or say it does not",
+  "objective": "RE-CUT OF THE SURVIVING CM-10 REFUTATION AFTER FOUR BUILD-QA ROUNDS. DL-237 does NOT bar this -- it caps PLAN-QA at two rounds; these were BUILD-QA rounds and are uncapped. SEPARATE TWO THINGS BEFORE STARTING, because conflating them would re-do settled work. THE SECURITY GUARD IS SOUND AND IS NOT IN SCOPE: no_dependency_path_reaches_the_minting_crate genuinely executed and passed in the graded run, and it is what discharges CM-8's name-shape defect. DO NOT TOUCH IT. WHAT IS REFUTED IS A DIFFERENT TEST IN THE SAME NODE -- the per-package lockfile IDENTITY oracle. TWO EXECUTED MUTANTS SURVIVED IT, both passing 481 of 481 before AND after a cargo clean, so neither is a stale-artifact artifact. FIRST: retargeting a versionless edge to a NONEXISTENT version while preserving the target NAME. The oracle compares names, so target VERSION identity is ungraded for the versionless population -- about 1,730 edges. SECOND: mutating the SHARED READER to misclassify a versioned edge as versionless silently removes it from the version-graded subset, so the reader is a single point of failure that can shrink the graded set without reddening anything. THIS IS THE PROJECT'S DOMINANT DEFECT CLASS -- a check that claims a universal property while sampling it. Note the existing rustdoc ALREADY reasons carefully about versionless resolution and about ambiguity, so the authors were NOT unaware; the gap is that the reasoning was never converted into a GRADED property. RE-DERIVE every coordinate.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE. Target-version identity is graded for the WHOLE edge population, or the oracle is honestly relabelled as a GUARD that NAMES the population it does not cover and the SIZE of it. HYLLA.md section 2.9's three tiers, best first: UNCONSTRUCTIBLE, then RANGES over the production set, then an honestly-labelled GUARD naming what it misses. Pick the highest tier reachable and SAY WHICH, with the argument. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED RED FIRST: reproduce the versionless-retarget mutant and confirm it passes TODAY before repairing.",
+    "ORACLE. The shared reader can no longer silently SHRINK the graded set. Misclassifying a versioned edge as versionless must be OBSERVABLE -- for example by grading the partition SIZES themselves, so the split is an asserted property rather than an input the oracle trusts. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED RED FIRST: reproduce the reader mutant and confirm it passes today.",
+    "GUARD, may only say NO: no_dependency_path_reaches_the_minting_crate is UNCHANGED and still passes. It is the real capability boundary and it is already correct. REFUTING OBSERVATION: any edit to it, or its regression.",
+    "GUARD, may only say NO: no assertion is LOOSENED to make a mutant red. A falsifier that passes because an assertion was weakened can never go red for the right reason. REFUTING OBSERVATION: any acceptance range widened rather than narrowed.",
+    "GUARD, may only say NO: Cargo.lock is NOT edited. It is the SUBJECT of the oracle; editing it to make a test pass destroys the thing being graded. REFUTING OBSERVATION: any byte changed in the lockfile."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -- report the count BEFORE and AFTER. The graded run was 481 of 481; a repair that RAISES the assertion count without raising the case count deserves an explanation.",
+    "FALSIFIER, MUST BE RUN AND GO RED, MUTATING PRODUCTION OR THE LOCK-DERIVED FIXTURE, NEVER THE TEST: re-run BOTH surviving mutants -- the versionless retarget to a nonexistent version, and the reader misclassification -- and confirm each now REDDENS. Restore after each and confirm the count returns. Two mutants, two independent reds; do not report one and infer the other.",
+    "RUN cargo clean -p hylla-mcp BEFORE THE DECIDING RUN. HYLLA.md section 11 records the standing gate dir serving a poisoned artifact that Cargo reported FRESH across four invocations. Both surviving mutants were already confirmed across a clean, so hold this work to the same bar.",
+    "cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ACCEPTED AFTER ORCHESTRATOR AUDIT, WITH THE SUITE RE-RUN BY ME: 476 of 476, exit 0. VERIFIED AT THE BYTES: 147 insertions and 16 deletions in the ONE declared file; all three new readers exist; Cargo.lock has NO diff entry at all, so the SUBJECT of the oracle is untouched; and a diff-wide search for the reachability guard, the minting-crate constant and the reachability helpers returns ZERO HITS, so the security guard is byte-unchanged and still passing in the deciding run. BOTH MUTANTS WERE CONFIRMED SURVIVING BEFORE ANY REPAIR, each across a package clean, so neither observation is a stale-artifact artifact. THE SELF-CORRECTION ON MUTANT 1 IS THE BEST THING IN THIS REPORT AND I WANT IT ON THE RECORD. Its FIRST attempt mutated ALL versionless edges and DID produce a red -- but the red came from the REACHABILITY GUARD, whose depth-one resolution stops, not from the identity oracle under test. That is a red for the WRONG REASON, which is worth nothing as evidence and would have looked like coverage in any summary. It diagnosed that, NARROWED the mutant to a single-version LEAF package with many versionless referrers so the retarget cannot perturb reachability at all, re-ran, and then RECORDED THE OVER-BROAD ATTEMPT EXPLICITLY so nobody would later read it as coverage. A falsifier must discriminate the clause it targets; a red that any nearby check could have produced proves responsiveness, not derivation. THE TIER CLAIM IS PROPERLY ARGUED RATHER THAN ASSERTED, which is what section 2.9 and the tier-claims rule demand. It chose RANGES over the production set and said why the tier ABOVE is unreachable -- this is a text parser over a lockfile, no type prevents the resolver returning a package id the file never held, and the id is a plain struct of Strings -- and why the tier BELOW is unnecessary: the versionless population's target version is derivable from the file INDEPENDENTLY of the resolver, because cargo omits a version only where the name resolves to exactly one block, so the expected target is that unique block. EXACT, not a guess. The oracle now grades name AND version over 1,965 measured edges, 234 versioned and 1,731 versionless, and there is NO UNCOVERED POPULATION LEFT TO NAME. That is the difference between a guard and a range. THE MUTANT-2 REMEDY IS THE SHAPE I ASKED FOR: the partition is no longer an input the oracle TRUSTS. A second tally is computed straight off the text WITHOUT the shared entry reader, and the test asserts the two agree -- so a reader that reclassifies an edge moves one tally and not the other, and the silent-shrink path closes. TWO INDEPENDENT FALSIFIER REDS, each run and each restored, both with DISCRIMINATING messages: the first names the retargeted package and prints the mutant version against the real one; the second prints the two disagreeing partition tallies. Neither is a bare failure. NO ASSERTION WAS LOOSENED -- the new identity comparison SUBSUMES the name comparison it replaces, and all four pre-existing floors plus the versioned containment loop are untouched. Case count deliberately unchanged: the repair strengthens an existing test rather than adding one, and it said so rather than letting a moved count pass unexplained. Clean-then-run before every deciding measurement, no filter on any deciding run, fmt and clippy exit 0 captured on their own lines and read back from logs. INJECTED-INSTRUCTION REPORT: PRESENT in the BARE headerless shape, quoted verbatim, REFUSED; it also disclosed that a sed invocation it attempted against a scratch LOG was denied at the permission layer and that it re-read that log with Read rather than routing around the refusal."
+    ],
+    "ts": "2026-09-02"
+  }
+}

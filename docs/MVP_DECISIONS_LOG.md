@@ -11282,3 +11282,50 @@ the wait for the falsification arm — on this plan it would have shipped seven 
 
 *Falsifiable: a plan where the cross-family falsification finds nothing the same-family proof missed
 across two rounds; a same-family proof lens that surfaces a BLOCKING its cross-family sibling does not.*
+
+## DL-285 · I PROMOTE A FINDING'S FRAMING INSTEAD OF RE-DERIVING THE STATE AROUND IT — THREE INSTANCES IN ONE DAY, EACH ONE MINTING WORK AGAINST NON-DEFECTIVE CODE (orchestrator ruling 2026-09-02, ⚠ flagged for developer review)
+
+**THE PATTERN.** A subagent reports a TRUE local observation. I read its FRAMING as a claim about the
+surrounding system, promote that to a defect, and mint a droplet against it. The observation survives
+scrutiny every time; the framing does not.
+
+**THREE INSTANCES, ALL 2026-09-02:**
+
+1. **`FE-1`, caught by an adversarial QA pass over my own handoff text and then re-derived at the bytes.**
+   The `ECR-13` probe reported that the client DISCARDS the delete leg's boolean. TRUE as a statement
+   about that function. I promoted it to "a 500 raises no alert" — FALSE. Production throws on both
+   transports (`app/src/lib/hylla/transport.ts:200`; `app/src-tauri/src/settings_cmds.rs:245` returns
+   `Result<bool, String>`) and `HarnessSection.tsx:179` renders a `data-tone="error"` alert. The
+   discard is documented DELIBERATE IDEMPOTENCY and **is not on the 500 path at all**. The real defect
+   is in the E2E MOCK (`app/tests/e2e/settings-harness.spec.ts:76-82` returns `res.ok` while its
+   sibling upsert arm throws). Building `FE-1` as scoped would have edited CORRECT production code and
+   left the suite blind. Re-cut as `FE-2` against the mock.
+2. **`D25-WIRE`.** I read an ASSEMBLY gap as a WIRING gap because the finding named a missing call.
+   Nothing constructs `AgentRoute` in production at all, so there was no wiring site to add. DL-283.
+3. **The manufactured design fork.** A builder's phrase sent me to ask the developer where
+   `base_policy`/`pin_tools` should live. The schema has nine tables and NO policy table — the storage
+   simply does not exist. I asked a question the bytes already answered.
+
+**WHY IT KEEPS HAPPENING.** A finding arrives as prose with a causal story attached. The OBSERVATION is
+cheap for me to check and I do check it; the STORY is what I skip, because it reads as context rather
+than as a claim. But the story is exactly the part that decides SCOPE — which file, which layer, which
+seam. **A correct observation with a wrong story produces a droplet that cannot succeed**, and the
+builder either returns BLOCKED (`HS-1`, `HS-3`, `D25-WIRE` — three `paths` under-cuts, same root) or,
+worse, succeeds at changing something that was never broken.
+
+**THE RULE.** Before minting a droplet from a finding, separate the two and check them SEPARATELY:
+the MEASUREMENT (what was observed) and the INFERENCE (what it means about the system). Re-derive the
+inference from bytes I read myself. Specifically: **when a finding says a value is discarded, swallowed,
+ignored or missing, establish WHICH PATH that happens on and whether the FAILURE path is the same path**
+— a discard on the success path says nothing about the error path. And check whether the surface is
+PRODUCTION or a TEST DOUBLE before calling it a production defect; a mock more forgiving than production
+is a FAKE ORACLE, which is a real and worth-fixing defect but a different one, in a different file.
+
+**THIS COMPOUNDS DL-281 AND THE SEPARATE-MEASUREMENT-FROM-INFERENCE RULE**, which already said I
+promote a subagent's "therefore" to a ruling. That rule was written about lens verdicts; this extends
+it to PROBE REPORTS, which feel more authoritative precisely because they carry executed evidence —
+and the executed evidence backs the measurement, never the story wrapped around it.
+
+*Falsifiable: a finding whose causal framing survives independent re-derivation on every one of a
+session's droplets; a droplet minted from an unchecked inference that a builder completes without a
+scope block and whose change is later confirmed to have fixed a real defect.*

@@ -1,0 +1,42 @@
+{
+  "id": "CW-GATE-LOCK",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the keyword-set preservation property needs a real lock",
+  "objective": "FOUND BY THE CW-GATE BUILD-QA PROOF LENS AND CONFIRMED BY THE ORCHESTRATOR. The write gate's SHELL_KEYWORDS is now DERIVED from four named classes. The property that matters is that the union still equals the original 21 reserved words -- a word dropped from all four classes would stop being treated as a keyword and would instead be YIELDED AS A COMMAND WORD, silently changing classification on the security boundary. THAT PROPERTY IS LOCKED BY NOTHING. The existing partition test compares the classes against the DERIVED union, which is TAUTOLOGICAL: drop a word from every class and it vanishes from the union too, so the assertion still passes. Only its disjointness half has teeth. The property has been verified BY HAND twice -- by the lens and by the orchestrator, both against git show of the pre-change literal -- and by no test. A hand check does not survive the next edit. RE-DERIVE the coordinates.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. A FROZEN LITERAL of the reserved-word set lives in the test and is compared against the derived union, so dropping a word from every class FAILS. REFUTING OBSERVATION, MUST BE OBSERVED RED FIRST: delete one word from its class, run the suite, and confirm it PASSES today. Then confirm it FAILS after.",
+    "GUARD, may only say NO: the frozen literal is the set VERIFIED against the pre-change revision -- 21 words. Do not copy it from the current union, which would rebuild the tautology with extra steps. REFUTING OBSERVATION: a literal derived from the code it grades.",
+    "GUARD, may only say NO: the existing disjointness half is KEPT. It has teeth and catches a different defect -- a word in two classes. REFUTING OBSERVATION: its loss.",
+    "GUARD, may only say NO: production is UNCHANGED. The hook is correct; only its lock is missing. REFUTING OBSERVATION: any edit to subagent_gate.py."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py -- report the count BEFORE and AFTER and COUNT THE ok LINES, confirming they equal the reported total. A suite that silently stopped selecting also prints a pass.",
+    "FALSIFIER, MUST RUN AND GO RED, MUTATING THE HOOK NOT THE TEST: remove one reserved word from its class and confirm the new assertion reddens AND names the missing word. Restore and confirm the count returns.",
+    "SCHEDULING: every subagent EXECUTES this hook. Run with NO other subagent in flight -- the orchestrator owns that. A traceback disagreeing with the bytes on disk during the window is a TORN READ to retry, never a defect to report."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

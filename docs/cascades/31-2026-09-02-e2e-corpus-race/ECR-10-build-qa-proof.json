@@ -1,0 +1,43 @@
+{
+  "id": "ECR-10-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR-10",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-10",
+  "objective": "DL-213 droplet QA. Grade ECR-10 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. Read the target node record first, then the bytes.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass, not a partial one.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member. The dominant defect class here is a check that claims a universal property while sampling it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: the orchestrator lands the verdict, because acceptance requires reconciling this report against real bytes and a self-landed verdict deletes that step."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS: SUPPORTED, 0 BLOCKING, 0 MAJOR, 3 MINOR, with 2 items BLOCKED and 1 UNKNOWN ROUTED UPWARD RATHER THAN GUESSED. All four ECR-10 acceptance clauses graded explicitly. VERIFIED: zero continue-on-error repo-wide in the workflows dir; the three frontend-static steps are plain scalar runs with nothing that swallows a status; the diff is 47 insertions and 1 deletion in exactly TWO hunks, the second a pure append, so ZERO bytes are touched in the lint and test jobs; the five Rust commands re-derived in order; the single deletion is a header comment. Pins verified as REAL, not nominal: the packageManager field carries an exact version AND an integrity hash, the with block has exactly ONE key so no conflicting version input is passed, Node is exact, install is frozen-lockfile, and the action ordering is correct because setup-node's pnpm cache needs pnpm already on PATH. The Playwright exclusion holds, and it went further than asked by confirming the install CANNOT pull browsers implicitly -- there is no postinstall or prepare script. IT FOUND AN ERROR IN MY OWN CONSTITUTION EDIT, AND IT IS RIGHT. F1: I wrote that --error-on-warnings would diverge from the package script AND from this gate. The script half is byte-exact. THE GATE HALF IS FALSE: the section 2.1 recipe runs NO BIOME AT ALL -- its only FE step is pnpm test:e2e, which is tsc plus playwright test. I confirmed that at app/package.json myself. So biome over tests/ was enforced by NEITHER root CI nor the local gate until this job landed, and only the TSC half was ever covered here. ECR-10's own objective inherits the same half-false ground. The RULING is unaffected and arguably strengthened; its stated reason was wrong. HYLLA.md section 2.1 corrected. F2, AND IT IS A REAL DISCLOSURE GAP THE BUILDER MISSED: the job is narrower than error-level-rules-over-src-and-tests, because biome.json's includes EXCLUDES the ui and ai-elements component trees and sets useIgnoreFile. NOT THEORETICAL -- the lens found app/src/components/ui/spinner.tsx carrying a // @ts-ignore, the EXACT error-level noTsIgnore rule falsifier arm 2 depends on, and the shipped job does NOT flag it. I verified the include list, the rule severity and the escaping file myself. Parity with the local script still holds since both read the same narrowed config, so this is a disclosure gap rather than a divergence. Recorded in section 2.1. F3: tsc covers playwright.config.ts and tsx under tests/, which biome's scope does not -- currently benign, since no tsx exists under tests/, and it checked that rather than assuming. IT REFUSED TO CONVERT UNRUN COMMANDS INTO CLAIMS, WHICH IS THE MOST VALUABLE THING HERE. Item 5 and the machine-parse half of item 8 are BLOCKED: the write gate refuses cd, tsc, biome and any YAML parser to a QA persona under DL-211, and writes outside docs/cascades are denied, so the log-and-read-back protocol my brief mandated is UNEXECUTABLE from that persona -- a defect in MY BRIEF, not in the lens. It reported no exit status rather than inventing one, and declined to claim the YAML parses without a parser while still re-deriving the job list two independent ways. It also noted that an execution taken then would have been CONFOUNDED anyway, since a sibling lane's in-flight probe was live inside this job's lint and type-check scope. Falsifier discrimination re-derived STATICALLY with the reasoning stated and correctly labelled SUSPECTED-STRONG rather than verified: noTsIgnore is error-level, biome performs no type inference and no type-aware rule is enabled so a type error cannot redden it, and TypeScript has no unused-suppression diagnostic for ts-ignore so that cannot redden tsc. The mutation site is confirmed inside BOTH scopes, which is the strongest form of the independence claim. UNKNOWN ROUTED: whether the jobs are REQUIRED by branch protection is a GitHub repo setting, not in the bytes. Correct. It also observed HYLLA.md modified outside ECR-10's paths and declined to call it scope creep without attribution -- that was my doc reconciliation. INJECTED-INSTRUCTION REPORT: ABSENT in all three shapes, structurally consistent with the toolset gate. It additionally FLAGGED THE CONFLICT between my no-self-record instruction and its standing persona instruction rather than resolving it silently, which is exactly the right handling."
+    ],
+    "ts": "2026-09-02"
+  }
+}

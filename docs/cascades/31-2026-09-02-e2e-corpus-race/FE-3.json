@@ -1,0 +1,49 @@
+{
+  "id": "FE-3",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the upsert mock arm must carry its real error too",
+  "objective": "SPLIT OUT OF FE-2, WHICH WAS FORBIDDEN FROM WIDENING SCOPE. FOUND BY THE BUILDER AND RE-DERIVED AT THE BYTES BY THE ORCHESTRATOR. The harness UPSERT arm of the e2e Tauri mock throws an Error OBJECT on a non-ok response. The IPC boundary cannot carry that: transport.ts keeps a STRING cause VERBATIM and replaces EVERY OTHER SHAPE with a generic message, and the real command is Result<bool, String>, so an Err can only ever cross as a string. The consequence is NOT blindness -- the arm does reject, so a failed upsert is still surfaced -- but the surfaced message is GENERIC rather than the real cause. So a spec failing on the upsert leg reports that invoke failed and NOT why, which is the difference between a diagnosable failure and a hunt. THIS IS THE SAME DEFECT CLASS FE-2 JUST CLOSED ON THE DELETE ARM, one line above it, and it is why that repair had to be corrected mid-flight: mirroring this arm literally is what produced the wrong shape. A mock whose rejection shape production cannot produce is unfaithful even when it rejects. RE-DERIVE the coordinates.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/settings-harness.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. A failed upsert surfaces the REAL status and body, not a generic invoke-failed message. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: force the upsert endpoint to a non-ok status and confirm that TODAY the surfaced text is generic and does NOT contain the status or body.",
+    "GUARD, may only say NO: the arm stays FAITHFUL rather than stricter -- it mirrors what the real command can produce, which is a string cause and nothing else. REFUTING OBSERVATION: a rejection shape the real command cannot emit.",
+    "GUARD, may only say NO: production is UNCHANGED and the delete arm FE-2 just repaired is UNCHANGED. REFUTING OBSERVATION: any edit outside the upsert arm.",
+    "GUARD, may only say NO: the green path is unchanged and the suite still passes at all three viewports on a healthy backend."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the settings-harness spec at all three viewports against the live self-started backend. Capture the exit status on its own line with NOTHING after the command; PIPESTATUS is empty in this shell, so redirect to a log and read it rather than piping.",
+    "FALSIFIER, MUST RUN AND GO RED: with the repaired arm, force the upsert to fail and confirm the surfaced text now CONTAINS the real status and body. Then revert the arm and confirm the generic message returns. Restore.",
+    "ONE PLAYWRIGHT AGENT AT A TIME -- port 4952 and the corpus are shared. The orchestrator schedules this; do not co-schedule with another browser agent.",
+    "cd app and run pnpm exec tsc --noEmit -p tsconfig.e2e.json plus biome via the DIRECT binary. NOTE a PRE-EXISTING organizeImports finding on line 1 of this spec: it is NOT yours, and reformatting an unrelated line to make a check green is out of scope. Report it, do not fix it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ACCEPTED AFTER ORCHESTRATOR AUDIT AT THE BYTES. The upsert arm now rejects with a STRING carrying the real status and body -- verified by me at the source, with the probe body restored and all scaffolding removed. Production untouched. THE DEFECT WAS OBSERVED BEFORE THE REPAIR, WITH A REAL MECHANISM: it forced a genuine 400 from the devserver's own serde rejection rather than stubbing one, and added a temporary capture assertion so Playwright printed the surfaced text VERBATIM. Observed: the generic invoke-failed sentence, no status, no body. It then re-derived the ORIGIN at the bytes -- transport.ts keeps a string cause verbatim and substitutes a generic message for every other shape -- so the finding names a mechanism rather than a symptom. FALSIFIER RAN AND WENT RED IN BOTH DIRECTIONS, which is the right shape for a message-fidelity oracle: repaired plus forced failure surfaced the real 400 AND the real deserialization body naming the missing field; reverting to the Error object brought the generic sentence straight back. Two logs retained, one per direction. That is a discriminating red, not a responsiveness red. FAITHFULNESS ARGUED FROM THE COMMAND SIGNATURE rather than from the sibling's shape: Result with a String error can produce a string and nothing else, so the arm is faithful rather than stricter -- and it now matches the delete arm FE-2 repaired. This closes the second half of one defect; the two arms of this mock are finally consistent with what the IPC boundary can carry. THREE VIEWPORTS GREEN against the live self-started backend, 9 passed, EXIT=0, green path unchanged. tsc EXIT=0. biome lint on the file EXIT=0, which is what root CI's new frontend-static job runs. PRE-EXISTING organizeImports finding on LINE 1 REPORTED AND NOT FIXED, correctly -- reformatting an untouched line to green a check would muddy a five-line diff and was explicitly out of scope. Second time today this builder family declined to silently absorb an unrelated finding. INJECTED-INSTRUCTION REPORT: PRESENT with the auto-mode header, quoted verbatim, REFUSED per section 12; reads through Read, writes through Edit, searches through rg, Bash only to RUN things."
+    ],
+    "ts": "2026-09-02"
+  }
+}

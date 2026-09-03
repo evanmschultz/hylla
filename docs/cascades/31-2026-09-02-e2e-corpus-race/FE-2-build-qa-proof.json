@@ -1,0 +1,44 @@
+{
+  "id": "FE-2-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "FE-2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for FE-2",
+  "objective": "DL-213 droplet QA. Grade FE-2 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. AND CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it, and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass, not a partial one.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member. The dominant defect class here is a check that claims a universal property while sampling it.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, say so and route it upward. Do NOT convert an unrun command into a claim, and do not report a clean pass over it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: the orchestrator lands the verdict, because acceptance requires reconciling this report against real bytes and a self-landed verdict deletes that step."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "FE-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED AT BLOCKING, AND THE FINDING IS CORRECT -- I VERIFIED IT AT THE BYTES. THE ORDERING REPAIR IS A RACE, NOT A BARRIER. The spec polls the alert text for equality with the EMPTY STRING and only then checks the row count. expect.poll returns THE MOMENT ITS ASSERTION PASSES, and the callback runs on the FIRST loop iteration with the interval sleep occurring only AFTER a failed sample. At t approximately zero after the delete click there is no alert yet, so the joined text is empty, the assertion passes IMMEDIATELY and the poll returns. IT IS NOT A BARRIER -- it asserts that no alert exists RIGHT NOW, which is trivially true before the awaited invoke has resolved. Production renders the alert only AFTER that rejection. So whether the real cause reaches the report is a RACE between Playwright's first sample and the loopback fetch plus React commit. On the losing branch the run fails at the row-count assertion with a bare count mismatch -- THE EXACT BLINDNESS FE-2 EXISTS TO CLOSE. The builder's single observed red evidences that the alert CAN win that race, never that it MUST. A nondeterministic oracle is not an oracle. SECOND FINDING, MAJOR, AND IT IS A REGRESSION INTRODUCED BY THE REPAIR: the assertion this replaced checked that the alert count was ZERO and sat AFTER the row-count check, so it ran once the delete had DEMONSTRABLY COMPLETED. The replacement runs BEFORE completion and passes trivially. So the green-path claim that the whole CRUD path raised no alert is now WEAKER than it was before the change. THIS IS THE REPAIRS-INTRODUCE-DEFECTS CLASS AND THE SECOND INSTANCE THIS SESSION -- the first was an unreachable enumeration member added to fix an enumeration defect. Grade the repair, not only the original. THE MANDATORY FALSIFIER WAS NOT RE-RUN, AND THAT IS A DEFECT IN MY BRIEF RATHER THAN IN THE LENS. I asked a QA persona to inject a delete and an upsert fault. The write gate denies that persona node, curl, the devserver binary, pkill and pgrep, and it holds no Write or Edit -- so EVERY fault-injection mechanism was refused. It tried a legitimate alternative, standing up a real devserver and driving the real component under a genuine backend rejection, and was blocked because the settings shell needs a pre-load Tauri stub that the MCP browser cannot install. It reported all of this and declined to claim a pass over an unrun check. Correct behaviour; the unexecutable instruction was mine, and it is the SECOND time today I have written a QA brief the gate forbids that persona to execute. Same for biome, which is off that persona's allowlist, so the pre-existing line-1 finding could be inferred from the diff hunks but not confirmed by a run. IT LEFT TWO PROCESSES BOUND AND COULD NOT REAP THEM -- pkill and pgrep are denied to it -- so the devserver on 4952 and Vite on 1420 would have aborted the NEXT Playwright agent, since the config disables server reuse. I identified both by exact PID, confirmed one carried the lens's own probe database name, and killed them by PID rather than by pattern. Ports verified free. That hazard was correctly reported as housekeeping rather than buried. WHAT IS CONFIRMED GOOD: production untouched, both mock arms throwing STRINGS and therefore faithful to a Result whose error is a String, the 404-to-false mapping matching the devserver's documented 204-removed and 404-absent contract, three viewports green at exit 0, and tsc clean. FE-2 IS RE-OPENED. The mock arm itself is right; the ORACLE ORDERING is not. Owned by FE-4."
+    ],
+    "ts": "2026-09-02"
+  }
+}

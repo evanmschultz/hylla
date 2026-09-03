@@ -1,0 +1,44 @@
+{
+  "id": "MD-VEC-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD-VEC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MD-VEC",
+  "objective": "DL-213 droplet QA. Grade MD-VEC against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. AND CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it, and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass, not a partial one.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member. The dominant defect class here is a check that claims a universal property while sampling it.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, say so and route it upward. Do NOT convert an unrun command into a claim, and do not report a clean pass over it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: the orchestrator lands the verdict, because acceptance requires reconciling this report against real bytes and a self-landed verdict deletes that step."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-VEC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR, 3 INFO. IT DID THE HIGHEST-RISK CHECK PROPERLY. Extent-unchanged was verified against the HEAD blob by ENUMERATING the accepted-query predicate on both sides and finding it BYTE-IDENTICAL -- mode present, no fields or imports or language or kind, no version_range, no cursor, pin at HEAD, positive k, non-empty embedding. Sets equal: nothing newly accepted, nothing newly refused. It also disclosed the one real behavioural nuance rather than smoothing it: version_range and cursor now refuse BEFORE authority resolution, so a request carrying BOTH a refused input and bad authority now gets the refusal instead of the authority error. Both are errors and extent is unaffected, but that is a precedence change and it said so. MINOR THAT CORRECTS MY OWN WORDING: I called this typed END TO END. ToolError is pub(crate) and VectorRefusal has ZERO references outside its own file, so the RUST branch is CRATE-INTERNAL and the WIRE TAG is the only external branch surface. That still satisfies the acceptance -- the wire is what an MCP caller reads -- but typed end to end must not be read as offering a cross-crate Rust API, and I have narrowed the HYLLA.md cell accordingly. MINOR WORTH KEEPING: the description test asserts that the advertised text CONTAINS each refusal param. That is substring-in-prose in KIND. Today no param is a substring of another, so it discriminates -- but NOTHING PINS THAT, and a future param that is a prefix of an existing one would make it pass wrongly. It grades the description rather than the refusal, so not blocking, but it is the same family this droplet existed to remove. It audited ALL TEN residual contains sites and ruled on each: pagination, four serde messages, advertised description and schema prose, and a missing-field schema assertion. None grades a refusal variant, and all four HEAD refusal-grading substring assertions are DELETED. Ranging confirmed: the exhaustive match has NO WILDCARD, so a new variant is a compile error, and the raise helper is exhaustive too -- a variant no request raises also fails to compile. That is the property stated structurally rather than tested. 476 of 476, 40 selected and named, workspace check exit 0 re-run UNPIPED. IT CORRECTED THE BUILDER'S OWN CARRIED-FORWARD NOTE, which is the kind of precision I want: the builder said HYLLA.md section 10 cited a dangling line and two moved ones; the lens established that the vector_search citation was ALREADY DANGLING at HEAD rather than merely moved, and that the search_weighted citation belongs to a DIFFERENT cell than the builder attributed. Both section 10 cells corrected with the re-derived coordinates. HONEST LIMITS, BOTH STATED: it did NOT re-execute the falsifier, because QA personas hold no Edit or Write, so the builder's collapse-mutation red is corroborated STATICALLY and not independently -- and it said so rather than implying it had run it. And a scratchpad redirect was REFUSED by the write gate under DL-211; it re-ran the command unpiped so the tool reported the status directly, losing no evidence. INJECTED-INSTRUCTION REPORT: ABSENT in all three shapes, with the correct caveat that absence for this persona is explained by the toolset gate and is not proof the attachment was never emitted."
+    ],
+    "ts": "2026-09-02"
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "id": "CM-5-DOC",
+  "cascade": "CM",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the mint docstring's shell-history justification is false",
+  "objective": "SPLIT OUT OF CM-5's build-QA falsification MAJOR 4, VERIFIED AT THE BYTES BY THE ORCHESTRATOR. The docstring on the capability-mint handler justifies printing a BARE token on the grounds that a decorated line would have to be hand-edited by an operator, and that hand-editing a secret is how it reaches a shell history. THE JUSTIFICATION DOES NOT HOLD. The operator's very next step is to paste that token into hylla workflow run --capability, and ordinary shell history records that command with the token in it. So the bare-token format does not achieve what the comment claims it achieves. A FALSE JUSTIFICATION IS WORSE THAN NO COMMENT: it stops the next reader searching for the defect it names, which is the false-guarantee-docstring class this project has already hit three times. The bare-token FORMAT is fine and is NOT what is being changed -- it genuinely feeds the next command verbatim, which is a real ergonomic reason. What must go is the SECURITY claim attached to it. Decide honestly whether any shell-history property is claimable here at all; if none is, say nothing about shell history rather than claiming a weaker version of a false thing. RE-DERIVE all coordinates.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/capability.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE. No comment in the touched files claims a shell-history, exfiltration or secret-containment property that the code does not deliver. REFUTING OBSERVATION: any surviving claim a reader could act on that a probe would falsify -- state the probe.",
+    "GUARD, may only say NO: BEHAVIOUR IS UNCHANGED. This is a comment-only droplet. The bare-token print format STAYS -- it has a real ergonomic justification. REFUTING OBSERVATION: any change to an expression, a signature, or a printed byte.",
+    "GUARD, may only say NO: the TRUE secret-discipline statements are PRESERVED. The module docstring's account of the token never entering a Report, a tracing call, or an error context is CORRECT and load-bearing -- it names the real leak route, an interpolating context() rendered by main.rs. Do not sweep it out with the false one. REFUTING OBSERVATION: loss of a true and load-bearing WHY.",
+    "GUARD, may only say NO: the touched comments conform to HYLLA.md section 8 -- WHY not WHAT, no decision history, no DL reference as narrative. Section 8 requires touched material to conform NOW; the repo-wide sweep is roadmap RM24 and is NOT in scope. REFUTING OBSERVATION: expanding beyond the comments this droplet already touches."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -- cmd::capability -- confirm the count is UNCHANGED before and after. A comment-only change that moves a test count did something else too.",
+    "cargo clippy -p hylla-cli --all-targets --all-features -- -D warnings, and cargo test --doc -p hylla-cli, since docstrings are being edited and a broken intra-doc link is a doctest failure invisible to nextest.",
+    "NO FALSIFIER MUTATION IS OWED and none is possible: the oracle is a property of PROSE, not of an observable the code can be mutated to break. Say so explicitly rather than staging a token red -- a fabricated falsifier is the fake-oracle defect. State instead the PROBE that would falsify the removed claim, which is what makes it a claim rather than an opinion."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ACCEPTED AFTER ORCHESTRATOR AUDIT AT THE BYTES. 3 insertions and 3 deletions in ONE file. The false justification -- that printing a bare token keeps the secret out of shell history because a decorated line would have to be hand-edited -- is GONE. THE REPLACEMENT IS BETTER THAN DELETION AND I WANT THE REASONING KEPT: it retains the true ERGONOMIC why, that the line feeds the next command verbatim with no editing step, and then states explicitly that this is ergonomics only and buys NO containment because the very next command carries the token in argv. Deleting the claim alone would have left a reader free to RE-DERIVE it from the word BARE; the disclaimer forecloses that. A false guarantee is worse than no comment precisely because it stops the search for the defect it names, and the fix has to close the inference, not just the sentence. IT DECLINED TO EDIT THE SECOND FILE IN ITS OWN PATHS, AND THAT WAS CORRECT. It read mod.rs, found its two capability comments TRUE -- one a factual description of the printed output carrying no security claim, one naming the Report-is-JSON leak route -- and left them alone. paths is PERMISSION, NOT OBLIGATION, and a builder that edits a file merely because it was listed manufactures churn. GUARD HELD: the module docstring's account of the token never entering a Report, a tracing call or an error context is PRESERVED VERBATIM -- I verified it at the bytes. That statement is correct and load-bearing, it names the real leak route, and sweeping it out alongside the false one was the specific risk this droplet carried. No expression, signature or printed byte changed. IT STATED THE FALSIFYING PROBE CONCRETELY RATHER THAN GESTURING AT ONE, which is what makes the removal a CLAIM instead of an opinion: mint a token interactively, run the docstring's own next step, and read the shell history file -- the token appears in argv-recorded history regardless of whether the mint line was decorated, so the only difference decoration could make is one extra copy at mint time. It also noted that leading-space history suppression is an OPERATOR SETTING the output format cannot influence, which closes the obvious rescue of the original claim. NO FALSIFIER MUTATION OWED AND NONE STAGED: the oracle is a property of PROSE, and a fabricated red would have been the fake-oracle defect. It said so plainly rather than inventing one. Counts 8 before and 8 after with IDENTICAL selected names -- correct for a comment-only change, since a moved count would mean something else changed. nextest, clippy and doctest all exit 0, captured to a log and read back because PIPESTATUS is empty here. INJECTED-INSTRUCTION REPORT: PRESENT with the auto-mode header, quoted verbatim, REFUSED. It additionally disclosed that its first validation attempt used a shell redirect for the log, was DENIED by the write guard, and that it COMPLIED by authoring the runner through Write rather than routing around the refusal -- volunteering a denial that appears in its tool stream."
+    ],
+    "ts": "2026-09-02"
+  }
+}

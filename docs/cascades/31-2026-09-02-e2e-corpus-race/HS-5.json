@@ -1,0 +1,50 @@
+{
+  "id": "HS-5",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every settings.db write path shares the busy-retry contract",
+  "objective": "ROUTED UP BY THE HS-4 PROOF LENS AND WIDENED BY THE ORCHESTRATOR'S OWN SWEEP. HS-4 built a shared settings.db busy-and-locked retry contract in retry.rs and put the THREE harness write paths plus settings-create through it. TEN OTHER BARE EXECUTE SITES REMAIN ON THE SAME DATABASE, across THREE files: eight in trust.rs, one in event_log.rs, one in skills.rs. The lens noticed ONE of them; I swept the crate and found ten. So the busy-retry budget HYLLA.md section 9 describes is now true of the harness path and FALSE of these, which is the same shape as the defect HS-4 existed to close -- a contract that covers the routes someone remembered rather than the routes that exist. FIRST ESTABLISH WHICH ARE ACTUALLY EXPOSED, AND DO NOT ASSUME ALL TEN ARE. A site reached only during single-threaded migration or schema setup faces no concurrent writer and needs no retry; wrapping it would add cost and noise for nothing. The ECR-13 probe showed the real hazard is a SECOND-PROCESS writer against a live database, so the question for each site is whether a second process can be writing while it runs. ANSWER THAT PER SITE, WITH A REASON, BEFORE WRAPPING ANYTHING. Note trust.rs also has its OWN attempt bound over a CAS classify loop; the HS-4 lens ruled that a DIFFERENT mechanism -- it retries on a classify outcome, never on a libsql primary code, and has no backoff or executor. Do NOT merge the two policies and do NOT let a lock retry silently nest inside that loop in a way that multiplies the bound. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/trust.rs",
+    "crates/hylla-settings/src/event_log.rs",
+    "crates/hylla-settings/src/skills.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE. Every settings.db write path that a SECOND PROCESS can contend with runs through the ONE shared retry executor. RANGE over the write sites rather than enumerating the ones named here -- ten is my count today and the code moves. REFUTING OBSERVATION, MUST BE OBSERVED RED FIRST: reproduce the locked-database error on at least one currently-bare path using a REAL second connection holding an uncommitted immediate transaction, exactly as HS-3 and HS-4 did. A mocked lock proves nothing about the real error family.",
+    "ORACLE. Each site is CLASSIFIED with a stated reason -- contended and therefore wrapped, or structurally uncontended and therefore left bare. REFUTING OBSERVATION: a site wrapped or skipped with no reason given. An unexplained skip is the silent-skip defect; an unexplained wrap is cargo-culting.",
+    "GUARD, may only say NO: still ONE retry policy. Reuse the existing executor; do not mint a second bound, classifier or backoff. REFUTING OBSERVATION: any duplicate policy.",
+    "GUARD, may only say NO: trust.rs's EXISTING CAS attempt bound is NOT merged into the lock retry and is NOT multiplied by it. They answer different questions. REFUTING OBSERVATION: a nested retry whose worst-case attempt count is the PRODUCT of the two bounds.",
+    "GUARD, may only say NO: the settings-create and harness contract locks stay green and UNMODIFIED -- they are what lock the shared policy. REFUTING OBSERVATION: any of those tests needing a change.",
+    "GUARD, may only say NO: journal mode UNCHANGED and the permanent DL-164 on-disk lock stays green and UNMODIFIED. If your remedy needs to touch it, report BLOCKED."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -- report counts BEFORE and AFTER with NO filter, so the substring-selection blind spot cannot arise. HS-4 left it at 145.",
+    "FALSIFIER, MUST RUN AND GO RED, MUTATING PRODUCTION NOT A TEST: remove the retry from one newly-wrapped path and confirm its contention test reddens. BOUND ANY BARRIER WAIT WITH A TIMEOUT so a non-retrying implementation FAILS rather than DEADLOCKS -- HS-4 established that technique, and without it the refutation is a hang, which is an unfinished run rather than a red.",
+    "ALSO CLOSE THE HS-4 COVERAGE MINOR: harness_delete and seed_default_harness_profiles go through the shared executor but have NO red-capable contention test, so their guarantee rests on call-site inspection. Give at least one of them a real observable.",
+    "cargo check --workspace --all-targets --all-features and cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings. Capture each exit status on its own line with NOTHING after the command; PIPESTATUS is empty in this shell."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

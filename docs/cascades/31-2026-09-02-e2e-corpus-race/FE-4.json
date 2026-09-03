@@ -1,0 +1,57 @@
+{
+  "id": "FE-4",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the failed-delete oracle must be a barrier, not a race",
+  "objective": "REFUTED FINDING FROM FE-2's BUILD-QA PROOF LENS, RE-DERIVED AT THE BYTES BY THE ORCHESTRATOR. FE-2 repaired the delete mock arm correctly -- that part stands and must not be touched. What it got wrong is the ORACLE ORDERING it added to make the failure legible. The spec polls the alert text for equality with the EMPTY STRING before checking the row count. expect.poll RETURNS AS SOON AS ITS ASSERTION PASSES and evaluates its callback on the FIRST iteration, so at t approximately zero after the delete click -- when no alert can exist yet -- it passes IMMEDIATELY and returns. IT IS NOT A BARRIER. It asserts that no alert exists RIGHT NOW, which is trivially true before the awaited invoke resolves, and production renders the alert only AFTER that rejection. So on a failing delete the surfaced cause is a RACE between the first sample and the fetch plus React commit; on the losing branch the run reports a bare count mismatch, which is the blindness FE-2 existed to end. THE BUILDER'S OBSERVED RED PROVES THE ALERT CAN WIN, NOT THAT IT MUST. AND THE REPAIR WEAKENED THE GREEN PATH: the assertion it replaced checked an alert count of zero AFTER the row-count check, so it ran once the delete had demonstrably completed. The replacement runs before completion and passes trivially. Both halves must be fixed together -- a fix that makes the failure legible while leaving the green path trivially satisfied has traded one blind spot for another. THE SHAPE THE LENS SUGGESTED IS WORTH STARTING FROM: fail the test if an alert becomes NON-EMPTY WHILE waiting for the row count to reach zero, rather than asserting emptiness at a single instant. Race the two conditions instead of ordering them. RE-DERIVE every coordinate.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/settings-harness.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. On a FAILED delete the spec reports the REAL error text DETERMINISTICALLY -- not on a race it can lose. REFUTING OBSERVATION, MUST BE RUN: inject a delete failure and run the spec REPEATEDLY, at least twenty iterations, confirming it reports the real cause EVERY time. A single red is exactly the evidence that was insufficient before; repetition is the point.",
+    "ORACLE. On a HEALTHY backend the spec still proves NO alert was raised across the whole CRUD path, at a moment when the delete has DEMONSTRABLY COMPLETED. REFUTING OBSERVATION: an emptiness assertion that passes at an instant when the operation has not yet resolved -- i.e. one that would pass even if the code under test were never called.",
+    "GUARD, may only say NO: the DELETE MOCK ARM and the UPSERT MOCK ARM are UNCHANGED. FE-2 and FE-3 got those right; this droplet touches ORDERING and ASSERTIONS only. REFUTING OBSERVATION: any edit inside either arm.",
+    "GUARD, may only say NO: production is UNCHANGED. REFUTING OBSERVATION: any edit outside the spec file.",
+    "GUARD, may only say NO: no fixed sleep is introduced. A timed wait converts a race into a slower race and is the defect in a different costume. REFUTING OBSERVATION: any unconditional delay."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the spec at all THREE viewports against the live self-started backend. Capture the exit status on its own line with NOTHING after the command; PIPESTATUS is empty in this shell, so redirect to a log and read it back.",
+    "FALSIFIER, MUST RUN AND GO RED: with the fix, inject a delete failure and confirm the real status and body are surfaced on EVERY one of at least twenty runs. Then revert ONLY the ordering and confirm the bare count mismatch returns on at least one. Restore.",
+    "SEPARATELY PROVE THE GREEN-PATH ASSERTION IS NOT VACUOUS: mutate the component so it raises an alert on a SUCCESSFUL delete and confirm the healthy-backend run REDDENS. An emptiness assertion that cannot fail is not evidence. Restore.",
+    "REAP YOUR PROCESSES. The prior lens left a devserver on 4952 and Vite on 1420 bound, and the config disables server reuse, so the next Playwright agent aborts. Track EXACT PIDs and kill by PID, never by pattern -- pkill -f kills other sessions.",
+    "cd app and run pnpm exec tsc --noEmit -p tsconfig.e2e.json plus biome via the DIRECT binary. A PRE-EXISTING organizeImports finding sits on LINE 1 and is NOT yours: report it, do not fix it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "CARRIES FE-3's OWED FALSIFIER RE-RUN AS WELL. FE-3's build-QA came back refuted for a PROCESS reason only -- no defect in its bytes -- because I sent the mandatory fault injection to a QA persona the write gate forbids to inject faults. FE-4 goes to a BUILDER, which holds those tools, touches the SAME file, and takes the SAME Playwright slot, so the re-run is free. If the upsert injection reproduces, FE-3 flips to supported with no further work.\n\nWHY THIS IS NOT SCOPE CREEP: the two checks share a fixture, a backend and a browser session. Splitting them would mean standing the whole stack up twice to answer one question each.\n\nDO NOT EDIT THE UPSERT ARM. FE-3's arm is CORRECT and byte-verified end to end by the lens. You are RE-RUNNING its falsifier to confirm independently, not repairing anything. An edit there is a refuting observation on this node."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ACCEPTED AFTER ORCHESTRATOR AUDIT AT THE BYTES. VERIFIED BY ME: production is UNTOUCHED, 40 insertions and 6 deletions in the ONE spec file, BOTH mock arms byte-unchanged and still throwing strings, and all THREE ports free. IT REPRODUCED THE RACE INSTEAD OF ASSUMING IT, AND THE METHOD IS THE BEST PART. With the fault fulfilled INSTANTLY the alert won 6 of 6 -- which is precisely why FE-2's single observed red was insufficient evidence. Adding a 400ms delay before fulfilling, a SLOWER BACKEND rather than a test sleep, flipped the branch 6 of 6 to the bare count mismatch with no status and no body. THE SAME ASSERTION PRODUCING OPPOSITE DIAGNOSTICS PURELY ON TIMING IS THE RACE, demonstrated rather than argued. That is the cleanest possible proof of a nondeterministic oracle. IT VERIFIED THE LIBRARY SEMANTICS ITS FIX DEPENDS ON, AT THE LIBRARY'S OWN SOURCE. The repair races both conditions inside ONE poll by THROWING on a non-empty alert and RETURNING the row count. That only works if a callback throw propagates immediately rather than being retried -- so it checked Playwright's own matcher source, confirmed the callback await sits OUTSIDE the try, and found the upstream test that LOCKS that behaviour. A fix resting on an undocumented library behaviour is a guess; this one rests on a proven one. AND IT FIXES BOTH HALVES WITH ONE CONSTRUCT: reaching zero is SIMULTANEOUSLY the witness that no alert exists at a moment the delete has DEMONSTRABLY COMPLETED, so the green-path oracle FE-2 weakened is restored by the same expression that makes the failure legible. No timed wait anywhere, so the race is not merely slowed. FALSIFIER RUN 22 TIMES, AND THE NEGATIVE CHECK IS WHAT MAKES IT EVIDENCE: 22 of 22 surfaced the real status and body, AND a search across all 22 logs for the count-mismatch matcher returned ZERO -- so no run silently decayed to the old failure mode. Reverting ONLY the ordering brought the bare mismatch back 4 of 4. Repetition was the point and it was delivered. GREEN-PATH VACUITY DISPROVED BY EXECUTION: it mutated the component to raise an alert after a SUCCESSFUL delete and the healthy-backend run went RED 3 of 3 at the new assertion, then reverted with a clean tree. An emptiness assertion that cannot fail is not evidence, and it proved this one can. FE-3's OWED FALSIFIER RE-RUN DELIVERED, upsert arm untouched: an injected 500 surfaced the real status and body verbatim 3 of 3, with no generic invoke-failed message. FE-3's arm is now INDEPENDENTLY confirmed, which is what its own twin could not do from a persona the gate forbids to inject faults. PORTS REAPED PROPERLY: four exact PIDs tracked and killed BY PID, never by pattern, with lsof and ps both confirmed empty afterwards -- the hazard the previous lens left behind, handled without being asked twice. THE ONE HONEST CAVEAT IS CORRECTLY SCOPED: an unmocked MCP browser pass shows six console errors, all Tauri internals undefined in a bare Chromium tab, which the spec's own docstring already documents and which are unrelated to this change. It named the AUTHORITATIVE evidence instead -- the spec run asserting zero console errors per test at every viewport, 9 of 9 green. Three viewports, exit 0; tsc exit 0; biome lint, the CI-parity command, exit 0. Pre-existing organizeImports on line 1 reported and NOT fixed. INJECTED-INSTRUCTION REPORT: PRESENT in the BARE headerless shape, quoted verbatim, REFUSED. It also recorded that the sandbox denied shell redirects from its direct Bash calls, so it captured logs via redirects INSIDE runner scripts authored with Write -- the payload-to-file-and-execute form section 11 prescribes, rather than routing around the refusal."
+    ],
+    "ts": "2026-09-02"
+  }
+}

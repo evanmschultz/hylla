@@ -1,0 +1,45 @@
+{
+  "id": "CW-GATE-DATA",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a data word after a compound head must not be a command word",
+  "objective": "A LIVE FALSE-DENIAL IN THE WRITE GATE, FOUND BY EXECUTION BY THE CROSS-FAMILY LENS AND CONFIRMED PRE-EXISTING BY THE ORCHESTRATOR AGAINST THE PRE-CHANGE HOOK. After a compound head that takes a NAME, a PATTERN or a WORD LIST -- for, select, case, in, and the double-bracket conditional -- the gate advances one token leaving command position OPEN, so the NEXT DATA WORD IS YIELDED AS A COMMAND WORD. Executed against the real hook, all of these legal commands are DENIED: a for loop whose values include git, a select over the same, a for loop whose VARIABLE is named git, a case whose SUBJECT is git, and a double-bracket test comparing git. In every one the word is DATA -- a loop value, a variable name, a case subject, a conditional operand -- and POSIX and bash both say so. A GATE THAT REFUSES ORDINARY WORK IS A WORSE FAILURE THAN ONE THAT MISSES A SPELLING, because agents route around it, and that is this project's stated reason for caring. THE KEYWORD CLASSES ALREADY EXIST AND ALREADY ENCODE THE ANSWER -- the data-taking class is named and correctly populated -- BUT NOTHING CONSULTS IT. Three of the four classes are referenced only in the union that rebuilds them; only the name-then-command class is read. The comment on the data-taking class ALREADY CLAIMS this is prevented, so today it is a false guarantee, and closing this defect is what makes that comment true. THERE IS A SECOND, QUIETER SYMPTOM AND IT MUST BE FIXED TOO: the existing ALLOW case for a loop variable spelled like a keyword PASSES FOR THE WRONG REASON -- the scanner still yields the first loop WORD as a command and the case survives only because that word is harmless. A test passing because its data is benign locks nothing. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. After a data-taking compound head, the word that follows is NOT treated as a command word, for EVERY member of that class rather than for the ones someone remembered. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED FIRST: reproduce the DENY on a for loop whose values contain a command name, and on a case whose subject is one, BEFORE repairing. Record the exact command strings.",
+    "ORACLE. The existing loop-variable ALLOW case passes for the RIGHT reason. Prove it by using a NON-benign word as the loop value -- if the scanner still yields it, the case was never a lock. REFUTING OBSERVATION: a benign-data case standing in as the only evidence.",
+    "GUARD, may only say NO: THE BYPASS CW-GATE CLOSED STAYS CLOSED. Every keyword-form and coproc-form DENY case still denies. This droplet widens the ALLOW set and must not reopen a write route. REFUTING OBSERVATION: any DENY-MECHANISM or DENY case flipping to ALLOW.",
+    "GUARD, may only say NO: a command genuinely standing in command position after a compound head is STILL judged. A do or then body must still be scanned -- those heads are in the class where a command legitimately follows, and loosening them would be a real write bypass. REFUTING OBSERVATION: a write or git command inside a loop or conditional body escaping.",
+    "GUARD, may only say NO: the fix RANGES over the class rather than special-casing spellings. The classes already exist -- consult them. REFUTING OBSERVATION: a hardcoded list of heads."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py -- report counts BEFORE and AFTER and COUNT THE ok LINES, confirming they equal the reported total. A suite that silently stopped selecting also prints a pass.",
+    "ADD THE FIVE EXECUTED COUNTEREXAMPLES AS PERMANENT ALLOW CASES, and add DENY cases proving a real command inside a loop or conditional body is still caught -- both directions in the same table, since this droplet moves a boundary rather than only widening it.",
+    "FALSIFIER, MUST RUN AND GO RED, MUTATING THE HOOK NOT THE TEST: revert the class consultation and confirm the new ALLOW cases flip back to DENY. Separately mutate so a data-taking head reopens command position for a BODY, and confirm the body-scanning DENY cases redden. Two mutations, two reds -- this fix has an over-tightening AND an over-loosening failure mode and one red cannot cover both.",
+    "SCHEDULING: every subagent EXECUTES this hook. Run with NO other subagent in flight; the orchestrator owns that. A traceback disagreeing with the bytes on disk during the window is a TORN READ to retry, never a defect to report."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

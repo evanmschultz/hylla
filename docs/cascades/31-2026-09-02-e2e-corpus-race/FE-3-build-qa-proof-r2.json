@@ -1,0 +1,44 @@
+{
+  "id": "FE-3-build-qa-proof-r2",
+  "cascade": "ECR",
+  "parent": "FE-3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for FE-3",
+  "objective": "DL-213 droplet QA. Grade FE-3 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. AND CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it, and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass, not a partial one.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member. The dominant defect class here is a check that claims a universal property while sampling it.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, say so and route it upward. Do NOT convert an unrun command into a claim, and do not report a clean pass over it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: the orchestrator lands the verdict, because acceptance requires reconciling this report against real bytes and a self-landed verdict deletes that step."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "FE-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. Round 1 refuted FE-3 for a PROCESS reason only -- no defect was ever found in its bytes -- because I routed the mandatory fault injection to a QA persona the write gate forbids to inject faults. THE OWED CHECK HAS NOW BEEN RUN, by the FE-4 builder, which holds those tools and took the same Playwright slot against the same live backend. RESULT: an injected 500 on the upsert route surfaced the REAL status and the REAL body VERBATIM, 3 of 3 runs, with no generic invoke-failed message anywhere. That is the exact observation round 1 was unable to make. THE UPSERT ARM WAS NOT TOUCHED WHILE CONFIRMING IT -- I verified both mock arms are byte-unchanged in the final diff, so this is an independent confirmation of FE-3's shipped code rather than a re-repair of it. Round 1's own byte-level verification stands and is now complete rather than contingent: production untouched, the arm throwing a STRING and therefore faithful to a Result carrying a String error, the chain from mock through the transport boundary to the rendered alert verified end to end, arity faithful, three viewports green, tsc clean. WHAT CHANGED IS ONLY THE MISSING EXECUTION, AND WHO RAN IT. Round 1's lens was RIGHT to refuse to report a pass over an unrun check -- an unrun check is not evidence in either direction -- and it explicitly predicted that FE-3 would flip once the injection ran elsewhere. It did. The defect was in my dispatch, and the correction was to move the check to a persona that could execute it and fold it into a droplet already holding the scarce browser slot, so it cost nothing extra. RECORDED AS A METHOD LESSON: before writing a validation step into a QA brief, check the command against that persona's allowlist. Fault injection, formatters, type checkers and process reaping belong to a builder or to Sol."
+    ],
+    "ts": "2026-09-02"
+  }
+}

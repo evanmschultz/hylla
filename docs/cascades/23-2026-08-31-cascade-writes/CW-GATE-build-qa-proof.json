@@ -1,0 +1,43 @@
+{
+  "id": "CW-GATE-build-qa-proof",
+  "cascade": "CW",
+  "parent": "CW-GATE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for CW-GATE",
+  "objective": "DL-213 droplet QA. Grade CW-GATE against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. Read the target node record first, then the bytes.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass, not a partial one.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member. The dominant defect class here is a check that claims a universal property while sampling it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: the orchestrator lands the verdict, because acceptance requires reconciling this report against real bytes and a self-landed verdict deletes that step."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-GATE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS: SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 MINOR, 1 UNKNOWN ROUTED UPWARD. IT VERIFIED THE PROPERTY THAT MATTERED MOST, ELEMENT BY ELEMENT. It pulled the pre-change literal via git show and compared it to the four-class union WORD BY WORD: 21 against 21, pairwise disjoint, identity confirmed for all 21, nothing lost and nothing invented. That is the check that could have silently turned a reserved word into a command word, and it was done by hand rather than asserted. It also confirmed the fix RANGES -- the guard tests SET MEMBERSHIP over the partition, not a spelling literal -- and confirmed each word's class against actual shell grammar, including that the data-taking heads never place a loop variable or a case pattern in command position. THE SEPARATOR CLAIM WAS VERIFIED AT split_segments ITSELF rather than taken from the comment asserting it: every separator cuts and resets, and the token walk initialises command position OPEN per segment, so no punctuation entry is owed and there is NO SECOND INSTANCE of the bypass. It checked the two narrowings too and correctly ruled them non-separators in the shell. SUITE RUN BY THE LENS: exit 0, 661 of 661, and the ok LINES COUNTED at 661 with nothing else in the output but the summary -- so the count matches the total and the suite did not stop selecting. Zero deletions in the test file confirmed by git diff -U0 yielding no removal lines, and the three pre-existing paren-form cases confirmed byte-unmodified and green. IT DECLINED TO PASS THROUGH THE CLAIM IT COULD NOT CHECK, WHICH IS THE BEHAVIOUR I ASKED FOR AND THE MOST VALUABLE THING IN THIS VERDICT. The builder's allow-set figures -- 588 commands, 230 ALLOW at HEAD, exactly 7 moved, 0 newly denied, and the relocation-artifact diagnosis -- are NOT independently re-derived. The gate itself denies arbitrary python3 to a QA persona under DL-211, so the lens could neither execute the hook with synthetic stdin nor materialise a HEAD copy. It marked these SUSPECTED, offered its own raw tallies while explicitly stating they are LINE counts rather than VERDICT counts and do not reconcile, and flagged its own residual assumption that the unmodified table was green at HEAD. A lens that names its blind spot is worth more than one that reports a clean pass over it. ROUTED TO THE SOL LANE, which holds execute authority and is graded on the same union property. MINOR 1, REAL AND WORTH KEEPING IN VIEW: THREE OF THE FOUR CLASSES ARE BEHAVIOURALLY INERT. Only the name-then-command class is consulted; the other three appear solely in the union and in the test helper, and all four hit the SAME skip branch. So after a for the loop VARIABLE is still yielded as a command word, and a case pattern still reaches the unrenderable branch and DENIES -- the very false denial the new comment names as the reason that class exists. The comment is a correct RATIONALE for not reopening, but it reads as a shipped GUARD and no code distinguishes the class. Pre-existing behaviour, unchanged by this diff, outside the acceptance -- flagged so it is never later cited as protection that exists. This is the same false-guarantee shape the project has now hit four times. MINOR 2, AND IT LEAVES THE HEADLINE PROPERTY UNLOCKED: the partition test's COVERAGE half is TAUTOLOGICAL. It compares the classes against the DERIVED union, so a word dropped from all four classes vanishes from the union too and the assertion still passes. Only the overlap half has teeth. The no-keyword-lost property is therefore locked by NOTHING IN-TREE -- verified by hand twice today, by the lens and by me, and by no regression test. Split out as CW-GATE-LOCK. SIZING RE-DERIVED against a planner record of all zeros: 1 prod file, +46/-4, six module constants with SHELL_KEYWORDS now derived, +70 test LOC, one test helper. Landed via node.py sizing as telemetry; a count alone is not a finding. INJECTED-INSTRUCTION REPORT: ABSENT in all three shapes, structurally consistent with the toolset gate -- this persona holds neither Edit nor Write and therefore cannot receive the attachment."
+    ],
+    "ts": "2026-09-02"
+  }
+}
