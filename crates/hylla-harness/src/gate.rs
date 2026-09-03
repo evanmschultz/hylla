@@ -37,7 +37,7 @@ use tokio::io::AsyncWriteExt;
 use crate::rundir::SeededRunDir;
 
 use lagom_core::{
-    ArgPolicy, DriftError, PolicySources, ToolPolicy, merge, mint, project, validate,
+    ArgPolicy, Constraint, DriftError, PolicySources, ToolPolicy, merge, mint, project, validate,
 };
 pub use lagom_core::{MintRecord, Policy, ResolvedPolicy, ToolDef, UpstreamCommand, refire};
 
@@ -200,6 +200,19 @@ pub enum GateError {
         /// Values deliberately omitted.
         vars: Vec<String>,
     },
+
+    /// A [`MintRecord`] reaching the persist boundary carried a free-form JSON
+    /// payload containing text. `mint.json` is written whole, so no type bounds
+    /// what such a payload holds and a credential pinned there would be a
+    /// credential on disk. Refused rather than scrubbed, for the same reason as
+    /// [`GateError::EnvValuesNotPersistable`]. Carries SITES only; a value here
+    /// would leak exactly what the refusal exists to keep off disk.
+    #[error("mint record cannot persist free-form text payloads; offending sites: {sites:?}")]
+    FreeFormValuesNotPersistable {
+        /// Where the offending payloads sit (`tool`/`arg` coordinates or the
+        /// provenance field). Values deliberately omitted.
+        sites: Vec<String>,
+    },
 }
 
 /// The [`UpstreamCommand`] legs a persisted [`MintRecord`] serializes.
@@ -215,11 +228,16 @@ pub enum GateError {
 /// these are upstream types from a pinned `lagom-core`, so a version bump adding
 /// a field breaks this build LOUDLY rather than opening a silent leak.
 ///
-/// `dynamic_inputs` is bound `_` as a DECISION, not an omission: it is a
-/// free-form value written verbatim by the same serialization call and is NOT
-/// inspected by this guard, so "no credential on disk" stays a wider claim than
-/// "no env VALUE on disk". `run_id`, `config_paths` and `policy` carry no env
-/// table.
+/// `run_id` and `config_paths` are bound `_` because neither carries a caller
+/// value payload — one is the gate's own mint identity, the other a list of
+/// config file paths.
+///
+/// `dynamic_inputs` and `policy` are bound `_` HERE because they carry no env
+/// table, NOT because they are safe: both reach free-form
+/// [`serde_json::Value`] written verbatim by the same serialization call, so
+/// each is refused separately by [`reject_free_form_values`]. Marking either
+/// safe on this leg is what makes "no credential on disk" a wider claim than
+/// "no env VALUE on disk".
 fn upstream_legs(record: &MintRecord) -> [&UpstreamCommand; 2] {
     let MintRecord {
         run_id: _,
@@ -270,6 +288,101 @@ fn reject_persisted_env(record: &MintRecord) -> Result<(), GateError> {
     }
 }
 
+/// Whether a free-form value carries TEXT anywhere inside it.
+///
+/// Ranges over nesting rather than sampling: a credential hidden three levels
+/// down an array of objects is exactly the shape a top-level-key scan misses.
+/// Object KEYS are caller-chosen text written verbatim too, so a non-empty map
+/// carries text whatever its values hold. Matched exhaustively with no wildcard
+/// — a new [`Value`] variant fails to build here.
+fn carries_text(value: &Value) -> bool {
+    match value {
+        Value::String(_) => true,
+        Value::Array(items) => items.iter().any(carries_text),
+        Value::Object(map) => !map.is_empty(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Collect the `tool`/`arg` sites where a policy's free-form values carry text.
+///
+/// Nothing bounds a [`ArgPolicy::Pin`]/[`ArgPolicy::Default`] value, so text
+/// there is refused CATEGORICALLY — never by guessing whether it looks like a
+/// credential, which would sample the very cases it needs to catch. The one
+/// exemption is a plain string scalar pinned to an arg of
+/// [`AUTHORITY_REQUIRED`]: those are compiled by [`compile_authority_overlay`]
+/// from the caller's declared [`SpawnScope`] identity and bound by
+/// [`verify_authority_pins`], so they are the spawn's scope, not payload.
+/// STATED LIMIT: a caller that puts secret material in its own `artifact_id`,
+/// `branch` or snapshot is indistinguishable here and is NOT covered.
+///
+/// [`ToolPolicy`] is destructured with no rest pattern and both enums matched
+/// with no wildcard, so a new upstream field or arm fails to build until someone
+/// decides whether it can carry a credential.
+///
+/// STATED LIMIT, the other half: `rename`, `description` and
+/// [`Constraint::Pattern`] are typed `String`s with a declared purpose — a
+/// downstream tool name, integrator-authored description text, a regex — not
+/// free-form JSON. This guard does not inspect them, and they remain a way text
+/// reaches `mint.json`.
+fn free_form_text_sites(policy: &Policy, origin: &str, sites: &mut Vec<String>) {
+    for (tool, tool_policy) in &policy.tools {
+        let ToolPolicy {
+            presence: _,
+            rename: _,
+            description: _,
+            args,
+        } = tool_policy;
+        for (arg, arg_policy) in args {
+            let offends = match arg_policy {
+                ArgPolicy::Pin(value) | ArgPolicy::Default(value) => {
+                    let scope_identity =
+                        AUTHORITY_REQUIRED.contains(&arg.as_str()) && value.is_string();
+                    !scope_identity && carries_text(value)
+                }
+                ArgPolicy::Constrain(Constraint::Enum(values)) => values.iter().any(carries_text),
+                ArgPolicy::Constrain(Constraint::Range { .. } | Constraint::Pattern(_)) => false,
+                ArgPolicy::Passthrough => false,
+            };
+            if offends {
+                sites.push(format!("{origin} tool `{tool}` arg `{arg}`"));
+            }
+        }
+    }
+}
+
+/// Refuse a record whose free-form JSON carries text, before anything is
+/// serialized or created.
+///
+/// Two paths reach `to_vec_pretty` unbounded by any type, and both are written
+/// verbatim: `resolved.policy`, through the pin and default argument arms, and
+/// `sources.dynamic_inputs`, which is a bare [`Value`].
+///
+/// `dynamic_inputs` is a serialized overlay [`Policy`] on the production
+/// [`mint`] path, so it is walked as one — but ONLY when it round-trips
+/// byte-identically. [`Policy`] ignores unknown fields, so parsing alone would
+/// silently drop the very payload being hunted; a value that does not
+/// round-trip is refused on the strict any-text rule instead.
+fn reject_free_form_values(record: &MintRecord) -> Result<(), GateError> {
+    let mut sites: Vec<String> = Vec::new();
+    free_form_text_sites(&record.resolved.policy, "resolved.policy", &mut sites);
+
+    let dynamic = &record.sources.dynamic_inputs;
+    match serde_json::from_value::<Policy>(dynamic.clone()) {
+        Ok(policy) if serde_json::to_value(&policy).is_ok_and(|round| &round == dynamic) => {
+            free_form_text_sites(&policy, "sources.dynamic_inputs", &mut sites);
+        }
+        _ if carries_text(dynamic) => sites.push("sources.dynamic_inputs".to_string()),
+        _ => {}
+    }
+
+    if sites.is_empty() {
+        Ok(())
+    } else {
+        Err(GateError::FreeFormValuesNotPersistable { sites })
+    }
+}
+
 /// A minted, persisted, seed-ready gate for one spawn — the bundle
 /// [`mint_and_seed`] returns.
 ///
@@ -310,15 +423,17 @@ pub fn mint_gate(
 /// the refire roundtrip is byte-identical at the [`ResolvedPolicy`] layer
 /// regardless of on-disk formatting.
 ///
-/// Refuses with [`GateError::EnvValuesNotPersistable`] before any file is
-/// created when the record carries environment VALUES on either upstream leg —
-/// the record is written whole, so a populated `env` would be a credential on
-/// disk.
+/// Refuses before any file is created when the record carries environment
+/// VALUES on either upstream leg ([`GateError::EnvValuesNotPersistable`]) or
+/// text in either free-form JSON path
+/// ([`GateError::FreeFormValuesNotPersistable`]) — the record is written whole,
+/// so both would be a credential on disk.
 pub async fn persist_mint(
     run: &SeededRunDir,
     record: &MintRecord,
 ) -> Result<Utf8PathBuf, GateError> {
     reject_persisted_env(record)?;
+    reject_free_form_values(record)?;
     let path = run.lagom().join(MINT_FILE);
     let bytes = serde_json::to_vec_pretty(record).map_err(GateError::Serialize)?;
     let persist_err = |source: std::io::Error| GateError::Persist {
@@ -1181,6 +1296,121 @@ mod tests {
                 "refusal must never carry a value"
             );
         }
+    }
+
+    /// Obviously synthetic; never a real credential.
+    const FAKE_PIN_VALUE: &str = "placeholder-not-a-credential-pin";
+
+    /// Buried under object→array→object so a top-level-key scan cannot see it:
+    /// the guard must RANGE over nesting, not sample.
+    fn nested_placeholder() -> Value {
+        json!({ "outer": [{ "inner": FAKE_PIN_VALUE }] })
+    }
+
+    /// Free-form path ONE: `resolved.policy` reaches [`ArgPolicy::Pin`]'s
+    /// unbounded [`Value`].
+    fn record_free_form_policy_pin() -> MintRecord {
+        let mut r = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
+        r.resolved
+            .policy
+            .tools
+            .get_mut("search")
+            .expect("sealed base keeps `search`")
+            .args
+            .insert("token".to_string(), ArgPolicy::Pin(nested_placeholder()));
+        r
+    }
+
+    /// Free-form path TWO: `sources.dynamic_inputs` is a bare [`Value`].
+    fn record_free_form_dynamic_inputs() -> MintRecord {
+        let mut r = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
+        r.sources.dynamic_inputs = nested_placeholder();
+        r
+    }
+
+    /// ACCEPTANCE, EXECUTED AGAINST REAL DISK BYTES: a placeholder buried in
+    /// EITHER free-form path never reaches the persisted record.
+    ///
+    /// Same two controls as the env oracle — the serializer is proved to WOULD
+    /// emit the placeholder from that path, and an env-free record is persisted
+    /// through the production writer with its path asserted equal to the one read
+    /// back — so a missing file is a loud failure rather than an empty string
+    /// that trivially lacks the value.
+    #[tokio::test]
+    async fn persisted_mint_bytes_carry_no_free_form_value_from_either_path() {
+        for record in [
+            record_free_form_policy_pin(),
+            record_free_form_dynamic_inputs(),
+        ] {
+            let serialized = serde_json::to_vec_pretty(&record).unwrap();
+            assert!(
+                String::from_utf8_lossy(&serialized).contains(FAKE_PIN_VALUE),
+                "oracle control: this path must be serializable, else absence proves nothing"
+            );
+
+            let (_tmp, run) = seeded().await;
+            let path = run.lagom().join(MINT_FILE);
+            let clean = mint_gate("r", &sealed_base(), None, upstream()).unwrap();
+            assert_eq!(
+                persist_mint(&run, &clean).await.unwrap(),
+                path,
+                "oracle control: production must write the record where this test reads it"
+            );
+
+            let err = persist_mint(&run, &record).await.unwrap_err();
+            assert!(
+                matches!(err, GateError::FreeFormValuesNotPersistable { .. }),
+                "got {err:?}"
+            );
+            let on_disk = tokio::fs::read(path.as_std_path())
+                .await
+                .expect("persisted record must exist; absence would make this oracle vacuous");
+            assert!(
+                !String::from_utf8_lossy(&on_disk).contains(FAKE_PIN_VALUE),
+                "free-form value reached {path}"
+            );
+        }
+    }
+
+    /// POSITIVE CONTROL on the refusal: it FIRES, names the SITE, and never the
+    /// value.
+    #[tokio::test]
+    async fn free_form_refusal_fires_and_names_sites_only() {
+        let (_tmp, run) = seeded().await;
+        let err = persist_mint(&run, &record_free_form_policy_pin())
+            .await
+            .unwrap_err();
+        let GateError::FreeFormValuesNotPersistable { sites } = &err else {
+            panic!("expected FreeFormValuesNotPersistable, got {err:?}");
+        };
+        assert_eq!(sites, &vec!["resolved.policy tool `search` arg `token`"]);
+        for rendered in [format!("{err}"), format!("{err:?}")] {
+            assert!(rendered.contains("token"), "must name the site");
+            assert!(
+                !rendered.contains(FAKE_PIN_VALUE),
+                "refusal must never carry a value"
+            );
+        }
+    }
+
+    /// POSITIVE CONTROL on the GUARD: a blanket refusal would satisfy the oracle
+    /// above, so the module's OWN authority mint — string pins on the identity
+    /// triple, plus the overlay echoed into `dynamic_inputs` — must still persist.
+    #[tokio::test]
+    async fn authority_pinned_record_still_persists() {
+        let (_tmp, run) = seeded().await;
+        let compiled =
+            compile_authority_overlay(&scope_snap(5), &authority_base(), &authority_upstream())
+                .unwrap();
+        let record =
+            mint_gate("r", &authority_base(), Some(&compiled.overlay), upstream()).unwrap();
+        assert!(
+            !record.sources.dynamic_inputs.is_null(),
+            "control: the overlay must actually reach dynamic_inputs"
+        );
+        persist_mint(&run, &record)
+            .await
+            .expect("authority pins are the declared scope, not free-form payload");
     }
 
     /// ACCEPTANCE: mint → persist → refire roundtrip yields a byte-identical
