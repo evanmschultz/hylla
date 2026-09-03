@@ -27,6 +27,8 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
  * `hylla_harness_*` commands to real `fetch` calls against the live devserver —
  * so the test still exercises the REAL backend + settings.db persistence, just
  * bridged through the IPC seam the shipped app uses (the client's Tauri leg).
+ * Every bridged arm FAILS THE WAY ITS COMMAND FAILS — a mock more forgiving
+ * than production is a fake oracle that passes where the real app would raise.
  *
  * ISOLATION: each run invents a UNIQUE profile NAME (viewport + time + random)
  * so the parallel viewport runs never collide on the shared settings.db;
@@ -70,7 +72,11 @@ async function installTauriMock(page: Page): Promise<void> {
             headers: { "content-type": "application/json" },
             body: JSON.stringify(payload?.profile),
           });
-          if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+          // Rejects with a STRING because the IPC boundary carries the
+          // command's `Err(String)` and nothing else — `transport.ts` keeps a
+          // string cause verbatim and replaces any other shape with a generic
+          // message, which would hide the very cause this arm exists to carry.
+          if (!res.ok) throw `${res.status} ${await res.text()}`;
           return null;
         }
         case "hylla_harness_delete": {
@@ -78,7 +84,17 @@ async function installTauriMock(page: Page): Promise<void> {
             `${base}/harness?name=${encodeURIComponent(String(payload?.name))}`,
             { method: "DELETE" },
           );
-          return res.ok;
+          // The real command is `Result<bool, String>`: an ABSENT row is
+          // `Ok(false)` (devserver 404), any storage failure is `Err` and makes
+          // invoke REJECT. A mock resolving on failure is more forgiving than
+          // production and blinds the suite to a failed delete.
+          if (res.status === 404) return false;
+          // Rejects with a STRING because the IPC boundary carries the
+          // command's `Err(String)` and nothing else — `transport.ts` keeps a
+          // string cause verbatim and replaces any other shape with a generic
+          // message, which would hide the very cause this arm exists to carry.
+          if (!res.ok) throw `${res.status} ${await res.text()}`;
+          return true;
         }
         // Store-plugin shapes (entries/keys/values arrays; get = [value, exists]).
         case "plugin:store|entries":
@@ -235,11 +251,29 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
 
     // Delete removes it (list refetched from the live backend after the write).
     await page.getByTestId(`harness-delete-${name}`).click();
-    await expect(page.getByTestId(`harness-row-${name}`)).toHaveCount(0, { timeout: 10_000 });
+    // The two outcomes RACE each other inside ONE poll rather than being
+    // ordered: asserting emptiness at a single instant passes at t≈0, before
+    // the awaited invoke can have rejected, so it is no barrier and the run
+    // decays to a bare row-count mismatch that hides the cause.
+    //
+    // The alert is THROWN, not returned: `expect.poll` propagates a callback
+    // throw immediately and never retries it, so a failed write surfaces its
+    // real status and body on the sample it appears — deterministically, with
+    // no timed wait, which would only make the race slower.
+    //
+    // Reaching 0 therefore also witnesses ZERO alert at a moment the delete has
+    // DEMONSTRABLY completed, covering the whole CRUD path (delete is last).
+    await expect
+      .poll(
+        async () => {
+          const alerts = (await harnessAlerts(page).allInnerTexts()).join(" | ");
+          if (alerts !== "") throw new Error(`harness alert raised: ${alerts}`);
+          return await page.getByTestId(`harness-row-${name}`).count();
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(0);
     createdNames.delete(name);
-
-    // Error SURFACE, not console alone: the whole CRUD path raised no alert.
-    await expect(harnessAlerts(page)).toHaveCount(0);
     // Retained per-breakpoint evidence (HYLLA.md §9 — a claim without an
     // artifact is not a measurement).
     await page.screenshot({
