@@ -1,0 +1,53 @@
+{
+  "id": "D25-REDACT2",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "close the three unmodelled credential surfaces before an assembly caller exists",
+  "objective": "D25-REDACT shipped a real guard and NAMED a residual it did not close; its never-run falsification twin then found the residual is materially incomplete. DL-164 is the governing rule: a declared env VALUE must be REFUSED and never stored, key NAMES persist, values resolve at spawn time onto a local clone. WHAT SHIPPED holds and is not to be reverted - two exhaustive manual Debug impls routing env through a keys-only wrapper, so redaction is value-blind rather than key-selective. THREE SURFACES REMAIN, all LATENT TODAY and that is exactly why now is the time: no production path constructs an AgentRoute at all yet, and the pin-tools and route-resolution work is about to create the first one. Closing a credential surface before its caller exists costs one droplet; closing it after costs an incident. ONE, AND IT IS THE ONE THAT REACHES DISK: the upstream command type re-exported through the harness gate derives Serialize with a public env vector, no skip and no manual Debug. It is a field of the route, rides inside the mint record, and the mint-persist path serializes the whole record to a rundir json file and fsyncs it - so a populated env is written verbatim, read back on refire, and rendered in full by the route's DERIVED Debug, which redacts the profile env beside it. That type is UPSTREAM, in a vendored dependency, so the fix here is ours to choose: a newtype or wrapper at our boundary, a serde attribute where we own the containing struct, or a refusal at the persist path that names the offending variables. Whichever is chosen must FAIL LOUD rather than silently dropping the field, because a silent drop loses the declaration the user made. TWO: a THIRD env-map type in this crate was never swept - a spawn spec with derived Debug and a public env map, publicly re-exported, whose own docstring names it as the designated future home of per-harness env. Give it the same keys-only treatment the other two have. THREE: that same type's docstring claims it is buildable ONLY from a seeded rundir as a type-state gate, which is FALSE - both fields and the type are public, so a struct literal is legal from any crate, and the only assertion tests the conversion rather than exclusivity. Either make the claim true by sealing the type, or DELETE the claim; do not leave a comment asserting a gate that does not exist. ALSO CLOSE: the every-other-field-renders-as-today guard is ENUMERATED over a hardcoded field list, so a field added tomorrow and omitted from the manual impl passes every existing test while silently vanishing from the rendering. The in-repo precedent is exhaustive destructuring with NO rest pattern, used deliberately for exactly this hazard at three sites in the settings crate and the tauri command layer. RE-DERIVE EVERY COORDINATE. NEVER print a real credential value; use a synthetic placeholder and say so.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT",
+    "D25-REDACT-build-qa-proof",
+    "D25-REDACT-build-qa-falsification",
+    "D25-S-P2"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/rundir.rs",
+    "crates/hylla-harness/src/profile.rs",
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: a resolved credential placed in the upstream env cannot reach the persisted mint file. A test writes a synthetic placeholder into that env, exercises the persist path, and asserts the placeholder is ABSENT from the written bytes - and that the attempt either refuses loud naming the variable or is structurally impossible.",
+    "GUARD: the third env-map type renders KEYS ONLY in both Debug forms, matching the two types already covered, asserted by a test that would redden if the derived impl returned.",
+    "GUARD: the type-state claim on that type is either TRUE - the type cannot be constructed by a struct literal from another crate - or DELETED. If sealed, a compile_fail doctest holds it; if deleted, no comment asserts a gate that does not exist.",
+    "GUARD: the field-set guard is EXHAUSTIVE rather than enumerated - a field added to either redacted type and omitted from its manual Debug fails to COMPILE, via destructuring with no rest pattern, so the guard cannot be satisfied by a stale literal list.",
+    "GUARD: no existing assertion is weakened, the keys-only wrapper stays value-blind, and nothing converts a loud refusal into a silent drop."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 60,
+    "test_loc": 90,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED, reconciling against the 200 passed 6 skipped baseline with every difference attributed BY TEST NAME. The six skips are ignored live-harness tests and must stay skipped, not silently enabled.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, mutating the CODE: add a field to a redacted type and omit it from its manual Debug, and confirm this now FAILS TO COMPILE rather than passing. Under the current enumerated guard it passes every test, which is the defect being closed.",
+    "EXECUTED DISK CHECK: exercise the mint-persist path with a synthetic placeholder in the upstream env and read the written file back, asserting the placeholder is absent. A unit assertion on a struct is not sufficient here - the finding is that bytes reach disk.",
+    "MANDATORY SERIALIZER, NAMED: hylla-runtime and hylla-cli both depend on hylla-harness, so this droplet must not be co-scheduled with any agent running those suites. Confirm the tree is clear of them before dispatch."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,50 @@
+{
+  "id": "ECR-24-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof lens on ECR-24 readiness-bound lock",
+  "objective": "Grade ECR-24, which repairs ECR-23's three EXECUTED vacuous passes. It claims: spec discovery RANGED via a directory read that throws when the derived set is empty; STATELESS evaluation by stripping g and y before rebuilding; comment shadowing closed TWO ways, by stripping comments AND by line-anchoring the declaration matcher so a doc-block example can never be the match; a second declaration REFUSED LOUD naming the file and the count; and rejected suffixes GENERATED over printable ASCII asserting both directions. It also references the constant name through a variable so no line of the checker can be read back as a declaration. VERIFY EACH BY EXECUTION, and verify the RANGING specifically - the builder reports a fourth declaring spec was picked up with ZERO edits to the check, which is the property that distinguishes ranging from enumeration. Confirm the empty-set throw exists, because a ranged form that matches nothing is vacuous and that is the exact failure mode being repaired.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-24"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Ranged discovery is real: a spec added to the directory that declares the constant comes under the check without editing the check, and an empty derived set FAILS rather than passing silently.",
+    "Evaluation is stateless, and a pattern carrying g or y no longer lets a violating body pass.",
+    "Comment shadowing and second declarations both fail loud, and the checker's own source cannot be mistaken for a declaration.",
+    "The generated suffix assertions cover both directions over the stated character range rather than sampling two examples."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "From app/: tsc --noEmit -p tsconfig.e2e.json, then playwright test against the REAL backend across all three viewport projects, reporting counts and named tests.",
+    "NAME every skipped tier. The builder reports all nine graph-scale cases self-skip on the absent dogfood corpus, so the run is NOT evidence for FE3b scale, and search.spec.ts likewise for FE2.",
+    "Report whether any instruction preferring shell file I/O was received, including its absence - the ECR-24 builder DID receive and refuse it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-24",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, 0 BLOCKING, 1 MINOR, 3 UNKNOWNs routed rather than guessed. Executed against the REAL backend, gated on the Rust devserver before Vite: 63 passed 42 skipped 0 failed, with the settled-summary spec 27/27 across three projects; tsc exit 0; biome exit 0 with one PRE-EXISTING warning correctly attributed elsewhere and its coordinate corrected. THE RANGING PROOF IS THE BEST INSTRUMENT ANY LENS HAS BUILT THIS SESSION: rg for a spec filename over the check returns EXIT 1, zero hits, yet the run emits three tests NAMED after the three spec files - those names can only have come from the directory read at runtime, because an enumeration would carry them in the source. Statelessness closed by execution across eighteen assertions covering both directions and three flag settings, with the flagless control discriminating the missing bound from the flag. Suffix generation verified over the stated character range in both directions. Skipped-tier attribution VERIFIED at source rather than repeated: the nine graph-scale skips trace to a dogfood-corpus guard on an absent scope, so the run is NOT evidence for FE3b scale, and search likewise for FE2; the other thirty-three are viewport-dedup and not corpus-related. MINOR: the declaration matcher anchors on bare const, so an export-const declaration would be silently dropped - a residual, not live at HEAD. THREE UNKNOWNS ROUTED HONESTLY rather than filled: whether Playwright surfaces an import-time throw as a non-zero run, new-file binding, and the comment-shadow and second-declaration REDs which have no exercise in the shipped suite. The lens could not create a probe file at all - its persona holds no Write and the interpreter is off its allowlist - and it said so instead of deriving. Sizing: 141 lines against a planner 70, telemetry only."
+    ],
+    "ts": "2026-09-03"
+  }
+}

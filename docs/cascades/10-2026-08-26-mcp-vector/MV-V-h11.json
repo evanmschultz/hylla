@@ -1,0 +1,52 @@
+{
+  "id": "MV-V-h11",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "delete every claim no assertion can check, rather than rewriting it",
+  "objective": "SEVENTH ROUND ON THIS SEAM. Every prior round repaired the named false claims and wrote NEW ones. THE INSTRUCTION IS THEREFORE DIFFERENT, AND THE DIFFERENCE IS THE POINT: SUBTRACT, DO NOT REWRITE. A docstring that says less cannot be false. DEFAULT ACTION FOR EVERY DEFECT BELOW IS DELETION. You may keep a sentence ONLY if you can name the assertion that would REDDEN if it became false, and you must name that assertion in your report for each sentence you keep. A justification you cannot tie to an assertion is exactly what has failed seven times; deleting it loses nothing the code was relying on, because nothing was relying on it. THE ONE REAL CODE DEFECT, and it is the oracle: the cut is computed LINE-GRANULARLY, so same-line prose to the LEFT of the token is discarded. A file declaring the token mid-line after real code has no newline before it, the cut is zero, the region is empty, and the guard panics saying the token sits ABOVE ALL OF ITS PROSE - which is FALSE, it sits AFTER that code. A leading-newline variant makes BOTH clauses false at once, since the region is one byte and the message says it holds none. DECIDE THE BEHAVIOUR, do not paper the message: either the mid-line declaration is a legitimate cut whose region is the same-line prefix, or it is an unusable declaration - and whichever you choose, the message must name the REAL cause for every input that reaches it. Add a mid-line fixture row. Note the message is ALSO false for the blank-prefix row h10 added: that region holds one byte, not none. DELETE, DO NOT REPAIR, these four: the spelling-table claim that the rows are attribute and module header ONLY, which one of sixteen rows refutes by carrying a module body with a const; the claim that a row's wording widens the shapes the cut must survive, which is false because the cut is provably independent of the spelling and replacing every row with a placeholder still passes; the appeal to a shape-reading predicate that h9 already DELETED, confirmed by rg returning zero hits, so nothing in-tree can hold that counterfactual; and the ESCAPE note's assertion that the deepest-anchor check HOLDS the no-span-below-the-anchor property, when that check compares only the LAST span's TEXT and a comment merely MENTIONING the anchor name inside the band leaves it passing. If the surviving factual half is worth keeping, state it as OBSERVED and say nothing about what holds it. ONE REAL WEAKNESS TO CLOSE RATHER THAN DELETE: the per-row cause guard is a raw substring match over free prose, and one plausible reword of the duplicate-declaration branch would make it contain another branch's cause, leaving the suite green while the panic names the wrong cause. Make the branch identity structural rather than a substring of English. ALSO DELETE: an assertion over a set that cannot fail because an earlier in-loop assertion already forces it, and a length assertion tautological over an adjacent literal array. RE-DERIVE EVERY COORDINATE; this file has been measured at seven different lengths. HYLLA section 8: WHY only, never history, never dates, never round numbers.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: every panic message shipped by shipped_region is TRUE of every input that reaches its branch, including a token declared MID-LINE after real code and a token behind a whitespace-only prefix. A fixture row exists for each, and each row asserts that the message names ITS cause.",
+    "Branch identity in the fixture assertions is STRUCTURAL rather than a substring of English prose, so rewording any panic message cannot silently let a row pass for the wrong branch.",
+    "Every sentence retained in this module's docstrings has a NAMED assertion that would redden if it became false, and the report names that assertion per retained sentence. Sentences without one are DELETED, not reworded.",
+    "GUARD: no assertion remains that cannot fail - specifically the set-size assertion already forced by an in-loop equality, and the length assertion tautological over an adjacent literal.",
+    "GUARD: no production logic changes, no helper deleted in an earlier round returns, and the suite reports the same pass count apart from rows this droplet adds."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, reconciling against the 479 passed 0 skipped baseline with every difference attributed BY TEST NAME.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, mutating the CODE: for each fixture row, swap its panic message for another branch's wording and confirm the suite goes RED. Under h10 the duplicate-branch reword is GREEN, which is the defect being closed.",
+    "For every docstring sentence you KEEP, name the assertion that would redden if it became false. This is the acceptance instrument, and a sentence you cannot tie to one must be deleted before you report.",
+    "Confirm by rg that no deleted helper has been reintroduced and that no sentence references a predicate absent from the tree."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted by BOTH lenses on the same root - the guard tests line-opens-with-comment, not nothing-precedes-the-token. Repaired by MV-V-h12, the last planned round.",
+    "evidence": [
+      "BOTH LENSES REFUTED, INDEPENDENTLY, ON THE SAME ROOT - which is the strongest signal available and makes the fix unambiguous. THE WORK STANDS AND IS THE BEST ROUND SO FAR: branch identity is now STRUCTURAL, a tag is embedded per panic and asserted exhaustively over the variant set, and the substring-of-English defect that failed the previous round is CLOSED - rewording a message is free, dropping its tag reddens. A large body of unverifiable prose was deleted rather than rewritten, and ten of twelve retained sentences were independently confirmed tied to an assertion that would redden. Do not revert. THE LIVE HOLE: the guard asks whether the token's line OPENS with a comment marker, which is not the property the docstring claims. A boundary line reading marker, prose containing a backticked wire name, then the token, PASSES - and that prose, which is exactly the form the span scanner reads, is discarded SILENTLY, so a fabricated wire name placed left of the token escapes the registry assertion. Both production files put prose to the RIGHT, so nothing trips today. The same predicate gap makes the mid-line message FALSE for a whitespace-only prefix, a bare-token file, and a block-comment declaration - three causes collapsed into one message, and my own acceptance clause named one of them while the fixture row that was supposed to cover it exercises a different branch entirely. ALSO STANDING: the variant list backing the exhaustive loop is hand-maintained with no lock, so a new variant omitted from the list passes VACUOUSLY - the exact property the enum exists to prevent; and backticked_spans, the scanner this whole seam feeds, has NO direct unit test anywhere in the crate, so widening it would leave the suite green. EIGHTH ROUND. h12 is the LAST PLANNED ONE: if its twins refute again the seam goes to the developer as a design question rather than a ninth repair."
+    ],
+    "ts": "2026-09-03"
+  }
+}

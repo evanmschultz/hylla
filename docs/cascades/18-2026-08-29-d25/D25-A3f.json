@@ -1,0 +1,68 @@
+{
+  "id": "D25-A3f",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the no-leak guard catches a truncated fragment and names the column it actually came from",
+  "objective": "SEAM: the no-leak guard on the ancestry refusals in the cfg(test) module of crates/hylla-runtime/src/admission.rs. D25-A3e strengthened this guard so it can distinguish a LEAK of a stored element from the PERMITTED ECHO of the request, and that worked - its falsification lens confirmed the strengthening discriminates. THREE RESIDUALS REMAIN, ALL FOUND BY THAT LENS, ALL CHEAP, AND ONE OF THEM IS A REAL COVERAGE HOLE. FIRST AND MOST IMPORTANT: the guard MISSES A TRUNCATED FRAGMENT. A mutant that renders a BYTE SLICE of the stored column rather than a whole element leaks stored content while BOTH absence assertions stay GREEN, because each asserts the absence of a WHOLE named element. The acceptance clause is universal over FRAGMENTS and the oracle checks two exact literals. This is not a hypothetical drift class: TRUNCATION is precisely what D25-A3d was minted to catch on the membership side, and the shipped caveat here discloses only comparisons that NORMALISE case, whitespace or quotes - truncation is absent from it, so the prose implies coverage the bytes do not have. SECOND: the assertion that a later edit cannot quietly re-align the request with the stored element OVERCLAIMS. The disjointness assertion compares the two CONSTANTS; an editor who inlines the old literal AT THE CALL SITE re-aligns them while that assertion stays green and both absence checks then grade nothing. THIRD: the string-element assertion CANNOT NAME ITS OWN CAUSE, because the record is minted with a definition id byte-identical to the stored string element - so a mutant leaking that FIELD rather than the ancestry COLUMN reddens with a message naming the wrong column. It is still a genuine leak so there is no false green, but it is the same conflation A3e removed, displaced one field over. This droplet writes NO production line and adds NO error variant.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3e"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-03T06:05:53Z",
+      "author": "orchestrator",
+      "body": "THREE MORE RESIDUALS FROM THE A3e PROOF TWIN, so this droplet now carries SIX. They are all in the same docstring family and the same test, which is why they stay one droplet rather than splitting. FOURTH: the disjointness assertion compares the request against the CONST while the non-vacuity guard reads minted.record.definition_ancestry. Same bytes today, but if a later edit sources the record ancestry from anywhere but that const, the disjointness check grades bytes the test no longer stores. One-word fix: point the assertion at the record. FIFTH, AND IT IS A LIVE FALSE GUARANTEE - THE THIRTEENTH IN THIS CODEBASE: the VARIANT-level doc still carries the unqualified universal that the stored ancestry is row content and stays out of EVERY rendering. The NEW field doc, five lines below it, QUALIFIES exactly that by conceding a prefix request IS a byte-fragment of the column and IS echoed. So the file contradicts itself across five lines, and the unqualified sentence is the one a reader stops at. A3e acceptance clause 2 named the FIELD doc and that repair landed correctly; the variant doc above it was not in scope and is now yours. SIXTH: a pre-existing subjectless sentence fragment on the sibling ScopeMismatch column doc - residue of an earlier edit, outside A3e diff, and flagged only because you are already opening this docstring family. Repair it WITHOUT widening its claim. NOTE ON THE FIFTH ITEM AND YOUR OWN PROSE: you are repairing false universals, and every round on the sibling mcp node shipped a NEW false universal while correcting the previous one. Sweep your own text before shipping."
+    }
+  ],
+  "outcome": {
+    "verdict": "split - proof supported on shipped content, falsification refuted; six items shipped and verified, but the same false-guarantee class survives on a sibling arm and two new overclaims were introduced. Repaired by D25-A3g.",
+    "evidence": [
+      "SPLIT VERDICT. All six claimed items located and verified in real bytes; suite 43/43 and the admit filter 19/19 reconcile exactly with the builder claim; production purity holds (every changed line above the cfg(test) boundary begins with a doc marker, zero statements or variants touched); residuals FOUR, FIVE and SIX verifiably closed; and the new fragment oracle GENUINELY DISCRIMINATES - a mutant rendering a three-byte slice of either stored element reddens it. The falsification lens nonetheless refuted, and the orchestrator re-derived its two decisive findings at the bytes. B1: the identical false guarantee this droplet exists to remove is still live about 200 lines above the arm it fixed - the docstring at :790-792 promises that no FRAGMENT of the stored column may be named, while the only negative oracle in that test, at :821-824, is a whole-substring check against a stored column of wf-report-s3cr3t, so a 12-byte leak of the opening bracket plus wf-report- contains no s3cr3t and passes green. Fragment grading was applied to ONE arm only. M3: leaked_fragment documents itself as Every three-byte window while its implementation uses find and returns at most ONE - a false universal INTRODUCED by the droplet sent to sweep false universals. M2: the third residual is closed by an INERT change, because the mint argument is overwritten before the record is written, so swapping the constant back alters no observable - DL-242 acceptance an inert change satisfies. Also standing: m4 a locked-by attribution naming a test that exercises only one of three construction sites, m5 two unasserted disjointness premises that can produce a FALSE RED on a rename, m6 an undisclosed non-UTF-8 window drop. Process: the proof lens could not re-run the falsifier because it holds no mutation rights - that clause was an ORCHESTRATOR BRIEF DEFECT, not a lens failure, and it is owed to a mutation-capable lane. DL-140: the falsification lens was Opus, not the independent cross-family lens; Sol is usage-limited until 2026-09-06. Declared, not silently substituted. Evidence: docs/evidence/D25_A3F_PROOF.txt and docs/evidence/D25_A3F_FALSIFICATION.txt"
+    ],
+    "ts": "2026-09-02"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-02",
+      "by": "orchestrator",
+      "basis": "Re-derived A3f-only from the combined A3e plus A3f working diff; production hunks are rustdoc-only, which is why prod_loc and prod_files read zero. Owed value supplied by the proof lens, which correctly declined to invoke the writer itself.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 37,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 37
+        }
+      }
+    }
+  ]
+}

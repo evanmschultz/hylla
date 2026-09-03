@@ -1,0 +1,54 @@
+{
+  "id": "MV-V-h9",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "shipped_region rejects the empty region it already claims to reject",
+  "objective": "REPAIRS MV-V-h8, which SPLIT: proof supported, falsification refuted. The MECHANISM SHIPS AND STAYS - sixteen spellings collapse to one byte offset, executed-verified 16/16 by the proof lens with two independent markers and controls inverting both ways, and the cut is spelling-independent BY CONSTRUCTION because match_indices().next() takes the FIRST occurrence so bytes below it cannot move the cut. Do NOT revert h8 and do NOT reopen the shape question; it is settled. WHAT FAILED IS THE CLAIM SURFACE, NOT THE CODE. SEAM: shipped_region stated contract matches shipped_region behaviour. THE ORACLE, and there is exactly one: a file declaring the boundary token ON ITS FIRST LINE. Today lib.rs rfind newline map_or(0, nl+1) returns an EMPTY region SILENTLY with no panic, while the same function docstring lists an empty region among the fallbacks it rejects as one that reads as a passing scan over nothing. The code contradicts its own docstring and no fixture row covers line 1. BOTH LENSES FOUND THIS INDEPENDENTLY - falsification m3 and proof MINOR-2 - which is why it is the oracle rather than a minor. FIX: reject an empty region, panic naming the file, exactly as the zero-declaration and duplicate-declaration branches already do, and add a line-1 fixture row to the existing unusable-declaration test. TWO GUARDS, and a guard may only NARROW a claim, never add capability: FIRST, the docstring assertion that a token moved UP is caught downstream by the deepest-anchor assertion is FALSE as written and unqualified. That assertion compares the STRING wire_name_spans(prose).last() against the expected deepest name and never an offset, so the catch fires ONLY if the token moves ABOVE the anchor. registry.rs deepest in-region span sits far above its marker, leaving a wide band in which an upward move silently shrinks the scanned region and every assertion still passes. The correct qualification ALREADY EXISTS IN THE SAME FILE roughly 138 lines away, in the AN ESCAPE STAYS OPEN comment. Move the truth to the claim site; a reader at the claim is currently told the opposite of the truth. SECOND, the docstring assertion that a token moved DOWN is caught by retired-coinage names is FALSE for error.rs outright, which has ZERO comment-opening backticked hylla_ spans below its marker, so moving its boundary to end of file folds in the whole test module and everything still passes; for registry.rs the catch is real only from its glob line, leaving a gap above that. Qualify both per file rather than stating a rule that fires for one file only. ALSO REWORD, not a guard, a precision defect: the spelling-table docstring says each row had its test fn processed by libtest. NONE of the sixteen string literals contains a test attribute - the probe INJECTED one into the module body, which the proof lens verified by execution. The compilation claim is TRUE of the method; the wording wrongly implies the ROW carries one. Say what was actually compiled. RE-DERIVE EVERY LINE NUMBER: this objective deliberately cites none, because six readers measured this file at six different lengths today and every number in every brief drifted. HYLLA section 8 governs the prose you write: state WHY, never history, never a date, never a round number, never a DL as narrative.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h8"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED TEST IS THE ORACLE: a file declaring the boundary token on its FIRST line causes shipped_region to PANIC naming that file, asserted as a new row in the existing unusable-declaration test alongside the zero-declaration and duplicate-declaration rows. It must fail for the SAME reason the siblings do - an unusable declaration - and the panic message must be true of the branch that raises it.",
+    "The shipped_region docstring no longer claims UNQUALIFIED that an upward token move is caught downstream. At the claim site it states the condition under which the catch actually fires and names the band in which it does not, so a reader at the claim is not told the opposite of what the AN ESCAPE STAYS OPEN comment says elsewhere in the file.",
+    "The shipped_region docstring no longer states the downward-move catch as a rule. It states per scanned file whether the catch fires, and concedes plainly that for the file with no qualifying span below its marker the downward move is entirely uncaught.",
+    "The spelling-table docstring describes what was actually compiled: the rows are module-gate spellings and the test fn was supplied by the probe, not carried by the row. No sentence implies a row contains a test attribute when none does.",
+    "GUARD: no production logic changes. Every edit lands inside the cfg(test) module except docstring text, the suite still reports the same pass count as h8 apart from rows this droplet adds, and no helper is added back that h8 deleted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, reporting the run count and naming the unusable-declaration test as PASS in the output. Compare against h8 baseline 479 passed 0 skipped and attribute every difference BY TEST NAME, never by count alone.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, and it must mutate the CODE not the test: remove the new empty-region rejection from shipped_region and observe the line-1 row go RED. Then confirm the mutation DISCRIMINATES by checking the suite was GREEN under that same mutation before the row existed. Revert, and verify the revert with rg returning exit 1 for the mutation marker.",
+    "Re-read the AN ESCAPE STAYS OPEN comment and the shipped_region docstring TOGETHER after editing and confirm they no longer contradict each other. The h8 defect was that these two passages disagreed while sitting in one file; a repair that fixes one and leaves the other is the same defect moved.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets -- -D warnings and cargo fmt -p hylla-mcp -- --check both clean. rg over docs for rmeta rlib and o artifacts returns exit 1 - a prior round on this seam left four rmeta files under docs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "split - proof supported, falsification refuted; the oracle is a line-1 guard not an empty-region guard, and the sixth false universal sits on a line h9 edited. Repaired by MV-V-h10.",
+    "evidence": [
+      "SPLIT VERDICT. THE SHIPPED WORK STANDS and is not reverted: the empty-region rejection, the per-file upward and downward qualifications, and the spelling-table rewording all landed and all verified, the suite is 479 passed 0 skipped, clippy and fmt are clean, and the proof lens independently re-derived every per-file byte claim and found them true. WHAT FAILED IS THAT THE REPAIR REPRODUCED ITS OWN TARGET CLASS. h9 was minted to remove a false universal that the file contradicted 138 lines away; it edited that very sentence and left its premise unqualified, so the ESCAPE note still claims no hylla span sits below the anchor in either file while registry.rs carries four, and h9's own new docstring says the opposite. That is the sixth consecutive round on this seam shipping a docstring claiming coverage the code lacks. Separately the oracle is narrower than the droplet title: cut greater than zero is a LINE-1 guard, so a leading blank line still yields an empty region silently. And the new fixture row cannot discriminate which of three branches raised, because all three messages contain the two substrings it checks - so acceptance clause 1's requirement that the message be TRUE of its branch is verified only by reading. DL-140: the falsification lens was Opus, not the cross-family lens; Sol is usage-limited until 2026-09-06. Declared, not silently substituted - and for the sixth round running the same-family fallback caught what the proof lens did not."
+    ],
+    "ts": "2026-09-02"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "id": "D25-A3e-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for D25-A3e",
+  "objective": "Grade D25-A3e shipped work against its own acceptance array on the WORKING TREE. Authored by the orchestrator per methodology section 4.6.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A3e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING, 0 MAJOR, 3 MINOR - all three sharp, all three routed to D25-A3f. DL-140 declared: same-family Opus fallback, Sol provider-limited. EXECUTED: 43 run / 43 passed / 0 skipped unfiltered; 19 SELECTED / 19 passed / 24 skipped filtered. ALPHABET DISJOINTNESS IS REAL, NOT DECORATION: it enumerated both character sets, confirmed the intersection is EMPTY, confirmed the constant is actually WIRED INTO THE CALL rather than merely asserted about, and confirmed re-aligning either constant reddens the assertion. It also answered the too-strong question I raised: the complement alphabet leaves twenty-two characters for a future fixture, so there is no route-around pressure. THE BUILDER NARROWING IS CONFIRMED HONEST: the whole-column mutant renders a superset containing the numeric sentinel so BOTH old and new forms redden - non-discriminating, exactly as the builder reported against its own interest - while the partial-parse mutant yields only the string element, which the pre-A3e guard did NOT assert absent and the new guard does. So the strengthening is real and the builders self-check was accurate. PROSE TRUE AT THE BYTES, each claim checked against structure rather than read for plausibility: the definition-mismatch variant has exactly ONE field, no source, and exactly ONE construction site fed from the caller parameter, so names nothing the caller did not itself supply is TRUE - and the prose explicitly admits that a prefix request IS a byte-fragment and IS echoed, which is what the old sentence got wrong. The undecodable variant has exactly ONE construction site passing a literal, verified by a four-hit ranged search with the exit code reported, so Every construction site passes a literal is TRUE and is correctly caveated as OBSERVED rather than type-guaranteed. The scalar-versus-shape distinction matches serde_json actual messages for both shapes. NOTHING WEAKENED, NO RESIDUE: the numeric sentinel and the positive control both survive; a ranged sweep for temporary-control and debug markers returns EXIT 1, zero hits, so the falsification control test is genuinely gone; the diff is four hunks, all rustdoc and cfg(test), with no production statement changed and no variant added or altered. SCOPE CLEAN: no hunk reaches D25-A3d escape-boundary near misses or the prefix and quoted-id tests. THREE MINORS, ALL REAL AND ALL CHEAP. M1 - the claim that a later edit cannot quietly re-align the constants OVERCLAIMS: the assertion compares the two CONSTANTS, but an editor who inlines the old literal at the CALL SITE re-aligns request and stored element while the assertion stays green and both absence checks then grade nothing. Narrow it to cannot, while the request is this constant. M2, AND IT IS THE ONE THAT MATTERS: the strengthened oracle STILL MISSES A TRUNCATED FRAGMENT - a mutant rendering a byte slice of the stored column leaks stored content while BOTH absence assertions stay GREEN. Clause 1 is literally satisfied because both NAMED elements are asserted absent, but the objective universal is over FRAGMENTS, and the shipped caveat discloses only normalising comparisons while TRUNCATION is the exact drift class D25-A3d was minted for - so its omission from that caveat is the gap. Cheap closure named: scan the rendering for any three-gram of each element. M3 - the string-element assertion CANNOT NAME ITS OWN CAUSE, because the record is minted with a definition id byte-identical to the string element, so a mutant leaking that FIELD rather than the ancestry COLUMN reddens with a message naming the wrong column. Still a genuine leak so no false green, but it is the same conflation this droplet removed, displaced one field over. Fix: mint with a definition id disjoint from both."
+    ],
+    "ts": "2026-09-03T05:59:52Z"
+  }
+}

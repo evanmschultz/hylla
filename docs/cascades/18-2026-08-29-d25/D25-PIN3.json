@@ -1,0 +1,88 @@
+{
+  "id": "D25-PIN3",
+  "cascade": "d25",
+  "parent": "D25-R3P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a route declaration carrying NO pinned tool names is refused at the WRITE boundary, typed, and no row reaches the database",
+  "objective": "THE FAIL-LOUD HOP. DL-286 part b and HYLLA.md section 1 first rule make it non-negotiable: a MISSING declaration must fail loud with a typed error naming what is absent, and must NEVER fall back to a compiled default, because a silent fallback reinstates the hardcode while LOOKING declared. ROUND 2 MOVED THIS SEAM, AND THE MOVE IS THE POINT. The round-1 version refused a row whose pin column read SQL NULL, produced by migrating a row written before the column existed. That premise was FALSE: agent_routes has ZERO bytes at HEAD, D25-R1 which mints it is pending, so its version and any column added to it ship in ONE release and no user can ever hold a row from the earlier one. The NULL arm was reachable only from a migration-test fixture - dead code in production, and an oracle that graded the fixture rather than the product. THE REAL ABSENT STATE IS A USER WHO NEVER DECLARED A PIN, and it is produced by whatever WRITES a route row. So the refusal moves to the WRITE path, where a user can actually reach it, and the column itself is NOT NULL with no DEFAULT (D25-PIN2 guard 2) so the absent state cannot be persisted at all - enforcement by construction, which HYLLA.md section 1 prefers to a runtime arm. DISTINCT FROM ITS NEIGHBOURS, and the distinction is why it is a separate node: D25-R3 refuses an agent step with NO ROUTE ROW AT ALL; D25-R3d refuses an EMPTY INVENTORY ARGUMENT at the resolver, at spawn time, against the SUPPLIED inventory; this node refuses a DECLARATION SUBMITTED WITH NO NAMES, at declaration time, before any row exists. Three different absences, three different typed errors, three different observations - a zero-row read of the table here, versus a resolver refusal there - and collapsing any two makes one unobservable. Refusing at declaration time rather than at spawn is also the whole product argument: the operator learns the declaration is unusable when they write it, not when an agent fails to start. NOTE FOR THE BUILDER, re-derived at plan time: adding a SettingsError variant lands E0004 on crates/hylla-fe-api/src/bin/devserver.rs, where the match over that enum at :636 is EXHAUSTIVE with no wildcard arm, and that binary is built only under --all-features. A -p hylla-settings run reports green over that break; it has shipped one before. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-SEED-DOC",
+    "D25-PIN1",
+    "SRC-1",
+    "SRC-5",
+    "D25-R3f",
+    "D25-PIN6"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/routes.rs",
+    "crates/hylla-settings/src/error.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-settings",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, ONE NAMED TEST, ONE OBSERVATION: submitting a route declaration for an agent_type whose pinned-name set is EMPTY, through the PRODUCTION write path, against a REAL on-disk libsql settings.db, returns a TYPED error variant matched by PATTERN and never by string, carrying BOTH the agent_type key AND the field name; and a read of agent_routes on a DROPPED and REOPENED connection afterwards shows the row was NEVER WRITTEN. IN THE SAME TEST, as the control, the same declaration carrying names is submitted, returns Ok, and reads back - so a writer that always errors cannot pass, and a table-empty assertion cannot pass for the wrong reason. REFUTING OBSERVATION: an Ok of any kind on the empty declaration; a compiled default set substituted for the empty one; a stringly error a caller would have to match on; or a partially written row surviving the refusal.",
+    "GUARD, may only say NO: the refusal carries NO stored row CONTENT beyond the two identifiers it must name (DL-169 class). REFUTING OBSERVATION: any other field of the offending declaration appearing in the Display, Debug or alternate-Debug rendering of the error, checked against a declaration whose other fields hold a distinctive sentinel, with a positive control in the SAME assertion proving the rendering is NON-VACUOUS by asserting it DOES carry the agent_type and the field name.",
+    "GUARD, may only say NO: the refusal is decided by the ABSENCE of names, never by a compiled notion of which names are acceptable. REFUTING OBSERVATION: any hylla_-prefixed tool-name literal, any ToolDef, or any allowlist or denylist constant under crates/hylla-settings/src/routes.rs outside the test module. A write path that validated declared names against a compiled set would make the SAME declaration accepted or refused depending on the binary rather than on what the user wrote, which is the first-rule violation this whole branch exists to prevent."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:636",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the workspace ONLY exhaustive match over SettingsError - no wildcard arm, so a new variant is E0004 here and only --all-features builds it"
+    },
+    {
+      "ref": "crates/hylla-settings/src/error.rs:12",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pub enum SettingsError - where the new typed variant lands; D25-SEED-DOC also edits this file"
+    },
+    {
+      "ref": "crates/hylla-settings/src/routes.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the agent_routes store module - the WRITE path that must refuse rather than substitute"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:11391",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-286 part (b) POLICY - a silent fallback reinstates the hardcode while looking declared. RE-DERIVED: the former :11375 anchor sits inside part (a)"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:5393",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-188 ruling sentence - type-checked on load, FAIL-LOUD on any missing field, never a default, never a fallback"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 30,
+    "test_loc": 55,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E 'test(routes)'. Report the SELECTED test names AND the count. nextest test() is a substring match that selects nothing SILENTLY, so a zero-selection run is a FAILED run and never a pass.",
+    "MANDATORY SECOND COMMAND, NOT OPTIONAL: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. This node adds a SettingsError variant and crates/hylla-fe-api/src/bin/devserver.rs:636 holds the workspace's only exhaustive match over that enum with no wildcard, behind required-features. A -p hylla-settings run is BLIND to that E0004 and has shipped a green report over exactly this break before. Report the check result explicitly; a droplet reporting green on the crate command alone has NOT validated.",
+    "THIRD COMMAND, AND IT IS A TEST RUN RATHER THAN A COMPILE, because cargo check compiles and never RUNS: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features. Per HYLLA.md section 2.1 a plain -p hylla-fe-api run skips 18 of its 63 tests because the devserver binary is gated required-features. Report the selected count.",
+    "SERIALIZER, NAMED: this node writes crates/hylla-settings/src/routes.rs, which D25-R1 creates and which D25-R2 and D25-PIN2 also write; crates/hylla-settings/src/error.rs, which D25-SEED-DOC also writes; and crates/hylla-fe-api/src/bin/devserver.rs, which no other node in this cascade names, re-derived at plan time. On COMMANDS it runs -p hylla-settings, contended by D25-R1, D25-R1b, D25-R2, D25-ARGV, D25-SEED-DOC, D25-PIN1, D25-PIN2 and the children of SRC-7 and D25-SRC, and it runs --workspace, contended by SRC-1, SRC-5, D25-R3f and D25-PIN6. It is ordered behind D25-PIN1, which carries the whole -p hylla-settings set transitively; behind D25-SEED-DOC as the error.rs edge; and behind D25-PIN6, SRC-1, SRC-5 and D25-R3f as --workspace contenders, because a --workspace compile while another builder is mutating xtask or hylla-cli is the collision no file-overlap check can see.",
+    "FALSIFIER 1, RUN IT AND OBSERVE RED, and the direction discriminates REFUSAL from RESPONSIVENESS - it does not corrupt the write, it substitutes the plausible fallback. MUTATION: on the empty declaration, write the row anyway with a compiled two-name set in place of the empty one, changing nothing else. STATE IT LEAVES: the write succeeds, a well-formed non-empty row persists, and every downstream PIN oracle still passes - which is precisely the silent fallback DL-286 forbids. OBSERVING ASSERTION: the typed-variant pattern match on the empty submission, which is REACHED because the control write is independent and still returns Ok. STAYS GREEN: the control write and guard 2. Revert and verify the revert to green.",
+    "FALSIFIER 2, RUN IT AND OBSERVE RED, and it is the one the zero-row half needs. MUTATION: move the emptiness check from BEFORE serialization to AFTER the insert, returning the same typed error. STATE IT LEAVES: the caller still receives the correct typed variant naming both identifiers, so falsifier 1's observer stays green - only the durable state can see it. OBSERVING ASSERTION: the read on the DROPPED and REOPENED connection showing the row was never written. STAYS GREEN: the typed-variant match and guard 3. Revert and verify.",
+    "GUARD INSTRUMENTS, RUN AND REPORTED: rg for ToolDef and for hylla_-prefixed literals over crates/hylla-settings/src/routes.rs returns hits only inside the test module; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings -p hylla-fe-api --all-targets --all-features -- -D warnings and cargo fmt --all -- --check both clean. Use rg and never grep - grep here is ugrep and REJECTS --no-ignore to stderr, so an absence claim built on it is VOID."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

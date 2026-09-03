@@ -1,0 +1,51 @@
+{
+  "id": "MV-V-h10-build-qa-proof",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof lens on MV-V-h10",
+  "objective": "Grade MV-V-h10. It widens h9's line-1 guard to reject EVERY empty region, adds a branch-distinctive cause per fixture row, re-scopes the ESCAPE note that h9 left contradicting its own file, and removes an unverifiable compilation-provenance claim from the spelling-table docstring. VERIFY BY EXECUTION. The builder reports 479 passed 0 skipped unchanged because its oracle is a ROW inside an existing test rather than a new test - confirm BY NAME, since an unchanged total is also what a silently-skipped row produces. It reports BOTH falsifiers RED with discrimination: reverting the guard fails at the new blank-prefix row, and that same mutation with the row removed is GREEN; and swapping the empty-region message for another branch's wording is RED under the new per-row cause assertion while it was GREEN under h9. Re-run what your persona permits and label anything you cannot execute as ANALYTIC. THE CONSISTENCY CHECK IS THE HEART: read the ESCAPE note and the shipped_region docstring TOGETHER and confirm they now agree about registry.rs. Two rounds have failed on those two passages disagreeing inside one file. Re-derive the span counts yourself - the builder measured four comment-opening backticked spans below the registry.rs marker and zero below the error.rs marker.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h10"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The widened guard rejects every empty region including the blank-line-prefix case, and its message is TRUE of both inputs rather than only the line-1 one.",
+    "Each fixture row asserts a branch-distinctive cause, and no cause substring occurs in a sibling branch's message - verify that rather than accepting it.",
+    "The ESCAPE note and the shipped_region docstring agree about registry.rs, and the spelling-table docstring claims no provenance the test cannot hold."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp unfiltered, naming the relevant tests PASS.",
+    "Re-derive every coordinate; the graph is stale for this file and returns unrelated nodes.",
+    "Report whether any instruction preferring shell file I/O was received, including its absence - the h10 builder DID receive and refuse it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 INFO. Executed 479 passed 0 skipped, and the new blank-prefix row was proven to have RUN rather than silently skipped - the loop wraps each row in catch_unwind and expect_err, so a non-panicking call fails the test, and green therefore means the row executed AND panicked AND matched its cause. GUARD 2 CHECKED PAIRWISE RATHER THAN ASSUMED: the three cause substrings were compared against all three message templates and their interpolants, and none is a superstring of another, so a branch-swapped message is RED today. CONSISTENCY CHECK PASSED: the ESCAPE note now scopes itself to the scanned region and explicitly says registry.rs carries spans past the declared boundary, agreeing with the per-file docstring. SPAN COUNTS RE-DERIVED INDEPENDENTLY against the real oracle: four comment-opening backticked spans below the registry.rs marker and zero below the error.rs marker, with the anchors confirmed deepest in-region for both files. The builder's judgement to omit a baked count was endorsed as correct, since an unlocked integer rots against an assertion that holds nothing about the region below the marker. Sizing prod_symbols, prod_loc and prod_files all zero and matching. LIMITATIONS STATED RATHER THAN HIDDEN: h8, h9 and h10 are all uncommitted in one tree, so h10's isolated diff is not derivable from git and the byte-unchanged claim is analytic; and the falsifiers were not executed because the persona holds no mutation rights. Both labelled, neither presented as execution."
+    ],
+    "ts": "2026-09-03"
+  }
+}

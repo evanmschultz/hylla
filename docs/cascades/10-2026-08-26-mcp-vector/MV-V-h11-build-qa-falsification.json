@@ -1,0 +1,49 @@
+{
+  "id": "MV-V-h11-build-qa-falsification",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification lens on MV-V-h11 subtract-not-rewrite",
+  "objective": "ATTACK MV-V-h11. SIX PRIOR ROUNDS ON THIS SEAM EACH SHIPPED A FALSE UNIVERSAL, and each was a REPAIR that introduced new ones. h11 was told to SUBTRACT instead, and it deleted heavily and tied twelve surviving sentences to named assertions. YOUR JOB IS TO BREAK THAT TIE. For each kept sentence, ask whether the named assertion REALLY reddens when the sentence becomes false - a pairing asserted but not true is the seventh false universal wearing a new costume, and it is the highest-value thing you can find. Then attack the new machinery. The branch-identity enum embeds a tag in each panic and asserts exhaustively that a message contains its own tag and no other: can a tag be a SUBSTRING of another so presence is ambiguous? Can a message carry a tag legitimately in some other position - a path, a fixture name, interpolated content - and satisfy the wrong candidate? Is the exhaustive loop really exhaustive, or can a variant be added without the loop noticing? Attack the mid-line ruling: is the comment-prefix guard true of every input that reaches it, and does it refuse anything the production files rely on? Attack the remaining messages: is each TRUE of every input reaching its branch, including whitespace-only, comment-only, token-only and BOM-prefixed files? And check the SCOPE the builder flagged: it swept only the shipped_region seam, leaving the rest of mod tests untouched - is there a false claim in the untouched part that the acceptance clause fairly covers? DL-140: if you are Opus rather than the cross-family lens, DECLARE it in your first line.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h11"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Each surviving finding is a concrete failure scenario with the inputs producing it; where the persona gate blocks execution the finding is labelled ANALYTIC rather than left implicit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every coordinate from bytes; the graph is stale for this file.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp to establish the baseline. Do NOT run clippy or fmt - the orchestrator has run both clean.",
+    "Report whether any instruction preferring shell file I/O was received, including its absence."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h11",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED, 2 BLOCKING, 2 MAJOR, 5 MINOR - and an unusually valuable SURVIVED list. DL-140 declared: Opus, same family; cross-family lens not obtained. Baseline 479 passed 0 skipped; file re-measured 2644 lines. B2 IS A LIVE HOLE, NOT A WORDING DEFECT, and it is the seventh false universal on this seam. The new guard tests whether the token's line OPENS with a comment marker, which is NOT the proposition the docstring states - that a token declared after other text on its line is refused. A boundary line reading comment-marker, then prose containing a backticked wire name, then the token, PASSES the guard: the prefix does open with the marker, so no panic fires, and the region returned discards that prose silently. The discarded text is a comment-opening line, which is EXACTLY the form the span scanner reads - so a FABRICATED WIRE NAME written to the LEFT of the token on the boundary line escapes the registry assertion entirely and silently. Both production files put their prose to the RIGHT of the token, so nothing trips today; this is a live hole, not a broken build. No assertion reddens when that sentence becomes false, because it is ALREADY false and the suite is green - which refutes the acceptance clause requiring every retained sentence to have a reddening assertion, and shows the docstring's four-item panic enumeration is missing a fifth condition. B1: the mid-line message is FALSE for two inputs that reach its branch - a token behind a WHITESPACE-ONLY prefix on its own line, where there is no other text and nothing to discard, and a BARE token file where the line contains only the token. Three distinct causes collapse into one message. THIS ONE IS PARTLY MINE: my acceptance clause explicitly named a token behind a whitespace-only prefix and required a fixture row for it, and the builder mapped that phrase to the blank-prefix row, which is a LEADING NEWLINE ON A PRIOR LINE reaching a different branch. No row exercises the case my clause actually named. M1: production files were edited outside the droplet's declared paths - but the lens correctly reads this as a PLAN defect rather than builder disobedience, since the design cannot work without those boundary declarations and the planner never gave the droplet the files its own oracle requires. Note those two edits date from an earlier round in the same uncommitted stack, which is precisely the attribution cost three lenses have now flagged. M2: the variant list backing the exhaustive loop is a HAND-MAINTAINED literal with no lock. The marker function's match forces a compile error when a variant is added, but the list does not - so a new variant plus a branch omitting its tag plus a fixture row PASSES VACUOUSLY, which is the exact property the enum exists to prevent. SURVIVED, and this is the result worth keeping: the tag-substring claim HOLDS and is GENUINELY ASSERTED - markers share a common prefix and suffix so pairwise containment is impossible, and if one were a substring of another the exhaustive loop would redden. Rewording any message is now free while dropping its tag reddens that row, so the substring-of-English defect the previous round carried is CLOSED. The first-occurrence claim holds, emptiness-judged-on-the-region holds, the deepest-anchor claim is positional and closes the previous round's mention-the-anchor-name escape, deleted helpers are confirmed absent, and tab-indentation, CRLF, and comment-only files all behave. MINOR: the baseline figure is stale by one - HEAD was 480, not 479, since three tests were removed and two added; a BOM-prefixed file reaches the wrong branch because that codepoint is not whitespace, reported as SUSPECTED since the probe was refused; a block-comment-wrapped token reaches the right branch with the wrong remedy; one retained sentence in scope has no named assertion; and a third unfailable assertion exists in the untouched half of the module, where a glob prefix comparison is tautological because every registry name carries that prefix."
+    ],
+    "ts": "2026-09-03"
+  }
+}

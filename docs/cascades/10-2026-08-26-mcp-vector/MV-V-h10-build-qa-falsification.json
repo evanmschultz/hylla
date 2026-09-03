@@ -1,0 +1,49 @@
+{
+  "id": "MV-V-h10-build-qa-falsification",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification lens on MV-V-h10",
+  "objective": "ATTACK MV-V-h10. THIS SEAM HAS SHIPPED A FALSE UNIVERSAL IN A DOCSTRING SIX ROUNDS RUNNING, and h10 exists to repair the sixth. ASSUME IT INTRODUCED A SEVENTH AND HUNT IT. The immediately preceding sibling on another node did exactly that - its repair introduced three new false claims while fixing the old ones. Attack every sentence h10 rewrote. Is the widened guard's single message TRUE of every input that now reaches it, or is there a third shape - all-whitespace, a comment-only prefix, a file that is nothing but the token - where it names a cause that is not the real one? Is the guard REACHABLE on every such input, or does an earlier branch dominate? Do the per-row cause substrings really fail to occur in sibling messages, and would a message reworded tomorrow silently re-collide? Is the re-scoped ESCAPE note now TRUE at the scope it states, and does it still agree with the per-file docstring? Does the spelling-table docstring now say something ELSE unverifiable? And check whether the enumerated clause-5 sweep - which matched the last false universal but was never adjudicated - would catch h10's new prose or is evaded by it. DL-140: if you are Opus rather than the cross-family lens, DECLARE it in your first line.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h10"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Each surviving finding is a concrete failure scenario with the inputs producing it; where the persona gate blocks execution the finding is labelled ANALYTIC rather than left implicit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every coordinate from bytes; the graph is stale for this file.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp to establish the baseline you attack.",
+    "Report whether any instruction preferring shell file I/O was received, including its absence."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED, 1 BLOCKING, 5 MAJOR, 4 MINOR. DL-140 declared: Opus fallback, cross-family lens not obtained. Baseline re-run 479 passed 0 skipped; file re-measured 2671 lines. B1, THE SEVENTH FALSE UNIVERSAL ON THIS SEAM, confirmed by the orchestrator on inspection: the cut is computed LINE-GRANULARLY, so same-line prose to the LEFT of the token is discarded. For a file declaring the token mid-line after real code there is no newline before it, the cut is zero, the region is empty, and the guard panics saying the token sits ABOVE ALL OF ITS PROSE - which is FALSE, it sits after that code. A sharper variant makes BOTH clauses of the message false at once. That is exactly the failure class the droplet objective named and it refutes acceptance clause 1. The consequent docstring defect is the same finding: the enumerated causes say zero times, more than once, or with nothing but whitespace above it, while this input has PROSE above the token and still panics. M1: holds no bytes to read is FALSE for the very fixture h10 added - the blank-prefix region is one byte, and a whitespace prefix yields six; the guard was widened to trim precisely because the region is non-empty in bytes. M2: the re-scoped ESCAPE note sells an OBSERVED state as an ENFORCED one - it says that is what the assertion holds, but the assertion only compares the LAST span's TEXT, so adding a comment mentioning the anchor name anywhere in the band leaves last unchanged and PASSES. The claim is true today and held by nothing. M3: the spelling-table docstring ships a NEW false universal about its own table - it says attribute and module header ONLY, while row sixteen carries a module BODY with a const item. h10 dropped an unverifiable PROVENANCE claim and replaced it with an unverifiable CONTENTS claim. M4: guard three is not closed - the cut is PROVABLY independent of the spelling, so replacing all sixteen rows with a placeholder still passes and the rows widen nothing the assertion can observe; worse, the replacement sentence appeals to a shape-reading predicate h9 DELETED, confirmed by rg returning zero hits, so nothing in-tree can hold the counterfactual either. M5: the new per-row cause guard is a raw substring match over free prose, and one plausible reword of the duplicate branch would make it contain another branch's cause, leaving the suite green while the panic names the wrong cause - the exact defect h10 was chartered to close, one reword away. MINOR: a dead assertion that cannot fail by construction; a docstring contradicting itself about whether position is judged; a fixture that passes only because of assert ORDER; and an acceptance clause that is unfalsifiable because the mechanism it pins was already replaced. SURVIVED: guard reachability on whitespace, comment-only and token-only prefixes; cause-substring non-collision TODAY; the anchor being deepest in-region for both files; the error.rs no-catch claim; the registry.rs downward gap; and production logic unchanged."
+    ],
+    "ts": "2026-09-03"
+  }
+}

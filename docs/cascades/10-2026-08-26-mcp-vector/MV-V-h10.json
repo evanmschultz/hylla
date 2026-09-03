@@ -1,0 +1,54 @@
+{
+  "id": "MV-V-h10",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the empty-region guard covers every empty region, and the escape note stops contradicting its own file",
+  "objective": "REPAIRS MV-V-h9, which SPLIT. h9's WORK STANDS - do not revert it, and do not reopen the h8 cut mechanism, which is settled and executed-verified. THE SEAM IS UNCHANGED: shipped_region's stated contract must match its behaviour. THE ORACLE: h9's guard is cut greater than zero, which is a LINE-1 guard, NOT an empty-region guard, in a droplet titled for rejecting the empty region. A file whose token sits on line 2 behind a single blank line yields a region of one newline - no panic, zero spans resolve, and it reads as exactly the passing scan over nothing the docstring rejects. Cover EVERY empty region, not the one spelling. NAMED TRAP, do not walk into it: widening the predicate alone makes h9's existing message FALSE for the blank-line input, because that file does not declare the token on its first line. The repair needs a SECOND branch with its own true message, or one message true of both. Add a fixture row for the blank-line-prefix case alongside the existing first-line row. GUARD ONE, and it is the reason this droplet exists at all: the ESCAPE note still says no hylla span sits below the anchor IN EITHER FILE. That is FALSE - registry.rs carries FOUR such spans below its anchor, and h9's own new docstring says so in plain words a hundred-odd lines away. h9 EDITED that sentence and left the premise unqualified, so the file contradicts itself about registry.rs. The claim is true only of the SCANNED REGION; say that. This is the sixth consecutive round on this seam shipping a docstring that claims coverage the code lacks, and the fifth was caught by the same guard failing to adjudicate its own hit. GUARD TWO: the fixture row cannot discriminate which branch raised. It asserts only that the message contains the path and the token, and ALL THREE panic messages contain both - so swapping one message for another branch's wording leaves the suite GREEN while the panic names a cause that is not the real one. Assert a branch-distinctive substring per row. GUARD THREE: the spelling-table docstring claims each row was compiled, which nothing in-tree holds and which the assertion cannot detect - the rows are decorative to it, and replacing all sixteen with placeholder strings still passes. State the property the test actually holds, not the provenance of an out-of-band probe; provenance in a comment is a section 8 breach as well as an unverifiable claim. RE-DERIVE EVERY COORDINATE - this file has been measured at six different lengths and the graph reports five helpers that no longer exist.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h9"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: shipped_region PANICS on EVERY input whose computed region is empty, not only when the token is on line 1. A blank-line-prefixed fixture row and the existing first-line row both panic, and each panic message is TRUE of the input that produced it.",
+    "GUARD: each fixture row in the unusable-declaration test asserts a BRANCH-DISTINCTIVE substring, so a message swapped between branches turns the suite RED rather than leaving it green.",
+    "GUARD: the ESCAPE note no longer claims that no hylla span sits below the anchor in either file. It states the claim at the scope where it is true - the scanned region - and does not contradict the per-file docstring elsewhere in the same file.",
+    "GUARD: the spelling-table docstring states a property the test can hold, and claims no compilation provenance that nothing in-tree verifies.",
+    "GUARD: no production logic changes, no helper deleted by h8 returns, the h8 cut mechanism is byte-unchanged, and the suite reports the same pass count apart from rows this droplet adds."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, reconciling against the 479 passed 0 skipped baseline with every difference attributed BY TEST NAME.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, mutating the CODE not the test: remove the widened empty-region rejection and observe the blank-line row go RED. Then prove DISCRIMINATION by confirming that same mutation left the suite GREEN before the row existed - h9's guard passes the blank-line input today, so this is a real discrimination check.",
+    "SECOND FALSIFIER: swap one panic message for another branch's wording and confirm the suite goes RED. Under h9 this mutation is GREEN, which is the defect being closed.",
+    "Read the ESCAPE note and the shipped_region docstring TOGETHER after editing and confirm they agree about registry.rs. Two rounds have now failed on these two passages disagreeing inside one file."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "split - proof supported, falsification refuted; seventh false universal on this seam. Repaired by MV-V-h11, which SUBTRACTS prose instead of rewriting it.",
+    "evidence": [
+      "SPLIT VERDICT, and the SEVENTH consecutive round on this seam to ship a docstring claiming something the code does not do. THE SHIPPED CODE STANDS: the widened guard genuinely rejects more empty regions than h9's line-1 form, the per-row cause assertion genuinely discriminates branches TODAY, the ESCAPE note's factual half is TRUE, and the suite is 479/479. Do not revert. WHAT KEEPS FAILING IS THE PROSE, AND THE PATTERN IS NOW THE FINDING. Each round I ask a builder to repair the named false claims; it repairs them and writes NEW ones. h10 dropped an unverifiable provenance claim and replaced it with an unverifiable contents claim; it re-scoped the escape note and in doing so asserted that an assertion HOLDS a property the assertion cannot hold; and its new guard message is false for the very fixture it added. The root cause is structural: this test module carries a large body of positive justification prose, almost none of which any assertion can check, so every rewrite is an unchecked claim with a fresh chance to be wrong. h11 therefore changes the instruction rather than the target - SUBTRACT, do not rewrite: any sentence no assertion can check is DELETED rather than reworded, and the only claims that survive are ones a named test would redden. A docstring that says less cannot be false."
+    ],
+    "ts": "2026-09-03"
+  }
+}

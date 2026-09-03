@@ -1,0 +1,52 @@
+{
+  "id": "D25-A3f-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof lens on D25-A3f leak residuals",
+  "objective": "Grade D25-A3f against real bytes. It shipped six items closing leak residuals in the admission no-echo guards: a fragment-closure helper scanning every 3-byte window of a stored element against the whole rendered error chain, two new assertions over the numeric sentinel and the string element, a narrowed doc on the unrelated-request constant, a leak-arm mint changed to a byte-disjoint value so a reddening assertion names its own cause, a disjointness assertion re-pointed to read the minted record rather than the const, and two docstring repairs. VERIFY BY EXECUTION, not by reading the report. The builder claims an executed falsifier that goes RED on the new guard and GREEN on the guard as it stood before - re-run BOTH directions yourself; a mutation that reddens the new form but was never shown green on the old form proves responsiveness, not derivation. THE BUILDER FLAGGED A REAL ATTRIBUTION HAZARD, honour it: D25-A3e is NOT committed at HEAD, so git diff over admission.rs returns A3e and A3f TOGETHER and will over-credit A3f. Separate the two by content against the A3e record, and say plainly which hunks you could not attribute.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3f"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "Every one of the six claimed items is located in real bytes with a re-derived coordinate, and any the builder claimed but did not ship is named.",
+    "The falsifier is re-run in BOTH directions and the discrimination is confirmed by execution: RED with the new guard present, GREEN with only the new assertions neutralised and everything the prior droplet landed left intact.",
+    "The unfiltered hylla-runtime suite is re-run and its count reconciled against the builder claim of 43 passed 0 skipped, with any difference attributed BY TEST NAME.",
+    "Sizing is re-derived through node.py sizing, separating A3f from the uncommitted A3e diff, and any drift is reported rather than left in prose."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime unfiltered, and the admit-filtered run, both reported with counts and names.",
+    "Re-derive every coordinate in the builder report; it measured the file at 1348 lines and six readers have measured this file at six different lengths today.",
+    "Confirm no production logic changed and no error variant was added or altered, by reading the diff rather than trusting the claim."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A3f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: supported on shipped content \u2014 1 BLOCKING (PROCESS, not code), 2 MINOR, 1 NOTE.\nNOT a clean pass. Do not land D25-A3f complete on this alone.\n\nLens: Opus (cas_rs_qa_proof), which is policy for the proof role, not a fallback.\n\nGRAPHIFY-FIRST: graph_stats 18411/47562, then query_graph on the admission subgraph.\nGRAPH CONFIRMED STALE: admit() graph L218 vs real :226 (-8); rendered_chain() graph L329 vs real\n:337 (-8).\n\nCOORDINATES RE-DERIVED. File measures 1365 lines, NOT the builder's 1348.\nAll six claimed items LOCATED. None claimed-but-missing.\n 1 leaked_fragment :909-921 (doc :909-913, fn :914); fragment assertions :1042-1047 (scalar) and\n   :1048-1053 (string).  SHIPPED\n 2 UNRELATED_REQUEST doc :898-901, carrying BOTH halves - the assertion covers the stored record,\n   and a call site presenting some other request is outside its reach.  SHIPPED\n 3 MINTED_DEFINITION :907 = \"quizgamma\"; mint arg :995 (was \"wf-report\"). Byte-disjoint from\n   \"wf-report\" and \"8675309\", verified char by char.  SHIPPED\n 4 Disjointness assertion :1013-1019 reads minted.record.definition_ancestry at :1016, not the\n   const.  SHIPPED (post-state VERIFIED; the const-to-record transition is SUSPECTED - see\n   attribution)\n 5 DefinitionNotInAncestry variant doc :156-159 - \"stays out of every rendering\" GONE, replaced by\n   \"this refusal reads none of it - though the echoed request may itself be a byte-fragment of that\n   column\".  SHIPPED\n 6 ScopeMismatch::column doc :148-149 - subjectless fragment repaired; \"so the bound forbids\n   nothing\" survives VERBATIM at :148.  SHIPPED\n\nEXECUTED GATES (CARGO_TARGET_DIR=/private/tmp/hylla-gate, -p hylla-runtime only):\n  -E \"test(admit)\"  ->  19 run / 19 passed / 24 skipped   (19 SELECTED, non-zero; names listed,\n                        incl. admit_undecodable_ancestry_refusal_names_the_column_and_not_its_content\n                        PASS 0.032s)\n  unfiltered        ->  43 run / 43 passed / 0 skipped\nReconciles EXACTLY with the builder claim. Zero difference to attribute by name.\nclippy/fmt NOT RUN - METHODOLOGY \u00a75.1 bars a QA lane from holding the Cargo lock against a builder.\nThe parent brief asked for them; the lens refused per persona and flagged the conflict rather than\nresolving it silently. ORCHESTRATOR NOTE: that refusal is CORRECT and the brief was MY defect.\n\nPRODUCTION PURITY, read from the diff rather than the report: every +/- line above #[cfg(test)]\n(:280) begins with ///. Zero statements, zero variants, zero fields changed. admit's ancestry arm\n:253-270 untouched. NO existing assertion weakened - sentinel absence retained :1034-1037, positive\ncontrol retained :1030-1033.\n\n== BLOCKING (PROCESS) \u2014 THE FALSIFIER WAS NOT RE-RUN ==\nBLOCKED-BY-PERSONA-ALLOWLIST. The lens holds no Edit/Write and shell file mutation is\nunconditionally denied to it. The mutation (a temporary `fragment` field on AncestryNotDecodable)\nAND the old-form control both require mutating admission.rs. The lens wrote: \"I will not launder\ninference as execution.\"\n\nTHIS IS AN ORCHESTRATOR BRIEF DEFECT, NOT A LENS FAILURE. I wrote \"re-run BOTH directions yourself\"\ninto a proof brief and made it that node's acceptance clause 2, for a persona that cannot mutate.\nAn unexecutable clause in a RECORD is worse than one in a brief: it makes the node permanently\nun-completable and every future twin inherits it. Route the owed mutation to a builder, to cas_probe\n(which holds Write), or to Sol.\n\nWhat the lens DID offer, labelled SUSPECTED (derivation, not execution), is sound and deterministic\ngiven a 6-byte slice of \"wf-report\" such as \"wf-rep\":\n  NEW form RED:  windows(3) of \"wf-report\" = {wf-, f-r, -re, rep, epo, por, ort}; the rendering\n                 contains \"wf-\" -> leaked_fragment returns Some -> :1043 fails.\n  OLD form GREEN: !contains(\"8675309\") holds; !contains(\"wf-report\") holds (a 6-byte slice cannot\n                 contain the 9-byte whole); control contains(\"definition_ancestry\") holds.\n  rendered_chain :344 renders {current:?} as well as {current}, so the mutant field leaks via Debug\n  even without the #[error] interpolation - the direction is robust.\nEXECUTED only: the guard is GREEN at HEAD-with-A3f and finds no 3-gram of either element today.\n\n== ATTRIBUTION (D25-A3e IS UNCOMMITTED \u2014 the builder flagged this against itself, to its credit) ==\nWorking diff over admission.rs = +94/-20, A3e AND A3f TOGETHER. Split by content against the A3e\nrecord:\n  A3f prod  ~ +5/-4 rustdoc: :148-149 (item 6), :157-159 (item 5)\n  A3e prod  ~ +11/-4: requested_definition_id field doc :162-165, AncestryNotDecodable\n              by-construction doc :172-175, column observed-not-guaranteed caveat :180-182\n  A3f test  ~ +37: leaked_fragment +13, MINTED_DEFINITION +4, mint arg +1/-1, two fragment\n              assertions +12, UNRELATED_REQUEST doc narrowing ~+2, leak-arm fragment paragraph ~+4,\n              disjointness re-point ~1 modified line\n  A3e test  : ANCESTRY_STRING_ELEMENT const, UNRELATED_REQUEST const, both-elements non-vacuity,\n              admit(..., UNRELATED_REQUEST, ...), string-element absence assertion, alphabet-\n              disjointness paragraph\nCOULD NOT ATTRIBUTE, stated rather than guessed:\n  (a) ANCESTRY_SENTINEL doc reword :889-891 (+3/-3)\n  (b) the leak-arm doc paragraph :983-987 mixes A3e's \"BOTH elements\" with A3f's \"THREE-BYTE\n      fragment\" in one added block\n  (c) the disjointness assertion :1013-1019 is wholly new vs HEAD, so A3e's const-reading prior form\n      is invisible to git diff - item 4 is attributed from the A3e record's residual text, not bytes\n\n== SIZING \u2014 DRIFT ==\nPlanner A3f: prod_symbols 0 / prod_loc 0 / test_loc 30 / prod_files 0\nRe-derived A3f-only: prod_symbols 0 OK / prod_loc 0 OK (rustdoc-only) / test_loc ~37 (+23%) /\nprod_files 0 OK\nnode.py sizing NOT INVOKED by the lens - it is a WRITER and the brief forbade record writes. The\nlens flagged the conflict instead of resolving it unilaterally, which is the correct behaviour.\nORCHESTRATOR APPLIED the owed value: test_loc 37.\n\n== FINDINGS ==\nMINOR-1 MINTED_DEFINITION's disjointness is ASSERTED NOWHERE. :904-906 claims \"Shares no byte with\n  either stored element\" - true today (quizgamma vs wf-report / 8675309), but unlike\n  UNRELATED_REQUEST (:1013) no in-test assertion locks it. A later edit to :907 or :887 silently\n  voids item 3's whole purpose.\nMINOR-2 leaked_fragment's 3-gram \"wf-\" collides with the module's lineage-id convention: every\n  fixture lineage id starts \"wf-\" (:994). Any future rendering that legitimately echoes a lineage id\n  reddens the string-element fragment assertion as a FALSE POSITIVE. Not a leak-miss; a fragility.\nNOTE   prod_files/prod_loc = 0 records a rustdoc-only production hunk as zero production footprint.\n  Consistent with A3e's precedent; flagged so it is not read as \"no production file touched\".\n\n== PROCESS ==\nShell-I/O directive: ABSENT, nothing to refuse. All reads via Read, searches via rg.\nNo cascade record written; the orchestrator lands outcomes."
+    ],
+    "ts": "2026-09-02"
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "id": "D25-PIN4",
+  "cascade": "d25",
+  "parent": "D25-R3P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the resolved pin set VARIES WITH both the stored declaration and the supplied inventory, so no compiled set can cap it",
+  "objective": "THE ENFORCEMENT HOP: the resolver SELECTS, from the schema-bearing inventory its caller supplies, exactly the ToolDefs the stored declaration names, in the order it names them. IT IS THE NODE THAT MAKES THE DECLARATION NON-INERT - the column, the round-trip and the refusal are all satisfiable by data nobody reads. ROUND 2 WIDENED THE ORACLE, AND THE WIDENING IS THE WHOLE REPAIR. The round-1 oracle varied only the DECLARATION against ONE fixed inventory, and a plan-QA lens built the counter-example: declared.filter(|n| COMPILED_ALLOW.contains(n)) VARIES WITH the declaration, equals the declared subset, carries full input_schema, and SURVIVES BOTH round-1 falsifiers. That construction is named verbatim in DL-286's falsifier - supplied filtered against a compiled set varies with the argument while a compiled constant CAPS the effective set - and it is a violation whose value happens to be the one we want, which HYLLA.md section 1 forbids on that ground alone. So the oracle must range on BOTH axes: the same declaration against two DIFFERENT supplied inventories must yield pin sets that TRACK the inventory, and a declared name PRESENT in the supplied inventory must ALWAYS resolve. A compiled allowlist cannot satisfy the second: some name present in a supplied inventory is outside any fixed table, and the test constructs exactly such a name. WHY THE INVENTORY IS STILL AN ARGUMENT AND IS NOT SOURCED HERE: DL-286 part (a) is settled and unchanged - the caller supplies it, hylla-runtime ENFORCES what it was given and sources nothing, because a hand-built inventory here is a compiled tool list a user cannot override, and because crates/hylla-runtime cannot reach the live rmcp router and so cannot obtain FAITHFUL SCHEMAS. Part (b) changes WHERE THE SELECTION comes from, never where the SCHEMAS come from. NAMEABILITY IS NOT AT RISK HERE, re-derived rather than assumed: crates/hylla-runtime/Cargo.toml carries hylla-harness and crates/hylla-harness/src/gate.rs:40 re-exports lagom_core ToolDef, so this crate can NAME ToolDef in a signature - which is exactly what D25-R3g could not do from hylla-cli. That reachability is also why the literal guard is necessary rather than decorative: hand-constructing an inventory here COMPILES. rg for ToolDef over crates/hylla-runtime/src returned exit 1 at plan time, re-derived. THE CONTRADICTION WITH D25-R3g IS REAL AND IS ORDERED HERE, not left to land as a silent red: R3g asserts the CLI wire pin_tools equals EXACTLY the producer set, this node makes it the DECLARED SUBSET, and round 1 left them unordered with neither running any -p hylla-cli test command. This node is now blocked_by D25-R3g, runs the R3g suite as a mandatory second command so the break is LOUD at the moment it is caused, and D25-PIN7 owns reconciling that oracle. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-PIN3",
+    "D25-R3e",
+    "D25-R3",
+    "D25-R4",
+    "D25-R3g"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-settings",
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE, ONE NAMED TEST, ONE OBSERVATION, RANGING ON BOTH AXES. Against a REAL on-disk libsql settings.db, one agent_type row is resolved FOUR times with the SAME running binary: declaration A with inventory X, declaration B with inventory X, declaration A with inventory Y, declaration B with inventory Y. Every resolved pin set equals - element-for-element in the DECLARED ORDER, over the FULL ToolDef INCLUDING input_schema and never over wire names alone - the subset of THAT run's supplied inventory whose names THAT declaration listed. The declaration is REWRITTEN to the database and the connection DROPPED and REOPENED between A and B, so the change is observed through real storage and not through a struct held in memory. AXIS ONE: A-over-X differs from B-over-X, so the pin set tracks the DECLARATION. AXIS TWO: A-over-X differs from A-over-Y, so it tracks the SUPPLIED INVENTORY. NON-VACUITY IS PART OF THE SAME ASSERTION: both inventories are asserted NON-EMPTY, A and B are asserted DIFFERENT, and X and Y are asserted DIFFERENT, before any comparison - an empty-equals-empty comparison is satisfied by a resolver that reads nothing. REFUTING OBSERVATION: a pin set that does not change when the declaration changes; one that does not change when the supplied inventory changes; one equal to the whole supplied inventory regardless of the declaration; or an equality asserted on wire names while the schemas were dropped.",
+    "THE ANTI-CAP CLAUSE, SERVED BY THE SAME OBSERVATION AND NOT A SECOND ORACLE - it is what makes clause 1 range rather than sample. At least one name in inventory Y is a wire name CONSTRUCTED IN THE TEST that appears in NO source file of this workspace, and declaration B names it. Its resolution is asserted by the same element-for-element equality. REFUTING OBSERVATION: that name failing to resolve, or being dropped from the pin set - the observation any compiled allowlist, denylist, cap or default produces, because a fixed table cannot contain a name the test invents. This is the assertion the round-1 oracle lacked and the reason declared.filter over a compiled set survived both of its falsifiers.",
+    "GUARD, may only say NO: the resolver SOURCES no tool names and no schemas of its own. REFUTING OBSERVATION: any hylla_-prefixed tool-name literal, any const or static array of names or of name suffixes, any enum whose variants are wire names, any hand-constructed ToolDef, or any hylla-mcp or rmcp entry in crates/hylla-runtime/Cargo.toml. rg for ToolDef over crates/hylla-runtime/src returned exit 1 at plan time, so any production hit is new and is this guard firing. D25-PIN6 lands the permanent tripwire for this same class; this clause is the node-local instrument, not a substitute for it."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/gate.rs:40",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "lagom_core ToolDef re-export - why this crate can NAME the type in a signature and why the no-literal guard is necessary rather than decorative"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:105",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pin_tools - the Vec of live ToolDefs this resolution fills, documented as the set the authority compiler reads and lagom validate confirms pins against"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs:52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "to_harness_profile - the existing translation-only resolver in the file this node extends, and its rule that no value is ever synthesized here"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:11391",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-286 part (b) POLICY - the clause this node observes. RE-DERIVED: the former :11375 anchor sits inside part (a) and was wrong in four records"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:11418",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-286 Falsifiable - a resolution whose pin set does not VARY WITH the supplied argument, INCLUDING one that varies and is then intersected, capped, filtered or defaulted against a compiled set. This is falsifier 2, verbatim"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:11379",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-286 part (a) MECHANISM, settled - the caller supplies the inventory and hylla-runtime sources nothing. Part (b) changes the SELECTION, never the SCHEMAS"
+    },
+    {
+      "ref": "docs/cascades/18-2026-08-29-d25/D25-R3g.json",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "the contradicting oracle - R3g requires pin_tools to equal EXACTLY the producer set. Ordered here, reconciled by D25-PIN7"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 75,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(pin_resolve)'. The tests are named so that filter selects them. Report the SELECTED test names AND the count; nextest test() is a substring match that selects nothing SILENTLY, so a zero-selection run is a FAILED run and never a pass.",
+    "MANDATORY SECOND COMMAND, NOT OPTIONAL, AND IT IS A TEST RUN RATHER THAN A COMPILE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(route_wire)'. This node CHANGES THE RESOLVER SEMANTICS D25-R3g asserts against - R3g requires the CLI wire pin_tools to equal EXACTLY the producer set, this node makes it the DECLARED SUBSET - and round 1 left the two unordered with neither running any hylla-cli command, so the contradiction would have landed as a SILENT RED discovered by whoever next ran the workspace. Run it, EXPECT IT TO GO RED, and REPORT THE RED as an expected consequence rather than a failure of this node. Do NOT repair it here: crates/hylla-cli/tests/route_wire.rs and crates/hylla-cli/src/cmd/route_wire.rs are D25-R3g's and D25-PIN7's, not this node's, and editing them here would be an out-of-scope edit that the collision check cannot see. If the run is GREEN, STOP AND REPORT BLOCKED - a green means either R3g did not land or its oracle is not what this record says, and either way the premise of this node's ordering is false. A cargo check would COMPILE that test and never RUN it, which is why the command is a test run.",
+    "SERIALIZER, NAMED. FILES: this node writes crates/hylla-runtime/src/routes.rs, which D25-R3, D25-R3c, D25-R3d and D25-R3e all write. COMMANDS: -p hylla-runtime is also run by D25-R4 and by the children of SRC-7 and D25-SRC, and -p hylla-cli by D25-S1c, D25-S2c, D25-S3c, D25-W1, D25-W2, D25-W1b, D25-MINT and D25-R3g, all under the ONE standing /private/tmp/hylla-gate dir where concurrent Cargo blocks on .cargo-lock. Ordered LAST on all of them: blocked_by D25-R3e (the tail of the routes.rs chain, itself behind D25-R3d and D25-R3f), D25-R3, D25-R4, and D25-R3g (both the -p hylla-cli suite edge and the semantic edge above); and behind the whole -p hylla-settings set transitively through D25-PIN3, which is also the must-exist-first edge because there is no stored declaration to resolve until D25-PIN2 and D25-PIN3 land. D25-PIN5 runs the SAME -E filter and is ordered AFTER this node.",
+    "FALSIFIER 1, RUN IT AND OBSERVE RED, and the direction discriminates DERIVATION from RESPONSIVENESS. MUTATION: make the resolver return the SUPPLIED INVENTORY WHOLE, ignoring the stored declaration, changing nothing else. STATE IT LEAVES: resolution still succeeds, the pin set is still non-empty, still schema-bearing, still tracks the inventory across X and Y, and every spawn still works - this is the plausible shortcut, not a strawman. OBSERVING ASSERTION: the axis-one difference between A-over-X and B-over-X, REACHED because the non-empty and A-differs-from-B preconditions are computed independently of the resolver and still hold. STAYS GREEN: axis two entirely, and guard 3, which is a literal sweep this mutation does not touch. Revert and verify the revert to green.",
+    "FALSIFIER 2, RUN IT AND OBSERVE RED, and it is THE ONE THE ROUND-1 ORACLE COULD NOT SEE - the counter-example a plan-QA lens constructed, written as code. MUTATION: intersect the resolved set against a compiled two-name allowlist - declared.filter(|n| COMPILED_ALLOW.contains(n)) - choosing the two names so that inventory X is unaffected. STATE IT LEAVES: the pin set still VARIES WITH the declaration, still carries full input_schema, still differs between A and B over X, and falsifier 1's observer stays green. OBSERVING ASSERTION: acceptance clause 2, the test-constructed wire name in inventory Y that no compiled table can contain, which is REACHED because the X-side comparisons are unaffected and nothing panics first. STAYS GREEN: the whole of axis one. Revert and verify. IF THIS MUTATION DOES NOT REDDEN, THE NODE IS REFUTED AND THE BUILDER REPORTS BLOCKED - it is the reason the oracle was widened.",
+    "FALSIFIER 3, RUN IT AND OBSERVE RED. MUTATION: have the resolver carry the declared NAMES through into synthesized ToolDefs with empty input_schema instead of selecting the supplied ones. STATE IT LEAVES: the pin set still tracks the declaration and still tracks the inventory by NAME, so both axes of falsifier 1 stay green - only the schema half can see it. OBSERVING ASSERTION: the FULL-ToolDef equality including input_schema, which is why the oracle forbids a wire-name-only comparison. STAYS GREEN: axis one and axis two by name. Revert and verify.",
+    "GUARD INSTRUMENTS, RUN AND REPORTED, with rg and never grep - grep here is ugrep and REJECTS --no-ignore to stderr, so an absence claim built on it is VOID: rg for ToolDef, for hylla_-prefixed literals, and for const or static arrays of str over crates/hylla-runtime/src returns hits only inside test modules; git diff -U0 on crates/hylla-runtime/Cargo.toml shows no hunk; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-runtime --all-targets -- -D warnings and cargo fmt -p hylla-runtime -- --check both clean."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "by": "planner-opus-R3P-r2",
+      "basis": "production unchanged from round 1 - one resolver function. test_loc rises because the oracle now ranges on TWO axes with four resolutions and a test-constructed wire name, which is the round-2 repair",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 35,
+        "test_loc": 130,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 75,
+          "measured": 130
+        }
+      }
+    }
+  ]
+}

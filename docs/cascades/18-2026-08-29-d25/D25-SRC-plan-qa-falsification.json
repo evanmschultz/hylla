@@ -9,9 +9,7 @@
   "objective": "ATTACK the D25-SRC decomposition. RISKY, so this arm must be CROSS-FAMILY; an Opus-vs-Opus verdict does not close it and must be declared if taken as fallback. THREE FORKS THE PLANNER EXPLICITLY LEFT UNSETTLED are fair game and should be pressed: the command timeout mechanism given that hylla-config carries no async runtime, the persistence of a command argv against DL-164, and hard-break versus legacy shorthand for the provider declaration.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [
-    "D25-SRC-plan-qa-proof"
-  ],
+  "blocked_by": [],
   "paths": [
     "docs/cascades/18-2026-08-29-d25"
   ],

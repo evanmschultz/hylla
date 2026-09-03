@@ -1,0 +1,52 @@
+{
+  "id": "D25-A3g-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof lens on D25-A3g fragment grading",
+  "objective": "Grade D25-A3g. It extends fragment grading to the ancestry-echo refusal arm - the arm whose docstring promised no FRAGMENT of the stored column may be named while its only oracle was a whole-substring check. It also repairs three overclaims and one false test attribution. VERIFY BY EXECUTION. The builder reports the falsifier RED with the CODE mutated at the DefinitionNotInAncestry construction site, and reports that under the SAME mutation the arm restored to its pre-A3g body ran PASS - same mutation, old oracle green, new oracle red. That is the discrimination claim and it is the heart of the grade. It also reports that the whole-element assertion PASSED under the mutation while the fragment scan caught it, which if true demonstrates the original defect live. NOTE A DESIGN DECISION THE BUILDER MADE UNPROMPTED: the previous request value shares a three-byte window with the stored element and would have produced a PERMANENT FALSE RED, so it swapped the request and bound the mint argument and graded element to ONE binding so they cannot drift. Verify that binding is real and that the new request is genuinely 3-gram-disjoint from the stored element.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3g"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "The fragment assertion exists on the ancestry-echo arm, the positive control and whole-element absence assertion both survive, and the mint argument and graded element are one binding rather than two constants that can drift apart.",
+    "The three guard repairs landed and each states something TRUE of the code: the first-window wording, the no-observable statement for the mint constant, and the non-UTF-8 disclosure at the claim site.",
+    "The ScopeMismatch column attribution no longer says locked by a test that provokes one of three construction sites.",
+    "No production logic changed; the only non-test edit is rustdoc, and no error variant or field was added or altered."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime unfiltered, reconciling against the 43 passed 0 skipped baseline with every difference attributed BY TEST NAME.",
+    "Re-derive every coordinate. The file has now been measured at 744, 1348, 1365 and 1389 lines by different readers; treat every number as a hint.",
+    "Report whether any instruction preferring shell file I/O was received, including its absence."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A3g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, 0 BLOCKING, 0 MAJOR, 2 INFO. Suite VERIFIED BY EXECUTION at 43 passed 0 skipped, reconciling exactly with baseline and zero test-name differences in either direction; both graded arms PASS by name. File re-measured at 1389 lines; graph confirmed stale by three separate offsets. All six acceptance clauses verified against re-derived coordinates: the fragment oracle is on the ancestry-echo arm with the positive control and whole-element absence both SURVIVING; the mint argument and graded element really are ONE binding so they cannot drift; the first-window wording is now true of a body that uses find; the mint-constant docstring's no-observable claim is TRUE, verified by tracing the mint into definition_ancestry and the fixture overwrite before the record write; the non-UTF-8 disclosure sits at the claim site; and the ScopeMismatch locked-by attribution is GONE and now matches its sibling wording. Production purity confirmed by reading the diff: every added line above the cfg(test) boundary is rustdoc, three hunks, no variant or field or assertion altered. THE UNPROMPTED DESIGN DECISION VERIFIED BY EXECUTION: the pre-swap request shares the three-gram wf- with the stored element, so the naive form would have been a PERMANENT FALSE RED; the swapped value is genuinely three-gram-disjoint, checked by enumerating all fourteen grams. DISCRIMINATION PAIR IS ANALYTIC, NOT EXECUTED, and the lens said so rather than claiming otherwise - it holds no mutation rights and every shell write path was refused. What it DID execute is the string-level half on the exact rendered-chain shape: the mutant rendering is ABSENT to the pre-A3g whole-substring oracle and PRESENT to the gram scan. Consistent with the builder's claim, but labelled SUSPECTED. COLLATERAL CLASSIFICATION VERIFIED with a correction: the three tests are equality assertions on the requested id, so they are correct as classification, but because they pin by EQUALITY a mutation appending stored bytes makes them RED as collateral - they are insensitive as LEAK detectors only, not insensitive to the mutation. Sizing drift: test_loc re-derived at about 34 against a planner 45; attribution between A3f and A3g is analytic since no intermediate commit separates them."
+    ],
+    "ts": "2026-09-02"
+  }
+}

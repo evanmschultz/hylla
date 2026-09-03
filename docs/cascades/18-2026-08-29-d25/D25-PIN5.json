@@ -1,0 +1,82 @@
+{
+  "id": "D25-PIN5",
+  "cascade": "d25",
+  "parent": "D25-R3P",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a declared tool name the supplied inventory does not carry fails loud, and is never silently dropped",
+  "objective": "THE UNSATISFIABLE-DECLARATION HOP, AND NOTHING ELSE. It is SEPARATE FROM D25-PIN4 because it carries its own falsifier: PIN4 observes that resolution TRACKS the declaration and the supplied inventory, this observes what happens when the declaration CANNOT BE SATISFIED. No single assertion serves both, so under DL-241 they are two droplets. WHY IT MATTERS RATHER THAN BEING TIDINESS: HYLLA.md section 1 first rule is that Hylla ENFORCES what the user declared and HARD-FAILS, surfacing the real error, when it cannot. A resolver that silently drops a declared name the router does not serve NARROWS the agent authority in a way the user never asked for and cannot see, and it hands D25-R3d an empty inventory by accident - a refusal that then names the wrong cause. The typed error must name the OFFENDING NAME and the agent_type so the operator can repair the declaration, and must NOT name the whole inventory, which is not the user input at fault. This is also the leg that keeps a stale declaration honest after a tool is renamed or removed upstream: the run stops rather than quietly running with less authority than declared. ROUND-2 CHANGES, both to the validation plan and neither to the acceptance, which survived: (1) the second command was cargo check, which COMPILES a test target and never RUNS it, so it could not have seen the D25-R3g semantic collision this branch causes - the check stays, because it is the right instrument for the E0004 an enum variant lands, and a hylla-cli TEST RUN is added beside it; (2) the DL-286 context anchor was pointing inside part (a) and is re-derived. RESIDUAL, NAMED RATHER THAN FILLED: this node cannot observe whether the refusal is CORRECT for a name the live router genuinely stopped serving, because crates/hylla-runtime cannot reach the live rmcp router - that is DL-286 part (a) and is why the inventory is an argument. What this node proves is that an unsatisfiable declaration refuses rather than narrows; whether the supplied inventory is FAITHFUL is D25-R3f's guard, not this node's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-PIN4",
+    "D25-N",
+    "D25-N2a"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs",
+    "crates/hylla-runtime/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE, ONE NAMED TEST, ONE OBSERVATION: resolving an agent_type whose stored declaration lists one name the supplied inventory DOES carry and one name it does NOT returns a TYPED error variant matched by PATTERN, never by string, carrying the OFFENDING NAME and the agent_type. The SAME test resolves the same row with an inventory that carries BOTH names and gets Ok with both pinned, so a resolver that always errors cannot pass. REFUTING OBSERVATION: an Ok carrying only the satisfiable name - the silent drop - an Ok carrying an empty set, a stringly error a caller would have to match on, or an error that names the whole inventory rather than the offending declaration.",
+    "GUARD, may only say NO: the refusal is decided ONLY by the supplied inventory, never by a compiled notion of which names are valid. REFUTING OBSERVATION: any hylla_-prefixed tool-name literal, any allowlist or denylist constant, or any hand-constructed ToolDef under crates/hylla-runtime/src outside a test module - a compiled validity set would make the SAME declaration resolve or refuse depending on the binary rather than on what the caller supplied."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:243",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RuntimeError - transparent-only by its own docstring, so a new variant describing an UNSATISFIABLE DECLARATION must be justified as a mechanism failure and not a policy outcome"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs:52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "to_harness_profile - the file precedent that a shape Hylla cannot express is a typed RuntimeError, never a default"
+    },
+    {
+      "ref": "crates/hylla-harness/src/gate.rs:669",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "SchemaDrift - the LATER and less specific failure a silent drop would degrade into, naming the wrong cause at spawn time"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:11391",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "DL-286 part (b) POLICY - users DECLARE, Hylla ENFORCES and HARD-FAILS. RE-DERIVED: the former :11375 anchor sits inside part (a) and was wrong in four records"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:636",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the workspace ONLY exhaustive match over an error enum with no wildcard - the shape command two exists to catch, behind required-features"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 25,
+    "test_loc": 55,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(pin_resolve)'. Report the SELECTED test names AND the count; nextest test() is a substring match that selects nothing SILENTLY, so a zero-selection run is a FAILED run and never a pass. This is the SAME filter D25-PIN4 runs, which is why this node is blocked_by it rather than scheduled beside it.",
+    "MANDATORY SECOND COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. This node adds a RuntimeError variant; the crate command is blind to any exhaustive match over that enum outside hylla-runtime and to any target gated behind required-features. Report the check result explicitly.",
+    "MANDATORY THIRD COMMAND, AND IT IS A TEST RUN BECAUSE THE SECOND ONE IS NOT: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(route_wire)'. cargo check COMPILES that target and never RUNS it, so command two is structurally incapable of seeing a behavioural break in D25-R3g's wire oracle - which is exactly the gap round 2 charged against this node. EXPECT IT TO BE RED, carried in from D25-PIN4, and REPORT the selected names, the count and the failure text rather than a bare red. Do NOT repair it here; crates/hylla-cli/tests/route_wire.rs is D25-R3g's and D25-PIN7's. If it is GREEN, STOP AND REPORT BLOCKED: a green means D25-PIN4 did not land the selection semantics this node builds on.",
+    "SERIALIZER, NAMED. FILES: this node writes crates/hylla-runtime/src/routes.rs, which D25-PIN4, D25-R3, D25-R3c, D25-R3d and D25-R3e all write, and crates/hylla-runtime/src/lib.rs, which D25-R4 and the children of SRC-7 and D25-SRC write. COMMANDS: it runs the SAME -E 'test(pin_resolve)' filter as D25-PIN4; it runs -p hylla-cli, contended by D25-S1c, D25-S2c, D25-S3c, D25-W1, D25-W2, D25-W1b, D25-MINT, D25-R3g and D25-PIN7; and it runs cargo check --workspace, contended by SRC-1, SRC-5, D25-R3f, D25-PIN3 and D25-PIN6, the last of which MUTATES xtask, a workspace member a --workspace compile therefore builds. It is ordered LAST on all of them through its blocker D25-PIN4, which carries that whole set transitively - including D25-R3g and, through D25-PIN3, D25-PIN6, SRC-1, SRC-5 and D25-R3f - and which is also the must-exist-first edge, since there is no selecting resolver to refuse from until PIN4 lands. D25-PIN7 runs -p hylla-cli and is ordered AFTER this node.",
+    "FALSIFIER, RUN IT AND OBSERVE RED, and the direction discriminates REFUSAL from a NARROWER SUCCESS. MUTATION: make the resolver skip a declared name the supplied inventory does not carry and return the satisfiable remainder, changing nothing else. STATE IT LEAVES: resolution succeeds, the pin set is non-empty and schema-bearing, and the spawn proceeds with LESS authority than the user declared and no report - the exact plausible implementation this node exists to forbid. OBSERVING ASSERTION: the typed-variant pattern match on the unsatisfiable declaration, REACHED because the control resolution on the complete inventory is independent and still passes. STAYS GREEN: the control resolution and guard 2. Revert and verify the revert to green.",
+    "GUARD INSTRUMENTS, RUN AND REPORTED, with rg and never grep - grep here is ugrep and REJECTS --no-ignore to stderr, so an absence claim built on it is VOID: rg for ToolDef, for hylla_-prefixed literals, and for const or static arrays of str over crates/hylla-runtime/src returns hits only inside test modules; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-runtime --all-targets -- -D warnings and cargo fmt -p hylla-runtime -- --check both clean."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

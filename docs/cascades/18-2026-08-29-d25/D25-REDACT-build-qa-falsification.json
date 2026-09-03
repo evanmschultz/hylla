@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "falsification twin over the Debug redaction",
   "objective": "ATTACK D25-REDACT. Find a rendering path that still emits an env VALUE. This is a RISKY unit and this arm must be CROSS-FAMILY per the model policy -- an Opus-vs-Opus verdict does not close it and must be declared if taken as a fallback.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
     "D25-REDACT-build-qa-proof"
@@ -40,5 +40,11 @@
   "target_id": "D25-REDACT",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported on the three recorded clauses; the node's own stated RESIDUAL is REFUTED as materially incomplete - three unmodelled surfaces, one serialized to disk",
+    "evidence": [
+      "DL-140 DECLARED: Opus, cross-family lens NOT obtained, and D25-REDACT is risky:true - so the DL-140 bar is NOT met and this verdict does not close the unit. Baseline executed: -p hylla-harness 200 passed 6 skipped, the six being ignored live-harness tests. WHAT HOLDS, attacked and survived: both manual Debug impls are EXHAUSTIVE with no rest-pattern, and both route env through a wrapper that maps over KEYS ONLY, so redaction is structurally value-blind rather than key-name-selective - the guard genuinely ranges. HarnessProfile keeps Serialize with skip on env; SpawnRequest derives Clone only, with no Serialize and no Display anywhere in the crate, confirmed by rg exit 1. Containing types delegate correctly, since a derived Debug calls the manual inner impl. The persist side is exhaustive-destructure-locked. THE RESIDUAL IS WHERE IT FAILS, and the node's own outcome named the shape without finding the instance. ONE: the hypothetical serde_json wrapper that does not skip the credential field ALREADY EXISTS AND WRITES TO DISK. lagom_core UpstreamCommand derives Serialize and Deserialize with a public env vector, no skip and no manual Debug; it is re-exported through the harness gate, is a field of AgentRoute upstream, rides inside MintRecord resolved upstream, and persist_mint serializes the whole record to a rundir mint.json and fsyncs it. A caller populating that env writes the value verbatim to disk, reads it back on refire, and prints it in full via AgentRoute's DERIVED Debug - which redacts profile env and credentials while rendering upstream env. LATENT: no production constructor populates it today, every construction site is a test. TWO: a THIRD env-map type was never swept - SpawnSpec in rundir.rs, derived Debug, public env map, publicly re-exported, and its own docstring names it as the designated future home of per-harness env. The twin's own oracle says verbatim to confirm no third exists; a third exists, and this twin had never run in any round. THREE: a false-guarantee docstring on that same type claims it is buildable ONLY from a seeded rundir as a type-state gate, while both fields and the type are public, so a struct literal is legal from any crate - the only assertion tests the From impl, not exclusivity, and the exclusivity claim lives in a comment that cannot fail. FOUR, ANALYTIC: std process Command's own Debug re-exposes the identical map five lines downstream, verified against the installed toolchain source, and build_command passes the resolved env to it - no in-crate site formats the command today, but a future spawn-diagnostics log would print the key, and the residual does not name this surface. FIVE: the every-other-field-renders-as-today guard is ENUMERATED over a hardcoded literal list, so adding a field and omitting it from the manual fmt passes serde round-trip AND the redaction test while silently dropping it - which is verbatim the clause's own refuting observation. The in-repo precedent for closing it is exhaustive destructuring without a rest pattern, used deliberately at three cited sites. SCOPE, stated plainly: what shipped is that two named types never render env VALUES in either Debug form. It is NOT that a resolved credential cannot be rendered. Process: no shell-I/O instruction received; git read-only; no record written by the lens."
+    ],
+    "ts": "2026-09-03"
+  }
 }

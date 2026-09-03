@@ -1,0 +1,39 @@
+{
+  "id": "D25-A3e-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for D25-A3e",
+  "objective": "Grade D25-A3e shipped work against its own acceptance array on the WORKING TREE. Authored by the orchestrator per methodology section 4.6.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A3e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING, 0 MAJOR, 3 MINOR (all new, distinct from the three the falsification twin routed). EXECUTED: 43 run / 43 passed / 0 skipped unfiltered; 19 SELECTED / 19 passed / 24 skipped filtered, with the target test observed PASSING by name inside the selection, so the silent-zero selector is excluded by observation. GRADED CLAUSE BY CLAUSE, which is what I asked for and what makes this a contract check rather than a code review. CLAUSE 1 MET: the disjoint request is wired into the actual admit call rather than merely declared; the disjointness is visible in-test at the ALPHABET level and the lens RE-DERIVED THE INTERSECTION BY HAND to confirm it is empty, noting the non-obvious part - there is no letter a in the stored string element; both the numeric and string elements are asserted absent; and the positive control is retained. CLAUSE 2 MET on all three prose repairs, each checked against STRUCTURE rather than read for plausibility: the requested-id field no longer claims never a fragment and now carries its basis in the same sentence, byte-checked against the variant having exactly one field and no source; the by-construction universal is gone and the replacement COPIES the accurate wording that already existed elsewhere in the file rather than inventing a third phrasing; and the observed-not-guaranteed caveat now sits on the second variant field, mirroring its sibling. CLAUSE 3 MET: three hunks, plus 54 minus 15, and the production-side hunk is RUSTDOC LINES ONLY - eleven added, four removed, zero statements, zero variants, zero fields. CLAUSE 4 MET: the surviving universals are each grounded in the same sentence, and the every-construction-site claim was verified against there being exactly ONE such site. THE POSITIVE CONTROL IS NOT HOLLOW, and this was the check most likely to expose a test that passes on silence: the rendering is built SOLELY from the error chain, so an empty rendering fails the contains; and the needle is the FIELD VALUE rather than a struct or field name - neither the Debug field name nor the variant name contains it - so nothing outside the error can satisfy it. THE NON-VACUITY GUARD HOLDS: it requires BOTH elements present in the stored column, so fixture drift dropping either reddens BEFORE the absence assertions are reached, which is what stops those assertions passing because the elements were never there. FALSIFIER-TWO ROUTE CONFIRMED INTACT, correctly labelled ANALYTIC: restoring the decode error as a source puts the scalar value into the rendering and reddens the NUMERIC assertion, and the lens noted precisely why that is the right guard for this route - the string element does not appear in that serde message at all. SCOPE VERIFIED BY DIFF: no hunk exists below the edited test, so D25-A3d escape-boundary near misses, the prefix lock and the quoted-id test are byte-untouched. IT CORRECTED MY BRIEF PREMISE, ACCURATELY: I said the tree was clean so the diff showed A3e alone. True of admission.rs, false of the tree - sibling mcp files and two governance docs are dirty. It checked that this could not affect its result, noting hylla-runtime has no dependency on hylla-mcp and both runs completed green, and did NOT report BLOCKED over it. THREE NEW MINORS, ALL ROUTED TO D25-A3f. First: the disjointness assertion compares the request against the CONST while the non-vacuity guard reads the RECORD - the same bytes today, but if a later edit sources the record ancestry from anywhere but that const, the disjointness check grades bytes the test no longer stores; one-word fix. Second, and it is a live thirteenth false-guarantee sentence: the VARIANT-level doc still carries the unqualified universal that the stored ancestry stays out of EVERY rendering, which the NEW field doc qualifies five lines later by conceding a prefix request IS a byte-fragment and IS echoed - clause 2 named the FIELD doc and that repair landed, but the variant doc above it is where a reader stops. Third: a pre-existing subjectless sentence fragment on the sibling field, flagged only because A3f is already opening this docstring family. SIZING: prod 0/0/0 confirmed with the production half doc-only; test_loc plus 32 net against 25 recorded, with the drift entirely in the doc-comment half and the code half tracking the estimate closely. PROCESS: no shell-I/O directive received and it said so; one scratchpad write was DENIED by the persona gate and it did NOT work around it, simply re-issuing the run to stdout."
+    ],
+    "ts": "2026-09-03T06:05:53Z"
+  }
+}

@@ -20,7 +20,13 @@
     "D25-R",
     "D25-W1",
     "D25-W2",
-    "D25-W1b"
+    "D25-W1b",
+    "D25-PIN1",
+    "D25-PIN2",
+    "D25-PIN3",
+    "D25-PIN4",
+    "D25-PIN5",
+    "D25-PIN7"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs",

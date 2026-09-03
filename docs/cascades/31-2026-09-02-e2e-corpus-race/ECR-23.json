@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the readiness bound is locked by a check that lives in the tree and runs in the tier",
   "objective": "SEAM: the SETTLED_SUMMARY readiness bound shipped by ECR-21, and the absence of anything in the repository that fails when it is removed. THE PROPERTY IS CORRECT AND UNLOCKED - that distinction is the entire droplet. ECR-21 bounded the readiness term with a negative lookahead so a longer word beginning with the readiness word cannot read as settled, and it PROVED that with an oracle that reads the pattern bytes out of each spec file and exercises both directions. But that oracle lives in EPHEMERAL SESSION SCRATCH: it is not in the repository, not in docs/evidence/, and not in any suite. A ranged search for its name across the tree returns exactly one hit, inside a cascade record. AND THE TIER STAYS GREEN UNDER THE REVERTED BOUND BY DESIGN, because the component emits only two readiness literals today, so the browser tier cannot see this defect at all. PUT TOGETHER: REVERTING THE BOUND TODAY REDDENS NOTHING IN ANY GATE. A future edit that drops the lookahead - or a refactor that rewrites the constant - passes every check this repository runs. THIS IS THE SAME LESSON ECR-20 ALREADY PAID FOR when the traces it cited aged out under a retention cap: a retention-capped or session-scoped artifact is NOT durable evidence, and a property whose only proof is outside the tree is unenforced. The fix is small: land a check that lives in the repository, runs under the tier the gate already invokes, and READS THE PATTERN BYTES rather than restating them - a check that hardcodes its own copy of the regex tests the copy and would pass while the specs said something else. This droplet writes no production line.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-21"
@@ -40,5 +40,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "split - proof supported, falsification refuted with three EXECUTED vacuous passes; the check ships but does not lock what it claims. Repaired by ECR-24.",
+    "evidence": [
+      "SPLIT VERDICT. The SHIPPED WORK STANDS and is not reverted: a repository-resident check that reads pattern BYTES rather than restating them, runs under a tier the gate already invokes, and is collected by name nine times in a live-backend run at 25 passed 20 skipped. The tier-blindness premise it rests on was verified AT SOURCE - GraphPage.tsx:297 emits exactly two readiness literals - so the check genuinely covers something no browser test can. WHAT FAILED IS THAT THE CHECK IS ITSELF EVADABLE, which is the precise irony: it was minted because a correct property had no failing test behind it. Three EXECUTED constructions leave it GREEN while the bound is absent or violated, each with a control isolating the cause. ONE: the extractor takes the FIRST textual match and its s flag lets that match start inside a comment, so a bounded example in the existing TSDoc shadows an unbounded real declaration below it. TWO: only the FIRST declaration in a file is read, so a scoped second constant - realistic in an 1100-line spec whose declaration and only use sit 800 lines apart - is unchecked. THREE: new RegExp faithfully reproduces a g or y flag, which makes test() stateful, so lastIndex carry-over returns false without evaluating and a genuinely violating pattern passes; the same body without the flag goes RED. Acceptance clause 1 is falsified. Plus MAJOR: the spec-file list ENUMERATES three files where it must range over the directory, found independently by BOTH lenses, and the rejected-suffix set samples two points of an infinite class. DL-140: the falsification lens was Opus, not the cross-family lens; Sol is usage-limited until 2026-09-06. Declared. Evidence: docs/evidence/ECR_23_FALSIFICATION.txt"
+    ],
+    "ts": "2026-09-02"
+  }
 }

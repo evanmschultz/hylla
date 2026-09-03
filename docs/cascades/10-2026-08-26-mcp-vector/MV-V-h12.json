@@ -1,0 +1,48 @@
+{
+  "id": "MV-V-h12",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the boundary line must carry the token and nothing else scannable",
+  "objective": "EIGHTH AND FINAL PLANNED ROUND ON THIS SEAM. If this one's twins refute again, the seam goes to the developer as a design question rather than a ninth repair. h11's WORK STANDS and genuinely advanced things: branch identity is now STRUCTURAL, a tag is embedded per panic and asserted exhaustively, and the substring-of-English defect that failed the previous round is CLOSED - rewording a message is free while dropping its tag reddens. The deleted prose stays deleted. Do not revert any of it. ONE LIVE HOLE, AND IT IS THE ORACLE. The guard asks whether the token's line OPENS with a comment marker. That is NOT the property the docstring claims, which is that a token declared after other text on its line is refused. A boundary line reading marker, then prose containing a backticked wire name, then the token, PASSES: the prefix does open with the marker, so nothing panics, and the prose to the LEFT of the token is discarded silently. That discarded text is a comment-opening line - EXACTLY the form the span scanner reads - so a FABRICATED WIRE NAME placed left of the token on the boundary line escapes the registry assertion completely. Both production files put their prose to the RIGHT, so nothing trips today; this is a live hole, not a broken build. THE PREDICATE MUST BE: between the line start and the token there is optional whitespace, the comment marker, and optional whitespace - and NOTHING ELSE. That permits the production form, marker-space-token, and refuses marker-prose-token. THE MESSAGE MUST SPLIT, because one message is currently false for two inputs that reach it. A line that does NOT open with a comment marker is a different cause from a line that does but carries prose before the token: a whitespace-only prefix on the token's own line, and a file containing nothing but the token, both reach the mid-line branch today and its message says text precedes the token when none does. Give each cause its own variant, its own tag and its own true message, and a fixture row each. NOTE MY OWN DEFECT SO IT IS NOT REPEATED: my previous acceptance clause named a token behind a whitespace-only prefix and the builder reasonably mapped it to the blank-prefix row, which is a LEADING NEWLINE ON A PRIOR LINE reaching a different branch. The case my clause named has never had a row. LOCK THE VARIANT LIST. The list backing the exhaustive loop is a hand-maintained literal with no lock: the marker function's match forces a compile error when a variant is added, but the list does not, so a new variant plus a branch omitting its tag plus a fixture row PASSES VACUOUSLY - the exact property the enum exists to prevent. Add a test containing an EXHAUSTIVE match over the variants that asserts each is present in the list, so adding a variant fails to COMPILE until the list is updated. ALSO: the baseline figure in the record is stale by one - HEAD carried 480 tests, not 479, because three were removed and two added. Reconcile against 479 as the CURRENT worktree count and say so. RE-DERIVE EVERY COORDINATE; this file has been measured at eight different lengths. paths now include the two sibling files carrying the boundary declarations, because the previous round had to touch them and its paths did not name them - that was a plan defect, mine.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/error.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: a boundary line carrying the comment marker, then prose containing a backticked wire name, then the token, is REFUSED. A fixture row exercises it, and the prose left of the token can no longer be discarded unscanned.",
+    "GUARD: each refusal cause has its own variant, tag and message, and every message is TRUE of every input reaching its branch - including a whitespace-only prefix on the token's own line and a file containing nothing but the token, each with its own fixture row.",
+    "GUARD: the variant list is LOCKED by an exhaustive match, so adding a variant without adding it to the list fails to COMPILE rather than passing vacuously.",
+    "GUARD: the production form - marker, space, token, then trailing prose to the RIGHT - still works, and both sibling files still declare their boundary successfully.",
+    "GUARD: no production logic changes beyond the boundary comment lines, no helper deleted in an earlier round returns, and every retained docstring sentence still has a named assertion that would redden."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, reconciling against the CURRENT worktree baseline of 479 passed 0 skipped with every difference attributed BY TEST NAME.",
+    "FALSIFIER ONE, MUST BE RUN AND MUST GO RED, and it is the acceptance instrument: write a backticked fabricated wire name to the LEFT of the token on a fixture's boundary line and confirm the new guard REFUSES it. That construction is GREEN today and silently escapes the registry assertion, which is the whole finding.",
+    "FALSIFIER TWO, MUST BE RUN AND MUST GO RED: swap any refusal message for another branch's wording and confirm the exhaustive tag loop reddens - this must keep working after the variant list is locked.",
+    "FALSIFIER THREE, MUST FAIL TO COMPILE: add a variant to the enum without adding it to the list, and confirm the exhaustive match refuses to build rather than the suite passing."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

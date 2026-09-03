@@ -1,0 +1,51 @@
+{
+  "id": "ECR-24",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the readiness-bound check reads the shipped declaration, all of them, and asserts statelessly",
+  "objective": "REPAIRS ECR-23, which SPLIT. THE SHIPPED CHECK STANDS - it reads pattern bytes rather than restating them, runs under the tier the gate invokes, and covers something no browser test can, because the component emits only two readiness literals so the tier is blind to this defect by construction. Do not revert it. WHAT FAILED IS THE IRONY: the check minted to lock an unlocked property is ITSELF EVADABLE, and three constructions were EXECUTED green with controls isolating each cause. ORACLE ONE, statefulness, and it is a one-character class of bug: the extractor rebuilds the pattern with its ORIGINAL FLAGS, so a g or y flag makes test() stateful and lastIndex carries across the probes - the first rejection probe then returns false WITHOUT EVALUATING, and a genuinely violating pattern passes. The same body without the flag goes RED. Strip g and y when rebuilding, or reset lastIndex before every probe. Note the reject leg is ALREADY HALF DEAD whenever any such flag is present. ORACLE TWO, first-match shadowing: the extractor takes the FIRST textual match in the file and its dotall flag lets that match begin inside a COMMENT. All three specs already carry a doc block describing the pattern in prose, so a bounded example added there shadows an unbounded real declaration below it - the check then reads a copy that is not the shipped pattern, which is the exact defect this spec exists to prevent, relocated from the checker into the checked file. ORACLE THREE, one declaration per file: only the first is read, so a scoped second constant is unchecked - realistic in an eleven-hundred-line spec whose declaration and only use sit eight hundred lines apart. Detect and REFUSE a second declaration rather than silently preferring one. ALSO RANGE WHERE THE CHECK CURRENTLY ENUMERATES, found by BOTH lenses independently: the spec-file list is a literal three-element array, so a fourth spec declaring the constant is silently unlocked. Range over the spec directory, keep every file whose source declares it, AND ASSERT THE SURVIVING COUNT IS NON-ZERO - a ranged form that matches nothing is vacuous, which is the failure mode of the thing being fixed. The rejected-suffix set likewise samples two points of an infinite class; generate the suffixes rather than listing them. OUT OF SCOPE, record it and move on: the patterns claim a second property, a backreference binding rendered to nodes in one snapshot, which this check does not lock at all.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "ECR-23"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: a pattern carrying a g or y flag is evaluated STATELESSLY, so a body that genuinely admits a longer word beginning with the readiness word FAILS the check regardless of flags. A test asserts this directly rather than relying on flagless bodies.",
+    "GUARD: a declaration appearing inside a comment cannot be mistaken for the shipped declaration, and a file containing a second declaration of the constant FAILS LOUD naming the file rather than silently preferring one.",
+    "GUARD: the set of checked spec files is DERIVED from the spec directory by reading which files declare the constant, and the check FAILS if that derived set is empty.",
+    "GUARD: the rejected-suffix assertions are GENERATED over a character range rather than listing two examples, and the accepted terminator class is stated as a property.",
+    "GUARD: every property ECR-23 already held still holds - rename, reformat, concatenated construction and truncated capture all still fail loud, and the check still depends on nothing but bytes on disk."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 70,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "From app/: pnpm exec tsc --noEmit -p tsconfig.e2e.json, then playwright test over the settled-summary spec and the three specs it reads, against the REAL backend. Report counts and named tests, and NAME every skipped tier - a green run is not evidence for the specs that self-skip on an absent corpus.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, three separate mutations, each to a SPEC and never to the check: add a g flag to a bounded pattern; add a bounded example into a doc comment above an unbounded declaration; add a second scoped declaration. Each must turn the check RED, and each is GREEN today, which is what makes them real discrimination checks.",
+    "Verify the ranged file-discovery against the tree: adding a fourth spec that declares the constant must bring it under the check without editing the check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "split - proof supported, falsification refuted with 2 BLOCKING; the fix for enumeration introduced a silent skip, and a fourth unlocked instance exists at HEAD. Repaired by ECR-25.",
+    "evidence": [
+      "SPLIT VERDICT, and the lesson is sharper than the defect. THE SHIPPED WORK STANDS and is a genuine advance on ECR-23: ranging is real and was proven by an instrument worth reusing - rg for a spec filename over the check returns zero hits while the run emits tests named after those files, so the names came from the directory read; statelessness is closed by execution; suffixes are generated in both directions. Do not revert. WHAT FAILED IS TWOFOLD. FIRST, THE CHECK BINDS A NAME RATHER THAN THE PROPERTY, and a fourth instance of the readiness bound exists at HEAD that it cannot see - an anonymous inline regex in graph-scale, whose own docstring claims the very property, load-bearing for the FE3b camera acceptance, and doubly blind because that spec self-skips on the absent corpus. SECOND, AND THIS IS THE INSTRUCTIVE ONE: THE FIX FOR ENUMERATION INTRODUCED A SILENT SKIP. The directory read pre-filters to files that declare, which makes the no-declaration throw unreachable dead code, so any mutation that stops a file matching removes it from the set instead of failing - the test vanishes, totals fall, and the run stays green, while the docstring asserts the opposite. Ranging without a fixed expectation is not stronger than enumeration; it is differently blind. ECR-25 must bind the PROPERTY and must make a file that stops declaring LOUD."
+    ],
+    "ts": "2026-09-03"
+  }
+}

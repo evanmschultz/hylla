@@ -1,0 +1,46 @@
+{
+  "id": "D25-A3i-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof lens on D25-A3i oracle-must-fire",
+  "objective": "Grade D25-A3i, which closes the structural defect underneath four prior rounds: NOTHING IN THE LANDED SUITE EVER OBSERVED THE LEAK ORACLE FIRING, so a stub returning None passed all 43 tests. It lands a witness test asserting the oracle returns SOME with an exact witness, built from a synthetic rendering carrying a suffix of the stored element the caller never presented, plus a premise that the whole-element check stays GREEN on that same rendering so the gram scan is shown strictly sharper rather than merely redundant. It replaces the empty-request assert with a SHORT-request guard covering the vacuity where a request under three bytes makes the disjointness premise unable to fire while the subtraction still removes occurrences. It corrects the UTF-8 wording at THREE sites. And it converts both vocabulary constants to fragment SETS carrying the derived Debug punctuation, scanned fragment-by-fragment, eliminating the synthetic joins the continuation syntax introduced. VERIFY BY EXECUTION. The suite is 44 passed 0 skipped against a 43 baseline, the single difference by name being the new witness test. The builder reports falsifier one RED - stubbing the scan body yields one failure, exactly the witness test - and falsifier two RED at the guard, having FIRST proven the vacuity is real. It also corrected its own probe mid-flight after an initial request byte left a gram intact. Re-run what your persona permits and label anything you cannot execute ANALYTIC. THE ORCHESTRATOR HAS RUN fmt, which required rewrapping ten lines and has been APPLIED, plus clippy clean and the suite green after - so coordinates in the builder report are stale; re-derive all of them.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3i"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "The witness test exists, asserts an exact witness, and stubbing the scan body turns it RED - verify that the stub mutation is genuinely caught rather than accepting the report.",
+    "The short-request guard covers the empty case as well, and its message names the real cause.",
+    "The UTF-8 wording is TRUE at all three sites: zero graded windows only for an element built entirely of two-byte and four-byte scalars, and a three-byte scalar is itself one graded window.",
+    "The vocabulary fragment sets carry the punctuation the derived Debug renders and introduce no synthetic join."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime unfiltered, reconciling 44 passed 0 skipped BY TEST NAME against the 43 baseline.",
+    "Re-derive every coordinate; the file is now about 1537 lines and rustfmt has moved things since the builder reported.",
+    "Do NOT run clippy or fmt - the orchestrator has run both clean."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A3i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

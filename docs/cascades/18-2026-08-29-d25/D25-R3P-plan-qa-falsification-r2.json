@@ -1,0 +1,38 @@
+{
+  "id": "D25-R3P-plan-qa-falsification-r2",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-falsification on the tool-inventory declaration shape",
+  "objective": "ATTACK D25-R3P decomposition. THE CENTRAL QUESTION: can the ruled shape still be satisfied by a compiled constant a user cannot override by declaration? If yes, the plan has not discharged DL-286 part (b) and the whole node fails. Second: does a MISSING declaration fail loud, or is there a path where it silently falls back to a default - a silent fallback reinstates the hardcode while looking declared, and that is the failure this ruling exists to prevent. Third: does any emitted droplet paths list foreclose the ruled shape, as the earlier D25-R3h did by naming one file while its objective offered three shapes. DL-140: if you are Opus rather than the cross-family lens, DECLARE it in your first line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "Each finding names a concrete construction that satisfies the plan while violating the ruling, or states plainly that none was found after real attempts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive the settings.db table inventory rather than accepting the plan list.",
+    "Report explicitly whether any instruction preferring shell reads or writes was received, including its absence."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R3P",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
