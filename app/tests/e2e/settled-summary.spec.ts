@@ -33,29 +33,42 @@ import { expect, test } from "@playwright/test";
  * FAILS. Enumeration is recursive and filters on nothing — every non-directory
  * entry is bookkept, so no extension or nesting escapes it.
  *
- * `READINESS_CLAIM` IS A ONE-WAY TRIPWIRE, NOT A SELECTOR. It runs only over
- * files declared `not-readiness`, and only to fail them. It reads RAW bytes, not
- * `scan()` output, so it neither shares that tokenizer's blind spot nor needs the
- * file to be parseable TypeScript — comments and prose count, which for a probe
- * that can only ADD failures is the safe direction. It still misses any readiness
- * assertion spelled without both literal words, or spread past its forty-character
- * single-line window; it under-approximates by construction, a non-match is
- * evidence of nothing, and nothing here reads it as such. Totality comes from
- * `LEDGER`, never from this.
+ * `READINESS_CLAIM` IS A ONE-WAY TRIPWIRE, NOT A SELECTOR. It runs over EVERY
+ * non-fixture entry and only ever adds failures. Over a `not-readiness` file it
+ * reads RAW bytes — comments and prose count, and the file declares none, so the
+ * permitted residue is empty. Over a CLAIMANT it reads the comment-stripped code
+ * ITSELF and discounts only a hit some recovered literal WHOLLY contains,
+ * because a claimant's own matcher and the comments explaining it are readiness
+ * text by construction and would otherwise drown the signal. BLANKING THE
+ * LITERAL INSTEAD DESTROYS THE HIT THAT STRADDLES IT: one word leaves with the
+ * span, the other survives outside, and the pair is never adjacent in what the
+ * sweep reads. Sweeping the code and classifying by span surfaces that hit
+ * rather than losing it, which is the only direction a special case may move.
  *
- * HOW MANY MATCHERS A CLAIMANT SHIPS IS DECLARED, NOT COUNTED. Readability is
- * not a property the scanner can demand: a matcher rewritten as `new RegExp`
- * over concatenated pieces stops being recovered at all, and a mere floor of one
- * keeps the file green while a sibling literal carries the count. Each claimant
- * therefore declares its exact number of readable readiness literals and the
- * recovered count is reconciled against it, so losing one of several FAILS
- * naming the file and adding one without declaring it fails the same way.
+ * WHAT A CLAIMANT MAY SAY IS DECLARED, NOT RECOGNISED. Recognising whether a
+ * fragment of code asserts readiness is undecidable, so nothing here tries.
+ * Instead every claimant declares BOTH its exact number of readable readiness
+ * literals AND the exact readiness text its literals do not account for — error
+ * messages, log lines, ordinary prose in strings. Both are reconciled in both
+ * directions. An assertion smuggled past the tokenizer, such as
+ * `toContain("renderer: ready")` or a `new RegExp` over pieces, leaves residue
+ * no literal covers and FAILS naming the file; changing it back requires editing
+ * `LEDGER`, which is a visible declaration, not a silent edit.
  *
- * TIER, STATED HONESTLY: this makes the SIZE of a claimant's readiness set total
- * by declaration, and every recovered member is bound-checked. It does NOT make
- * the set's IDENTITY total. A file that hides its real matcher in an unreadable
- * construction AND adds a bounded readable decoy holds the count and escapes;
- * nothing here sees that, and no assertion below pretends to.
+ * BOTH INSTRUMENTS ARE KEPT BECAUSE NEITHER SUBSUMES THE OTHER. The residue
+ * check cannot see a matcher DELETED outright — it leaves no text — and the
+ * count cannot see a matcher ADDED in a form it never recovers.
+ *
+ * TIER, STATED HONESTLY: `LEDGER` makes the FILE set total, and within a
+ * claimant every recovered literal is bound-checked and every unaccounted
+ * readiness BYTE is declared. What remains uncovered is readiness asserted
+ * without both literal words inside `READINESS_CLAIM`'s forty-character
+ * single-line window: split across lines, assembled at runtime from fragments,
+ * routed through a variable or a computed property, or spelled in any encoding
+ * that never puts those bytes near each other. THAT SET IS NOT ENUMERABLE HERE
+ * and this file does not pretend otherwise — enumerating it is recognising
+ * arbitrary computation, which is the reason the checks below are bookkeeping
+ * rather than recognition. A non-match remains evidence of nothing.
  *
  * The pattern bytes are READ OUT OF each file rather than restated: a copy held
  * here would test the copy and stay green while the specs said something else.
@@ -73,21 +86,29 @@ import { expect, test } from "@playwright/test";
 const SPEC_DIR = import.meta.dirname;
 
 /**
- * `claimant(n)` = asserts renderer readiness through exactly `n` readable regex
- * literals, each bound below.
+ * `claimant(n, …)` = asserts renderer readiness through exactly `n` readable
+ * regex literals, each bound below, and carries exactly the listed readiness
+ * text outside them.
  * `fixture` = holds readiness bytes that are test material, not shipped matchers.
  * `not-readiness` = declared to assert none; the tripwire fails it if raw bytes
  * say otherwise.
  */
 type Disposition = Claimant | "fixture" | "not-readiness";
 
-/** Carries the declared count; the reconciliation below is what buys the bound. */
+/** Both reconciliations are what buy the bound; see the header for why both. */
 interface Claimant {
   readonly matchers: number;
+  /**
+   * Every `READINESS_CLAIM` hit in the code that no recovered literal wholly
+   * contains, deduped and sorted. A hit reaching out of a literal into live
+   * code lands here — it is exactly the form a blanking sweep cannot see. Each
+   * entry is text a reviewer read and judged to assert nothing.
+   */
+  readonly unaccounted: readonly string[];
 }
 
-function claimant(matchers: number): Claimant {
-  return { matchers };
+function claimant(matchers: number, unaccounted: readonly string[] = []): Claimant {
+  return { matchers, unaccounted };
 }
 
 function isClaimant(disposition: Disposition): disposition is Claimant {
@@ -106,7 +127,12 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
   "graph-nav-breakpoints.spec.ts": "not-readiness",
-  "graph-scale.spec.ts": claimant(2),
+  // Second entry: a `rendererReady` identifier reaching into the matcher that
+  // follows it. Its own bytes are the matcher's; the reaching half asserts nothing.
+  "graph-scale.spec.ts": claimant(2, [
+    "renderer not ready",
+    "rendererReady: /renderer:\\s*ready",
+  ]),
   "graph.spec.ts": claimant(1),
   "hover-sweep.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
@@ -142,9 +168,9 @@ const FOREIGN = "settling";
 const WORD_CHARACTER = /[\w-]/;
 
 /**
- * Bounded single-line proximity probe: both literal words, within forty
- * characters, on one line of comment-stripped code. It decides NOTHING — see the
- * header: it runs only over `not-readiness` entries and only to fail them.
+ * Bounded single-line proximity probe: both literal words within forty
+ * characters on one line. It SELECTS nothing — it only ever adds failures, over
+ * `not-readiness` raw bytes and over claimant residue alike.
  */
 const READINESS_CLAIM = /renderer[^\n]{0,40}?ready/;
 
@@ -204,9 +230,22 @@ function readRegex(source: string, start: number): RegexSpan | null {
   return { body, flags: source.slice(i + 1, end), end };
 }
 
+/** Half-open `code` offsets of one recovered literal, delimiters and flags included. */
+interface LiteralSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
 interface Scanned {
   /** Comments removed, line structure preserved; every other byte verbatim. */
   readonly code: string;
+  /**
+   * Where each recovered literal sits in `code`. The sweep reads `code` itself
+   * and consults these, so a literal's own bytes are discounted WITHOUT being
+   * removed: a claimant's matcher is not a hit, and a hit half inside it still
+   * is one.
+   */
+  readonly literals: readonly LiteralSpan[];
   readonly patterns: readonly RegExp[];
 }
 
@@ -218,6 +257,12 @@ interface Scanned {
  */
 function scan(source: string, file: string): Scanned {
   const code: string[] = [];
+  let offset = 0;
+  const emit = (text: string): void => {
+    code.push(text);
+    offset += text.length;
+  };
+  const literals: LiteralSpan[] = [];
   const patterns: RegExp[] = [];
   const nesting: Array<{ template: boolean; depth: number }> = [];
   let prev = "";
@@ -230,22 +275,22 @@ function scan(source: string, file: string): Scanned {
 
     if (top?.template) {
       if (c === "\\") {
-        code.push(source.slice(i, i + 2));
+        emit(source.slice(i, i + 2));
         i += 2;
       } else if (c === "`") {
         nesting.pop();
-        code.push(c);
+        emit(c);
         i += 1;
         prev = c;
         word = "";
       } else if (c === "$" && source[i + 1] === "{") {
         nesting.push({ template: false, depth: 0 });
-        code.push("${");
+        emit("${");
         i += 2;
         prev = "{";
         word = "";
       } else {
-        code.push(c);
+        emit(c);
         i += 1;
       }
       continue;
@@ -259,7 +304,7 @@ function scan(source: string, file: string): Scanned {
     if (c === "/" && source[i + 1] === "*") {
       const close = source.indexOf("*/", i + 2);
       if (close < 0) throw new Error(`${file}: unterminated block comment`);
-      for (const ch of source.slice(i, close + 2)) if (ch === "\n") code.push("\n");
+      for (const ch of source.slice(i, close + 2)) if (ch === "\n") emit("\n");
       i = close + 2;
       continue;
     }
@@ -270,7 +315,7 @@ function scan(source: string, file: string): Scanned {
       while (i < source.length && source[i] !== c) i += source[i] === "\\" ? 2 : 1;
       if (i >= source.length) throw new Error(`${file}: unterminated string literal`);
       i += 1;
-      code.push(source.slice(start, i));
+      emit(source.slice(start, i));
       prev = c;
       word = "";
       continue;
@@ -278,7 +323,7 @@ function scan(source: string, file: string): Scanned {
 
     if (c === "`") {
       nesting.push({ template: true, depth: 0 });
-      code.push(c);
+      emit(c);
       i += 1;
       prev = c;
       word = "";
@@ -288,7 +333,9 @@ function scan(source: string, file: string): Scanned {
     if (c === "/" && regexMayStart(prev, word)) {
       const span = readRegex(source, i);
       if (span) {
-        code.push(source.slice(i, span.end));
+        const start = offset;
+        emit(source.slice(i, span.end));
+        literals.push({ start, end: offset });
         try {
           patterns.push(new RegExp(span.body, span.flags));
         } catch (cause) {
@@ -306,7 +353,7 @@ function scan(source: string, file: string): Scanned {
       else if (c === "}") {
         if (top.depth === 0) {
           nesting.pop();
-          code.push(c);
+          emit(c);
           i += 1;
           prev = c;
           word = "";
@@ -316,7 +363,7 @@ function scan(source: string, file: string): Scanned {
       }
     }
 
-    code.push(c);
+    emit(c);
     i += 1;
     if (!/\s/.test(c)) {
       prev = c;
@@ -324,7 +371,7 @@ function scan(source: string, file: string): Scanned {
     }
   }
 
-  return { code: code.join(""), patterns };
+  return { code: code.join(""), literals, patterns };
 }
 
 function sourceOf(file: string): string {
@@ -363,12 +410,38 @@ function declaredAs(disposition: "fixture" | "not-readiness"): string[] {
     .sort();
 }
 
-/** Each claimant paired with the matcher count its entry declares. */
-function claimants(): Array<readonly [string, number]> {
+/** Each claimant paired with everything its entry declares. */
+function claimants(): Array<readonly [string, Claimant]> {
   return Object.entries(LEDGER)
     .filter((entry): entry is [string, Claimant] => isClaimant(entry[1]))
-    .map(([file, disposition]) => [file, disposition.matchers] as const)
+    .map(([file, disposition]) => [file, disposition] as const)
     .sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+/**
+ * Readiness text no recovered literal wholly contains, deduped and sorted.
+ * Starts are stepped one byte at a time rather than resumed past each hit: a
+ * hit a literal accounts for must not consume the bytes a straddling one needs,
+ * or accounting would again decide what is visible. Comments are out of scope —
+ * a comment asserts nothing, and requiring every explanatory sentence to be
+ * declared would bury the one hit that matters.
+ */
+function unaccountedReadiness(scanned: Scanned): string[] {
+  const sweep = new RegExp(READINESS_CLAIM.source, "g");
+  const surfaced: string[] = [];
+  let from = 0;
+  while (from < scanned.code.length) {
+    sweep.lastIndex = from;
+    const hit = sweep.exec(scanned.code);
+    if (hit === null) break;
+    const start = hit.index;
+    const end = start + hit[0].length;
+    if (!scanned.literals.some((span) => span.start <= start && end <= span.end)) {
+      surfaced.push(hit[0]);
+    }
+    from = start + 1;
+  }
+  return [...new Set(surfaced)].sort();
 }
 
 /**
@@ -415,7 +488,7 @@ test("settled-summary ledger covers the spec directory", () => {
   const declaredClaimants = claimants();
   expect(declaredClaimants.length, "no claimant declared; this check would assert nothing").toBeGreaterThan(0);
   expect(
-    declaredClaimants.filter(([, count]) => count < 1).map(([file]) => file),
+    declaredClaimants.filter(([, declared]) => declared.matchers < 1).map(([file]) => file),
     "claimants declaring no matcher; the bound would assert nothing about them",
   ).toEqual([]);
 });
@@ -433,12 +506,19 @@ test("no not-readiness file reads renderer readiness", () => {
 });
 
 for (const [file, declared] of claimants()) {
+  test(`settled-summary readiness text is accounted for in ${file}`, () => {
+    expect(
+      unaccountedReadiness(scan(sourceOf(file), file)),
+      `${file}: readiness text no recovered regex literal accounts for. An assertion the tokenizer cannot recover — \`toContain\`, \`new RegExp\` over pieces — lands here rather than passing unseen. Declare it in LEDGER only if it asserts nothing`,
+    ).toEqual([...declared.unaccounted]);
+  });
+
   test(`settled-summary readiness bound holds in ${file}`, () => {
     const readiness = scan(sourceOf(file), file).patterns.filter(readsReadiness);
     expect(
       readiness.length,
-      `${file}: LEDGER declares ${declared} readable readiness literal(s); a matcher the scanner cannot read, such as \`new RegExp\` over pieces, leaves this count rather than failing on its own`,
-    ).toBe(declared);
+      `${file}: LEDGER declares ${declared.matchers} readable readiness literal(s); a deleted matcher lands here, leaving no residue for the accounting check above`,
+    ).toBe(declared.matchers);
     for (const pattern of readiness) {
       expect(violations(pattern), `${file}: /${pattern.source}/${pattern.flags}`).toEqual([]);
     }
