@@ -1941,76 +1941,128 @@ mod tests {
     /// itself, and that is a hard failure rather than a silent move.
     const SCAN_BOUNDARY: &str = "HYLLA_DOC_SCAN_END";
 
-    /// Why a boundary declaration is unusable.
+    /// Why a boundary declaration is unusable — variants, tags and panic bodies
+    /// from ONE declaration.
     ///
-    /// Each panic carries its variant's [`Self::marker`], so a fixture row names
-    /// a BRANCH rather than a phrase of English: rewording a message cannot make
-    /// it read as another branch's cause.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum UnusableBoundary {
-        Absent,
-        Duplicated,
-        MidLine,
-        NoProseAbove,
+    /// A cause absent from these rows is not a variant, so mentioning it fails
+    /// to compile; and [`UnusableBoundary::ALL`] expands from these rows too, so
+    /// there is no second list to fall out of. Omission is INEXPRESSIBLE rather
+    /// than detected — two enumerations agreeing would prove nothing beyond one
+    /// hand having written both.
+    ///
+    /// Each panic body is composed with its variant's [`UnusableBoundary::marker`]
+    /// appended, so a fixture row names a BRANCH rather than a phrase of English.
+    ///
+    /// RESIDUAL, open: a guard site and its fixture cause column are two hand
+    /// written spellings of one pairing, reconciled against each other — so
+    /// editing ONE of them reddens, while editing BOTH to agree passes. This
+    /// declaration covers the cause INVENTORY, never that pairing.
+    macro_rules! unusable_boundary {
+        ($($variant:ident => $tag:literal, $body:literal;)+) => {
+            #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+            enum UnusableBoundary { $($variant,)+ }
+
+            impl UnusableBoundary {
+                /// Every cause. Expanded from the variant rows themselves, so it
+                /// is complete BY CONSTRUCTION — completeness is not a property
+                /// a test needs to check. What it does NOT buy is provocation:
+                /// reaching a cause is bought by reconciling the fixture table
+                /// against this list. The panic BODY stays unasserted either way.
+                const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+                /// The tag its panic message carries, bracket-delimited: the
+                /// brackets are what discriminate, so a tag occurring inside
+                /// another branch's English still cannot read as this branch.
+                fn marker(self) -> String {
+                    let tag = match self { $(Self::$variant => $tag,)+ };
+                    format!("[{SCAN_BOUNDARY}:{tag}]")
+                }
+
+                /// The whole panic text: the file, why the declaration is
+                /// unusable, and the tag.
+                fn message(self, path: &str) -> String {
+                    let body = match self { $(Self::$variant => format!($body),)+ };
+                    format!("{path} {body} {}", self.marker())
+                }
+            }
+        };
     }
 
-    impl UnusableBoundary {
-        const ALL: &'static [Self] = &[
-            Self::Absent,
-            Self::Duplicated,
-            Self::MidLine,
-            Self::NoProseAbove,
-        ];
-
-        /// The tag its panic message carries. No tag is a substring of another,
-        /// so presence discriminates.
-        fn marker(self) -> String {
-            let tag = match self {
-                Self::Absent => "absent",
-                Self::Duplicated => "duplicated",
-                Self::MidLine => "mid-line",
-                Self::NoProseAbove => "no-prose-above",
-            };
-            format!("[{SCAN_BOUNDARY}:{tag}]")
-        }
+    unusable_boundary! {
+        Absent => "absent",
+            "declares no `{SCAN_BOUNDARY}`, so where its shipped prose ends is \
+             unknown and the wire names it claims go unchecked";
+        Duplicated => "duplicated",
+            "declares `{SCAN_BOUNDARY}` more than once, so which one ends its \
+             shipped prose is ambiguous";
+        NotComment => "not-comment",
+            "declares `{SCAN_BOUNDARY}` on a line that opens no `//` comment, so \
+             the declaration is not written in the form the region reader \
+             recognises";
+        MidLine => "mid-line",
+            "declares `{SCAN_BOUNDARY}` after prose on its comment line, so the \
+             line-granular cut would discard prose sitting ABOVE the declaration \
+             — and a `//`-opening line is what the span scanner reads, so a wire \
+             name written there would go unchecked";
+        NoProseAbove => "no-prose-above",
+            "declares `{SCAN_BOUNDARY}` above all of its prose, so its shipped \
+             region holds no prose to read and every wire name it claims is \
+             scanned over nothing";
     }
 
     /// The region of `src` whose wire-name claims are checked: the bytes above
     /// the line where the file declares [`SCAN_BOUNDARY`].
     ///
-    /// A file that declares it zero times, more than once, mid-line, or with
-    /// nothing but whitespace above it panics here naming that file.
+    /// A file that declares it zero times, more than once, on a line opening no
+    /// `//` comment, after prose on its comment line, or with nothing but
+    /// whitespace above it panics here naming that file.
     ///
-    /// The cut is line-granular, so a token declared after other text on its
-    /// line would silently discard that text; such a declaration is refused
-    /// instead. Emptiness is judged on the REGION, not on the declaration's line
-    /// number: a token one blank line down cuts a region of whitespace.
+    /// Which spellings left of the token this accepts, and which it refuses, is
+    /// specified by the two fixture tables that exercise it —
+    /// [`every_row_of_the_accepted_comment_form_table_declares_a_usable_boundary`]
+    /// and [`a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it`].
+    /// Read the rows; prose about them rots, and the rows are machine-checked.
+    ///
+    /// The cut is line-granular, so prose left of the token would sit above the
+    /// declaration on a `//`-opening line — the form [`backticked_spans`] reads
+    /// — and a wire name written there would escape the registry check. That is
+    /// WHY [`UnusableBoundary::MidLine`] refuses such a line here instead of
+    /// cutting it. Prose to the RIGHT is below the declaration and unscanned by
+    /// intent.
+    ///
+    /// Emptiness is judged on the REGION, not on the declaration's line number:
+    /// a token one blank line down cuts a region of whitespace.
     fn shipped_region<'a>(path: &str, src: &'a str) -> &'a str {
         let mut declared = src.match_indices(SCAN_BOUNDARY);
         let Some((at, _)) = declared.next() else {
-            panic!(
-                "{path} declares no `{SCAN_BOUNDARY}`, so where its shipped \
-                 prose ends is unknown and the wire names it claims go \
-                 unchecked [{SCAN_BOUNDARY}:absent]"
-            )
+            panic!("{}", UnusableBoundary::Absent.message(path))
         };
         assert!(
             declared.next().is_none(),
-            "{path} declares `{SCAN_BOUNDARY}` more than once, so which one ends \
-             its shipped prose is ambiguous [{SCAN_BOUNDARY}:duplicated]"
+            "{}",
+            UnusableBoundary::Duplicated.message(path)
         );
         let cut = src[..at].rfind('\n').map_or(0, |nl| nl + 1);
+        // `///` and `//!` are read by the span scanner exactly as `//` is, so the
+        // slashes and an inner-doc bang are marker, never prose to discard.
+        let in_comment = src[cut..at].trim_start().strip_prefix("//").map(|rest| {
+            let slashes = rest.trim_start_matches('/');
+            slashes.strip_prefix('!').unwrap_or(slashes)
+        });
         assert!(
-            src[cut..at].trim_start().starts_with("//"),
-            "{path} declares `{SCAN_BOUNDARY}` after other text on its line, so \
-             the cut would discard that text rather than end the region where \
-             the file means to [{SCAN_BOUNDARY}:mid-line]"
+            in_comment.is_some(),
+            "{}",
+            UnusableBoundary::NotComment.message(path)
+        );
+        assert!(
+            in_comment.is_some_and(|rest| rest.trim().is_empty()),
+            "{}",
+            UnusableBoundary::MidLine.message(path)
         );
         assert!(
             !src[..cut].trim().is_empty(),
-            "{path} declares `{SCAN_BOUNDARY}` above all of its prose, so its \
-             shipped region holds no prose to read and every wire name it claims \
-             is scanned over nothing [{SCAN_BOUNDARY}:no-prose-above]"
+            "{}",
+            UnusableBoundary::NoProseAbove.message(path)
         );
         &src[..cut]
     }
@@ -2048,14 +2100,53 @@ mod tests {
         }
     }
 
+    /// The rows below ARE the accepted-spelling specification for
+    /// [`shipped_region`]; the refused shapes are the rows of
+    /// [`a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it`].
+    /// Add a row to change the spec — a sentence generalising over them is what
+    /// keeps going stale.
+    ///
+    /// WHY the doc-comment spellings sit here: [`backticked_spans`] reads a
+    /// `///` or `//!` line as it reads a `//` one, so prose above such a
+    /// declaration is scanned, and refusing the spelling would refuse a
+    /// declaration the oracle covers. The comment opener does not by itself
+    /// decide usability — prose left of the token is refused as
+    /// [`UnusableBoundary::MidLine`] (`fabricated_left_of_token.rs`), and a
+    /// declaration with only whitespace above it as
+    /// [`UnusableBoundary::NoProseAbove`] (`first_line.rs`).
+    #[test]
+    fn every_row_of_the_accepted_comment_form_table_declares_a_usable_boundary() {
+        const SHIPPED: &str = "pub fn shipped() {}\n";
+        for marker in ["//", "///", "////", "//!", "   //", "\t///", "  //!"] {
+            let src = format!("{SHIPPED}{marker} {SCAN_BOUNDARY} why\n#[cfg(test)]\nmod t {{}}\n");
+            assert_eq!(
+                shipped_region("fixture.rs", &src),
+                SHIPPED,
+                "`{marker}` opens a comment the span scanner reads, so it \
+                 declares a usable boundary"
+            );
+        }
+    }
+
     /// A boundary that rots is a scan over the wrong bytes, so an unusable
     /// declaration stops the build and says which file to fix.
     ///
     /// Branch identity is the tag the panic carries, matched against the whole
     /// of [`UnusableBoundary::ALL`]: a message reworded into another branch's
     /// English still cannot read as that branch.
+    ///
+    /// The table's cause column is then reconciled against `ALL`, which buys
+    /// PROVOCATION: a declared cause with no row here would have its branch
+    /// entered by nothing, while still passing the tag sweep by being absent
+    /// from unrelated rows' panics.
+    ///
+    /// UNASSERTED: the English BODY each row declares. [`UnusableBoundary::message`]
+    /// prepends the path and appends the tag, so any check for those two on a
+    /// message it built holds by construction. A body rewritten into a false
+    /// claim passes here.
     #[test]
     fn a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it() {
+        let mut provoked: Vec<UnusableBoundary> = Vec::new();
         for (path, src, cause) in [
             (
                 "registry.rs",
@@ -2073,8 +2164,33 @@ mod tests {
                 UnusableBoundary::Duplicated,
             ),
             (
-                "midline.rs",
+                "trailing_comment.rs",
                 "pub fn shipped() {} // HYLLA_DOC_SCAN_END\nmod t {}\n",
+                UnusableBoundary::NotComment,
+            ),
+            (
+                "whitespace_prefix.rs",
+                "pub fn shipped() {}\n   HYLLA_DOC_SCAN_END\n",
+                UnusableBoundary::NotComment,
+            ),
+            (
+                "token_only.rs",
+                "HYLLA_DOC_SCAN_END",
+                UnusableBoundary::NotComment,
+            ),
+            (
+                "block_comment.rs",
+                "pub fn shipped() {}\n/* HYLLA_DOC_SCAN_END */\n",
+                UnusableBoundary::NotComment,
+            ),
+            (
+                "fabricated_left_of_token.rs",
+                "pub fn shipped() {}\n// see `hylla_bogus` HYLLA_DOC_SCAN_END why\n",
+                UnusableBoundary::MidLine,
+            ),
+            (
+                "doc_comment_prose_left_of_token.rs",
+                "pub fn shipped() {}\n/// see `hylla_bogus` HYLLA_DOC_SCAN_END why\n",
                 UnusableBoundary::MidLine,
             ),
             (
@@ -2088,15 +2204,12 @@ mod tests {
                 UnusableBoundary::NoProseAbove,
             ),
         ] {
+            provoked.push(cause);
             let panic = std::panic::catch_unwind(|| shipped_region(path, src))
                 .expect_err("an unusable boundary declaration is a hard failure");
             let message = panic
                 .downcast_ref::<String>()
                 .expect("the failure panics with a formatted message");
-            assert!(
-                message.contains(path) && message.contains(SCAN_BOUNDARY),
-                "the failure must name the file and the token it wants: {message}"
-            );
             for candidate in UnusableBoundary::ALL {
                 assert_eq!(
                     message.contains(&candidate.marker()),
@@ -2104,6 +2217,14 @@ mod tests {
                     "{path}: expected the {cause:?} tag and no other, got: {message}"
                 );
             }
+        }
+        for cause in UnusableBoundary::ALL {
+            assert!(
+                provoked.contains(cause),
+                "{cause:?} has no fixture row, so its branch is entered by \
+                 nothing and the sweep above passes it by finding its tag \
+                 absent from unrelated rows"
+            );
         }
     }
 
