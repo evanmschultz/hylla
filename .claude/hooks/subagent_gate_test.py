@@ -696,6 +696,42 @@ CASES = [
      "rg -n function .claude/hooks", BUILD, "ALLOW"),
     ("a loop variable named for a mutator is not one",
      "for coproc in a b; do echo $coproc; done", BUILD, "ALLOW"),
+    # `a b` is harmless whatever the walker does with it, so the case above
+    # survived while the first loop WORD was still yielded as a command. A
+    # NON-benign value is what makes the class consultation the reason it
+    # passes.
+    ("a loop VALUE named for a mutator is data too",
+     "for coproc in tee rm; do echo $coproc; done", BUILD, "ALLOW"),
+
+    # --- A DATA WORD AFTER A COMPOUND HEAD IS NOT A COMMAND WORD. Each was
+    # reproduced DENYING against the real hook: a loop variable, a loop value,
+    # a case subject and a conditional operand are data to POSIX and to bash,
+    # and a gate that refuses ordinary work is routed around rather than fixed.
+    ("a loop variable named for the forge",
+     'for git in a b; do echo "$git"; done', BUILD, "ALLOW"),
+    ("a case subject named for the forge",
+     "case git in x) echo ok;; esac", BUILD, "ALLOW"),
+    ("a conditional operand named for the forge",
+     "[[ git == value ]]", BUILD, "ALLOW"),
+    ("loop VALUES that name a forge subcommand",
+     'for coproc in git push; do echo "$coproc"; done', BUILD, "ALLOW"),
+    ("select word list naming a forge subcommand",
+     'select coproc in git push; do echo "$coproc"; done', BUILD, "ALLOW"),
+    # The boundary MOVES rather than only widening: a command genuinely in
+    # command position after a compound head is still judged, and the classes
+    # where a command legitimately follows keep position OPEN.
+    ("a do body after a data-taking head is still scanned",
+     'for git in a b; do git push; done', BUILD, "DENY"),
+    ("a case arm under a forge-named subject is still scanned",
+     "case git in x) git push;; esac", BUILD, "DENY"),
+    ("a then body after a conditional is still scanned",
+     "if [[ git == value ]]; then git push; fi", BUILD, "DENY"),
+    ("a write in a do body after a data-taking head",
+     'for git in a b; do tee HYLLA.md; done', BUILD, "DENY-MECHANISM"),
+    ("a write in a case arm under a forge-named subject",
+     "case git in x) tee HYLLA.md;; esac", BUILD, "DENY-MECHANISM"),
+    ("a write in a then body after a conditional",
+     "if [[ git == value ]]; then tee HYLLA.md; fi", BUILD, "DENY-MECHANISM"),
     # Each non-builder unconfined persona is named LITERALLY: confining one by
     # omission disables the work it is assigned. cas_probe executes GF-P1.
     ("cas_probe runs python3", "python3 -B probe.py", "cas_probe", "ALLOW"),
@@ -1604,9 +1640,36 @@ def _keyword_partition():
     return "ONCE", ""
 
 
+# The reserved-word set the classes must reconstruct, held INDEPENDENTLY of the
+# code it grades: a literal read out of the classes could not detect a word
+# dropped from all of them, because it would drop with it.
+RESERVED_WORDS = frozenset({
+    "!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else",
+    "esac", "fi", "for", "function", "if", "in", "select", "then", "until",
+    "while",
+})
+
+
+def _keyword_set_preserved():
+    """The classes still reconstruct EVERY reserved word.
+
+    A word missing from all four classes leaves SHELL_KEYWORDS silently and is
+    then yielded as a COMMAND WORD, so the gate judges shell syntax as a
+    command on the boundary it exists to hold. The partition case cannot see
+    that: it ranges over the derived union, which shrinks with the classes.
+    """
+    got = frozenset(gate.SHELL_KEYWORDS)
+    missing, extra = RESERVED_WORDS - got, got - RESERVED_WORDS
+    if missing or extra:
+        return "DRIFT", f"missing={sorted(missing)} extra={sorted(extra)}"
+    return "SAME", ""
+
+
 EXTRA = [
     ("every reserved word is classed exactly once", _keyword_partition,
      "ONCE"),
+    ("the classes still reconstruct every reserved word", _keyword_set_preserved,
+     "SAME"),
     # --- fail-CLOSED on internal error, for EVERY subagent ---
     ("injected internal error DENIES for a confined persona",
      lambda: _invoke(json.dumps(_payload(

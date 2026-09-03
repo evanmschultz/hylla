@@ -1634,7 +1634,8 @@ def command_word_indices(tokens):
     Reopening on a keyword here refuses that, and a gate that refuses ordinary
     work is routed around. Position is reopened where the SHELL reopens it —
     past a NAME_THEN_COMMAND head, whose name never closed it in the first
-    place.
+    place — and CLOSED past a head whose class takes data, whose next word the
+    shell never executes.
 
     Separators need no entry: `split_segments` cuts on `;`, `&&`, `||`, `&`,
     `|` and newline, so each starts a fresh segment with position already open.
@@ -1657,12 +1658,21 @@ def command_word_indices(tokens):
             return
         if tokens[k] in CMD_POS_PUNCT or tokens[k] in SHELL_KEYWORDS:
             i = k + 1
-            # The head's NAME is data, so it is consumed WITH the head and
-            # command position survives into the body. Read from the body's
-            # opener rather than from the head's spelling: an optional name is
-            # present only when a compound command follows it.
-            if (tokens[k] in KEYWORDS_NAME_THEN_COMMAND
+            # WHICH class the head belongs to decides what follows it, so the
+            # partition is CONSULTED rather than the spellings enumerated.
+            if tokens[k] in KEYWORDS_BEFORE_WORDS:
+                # A name, a pattern or a word list stands here — never a
+                # command. Left open, the next DATA word was yielded as a
+                # command word and `for git in a b` refused as a git write.
+                # A body reopens through its own punctuation or its own
+                # segment, so nothing executable stops being judged.
+                at_cmd = False
+            elif (tokens[k] in KEYWORDS_NAME_THEN_COMMAND
                     and tokens[k + 2:k + 3] and tokens[k + 2] in COMPOUND_OPENERS):
+                # The head's NAME is data, so it is consumed WITH the head and
+                # command position survives into the body. Read from the body's
+                # opener rather than from the head's spelling: an optional name
+                # is present only when a compound command follows it.
                 i = k + 2
             continue
         yield k
