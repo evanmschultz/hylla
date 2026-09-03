@@ -4792,6 +4792,82 @@ mod tests {
         );
     }
 
+    /// The open-vector-head preflight selects `version_end IS NULL`, so a CLOSED
+    /// embedding window leaves the head `None` and the write inserts a fresh
+    /// window unconditionally. What bounds that insert is NOT a vector-side
+    /// guard: its snapshot is pinned to the node identity's OPEN window start,
+    /// and `nodes` refuses a window landing inside that identity's own closed
+    /// history. So every snapshot at which the insert could overlap a closed
+    /// embedding window is a snapshot the node cannot be open at, and the arm is
+    /// reachable only where it abuts. Asserted through the production `apply`
+    /// route, since the bound lives in the node table rather than here.
+    #[tokio::test]
+    async fn a_closed_embedding_window_cannot_be_overlapped_through_the_apply_route() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-closed-overlap", "main")
+            .expect("artifact");
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let c2 = Snapshot::committed(2).expect("c2");
+        let c3 = Snapshot::committed(3).expect("c3");
+
+        let node = located_eligible_node(&artifact, "target", s1(), "src/target.rs");
+        apply_nodes(&storage, scope.clone(), vec![node.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&node, 0)])
+            .await
+            .expect("seed the first embedding generation");
+        storage
+            .apply(eviction_changeset(&artifact, "src/target.rs", c3))
+            .await
+            .expect("the evict retires the embedding window");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &node.core.id).await,
+            vec![(s1().value(), Some(c3.value()))],
+            "the evict must leave one CLOSED window and NO open head"
+        );
+
+        // The overlapping insert needs the node OPEN strictly inside [s1,c3).
+        let outcome = storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                scope.clone(),
+                vec![located_eligible_node(
+                    &artifact,
+                    "target",
+                    c2,
+                    "src/target.rs",
+                )],
+            ))
+            .await;
+        assert_eq!(
+            embedding_windows(&storage, &scope, &node.core.id).await,
+            vec![(s1().value(), Some(c3.value()))],
+            "the refused apply must mint no embedding row"
+        );
+        let err = outcome.expect_err("re-opening inside the closed window must be refused");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id, detail }
+                if *id == node.core.id
+                    && detail.contains(&format!("[{},HEAD)", c2.value()))
+                    && detail.contains(&format!("[{},{})", s1().value(), c3.value()))),
+            "typed refusal naming the identity and BOTH node windows, got {err:?}"
+        );
+
+        // Re-opening at exactly the close is the EARLIEST legal start, so the
+        // `None` arm's insert can only ever abut. Ordinary re-embedding stays
+        // accepted; a guard that refused it would be worse than the overlap.
+        let reopened = located_eligible_node(&artifact, "target", c3, "src/target.rs");
+        apply_nodes(&storage, scope.clone(), vec![reopened.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&reopened, 1)])
+            .await
+            .expect("the None arm re-embeds an identity whose history is closed");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &node.core.id).await,
+            vec![(s1().value(), Some(c3.value())), (c3.value(), None)],
+            "half-open windows ABUT at the close; the two generations never overlap"
+        );
+    }
+
     /// Overlapping node windows multiply ONE embedding into several candidate
     /// generations, one reaching the live-generation skip and another the
     /// retirement update — the same row classified live and retired, committed
