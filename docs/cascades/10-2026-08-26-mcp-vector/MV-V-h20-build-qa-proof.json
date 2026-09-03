@@ -1,0 +1,35 @@
+{
+  "id": "MV-V-h20-build-qa-proof",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MV-V-h20",
+  "objective": "Grade MV-V-h20: replaces a false liveness comment with one naming which links are floored and which are not, repays the vocabulary-breadth coverage h19 lost via a LITERAL nine-spelling enumeration, and adds parity accept-vs-control, string-literal domain and doc_paragraphs shape fixtures. 486 to 492 by name; zero seam bytes changed. Evidence at docs/evidence/MV_V_H20_FALSIFIERS.txt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h20",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

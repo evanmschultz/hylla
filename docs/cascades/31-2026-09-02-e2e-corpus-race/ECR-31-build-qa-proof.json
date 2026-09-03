@@ -1,0 +1,33 @@
+{
+  "id": "ECR-31-build-qa-proof",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-31",
+  "objective": "Grade ECR-31: comment-only repair restating the readiness discount as CONTAINMENT over both endpoints, correcting an over-narrowed docstring that excluded the file's only real straddle entry. Zero code lines changed. Evidence promoted to docs/evidence/ECR31_*.txt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-31",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
