@@ -1597,7 +1597,15 @@ async fn write_batch(
         }
     }
     for edge in &cs.edges {
-        outcome.windows_closed += apply_edge(tx, scope_kind, artifact_id, branch, edge).await?;
+        outcome.windows_closed += apply_edge(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            edge,
+            enforce_non_overlap,
+        )
+        .await?;
     }
 
     Ok(outcome)
@@ -3259,14 +3267,83 @@ async fn apply_node(
     Ok(closed)
 }
 
+/// Edge counterpart of [`reject_closed_window_overlap`], keyed on the edge
+/// identity tuple. [`close_open_edge_window`] shares the node function's
+/// open-only blind spot, so an edge write landing inside its identity's closed
+/// history is equally invisible there and equally able to commit two windows
+/// covering one snapshot. §1 closes an edge and opens a new one whenever a
+/// dependency changes, so edge windows are read temporally on the same terms as
+/// node windows.
+///
+/// Touching and same-`version_start` writes stay legal for the reasons given on
+/// [`reject_closed_window_overlap`].
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] naming the edge's `from` endpoint and both windows.
+#[allow(clippy::too_many_arguments)]
+async fn reject_closed_edge_window_overlap(
+    tx: &libsql::Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edge: &Edge,
+    relation_kind: &str,
+    new_start: i64,
+    new_end: Option<i64>,
+) -> Result<(), LibsqlError> {
+    let mut rows = tx
+        .query(
+            "SELECT version_start, version_end FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND version_end IS NOT NULL
+               AND version_start <> ?8
+               AND ?8 < version_end
+               AND (?9 IS NULL OR version_start < ?9)
+             ORDER BY version_start
+             LIMIT 1",
+            libsql::params![
+                scope_kind,
+                artifact_id,
+                branch,
+                edge.from.as_str(),
+                edge.to.as_str(),
+                edge.edge_family.as_str(),
+                relation_kind,
+                new_start,
+                new_end,
+            ],
+        )
+        .await?;
+
+    let Some(row) = rows.next().await? else {
+        return Ok(());
+    };
+    let prior_start: i64 = row.get(0)?;
+    let prior_end: Option<i64> = row.get(1)?;
+    Err(LibsqlError::CasDrift {
+        id: edge.from.clone(),
+        detail: format!(
+            "incoming edge window {} to {} ({}/{}) overlaps the closed window {}",
+            describe_window(new_start, new_end),
+            edge.to.as_str(),
+            edge.edge_family.as_str(),
+            relation_kind,
+            describe_window(prior_start, prior_end)
+        ),
+    })
+}
+
 /// Closes any open prior window for `edge`'s identity, then upserts its row
-/// at its own `version_start`. See [`apply_node`] for the shared shape.
+/// at its own `version_start`. See [`apply_node`] for the shared shape and
+/// [`write_batch`] for why `enforce_non_overlap` exists.
 async fn apply_edge(
     tx: &libsql::Transaction,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     edge: &Edge,
+    enforce_non_overlap: bool,
 ) -> Result<u64, LibsqlError> {
     let from_id = edge.from.as_str();
     let to_id = edge.to.as_str();
@@ -3277,6 +3354,20 @@ async fn apply_edge(
     // SQLite and break forward-only window-closing for non-depends_on edges.
     let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
     let new_start = edge.version.version_start.value();
+
+    if enforce_non_overlap {
+        reject_closed_edge_window_overlap(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            edge,
+            relation_kind,
+            new_start,
+            edge.version.version_end.map(Snapshot::value),
+        )
+        .await?;
+    }
 
     let closed = close_open_edge_window(
         tx,
@@ -3895,6 +3986,122 @@ mod tests {
             .await
             .expect("the ordinary close-then-open re-stamp succeeds");
         assert_eq!(node_windows(&restamp).await, vec![(1, Some(3)), (3, None)]);
+    }
+
+    /// An edge-only `ChangeSet` under this artifact's scope.
+    fn edge_changeset(edges: Vec<Edge>) -> ChangeSet {
+        ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges,
+        }
+    }
+
+    /// Every stored `(version_start, version_end)` edge window for the shared
+    /// `edge_at("dep", ..)` identity, in start order.
+    async fn edge_windows(storage: &LibsqlStorage) -> Vec<(i64, Option<i64>)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM edges
+                 WHERE from_id = ?1 AND to_id = ?2 ORDER BY version_start",
+                (
+                    located_id().as_str(),
+                    NodeIdBuilder::new(&artifact())
+                        .segment("dep")
+                        .build()
+                        .as_str(),
+                ),
+            )
+            .await
+            .expect("edge window query");
+        let mut windows = Vec::new();
+        while let Some(row) = rows.next().await.expect("edge window row") {
+            windows.push((
+                row.get(0).expect("version_start"),
+                row.get(1).expect("version_end"),
+            ));
+        }
+        windows
+    }
+
+    /// THE EDGE ORACLE, on the same terms as the node one: a committed apply
+    /// landing INSIDE an edge identity's already-closed window is refused.
+    /// `close_open_edge_window` reads only open rows, so the closed `[1,5)` is
+    /// invisible to it and only this refusal stops the unconditional insert
+    /// committing `[(1,Some(5)), (3,None)]`. §1 closes an EDGE and opens a new
+    /// one whenever a dependency changes, so edge windows carry the same
+    /// non-overlap duty as node windows.
+    #[tokio::test]
+    async fn apply_overlapping_a_closed_edge_window_is_refused_and_commits_nothing() {
+        let storage = store().await;
+        storage
+            .apply(edge_changeset(vec![edge_at("dep", 1, Some(5))]))
+            .await
+            .expect("seed the closed edge window [1,5)");
+
+        let outcome = storage
+            .apply(edge_changeset(vec![edge_at("dep", 3, None)]))
+            .await;
+        // Committed state read BEFORE unwrapping, so a route that ACCEPTS the
+        // overlap is caught by the window assertion rather than an `expect_err`
+        // panic that never reaches it.
+        let windows = edge_windows(&storage).await;
+        assert_eq!(
+            windows,
+            vec![(1, Some(5))],
+            "the overlapping apply committed a second edge window"
+        );
+
+        let err = outcome.expect_err("an edge apply inside a closed window must be refused");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id: got, detail }
+                if *got == located_id()
+                    && detail.contains("[3,HEAD)")
+                    && detail.contains("[1,5)")),
+            "typed refusal naming the identity and BOTH windows, got {err:?}"
+        );
+    }
+
+    /// The edge over-refusal guard: strictly after, abutting at exactly the
+    /// prior end (touching is not overlapping), and the ordinary
+    /// close-then-open re-stamp all still succeed — otherwise the refusal above
+    /// is satisfiable by a blanket refusal that breaks ordinary ingest.
+    #[tokio::test]
+    async fn forward_edge_applies_around_a_closed_window_still_succeed() {
+        let after = store().await;
+        after
+            .apply(edge_changeset(vec![edge_at("dep", 1, Some(5))]))
+            .await
+            .expect("seed [1,5)");
+        after
+            .apply(edge_changeset(vec![edge_at("dep", 7, None)]))
+            .await
+            .expect("an edge apply strictly after a closed window succeeds");
+        assert_eq!(edge_windows(&after).await, vec![(1, Some(5)), (7, None)]);
+
+        let abutting = store().await;
+        abutting
+            .apply(edge_changeset(vec![edge_at("dep", 1, Some(5))]))
+            .await
+            .expect("seed [1,5)");
+        abutting
+            .apply(edge_changeset(vec![edge_at("dep", 5, None)]))
+            .await
+            .expect("an edge apply abutting a closed window's end succeeds");
+        assert_eq!(edge_windows(&abutting).await, vec![(1, Some(5)), (5, None)]);
+
+        let restamp = store().await;
+        restamp
+            .apply(edge_changeset(vec![edge_at("dep", 1, None)]))
+            .await
+            .expect("open [1,HEAD)");
+        restamp
+            .apply(edge_changeset(vec![edge_at("dep", 3, None)]))
+            .await
+            .expect("the ordinary close-then-open edge re-stamp succeeds");
+        assert_eq!(edge_windows(&restamp).await, vec![(1, Some(3)), (3, None)]);
     }
 
     /// Regression test for the adversarial-QA finding: applying a node at
