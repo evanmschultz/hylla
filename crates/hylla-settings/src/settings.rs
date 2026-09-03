@@ -4,66 +4,25 @@
 //! `Ok(None)` — a key not yet set has no wrong-default hazard; callers layer
 //! their own defaults via `hylla-config`'s cascade, not a fabricated row here.
 
-use std::{future::Future, time::Duration};
+use std::future::Future;
 
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+// Aliased to this path's own vocabulary; the definition is the crate's single
+// write-boundary contract, shared with every other repo module.
+use crate::retry::execute_with_lock_retry as execute_setting_create_with_retry;
+#[cfg(test)]
+use crate::retry::{
+    LOCK_RETRY_MAX_ATTEMPTS as SETTING_CREATE_LOCK_MAX_ATTEMPTS,
+    is_retryable_lock as is_retryable_setting_create_lock,
+};
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
 const SETTING_CREATE_SQL: &str = "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
      ON CONFLICT(key) DO NOTHING";
-
-/// Small, bounded retry budget for the one autocommit create statement.
-///
-/// SQLite permits only one file writer. Two independent settings handles can
-/// therefore race before `ON CONFLICT` gets to decide the winner: the loser may
-/// see `SQLITE_BUSY`/`SQLITE_LOCKED` while the winner's autocommit is in flight.
-/// Retrying the same atomic statement lets the loser observe the durable row;
-/// the bound keeps a genuinely stuck lock fail-loud.
-const SETTING_CREATE_LOCK_MAX_ATTEMPTS: u32 = 8;
-
-fn is_retryable_setting_create_lock(error: &libsql::Error) -> bool {
-    matches!(
-        error,
-        libsql::Error::SqliteFailure(code, _)
-            if *code >= 0 && matches!(*code & 0xff, 5 | 6)
-    )
-}
-
-async fn cooperative_setting_create_backoff(retry_number: u32) {
-    tokio::task::yield_now().await;
-    let delay_ms = 1_u64 << retry_number.saturating_sub(1).min(4);
-    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-}
-
-async fn execute_setting_create_with_retry<Execute, ExecuteFuture, OnRetry, RetryFuture>(
-    mut execute: Execute,
-    mut on_retry: OnRetry,
-) -> Result<u64, libsql::Error>
-where
-    Execute: FnMut() -> ExecuteFuture,
-    ExecuteFuture: Future<Output = Result<u64, libsql::Error>>,
-    OnRetry: FnMut(u32) -> RetryFuture,
-    RetryFuture: Future<Output = ()>,
-{
-    for attempt in 1..=SETTING_CREATE_LOCK_MAX_ATTEMPTS {
-        match execute().await {
-            Ok(affected) => return Ok(affected),
-            Err(error)
-                if is_retryable_setting_create_lock(&error)
-                    && attempt < SETTING_CREATE_LOCK_MAX_ATTEMPTS =>
-            {
-                on_retry(attempt).await;
-                cooperative_setting_create_backoff(attempt).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    unreachable!("the bounded setting-create retry loop always returns")
-}
 
 /// One row of the `settings` table.
 #[derive(Debug, Clone, PartialEq)]

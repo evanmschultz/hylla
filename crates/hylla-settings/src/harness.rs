@@ -10,6 +10,7 @@
 //! `no_secret_value_field` type-level test below.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 
 use camino::Utf8PathBuf;
 use hylla_config::EnvVarName;
@@ -17,6 +18,7 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -140,6 +142,19 @@ impl SettingsDb {
     /// ([`SettingsError::InvalidApiKeyEnvVar`], see [`reject_non_name_key_var`]),
     /// JSON serialization, timestamp formatting, or driver failures.
     pub async fn harness_upsert(&self, profile: &HarnessProfile) -> Result<(), SettingsError> {
+        self.harness_upsert_with_retry_observer(profile, |_| std::future::ready(()))
+            .await
+    }
+
+    async fn harness_upsert_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        profile: &HarnessProfile,
+        on_retry: OnRetry,
+    ) -> Result<(), SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         if profile.timeout_ms == 0 {
             return Err(SettingsError::InvalidTimeout {
                 name: profile.name.clone(),
@@ -154,35 +169,27 @@ impl SettingsDb {
             .map(serde_json::to_string)
             .transpose()?;
         let now = util::now_rfc3339()?;
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params: Vec<Value> = vec![
+            Value::Text(profile.name.clone()),
+            Value::Text(argv_json),
+            opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
+            Value::Text(profile.config_dir.as_str().to_string()),
+            opt_text(mcp_seed),
+            Value::Text(profile.output_mode.as_str().to_string()),
+            Value::Integer(profile.timeout_ms as i64),
+            Value::Text(profile.api_auth_mode.as_str().to_string()),
+            opt_text(profile.api_key_env_var.clone()),
+            opt_text(profile.api_base_url.clone()),
+            Value::Text(now),
+        ];
 
-        self.conn()
-            .execute(
-                "INSERT INTO harness_profiles (
-                    name, argv, cwd, config_dir, mcp_seed,
-                    output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(name) DO UPDATE SET
-                    argv = excluded.argv, cwd = excluded.cwd,
-                    config_dir = excluded.config_dir, mcp_seed = excluded.mcp_seed,
-                    output_mode = excluded.output_mode, timeout_ms = excluded.timeout_ms,
-                    api_auth_mode = excluded.api_auth_mode,
-                    api_key_env_var = excluded.api_key_env_var,
-                    api_base_url = excluded.api_base_url, updated_at = excluded.updated_at",
-                libsql::params![
-                    profile.name.clone(),
-                    argv_json,
-                    opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
-                    profile.config_dir.as_str().to_string(),
-                    opt_text(mcp_seed),
-                    profile.output_mode.as_str().to_string(),
-                    profile.timeout_ms as i64,
-                    profile.api_auth_mode.as_str().to_string(),
-                    opt_text(profile.api_key_env_var.clone()),
-                    opt_text(profile.api_base_url.clone()),
-                    now,
-                ],
-            )
-            .await?;
+        execute_with_lock_retry(
+            || self.conn().execute(PROFILE_UPSERT_SQL, params.clone()),
+            on_retry,
+        )
+        .await?;
         Ok(())
     }
 
@@ -209,13 +216,16 @@ impl SettingsDb {
     /// # Errors
     /// Driver failures.
     pub async fn harness_delete(&self, name: &str) -> Result<bool, SettingsError> {
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM harness_profiles WHERE name = ?1",
-                [Value::Text(name.to_string())],
-            )
-            .await?;
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "DELETE FROM harness_profiles WHERE name = ?1",
+                    [Value::Text(name.to_string())],
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 
@@ -254,29 +264,24 @@ impl SettingsDb {
             reject_env_values(&profile)?;
             reject_non_name_key_var(&profile)?;
             let argv_json = serde_json::to_string(&profile.argv)?;
-            let affected = self
-                .conn()
-                .execute(
-                    "INSERT INTO harness_profiles (
-                        name, argv, cwd, config_dir, mcp_seed,
-                        output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                     ON CONFLICT(name) DO NOTHING",
-                    libsql::params![
-                        profile.name.clone(),
-                        argv_json,
-                        opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
-                        profile.config_dir.as_str().to_string(),
-                        Value::Null, // no default MCP seed
-                        profile.output_mode.as_str().to_string(),
-                        profile.timeout_ms as i64,
-                        profile.api_auth_mode.as_str().to_string(),
-                        opt_text(profile.api_key_env_var.clone()),
-                        opt_text(profile.api_base_url.clone()),
-                        now.clone(),
-                    ],
-                )
-                .await?;
+            let params: Vec<Value> = vec![
+                Value::Text(profile.name.clone()),
+                Value::Text(argv_json),
+                opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
+                Value::Text(profile.config_dir.as_str().to_string()),
+                Value::Null, // no default MCP seed
+                Value::Text(profile.output_mode.as_str().to_string()),
+                Value::Integer(profile.timeout_ms as i64),
+                Value::Text(profile.api_auth_mode.as_str().to_string()),
+                opt_text(profile.api_key_env_var.clone()),
+                opt_text(profile.api_base_url.clone()),
+                Value::Text(now.clone()),
+            ];
+            let affected = execute_with_lock_retry(
+                || self.conn().execute(PROFILE_SEED_SQL, params.clone()),
+                |_| std::future::ready(()),
+            )
+            .await?;
             inserted += usize::try_from(affected).unwrap_or(0);
         }
         Ok(inserted)
@@ -294,6 +299,27 @@ impl SettingsDb {
 /// readable through this API.
 const PROFILE_COLUMNS: &str = "name, argv, cwd, config_dir, mcp_seed, \
      output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at";
+
+/// One atomic statement, so the lock retry replays it whole without partial work.
+const PROFILE_UPSERT_SQL: &str = "INSERT INTO harness_profiles (
+        name, argv, cwd, config_dir, mcp_seed,
+        output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+     ON CONFLICT(name) DO UPDATE SET
+        argv = excluded.argv, cwd = excluded.cwd,
+        config_dir = excluded.config_dir, mcp_seed = excluded.mcp_seed,
+        output_mode = excluded.output_mode, timeout_ms = excluded.timeout_ms,
+        api_auth_mode = excluded.api_auth_mode,
+        api_key_env_var = excluded.api_key_env_var,
+        api_base_url = excluded.api_base_url, updated_at = excluded.updated_at";
+
+/// Seeding's collision decision is `DO NOTHING`, so a replayed attempt observes
+/// the durable row rather than clobbering it.
+const PROFILE_SEED_SQL: &str = "INSERT INTO harness_profiles (
+        name, argv, cwd, config_dir, mcp_seed,
+        output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+     ON CONFLICT(name) DO NOTHING";
 
 /// Preflight: refuses a profile carrying env VALUES (HYLLA.md §12 — names
 /// persist, values stay in the environment). The plaintext `env` column is GONE
@@ -737,6 +763,89 @@ mod tests {
                 "doors disagree on case {i}"
             );
         }
+    }
+
+    /// Proven causally, not by hoping two writes overlap: an independent
+    /// file-backed handle holds SQLite's write lock until the contender reports
+    /// that its first real execute returned `SQLITE_BUSY`. Only then is the
+    /// holder released; the contender's fresh execute must land a durable row.
+    /// Without the retry the contender returns `database is locked`, which
+    /// reaches an HTTP caller as a 500.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn harness_upsert_retries_a_real_second_connection_lock() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let holder = SettingsDb::open(&path).await.expect("open holder");
+        let contender = SettingsDb::open(&path).await.expect("open contender");
+        holder
+            .conn()
+            .execute_batch("BEGIN IMMEDIATE")
+            .await
+            .expect("hold independent file write lock");
+        holder
+            .conn()
+            .execute("DELETE FROM harness_profiles WHERE name = 'nobody'", ())
+            .await
+            .expect("take the reserved lock");
+
+        let retry_observed = Arc::new(Barrier::new(2));
+        let retry_released = Arc::new(Barrier::new(2));
+        let retry_count = Arc::new(AtomicUsize::new(0));
+        let task_observed = Arc::clone(&retry_observed);
+        let task_released = Arc::clone(&retry_released);
+        let task_retry_count = Arc::clone(&retry_count);
+
+        let contender_task = tokio::spawn(async move {
+            let mut p = sample("contended", 90_000);
+            p.env.clear();
+            contender
+                .harness_upsert_with_retry_observer(&p, move |_| {
+                    let observed = Arc::clone(&task_observed);
+                    let released = Arc::clone(&task_released);
+                    let retry_count = Arc::clone(&task_retry_count);
+                    async move {
+                        assert_eq!(
+                            retry_count.fetch_add(1, Ordering::SeqCst),
+                            0,
+                            "the released lock must let the first fresh execute finish"
+                        );
+                        observed.wait().await;
+                        released.wait().await;
+                    }
+                })
+                .await
+        });
+
+        // Bounded: a path that never retries would otherwise leave this barrier
+        // unmet forever, turning the refutation into a hang instead of a failure.
+        tokio::time::timeout(std::time::Duration::from_secs(5), retry_observed.wait())
+            .await
+            .expect("the contended upsert must retry, not fail on the lock");
+        holder
+            .conn()
+            .execute_batch("COMMIT")
+            .await
+            .expect("release the independent file write lock");
+        retry_released.wait().await;
+
+        contender_task
+            .await
+            .expect("join contender")
+            .expect("the contended upsert must succeed once the holder commits");
+        assert_eq!(retry_count.load(Ordering::SeqCst), 1);
+
+        let stored = holder
+            .harness_get("contended")
+            .await
+            .expect("read back")
+            .expect("durable row");
+        assert_eq!(stored.timeout_ms, 90_000);
     }
 
     /// Zero timeout is rejected before any write (typed, fail-loud).

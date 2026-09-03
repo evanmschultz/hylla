@@ -26,6 +26,7 @@ mod lsp;
 mod migrate;
 mod profile_name;
 mod prompt;
+mod retry;
 mod session;
 mod settings;
 mod skills;
