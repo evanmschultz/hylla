@@ -213,7 +213,7 @@ and reading each hit's own DL. `line` = the `## DL-` heading line in the current
 | DL-179 | 5776 | D2β-P1 REFUTED replay safety: the v10 guard shape loses data at v11 (probe, 2026-08-09) | LIVE | — | — |
 | DL-178 | 5815 | D2-β FORK-2: a divergent `headless_cmd` FAILS THE MIGRATION LOUDLY (orch, 2026-08-09) | LIVE | — | — |
 | DL-177 | 5837 | Orchestrator calls made alongside DL-173..176 (orch, 2026-08-09) | LIVE | — | — |
-| DL-176 | 5880 | `pin_tools` is built IN-PROCESS in `hylla-runtime`, WF5C supersedes later (dev-ruled, 2026-08-09) | LIVE | — | — |
+| DL-176 | 5880 | `pin_tools` is built IN-PROCESS in `hylla-runtime`, WF5C supersedes later (dev-ruled, 2026-08-09) | LIVE **as of this slice only** — SOURCING clause superseded by DL-286 (2026-09-02), which is outside the DL-1..DL-238 scope stated at the head of this file | — | — |
 | DL-175 | 5897 | D2-β canonical profile = a NEW LEAF CRATE; supersedes the `hylla-settings` placement (dev-ruled, 2026-08-09) | SUPERSEDED | DL-183 | leaf-crate placement replaced by hylla-runtime::routes (:5606) |
 | DL-174 | 5932 | Demo A: RUNTIME confirmation happens OUTSIDE Hylla (dev-ruled, 2026-08-09) | LIVE | — | — |
 | DL-173 | 5970 | `ConceptGroup` RATIFIED; R2 Infomap, R3 not load-bearing, R4 declared (dev-ruled, 2026-08-09) | LIVE | — | — |
@@ -289,6 +289,10 @@ Recorded so a reader does not mistake them for DL-to-DL links:
 - `DL-217:7461` — *"DL-116 DOES NOT FORECLOSE THIS… this ruling supersedes nothing."*
 - `DL-227:7758` and `DL-228:7815` — *"DL-196/DL-197 are NOT superseded and no supersession is claimed."*
 - `DL-188:5407` — *"PRIOR PARTIAL RULINGS STAND, not superseded: DL-172 … DL-176."*
+  **This sentence's re-affirmation of DL-176's in-process SOURCING clause is itself superseded by
+  DL-286 (2026-09-02), outside this slice's scope. It was the SECOND site carrying that clause, and
+  a reader resolving `pin_tools` by DL number lands here — which is why DL-286 names it explicitly.
+  DL-188's `agent_routes` ruling STANDS and is what the replacement resolves onto.**
 - `DL-236:8205` — *"AMENDS `DL-235`. Its PARENT half stands unchanged."*
 - `DL-224:7645` — supersedes DL-222's `ONLY` clause *"and nothing else in DL-222."*
 

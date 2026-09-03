@@ -5408,6 +5408,12 @@ The type was designed for this and the persistence was simply never built:
 `bind_gdd_identity`; DL-176 ruled `pin_tools` built IN-PROCESS in `hylla-runtime`, with WF5C later
 becoming the single source and that constructor **DELETED — that deletion remains OWED.**
 
+> **DL-176's in-process SOURCING clause is SUPERSEDED BY DL-286 (2026-09-02); this sentence's
+> re-affirmation of it does not survive.** It was the SECOND site carrying that clause, so leaving it
+> unnamed would have left the clause standing by the precedence rule. The `agent_routes` ruling above
+> STANDS and is exactly what DL-286 part (b) resolves onto — a column on this table, never a fourth
+> surface. The WF5C deletion this sentence records remains OWED and is carried forward.
+
 **CONSTRAINTS the field docstrings already impose** (`workflow.rs:88-131`, read before planning):
 a route that hand-writes an authority flag on `upstream` is a fail-loud
 `GateError::UpstreamAuthorityPresent`; `bind_gdd_identity` is REQUIRED for any route whose sealed
@@ -5878,6 +5884,10 @@ Recorded because each unblocked a dispatch and none is a design fork.
   first consumer. No `cargo add`/`update` ran; every gate used `--locked`.
 
 ## DL-176 · `pin_tools` is built IN-PROCESS in `hylla-runtime`, WF5C supersedes later (dev-ruled, 2026-08-09)
+
+> **THE SOURCING CLAUSE IS SUPERSEDED BY DL-286 (2026-09-02).** The CALLER supplies the inventory;
+> `hylla-runtime` enforces what it is given and sources nothing. The `input_schema` measurement below
+> and the owed WF5C deletion both STAND and are carried forward.
 
 `lagom_core::ToolDef` (re-exported `crates/hylla-harness/src/gate.rs:40`) carries a JSON
 `input_schema` that `compile_authority_overlay` (`gate.rs:600`) reads to detect authority shape.
@@ -8614,6 +8624,13 @@ by declaration; a green conformance claim resting on `algo_provenance` string co
 
 ## DL-244 · The CALLER owns the tool inventory; the runtime only ENFORCES the pin (orchestrator-ruled 2026-08-29, pending dev ratification)
 
+> **DEV-RATIFIED BY DL-286 (2026-09-02) EXCEPT ONE SENTENCE.** The claim that this is "the same
+> channel shape already used for per-invocation prompt text" is FALSE at HEAD and is NOT carried:
+> `routes::to_harness_profile` takes one parameter, `rg 'task_text' crates/hylla-runtime/src/` is
+> exit 1, and `task_text` is a `hylla-harness` STRUCT FIELD, not an argument channel. That channel is
+> `D25-R3b`, which is PENDING. Everything else here is ratified, including all four *Falsifiable*
+> clauses.
+
 **THE CONTRADICTION.** DL-176 ruled the tool pin constructed in-process in `hylla-runtime`.
 `crates/hylla-runtime/Cargo.toml` carries neither `hylla-mcp` nor `rmcp`, so the runtime CANNOT
 enumerate tools. `hylla-cli` DOES carry `hylla-mcp` (`Cargo.toml:29`). The ruling and the tree
@@ -11329,3 +11346,138 @@ and the executed evidence backs the measurement, never the story wrapped around 
 *Falsifiable: a finding whose causal framing survives independent re-derivation on every one of a
 session's droplets; a droplet minted from an unchecked inference that a builder completes without a
 scope block and whose change is later confirmed to have fixed a real defect.*
+
+## DL-286 · `pin_tools`: the CALLER supplies the inventory and the runtime ENFORCES it; the inventory itself becomes a USER DECLARATION — SUPERSEDES DL-176's sourcing clause (dev-ruled 2026-09-02)
+
+**WHAT THIS SUPERSEDES, NAMED EXPLICITLY because a reversal that does not name its target leaves the
+older ruling standing.** This supersedes the SOURCING half of **DL-176** — "construct the rmcp tool
+set in-process inside `hylla-runtime`" — and RATIFIES **DL-244** IN PART, every clause EXCEPT its
+"already used for per-invocation prompt text" precedent, which is refuted below. DL-244 proposed the caller-supplies
+shape but **never discharged the precedence rule**: it did not name DL-176 as superseded, so DL-176
+remained FORMALLY STANDING while the plan of record moved to the caller-supplies shape. **The tree
+and the log disagreed.** **DL-244 plainly TOOK EFFECT on the plan** — `D25-R3e.json:9` reproduces its ruling paragraph
+near-verbatim, though no R3 droplet CITES DL-244 by number (`rg -l 'DL-244'` over the cascade dir
+matches only `D25-R0.json` and `D25-P2.json`) — which is
+precisely why the disagreement mattered rather than being academic. Everything else in DL-176 stands,
+including its own recorded cost that WF5C later becomes the single source. **DL-244's four
+*Falsifiable* clauses are carried WHOLE**, including the one this entry does not restate — an empty
+inventory surfacing as schema drift rather than as a refusal naming the empty declaration, which is
+live work owned by `D25-R3d`.
+
+**WHY DL-176's SOURCING CLAUSE CANNOT BE BUILT *FAITHFULLY* — and the precise verb matters, because
+the loose one is false.** `rg 'hylla-mcp|rmcp' crates/hylla-runtime/Cargo.toml` → **exit 1, zero
+matches** (re-derived 2026-09-02). `hylla-runtime`'s path dependencies are `hylla-workflow`,
+`hylla-harness`, `hylla-settings`, `hylla-audit`, `hylla-config`.
+
+**IT IS NOT TRUE THAT THE CRATE CANNOT CONSTRUCT TOOLS.** `crates/hylla-harness/src/lib.rs:21`
+exposes `pub mod gate`, and `crates/hylla-harness/src/gate.rs:40` re-exports `lagom_core::ToolDef` —
+so `hylla_harness::gate::ToolDef` is reachable from `hylla-runtime` **today, with no manifest
+change**, and hand-constructing `ToolDef` values there COMPILES. What the manifest absence proves is
+narrower: the crate cannot reach the LIVE rmcp router, so it cannot obtain FAITHFUL SCHEMAS. DL-176's
+own measurement is the reason that matters — the static registry supplies no `input_schema`
+(DL-176, `docs/MVP_DECISIONS_LOG.md:5884-5885`), and `compile_authority_overlay` reads exactly that field
+to detect authority shape.
+
+**So the real objection is the FIRST RULE, not impossibility:** a hand-built inventory in
+`hylla-runtime` is a COMPILED tool list a user cannot override by declaration, and it would put tool
+enumeration — a surface that changes whenever a harness changes — inside the crate whose job is to be
+stable wiring. **This is why the falsifier below guards against a tool-name literal under
+`crates/hylla-runtime/src`: that construction is POSSIBLE, which is what makes the guard necessary
+rather than decorative.** (`rg 'ToolDef' crates/hylla-runtime/src/` → **exit 1**, none today.)
+
+**RULED, IN TWO PARTS. The second part is the one that matters and it is NOT optional.**
+
+**(a) MECHANISM, now.** The caller supplies the inventory; the resolver takes it as an ARGUMENT;
+`hylla-runtime` ENFORCES what it was given and sources nothing. Keeps the MCP dependency out of the
+wiring layer.
+**THE PER-INVOCATION ARGUMENT CHANNEL DOES NOT EXIST YET — do not tell a builder to copy it.**
+DL-244 said this shape was "already used for per-invocation prompt text"; that is FALSE at HEAD and
+is NOT carried by this ratification. `routes::to_harness_profile` takes ONE parameter
+(`crates/hylla-runtime/src/routes.rs:52`), `rg 'task_text' crates/hylla-runtime/src/` → **exit 1**,
+and `task_text` is a STRUCT FIELD (`crates/hylla-harness/src/workflow.rs:95`, consumed at `:361`),
+not an argument. The channel is `D25-R3b`, which is PENDING. A builder told to copy a precedent that
+does not exist must report BLOCKED or invent a signature — the DL-242 stop condition arriving from a
+governance doc rather than from a plan defect.
+
+**(b) POLICY, next — the inventory becomes a USER DECLARATION.** A tool pin is a POLICY, and
+`HYLLA.md` §1's first rule is that Hylla hardcodes no policy: **users DECLARE, Hylla ENFORCES.**
+Part (a) alone says only HOW the list arrives, not WHERE it comes from, and left there the next
+implementer hardcodes a list in the caller — which is the first-rule violation this ruling exists to
+prevent. The inventory MUST become declared data alongside the declarations settings.db already
+holds. **MEASURED 2026-09-02:** settings.db's tables are `settings`, `harness_profiles`,
+`prompt_templates`, `workflow_defs`, `trusted_paths`, `workflow_events`, `lsp_servers`,
+`gdd_sessions`, `usage_skills` — **there is no policy or tool-pin table today**, so this is new
+declaration surface, not a migration of an existing one. **WHAT SHAPE THAT SURFACE TAKES IS NOT
+SETTLED HERE and "new surface" must not be read as a settled TABLE decision.** `D25-R3P` rules it
+over at least three candidates — extend the harness profile, add a workflow-definition field, or mint
+its own table (`SCHEMA_VERSION` is 11 at `crates/hylla-settings/src/migrate.rs:34`, so a new table is
+a v12 migration). `D25-R3h` is one candidate, blocked behind that ruling.
+
+**WHY (b) IS THE SAME DECISION AS CASCADE-AS-A-DEFINITION.** Dev-stated the same day: the `/cascade`
+Python skill is scaffolding, and the goal is cascade expressed as a user-declared Hylla workflow that
+Hylla itself runs. Compiling a tool inventory into the caller does to `pin_tools` exactly what living
+in Python does to cascade. Judge, fusion and the hook kinds being compiled variants (DL-196) is the
+same defect class. Part (b) keeps `pin_tools` out of that list.
+
+**ORDER, AND WHY IT IS SAFE.** (a) first, because it is reversible: nothing about taking the
+inventory as an argument prevents the caller from later reading a declaration instead of building
+one. (b) strictly REPLACES the source; it does not undo (a). Do not block (a) on (b)'s design.
+
+**CARRIED FORWARD, not lost:** DL-176's stated cost stands — whatever produces the inventory
+duplicates what WF5C will generate, and that duplication is owed a deletion when WF5C lands.
+
+*Falsifiable: `hylla-mcp` or `rmcp` appearing in `crates/hylla-runtime/Cargo.toml`; ANY COMPILED
+TOOL INVENTORY under `crates/hylla-runtime/src`, `crates/hylla-cli/src` OR `crates/hylla-mcp/src` —
+where "inventory" is ANY value that determines which tools may be pinned and that a user cannot
+change without a recompile, whatever its spelling: a `ToolDef` literal, a string array of wire names
+OR of their suffixes, a `const`/`static`/`include_str!` table, or an enum whose variants are wire
+names; a resolution whose pin set does not VARY WITH the supplied argument, INCLUDING one that
+varies and is then intersected, capped, filtered or defaulted against a compiled set; and, FROM THE
+MOMENT `D25-PIN2` LANDS THE DECLARATION SURFACE, a declaration changed WITHOUT recompiling that does
+not change the pinned tool set, demonstrated against real settings storage rather than a fixture
+standing in for it. **UNTIL PIN2 LANDS, THAT LAST CLAUSE IS INERT BY CONSTRUCTION** — `agent_routes`
+does not exist at HEAD — so part (b) is guarded ONLY by the compiled-inventory clause above. State
+that; do not read the falsifier as complete before PIN2.*
+
+**WHY THE FALSIFIER IS SPELLED THAT WIDELY:** a `ToolDef`-only search does not range over the clause
+it guards — `const PINNED: [&str; 3] = ["hylla_search", …]` carries no `ToolDef` token, is a compiled
+tool list a user cannot override, and leaves `rg 'ToolDef'` at exit 1. Naming SPELLINGS rather than
+the PROPERTY fails the same way one level up, which is why the clause is written as "any value that
+determines which tools may be pinned": `include_str!` of a JSON table, an enum whose variants are the
+wire names, and a suffix array later prefixed at the use site each escape every spelling-based sweep.
+Crate SCOPE fails the same way: part (b) exists because the next implementer hardcodes a list IN THE
+CALLER — `D25-R3g` names that caller as `hylla-cli` — while the schema-bearing PRODUCER lives in
+`crates/hylla-mcp/src/view.rs` per `D25-R3f`, so a hand-maintained list in the very file R3f edits
+would trip nothing. And "depend on the argument" must mean VARIES WITH IT, because
+`supplied.filter(|t| COMPILED_ALLOW.contains(&t.name))` varies with the argument while a compiled
+constant caps the effective set.
+
+**AMENDMENT, SAME DAY (2026-09-02): (b)'s "three candidates" framing was WRONG and the surface was
+never new.** `DL-188` (`docs/MVP_DECISIONS_LOG.md:5387`, ruling sentence `:5393-5394`, dev-ruled
+2026-08-09) already ruled a user-declared `agent_routes` surface in `settings.db` keyed by
+`agent_type`, type-checked on load, FAIL-LOUD on any missing field — and its `:5404` line names
+`pin_tools` among the `AgentRoute` fields whose persistence was never built. DL-188 STANDS: this
+entry supersedes DL-176's sourcing clause and nothing else. So (b) resolves to a COLUMN on a table
+DL-188 already ruled, never a fourth surface, and the harness-profile and own-table candidates were
+foreclosed before this entry posed them.
+**THIS ENTRY ALSO SUPERSEDES `DL-188:5407-5409`'s re-affirmation of DL-176's in-process clause** —
+that sentence is the SECOND site carrying the clause, and leaving it unnamed would leave it standing
+by the precedence rule this entry opens with. That is the identical defect this entry charges against
+DL-244, reproduced here, and it is corrected rather than argued away.
+`D25-R3P` ruled the shape on that basis: a declared wire-name SET on `agent_routes`, keyed by
+`agent_type`, NAMES ONLY — `input_schema` is a live-router fact that must be DERIVED, so a persisted
+copy would drift into `crates/hylla-harness/src/gate.rs:669` `SchemaDrift`. `D25-R3h` is REFUTED on
+bytes and `failed`: `PROFILE_COLUMNS` keys `harness_profiles` by HARNESS name
+(`crates/hylla-settings/src/harness.rs:300-301`, `default_profiles` `:509` minting claude/codex/omp)
+while a tool pin is per-ROLE.
+**THE UNGUARDED ROUTE THE PLAN-FALSIFICATION LENS FOUND, recorded because no droplet yet closes it:**
+`seed_default_harness_profiles` (`crates/hylla-settings/src/harness.rs:260`) has **TWO** live
+production callers — `crates/hylla-fe-api/src/bin/devserver.rs:530` and
+`app/src-tauri/src/hylla.rs:351`. **Every other call site is test-only**, including
+`crates/hylla-runtime/src/lib.rs:97` and `:219`, which sit inside a `#[cfg(test)] mod tests` opening
+at `lib.rs:81-82`. (This entry first published FOUR, taken from a lens report and not re-derived; the
+count is corrected here and the HAZARD is unchanged, since two production callers seed just as
+effectively as four.) A parallel `seed_default_agent_routes` inserting a compiled name set would ship
+every user a tool set they never declared, leave a fail-loud NULL guard as DEAD CODE because
+production rows would never be NULL, and satisfy every oracle written so far. **A seed is how a
+hardcode enters looking declared.**

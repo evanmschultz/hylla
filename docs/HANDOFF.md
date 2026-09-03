@@ -18,6 +18,21 @@
 > flight, which is exactly why it is re-derived rather than read out of this file — no block here
 > states whether the tree is clean.
 >
+> - **⏱ 2026-09-02, WAVE 3 — SIX MORE SHIPPED, COMMITTED IN FIVE UNITS, GATE+PUSH STILL OWED.**
+>   `CW-GATE-DATA` (a LIVE false-denial: `for git in a b`, `case git in x)` and `[[ git == value ]]`
+>   were all DENIED because a data word landed in command position — pre-existing, and the fix was
+>   proven not to reopen a write route by a lens that LIVE-PROBED `git bisect log` inside a loop body
+>   and got DENY) · `CW-GATE-LOCK` (the keyword-set preservation property was locked by a TAUTOLOGY;
+>   now a frozen literal from the pre-partition blob, with all 21 words swept) · `D25-SEED-FIX` (the
+>   DL-164 refusal now ranges over every persisted env-bearing field, by an EXHAUSTIVE DESTRUCTURE so
+>   a new field FAILS TO COMPILE) · `EV-OVERLAP-VEC` (**UNCONSTRUCTIBLE**, §2.9 top tier, no fix
+>   shipped — the bound lives in the `nodes` table via the guard `EV-OVERLAP` shipped hours earlier,
+>   so the two compose) · `MV-V-h2` (the wire-name oracle never read `registry.rs` or `error.rs`; a
+>   dotted name sat in the registry and 476/476 passed) · `CM-5-DOC`.
+>   **STILL OWED FROM WAVE 3:** `HS-5` (in flight), `D25-SEED-DOC` (FOUR docstrings — one of them a
+>   surviving universal claim that `argv` falsifies), `CW-GATE-ARM`, `MV-V-h3`, `ECR-15`, `ECR-16`.
+>   **⚠ `CW-GATE-ARM` CARRIES A TRAP: the naive fix REOPENS A WRITE ROUTE**, because an existing
+>   bypass lock covering a write in a LATER case arm passes precisely BECAUSE position is open there.
 > - **⏱ 2026-09-02, WAVE 2 — NINE DROPLETS SHIPPED AND EVERY ONE GRADED BY BOTH LENSES, COMMITTED IN
 >   NINE UNITS.** `CW-GATE` (a REAL BYPASS of our own write boundary: `function f { tee HYLLA.md; }`
 >   AND the `git push` form were both ALLOWED at HEAD, because the head's NAME was yielded as a command
@@ -2551,8 +2566,41 @@ there is **no top-level branch to fall into**. Probe D2.5-P2 measured that NO un
 signal exists — `env_clear()` is total, cwd/env/ppid are all child-settable, the RunDir is not
 confinement (child read AND wrote outside it via `../../..`), and T1's unforgeability rests on the
 TOOL ALLOWLIST, not on the `settings.db` row. **Document that dependency or it "looks like security".**
-`pin_tools` is ruled built IN-PROCESS in `hylla-runtime` (DL-176) with WF5C later becoming the single
-source and that constructor DELETED — that deletion is owed.
+**`pin_tools` SOURCING IS RULED BY DL-286 (dev-ruled 2026-09-02) — DL-176's in-process clause is
+SUPERSEDED.** The CALLER supplies the tool inventory, the resolver takes it as an ARGUMENT, and
+`hylla-runtime` ENFORCES what it was given and sources nothing.
+**The reason is SCHEMA FIDELITY plus §1's first rule.** `hylla_harness::gate::ToolDef` is reachable
+from `hylla-runtime` today with no manifest change (`hylla-harness/src/lib.rs:21` `pub mod gate`,
+`gate.rs:40` re-exports it, `hylla-runtime/Cargo.toml:20` depends on the crate), so hand-constructing
+an inventory there COMPILES. `rg 'hylla-mcp|rmcp' crates/hylla-runtime/Cargo.toml` → **exit 1**
+proves this much: the crate cannot reach the live rmcp router, so it cannot obtain FAITHFUL SCHEMAS —
+and DL-176's own measurement is why that bites, since the static registry supplies no `input_schema`
+(`docs/MVP_DECISIONS_LOG.md:5884-5885`) and `compile_authority_overlay`
+(`crates/hylla-harness/src/gate.rs:600`) reads exactly that field at `:624` and `:652`. A hand-built
+inventory would therefore be a COMPILED tool list a user cannot override by declaration, which §1's
+first rule forbids.
+**The second half of DL-286 is not optional:** the inventory itself becomes a USER DECLARATION,
+because a tool pin is a POLICY and §1's first rule is that Hylla hardcodes none — part (a) says only
+how the list arrives, and left there the next implementer hardcodes one in the caller.
+**THE SHAPE IS RULED, AND IT WAS ALREADY RULED BEFORE DL-286 POSED IT AS A FORK.** `DL-188`
+(`docs/MVP_DECISIONS_LOG.md:5387`, ruling `:5393-5394`) governs: a user-declared `agent_routes`
+surface in `settings.db`, keyed by `agent_type`, type-checked on load, FAIL-LOUD on any missing
+field — and `:5404` names `pin_tools` among the `AgentRoute` fields whose persistence was never
+built. So this row and the `S5c` line in §"REMAINING = FOUR named units, FULLY RULED (DL-186/187/188)"
+above agree: the pin is a COLUMN on a table DL-188 already ruled, never a fourth surface.
+`D25-R3P` ruled it a declared wire-name SET, **names only** — `input_schema` is a live-router fact
+that must be DERIVED, so a persisted copy would drift into `hylla-harness/src/gate.rs:669`
+`SchemaDrift`. `D25-R3h` (a `harness_profiles` column) is REFUTED on bytes and `failed`:
+`harness_profiles` is keyed by HARNESS (`hylla-settings/src/harness.rs:300-301`, `default_profiles`
+`:509` minting claude/codex/omp) while a tool pin is per-ROLE, and two roles run on one harness.
+**TWO GUARD SCOPES THAT ARE NOT OBVIOUS, both measured.** The hardcode will land in `hylla-cli` (the
+`D25-R3g` caller) or in `hylla-mcp` (the `D25-R3f` producer), NOT in `hylla-runtime` — a guard scoped
+to `crates/hylla-runtime/src` watches the wrong crate. And **a compiled SEED is how a hardcode enters
+looking declared**: `seed_default_harness_profiles` (`hylla-settings/src/harness.rs:260`) has four
+live production callers, so a parallel `seed_default_agent_routes` would ship every user a tool set
+they never declared AND make any fail-loud NULL guard dead code, because production rows would never
+be NULL. DL-176's stated cost still stands: whatever produces the inventory duplicates what WF5C will
+generate, and that deletion is owed.
 
 ### GENERATION ARCHITECTURE — how Hylla is SUPPOSED to produce summaries and concepts, and what is actually missing (DL-193, 2026-08-09)
 
