@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T10:20:17Z",
+      "author": "orchestrator",
+      "body": "COORDINATE CORRECTION, from the proof twin and propagated by me: the new cross-arg assertion fires at gate.rs:1678, NOT :1677. Line :1677 is blank at HEAD. My REDACT4f dispatch brief and the round-six report both said :1677; the panic Location is :1678. C4 citation of :1692 is correct and unchanged. This is the line-numbers-are-hints rule biting in my own text -- I copied a coordinate from a builder report into a brief without re-deriving it."
+    }
+  ],
   "outcome": null
 }

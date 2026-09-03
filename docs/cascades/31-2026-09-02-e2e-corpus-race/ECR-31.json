@@ -1,0 +1,41 @@
+{
+  "id": "ECR-31",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the narrowed docstring excludes the only entry it governs",
+  "objective": "THE PREVIOUS ROUND WAS REFUTED FOR OVER-CLAIMING THIS DOCSTRING AND THE REPAIR OVER-CORRECTED INTO THE OPPOSITE ERROR. settled-summary.spec.ts:109-115 now says a hit reaching out of a literal into live code lands in the unaccounted set ONLY WHEN its lazy terminator lies OUTSIDE the literal. The file has exactly ONE real straddle entry and it is THE OPPOSITE ORIENTATION: LEDGER:144 starts in LIVE CODE at graph-scale.spec.ts:274 and TERMINATES INSIDE the literal, and it is surfaced because the containment test requires the span to start at or before the hit as well as end at or after it. The file own ledger comment at :140-141 says reaching INTO the matcher, contradicting the docstring two hundred lines above it. Under the loose reading the only-when is FLATLY FALSE; under the strict directional reading it is true but omits the class that produces ONE HUNDRED PERCENT OF THE ACTUAL ENTRIES. THE HARM IS CONCRETE AND IS WHY THIS IS NOT COSMETIC: a reviewer applying the sentence to LEDGER:144 concludes that entry is discounted and should not be declared, deletes it, and the graph-scale accounting test goes RED. State the condition in terms of the containment test the code actually applies -- a hit is discounted only when some recovered literal WHOLLY CONTAINS it, which is a statement about BOTH endpoints -- rather than in terms of where the terminator lands. TWO MINORS RIDE ALONG AND ARE GUARDS, NOT ORACLES. The header at :62-65 says OCCURRENCE, but the loop enumerates one entry per MATCH START, so two readiness pairs sharing one renderer position yield ONE entry; occurrence reads as per-pair. And the uncovered clause at :70-74 is geometrically ambiguous: one of its two readings names a site INSIDE the regex body that cannot be constructed, so an overstated limit sits in the honesty section, which misleads exactly as much as an overstated guarantee.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: the unaccounted docstring condition, applied to LEDGER:144, correctly predicts that entry is SURFACED. Applied as written today it predicts the opposite, which is the finding.",
+    "GUARD, may only say NO: the ledger and all three claimant accounting tests are unchanged. REFUTING OBSERVATION: any entry appearing or vanishing.",
+    "GUARD: no sentence in the honesty section names a mechanism that cannot be constructed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cd app && pnpm test:e2e against the real backend, three viewport projects, REDIRECTED TO A LOG and the verdict read out of the file. Retain the log and hand its path to the QA twins -- a builder scratchpad is unreadable to a QA persona and an unreachable artifact grades as no evidence.",
+    "FALSIFIER, MUST GO RED: delete LEDGER:144 alone. Two declared becomes one, proving the entry the current docstring condition excludes is load-bearing.",
+    "ALSO RUN AND RETAIN BOTH LOGS: append a second literal occurrence of the declared readiness text to graph-scale.spec.ts outside every regex literal. PREDICT RED at HEAD, and GREEN with the Set dedup restored."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for D25-REDACT4f",
   "objective": "Grade D25-REDACT4f: gives the decoy authority arg its own constant FAKE_DECOY_PIN, adds a third loop assertion presenting the decoy value on arg and asserting refusal, and restates the over-strong unfixable claim. Test-side only; admits and from_overlay bodies byte-identical to anchor.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -31,5 +31,19 @@
   "target_id": "D25-REDACT4f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "207 passed / 6 skipped, reconciled BY NAME off the built binary (207 names). Anchor d9249057..26596288 = 33 insertions / 12 deletions, 4 hunks.",
+      "C2 HOIST VERIFIED against the bytes, which was the sneaky part: the hoisted expression's free variables are {arg} plus two consts and CANDIDATE DOES NOT APPEAR, so the assertion's subject is unchanged -- one construction per arg instead of sixteen. No semantic change.",
+      "C6 VERIFIED BY DIFF not by current state: mod tests opens at :1176, every hunk's pre-image start is >= 1511, and from_overlay (:339-356) and admits (:361-369) lie outside every hunk. PROD BYTES = 0 on a credential-to-disk guard.",
+      "C7 VERIFIED both directions against bytes: a DROPPED candidate loses its tag from the BTreeSet and fires the set-equality assert; a DUPLICATE is deduped by the set but makes len 17 != 16 and fires the length assert. The docstring is accurate, as round six claimed.",
+      "POSITIVE CONTROL ON THE NEW ORACLE, checked because it is an assert!(!...): a degenerate admits returning always-false satisfies the new assertion VACUOUSLY but fails at :1692/:1702 on the pin/string candidate where want is true. The oracle set fires in BOTH directions.",
+      "C3/C5 attribution VERIFIED STATICALLY: the failing assertion under the cross-arg mutation is the NEW one, message 'cross-arg bind on {arg}', and it is not a setup death -- overlay_with's two expects are satisfied because AUTHORITY_REQUIRED has three members so a decoy always exists, and it fires BEFORE the candidate loop.",
+      "MINOR-1 COORDINATE DRIFT, propagated by me: C3/C5 cite :1677, which is BLANK at HEAD. The assert! invocation and therefore the panic Location is :1678. C4's :1692 is correct.",
+      "MINOR-2 persona limit routed upward, not worked around: this lens holds no Edit so C3/C4/C5 were graded by static attribution only; executed RED is owed. C4 was additionally reconstructed because its mutation text was not in the brief -- my omission.",
+      "rustfmt/clippy not on the QA allowlist; routed to the orchestrator's xtask ci row rather than attempted."
+    ],
+    "ts": "2026-09-03T10:20:17Z"
+  }
 }
