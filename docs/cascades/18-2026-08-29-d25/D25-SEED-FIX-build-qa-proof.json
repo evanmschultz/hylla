@@ -1,0 +1,44 @@
+{
+  "id": "D25-SEED-FIX-build-qa-proof",
+  "cascade": "D25",
+  "parent": "D25-SEED-FIX",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for D25-SEED-FIX",
+  "objective": "DL-213 droplet QA. Grade D25-SEED-FIX against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate. CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, SAY SO and route it upward. Do NOT convert an unrun command into a claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: acceptance requires reconciling this report against real bytes, and a self-landed verdict DELETES that step. That is the reason, not merely the rule."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-SEED-FIX",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS: SUPPORTED, 0 BLOCKING, 1 MAJOR, 2 MINOR -- and the MAJOR is a genuine find in a file the droplet OWNED, which I re-derived at the bytes myself. IT VERIFIED THE BY-CONSTRUCTION CLAIM PROPERLY rather than taking it: it counted the destructured fields against the struct definition, confirmed twelve and twelve with NO rest pattern, and named the compile error a thirteenth field would produce. It then swept for a THIRD write path and found none -- only two INSERT constants outside the test module -- which is the check that would have voided the whole guarantee had it failed. Shape ranging verified by reading the recursion over BOTH objects and arrays, and the empty-table boundary verified in the accepting direction too. It also noted, without inflating it, that the walk keys on the literal env so a differently-named table is not caught -- and correctly ruled that NOT a defect because the docstring claims only env. THE VALUE-NEVER-READ PROPERTY WAS TRACED TO ITS SOURCE: the reported path is built ONLY from object keys and array indices, so no scalar is ever stringified, and the redacting Debug impls are absent from the diff. THE CI LOCK IS GENUINELY FIXED, not merely extended: the sentinel now enters through the seed with an overflow-sized value spanning overflow pages, the positive control is asserted BEFORE the absence assertion, and the journal-mode assertion is untouched with zero diff lines in that region. THE SHIPPED-PRODUCER INVENTORY WAS RE-DERIVED INDEPENDENTLY, which is what makes the no-breakage claim worth anything: the lagom minter, three harness defaults, the runtime, the settings defaults, the Tauri command and two live test harnesses ALL emit env-free seeds, and the ONLY env-bearing seed in the tree sits inside a test module and never crosses the settings boundary. THE ADAPTER COMPARISON WAS CHECKED AT THE BYTES AND CONFIRMS THE RANGING ARGUMENT: the shared accessor returns the seed VERBATIM, two adapters write it straight out, and codex gates TWICE -- dropping non-object env and non-string values -- so codex is strictly the LEAST permissive and an adapter-side fix would indeed have left the two worse renderers open. IT HIT THE FILTER HAZARD LIVE AND REPORTED IT: filtering on the SNAPSHOT FILENAME selects ZERO tests and errors out, because the snapshot name is a string literal rather than a test name. Anyone verifying the snapshot that way would have taken a vacuous result for a pass. It ran the real asserting test by name instead. THE MAJOR: the module docstring still claims that NO column, field or code path persists a key value. I verified that argv is serialized verbatim on both write paths and is guarded by NEITHER preflight -- the destructure explicitly discards it. So the universal is FALSE. Crucially it does NOT refute any oracle, because the contract's subject is a DECLARED env value and a secret pasted into a user-declared command line is not a declaration -- the CODE is right and section 1 says so. What is wrong is the SENTENCE, and it is the over-claiming shape that stops the search, unlike the other three which merely under-describe. Folded into D25-SEED-DOC, which now covers four docstrings, and it settles the long-open argv question: nothing to enforce, something to stop claiming. Not verified by this lens and correctly routed onward: the two mutation-induced reds, which a read-only persona cannot observe. INJECTED-INSTRUCTION REPORT: ABSENT in all three shapes, with the correct structural explanation."
+    ],
+    "ts": "2026-09-02"
+  }
+}

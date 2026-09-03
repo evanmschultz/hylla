@@ -1,0 +1,44 @@
+{
+  "id": "CW-GATE-ARM",
+  "cascade": "CW",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a later case arm's pattern must not be a command word",
+  "objective": "A RESIDUAL FALSE DENIAL, PRE-EXISTING, FOUND AND LIVE-REPRODUCED BY THE CW-GATE-DATA PROOF LENS. A case PATTERN in an arm AFTER THE FIRST is DENIED when it happens to be spelled like a command -- the refusal even names the pattern and its closing paren. The cause: a later arm begins a FRESH SEGMENT with command position OPEN, so the pattern word is yielded as a command word. Verified identical in the PRE-CHANGE walker, so CW-GATE-DATA did not cause it and did not widen it; the first-arm case was fixed there because the first arm sits in the same segment as the case head, and later arms do not. READ THIS BEFORE TOUCHING ANYTHING -- THE NAIVE FIX REOPENS A WRITE ROUTE. An existing bypass lock covers a WRITE hidden in a LATER case arm, and it passes precisely BECAUSE command position is open there. Close position for later arms indiscriminately and that lock goes green while a real write escapes -- trading a false denial for a genuine bypass on the capability boundary HYLLA.md section 6 says must fail closed. THE PATTERN AND THE BODY OF A LATER ARM ARE IN THE SAME SEGMENT, SEPARATED BY THE ARM'S CLOSING PAREN, so distinguishing them needs CROSS-SEGMENT CASE-ARM STATE -- knowing that a segment BEGINS inside an unterminated case construct and that the words before its first unmatched closing paren are PATTERNS, not commands. That is a real parser feature, not a predicate tweak. Size it honestly and report BLOCKED if it does not fit one seam with one oracle. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE. A command-spelled PATTERN in any case arm is treated as DATA. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED FIRST: reproduce the denial of a later-arm command-spelled pattern against the real hook and record the exact command string and refusal message BEFORE repairing.",
+    "ORACLE, AND IT IS THE ONE THAT CAN GO WRONG: a WRITE or a git command in the BODY of ANY case arm -- first, later, or last -- is still DENIED. REFUTING OBSERVATION: the existing later-arm write bypass lock flipping to ALLOW. If it flips, you have shipped a bypass, and the droplet FAILS however clean the false-denial fix looks.",
+    "GUARD, may only say NO: every pre-existing DENY and DENY-MECHANISM case still denies, and the test file takes NO deletions. REFUTING OBSERVATION: any removed or rewritten case row.",
+    "GUARD, may only say NO: the fix RANGES over arms rather than special-casing the second one. An arm is an arm. REFUTING OBSERVATION: a rule keyed to arm position."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py -- report counts BEFORE and AFTER and COUNT THE ok LINES, confirming they equal the reported total. A suite that silently stopped selecting also prints a pass. Baseline 674.",
+    "ADD BOTH DIRECTIONS AS PERMANENT CASES: command-spelled patterns in first, middle and last arms as ALLOW, and writes plus git commands in the bodies of those same arms as DENY. The boundary MOVES here, so a table that only widens is not evidence.",
+    "FALSIFIER, TWO MUTATIONS, TWO REDS, MUTATING THE HOOK NOT THE TEST: revert the arm handling and confirm the new ALLOW cases flip back to DENY; separately make later-arm position close indiscriminately and confirm the write-in-a-later-arm lock REDDENS. This fix has an over-tightening AND an over-loosening failure mode and one red cannot cover both.",
+    "SCHEDULING: every subagent EXECUTES this hook. Run with NO other subagent in flight; the orchestrator owns that. A traceback disagreeing with the bytes on disk is a TORN READ to retry, never a defect to report."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

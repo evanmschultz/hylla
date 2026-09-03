@@ -1,0 +1,52 @@
+{
+  "id": "D25-SEED-DOC",
+  "cascade": "D25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "two docstrings must match the widened secret refusal",
+  "objective": "REPORTED BY THE D25-SEED-FIX BUILDER, WHICH CORRECTLY DECLINED TO EDIT THEM because both sit OUTSIDE its declared paths. It supplied replacement text; RE-DERIVE rather than pasting it. D25-SEED-FIX widened the env-value refusal to cover every persisted env-bearing field including the mcp_seed column, so two docstrings elsewhere are now out of step. FIRST, ON A SHIPPED TAURI SURFACE: the harness-upsert command doc says no secret VALUE is ever accepted and parenthesises that the wire carries only the key env-var NAME. The first clause is NOW TRUE, because the widened refusal enforces it downstream -- before that change it was FALSE. The parenthetical remains LOOSE: the wire does carry a seed, it just may not carry a value declared inside one. SECOND, THE ERROR VARIANT DOC in hylla-settings opens by saying a caller tried to persist a profile carrying a non-empty env. That is now INCOMPLETE, since the same variant also fires for an env table nested in the seed. NEITHER IS A FALSE GUARANTEE OF THE DANGEROUS KIND -- neither claims protection that does not exist -- but a doc that understates what a refusal covers invites a reader to believe a route is unguarded and to add a second, rival check. Precision here is what stops that.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/src-tauri/src/settings_cmds.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE. Both docstrings describe what the code NOW does: the refusal covers env AND every env table inside the seed, and the wire description no longer implies the seed itself is refused. REFUTING OBSERVATION: any surviving sentence a reader could act on that the code contradicts.",
+    "GUARD, may only say NO: BEHAVIOUR IS UNCHANGED. Comment-only. REFUTING OBSERVATION: any change to an expression, a signature, a wire field, or a serialized shape.",
+    "GUARD, may only say NO: the error variant KEEPS its identity and its name. Renaming it to match the widened meaning would be a breaking change dressed as a doc fix. REFUTING OBSERVATION: a changed variant name or payload.",
+    "GUARD, may only say NO: touched comments conform to HYLLA.md section 8 -- WHY not WHAT, no decision history, no DL number as narrative. The repo-wide sweep is roadmap RM24 and is NOT in scope."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -- confirm the count is UNCHANGED at 148 before and after, with SELECTED names reported. A comment-only change that moves a count did something else too.",
+    "cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri -- app/src-tauri is EXCLUDED from the workspace, so a workspace command is BLIND to it and a broken doc link there would surface only at the wave gate.",
+    "cargo test --doc -p hylla-settings and cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings. Capture each exit status on its own line with NOTHING after the command.",
+    "NO FALSIFIER MUTATION IS OWED and none is possible -- the oracle is a property of PROSE. Say so explicitly rather than staging a token red; a fabricated falsifier is the fake-oracle defect. State instead the PROBE that would falsify each removed or corrected claim."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-02",
+      "author": "orchestrator",
+      "body": "SCOPE WIDENED TO FOUR DOCSTRINGS. The D25-SEED-FIX proof lens found a MAJOR in a file that droplet OWNED, and I verified it at the bytes. It also settles the long-open argv question, so read this before touching anything.\n\nTHE NEW ONE, AND IT IS THE MOST DANGEROUS SHAPE: the hylla-settings harness module docstring claims that NO COLUMN, FIELD, OR CODE PATH PERSISTS A KEY VALUE. That is FALSE as a universal. argv is serialized VERBATIM on both write paths, and it is guarded by NEITHER preflight -- reject_env_values explicitly discards it in the destructure, and the key-variable check never inspects it. So a profile whose argv contains a pasted secret upserts CLEAN and lands in settings.db.\n\nTHE CODE IS NOT WRONG, AND DO NOT TRY TO FIX IT. HYLLA.md section 1 makes argv a USER-DECLARED command line: Hylla enforces the declaration, it does not police the content of a command the user chose to run. DL-164's subject is a DECLARED ENV VALUE, and a secret pasted into a command line is not a declaration -- it is the user putting a secret in their own argv, which no amount of validation can distinguish from a legitimate argument. THAT IS THE ANSWER TO THE ARGV QUESTION: there is nothing to enforce here, only something to STOP CLAIMING.\n\nWHY THIS MATTERS MORE THAN THE OTHER THREE: a docstring that claims NO PATH persists a key value tells a reader the whole file is a closed boundary. It is the false-guarantee shape that STOPS THE SEARCH for the defect it names -- the exact class that let the mcp_seed hole survive until a probe went looking. The other three docstrings UNDER-describe a refusal, which invites a redundant second check; this one OVER-describes it, which invites trusting a boundary that is not there.\n\nFOURTH ITEM: the harness_upsert Errors section carries the same narrow wording as the error variant doc and is in the same owned path. Under-claims rather than over-claims, so lower severity, but fix it in the same pass since you are already there.\n\nTHE ORACLE FOR THE NEW CLAUSE: no surviving sentence in these files asserts a containment property that a pasted argv secret falsifies. State the probe -- upsert a profile whose argv carries a synthetic sentinel, then scan the database bytes for it -- and say plainly that it is EXPECTED to be found, because that is the declared behaviour rather than a defect."
+    }
+  ],
+  "outcome": null
+}

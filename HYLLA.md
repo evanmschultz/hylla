@@ -116,11 +116,20 @@ Decided, load-bearing every wave:
   **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS.** Absence of
   temporal information IS the request for latest: no separate factual-query call, no extra field, no
   parameter to add. Every surface OWES it — MCP, CLI, fe-api, and anything built on them.
-  **⚠ THREE PATHS DO NOT YET HONOUR IT, one confirmed by executed probe: a node deleted through
-  `hylla_gdd_commit` is still returned by vector search at HEAD, because embedding rows are not
-  retired when a node window closes; `get_concept_group` lists members whose node window is closed;
-  and `shortest_path` routes through nodes absent at the pin. Scope and evidence: `docs/HANDOFF.md`.
-  These are BUGS AGAINST this rule, not exceptions to it.**
+  **✅ THE EMBEDDING-RETIREMENT LEG IS FIXED AT HEAD, re-verified by execution 2026-09-02.**
+  `promote.rs:386` calls `vector::sweep_orphan_embedding_windows` in PRODUCTION (that file's
+  `#[cfg(test)]` starts at `:517`), deliberately ordered after the node legs. Both leak probes in
+  `crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs` now assert **no** leak
+  (`assert_eq!(open_after, 0, "LEAK: deleted node still has an OPEN node_embeddings row")`) and
+  BOTH PASS, on the `hylla_gdd_commit` route AND the plain-apply route. **Do not cite a deleted node
+  still being returned by vector search — that claim is stale.** *(Filter hazard, measured while
+  checking this: `test(probe_deleted_node)` selects ZERO — that is the BINARY name; the test names
+  end `…_deleted_node_still_returned_by_top_k`.)*
+  **⚠ TWO PATHS REMAIN UNCONFIRMED AT HEAD and are NOT covered by that fix:** `get_concept_group`
+  listing members whose node window is closed, and `shortest_path` routing through nodes absent at
+  the pin. **Neither has been re-verified since the retirement fix landed — re-derive before relying
+  on either the claim or its denial.** Scope and evidence: `docs/HANDOFF.md`. If they still hold they
+  are BUGS AGAINST this rule, not exceptions to it.
   **OLD and REFUTED are DIFFERENT AXES**: a closed window is temporal and does not appear without an
   explicit temporal query, while a refuted node that still exists has an OPEN window and APPEARS,
   suppressed by RANK **on the paths that rank at all** (DL-245) — §10's `hylla-search` cell records

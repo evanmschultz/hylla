@@ -1,0 +1,44 @@
+{
+  "id": "CW-GATE-LOCK-build-qa-proof",
+  "cascade": "CW",
+  "parent": "CW-GATE-LOCK",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for CW-GATE-LOCK",
+  "objective": "DL-213 droplet QA. Grade CW-GATE-LOCK against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate. CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, SAY SO and route it upward. Do NOT convert an unrun command into a claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: acceptance requires reconciling this report against real bytes, and a self-landed verdict DELETES that step. That is the reason, not merely the rule."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-GATE-LOCK",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS: SUPPORTED for CW-GATE-LOCK. THE PROVENANCE CHECK IS THE WHOLE POINT OF THIS NODE AND IT WAS DONE PROPERLY: the frozen literal is BYTE-IDENTICAL, same three lines in the same order, to the pre-partition revision's single keyword set -- pulled from that blob, not from the derived union. 21 words counted. Had it been copied from the union it would have rebuilt the tautology with extra steps and the lock would be worthless; the lens verified the negative rather than assuming it. THE DISJOINTNESS HALF IS KEPT AND STILL HAS TEETH: it catches a word appearing in two classes by a per-word count and a sum-versus-union-size comparison, which is a DIFFERENT defect from the one the frozen literal catches. The new case was added ALONGSIDE it, not in place of it. Guard held: production is UNCHANGED by this droplet -- every hunk in the hook belongs to its sibling, and nothing in this node's claimed range was touched. 674 of 674 with the ok-line count proven equal to the total. Sizing re-derived against a record of all zeros: no production files, two new test symbols, roughly 32 test lines; telemetry only. NOTE FOR THE RECORD: this droplet's BUILDER self-landed its outcome despite the same prohibition, and I ratified it after checking the evidence against the bytes. This LENS was given the prohibition WITH ITS REASON -- that acceptance requires reconciling the report against real bytes and a self-landed verdict deletes that step -- and it COMPLIED, explicitly noting that its persona instruction said otherwise and that it deferred to the reasoned override. That is the difference a stated reason makes, measured on the same node one step apart."
+    ],
+    "ts": "2026-09-02"
+  }
+}

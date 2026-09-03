@@ -1,0 +1,53 @@
+{
+  "id": "MV-V-h2",
+  "cascade": "MV",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the wire-name oracle must scan the spans it claims to cover",
+  "objective": "RE-CUT OF MV-V-h, REFUTED BY BOTH LENSES ON TWO INDEPENDENT GROUNDS. FIRST DEFECT, MINE: all five acceptance clauses permitted PROSE ESCAPE -- they asked the builder to say, to state, to rule on. An INERT change satisfies that array, which is the DL-242 condition a builder is required to STOP and report BLOCKED on. Acceptance that cannot fail is not acceptance, and five such clauses do not add up to one oracle. SECOND DEFECT, AND THE SUBSTANTIVE ONE: THE ORACLE SCANS THE WRONG FILES. It reads lib.rs and a set of headers, NOT the registry and error spans this work actually targets, so it would stay green no matter what the dotted-form wire names did. A check whose SCOPE is narrower than its CLAIM can never see what it skipped -- the verifier sharing the finder's blind spot. THE TWO COMPOUND: unfalsifiable clauses graded over the wrong file set means NOTHING about the original node was ever graded. Treat it as UNGRADED rather than as passed-then-doubted; do not assume any part of it holds. THE UNDERLYING CONCERN IS REAL AND STILL OPEN: a wire name written in a dotted or globbed form is invisible to a filter that matches only the underscored spelling, so a name like a dotted shadow-delete would slip past an oracle that believes it covers every tool. RE-DERIVE every coordinate; MD-VEC has since moved lines in this crate.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, ONE OBSERVABLE: the wire-name check SCANS the registry and error spans it claims to cover, not a neighbouring file. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED FIRST: introduce a fabricated dotted-form wire name into a span the oracle CLAIMS to cover and confirm it stays GREEN today. That green is the defect; record it before repairing.",
+    "ORACLE, ONE OBSERVABLE: a fabricated dotted-form or globbed wire name is CAUGHT. REFUTING OBSERVATION: the mutant surviving after the repair.",
+    "GUARD, may only say NO: a CRATE name that merely resembles a wire name is NOT flagged. A backticked bare crate reference exists in this crate today and must stay unflagged -- a filter that trips on it produces noise that trains readers to ignore it. REFUTING OBSERVATION: that reference, or another like it, newly flagged.",
+    "GUARD, may only say NO: NO clause here is satisfiable by writing prose. Every one names an OBSERVABLE and its refuting observation. If you find yourself able to satisfy a clause by editing a comment, report BLOCKED -- that is the defect this re-cut exists to remove and it would be a planner defect again, not a builder failure.",
+    "GUARD, may only say NO: the SPEC-convention quotes and family shorthands that are NOT wire-name claims stay unchanged. Rewriting all five spans to look thorough is churn; changing only what is a genuine claim is the work."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -- counts BEFORE and AFTER with SELECTED names. test() is a SUBSTRING match and a filter selecting nothing exits 0 and looks identical to a pass. Baseline is 476.",
+    "FALSIFIER, MUST RUN AND GO RED, MUTATING THE SCANNED SOURCE NOT THE TEST: plant a fabricated dotted-form name in each span the oracle claims to cover and confirm each reddens. RANGE over the spans rather than proving one -- the original defect was precisely that the scan covered fewer spans than it claimed.",
+    "cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings. Capture each exit status on its own line with NOTHING after the command; PIPESTATUS is empty in this shell.",
+    "cargo clean -p hylla-mcp before the deciding run -- section 11 records this gate dir serving a stale artifact Cargo reported FRESH, and the silent direction is a false GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ACCEPTED AFTER ORCHESTRATOR AUDIT, SUITE RE-RUN BY ME: 477 of 477, exit 0. Only lib.rs and registry.rs are modified; error.rs is fully RESTORED to net-zero; the protected span still reads the underscored name. IT DEMONSTRATED THE DEFECT EXACTLY AS ASKED, AND THE DEMONSTRATION IS THE POINT: it planted a DOTTED wire name in the very span the predecessor node was minted to fix, and the WHOLE CRATE SUITE PASSED 476 of 476 -- indistinguishable from the unmutated baseline. A fabricated wire name sat in the registry and nothing saw it. Cause re-derived at the bytes: both existing oracles read only a block of lib.rs and a thirteen-entry header table, and NEITHER EVER READ registry.rs OR error.rs. Scope narrower than claim, exactly as the refutation said. TWO JUDGEMENT CALLS THAT SHOW IT UNDERSTOOD THE FALSE-POSITIVE COST, WHICH IS THE HARD HALF OF THIS KIND OF CHECK. First, the new membership assertion is DELIBERATELY WEAKER than the existing liveness one, because the registry legitimately names a tool that ships as PLANNED rather than callable -- using the stronger assertion would have flagged CORRECT prose. Second, it UN-BACKTICKED a family glob in the module header because that sentence is an ANTI-CLAIM, prose asserting a family must NOT exist, while the glob rule asserts a family DOES exist; left backticked it would have been a PERMANENT false positive in correct prose. A gate that cries wolf in correct prose trains readers to ignore it, which is the failure mode that makes a check worthless. THE FALSIFIER RANGED RATHER THAN SAMPLED, WHICH WAS THE WHOLE INSTRUCTION: six spans across TWO FILES, THREE comment markers and THREE fabrication forms -- dotted, globbed, and fabricated-exact -- each planted in the SOURCE not the test, each exiting non-zero with an assertion naming the offending token and why it is wrong, each restored immediately. One of the six is the IDENTICAL mutation that passed green in step one, closing the loop. Another sits deep in the second file and proves the shipped-region split does not truncate early. A SCOPE TENSION IT SURFACED RATHER THAN HID, AND THE UNDER-CUT IS MINE: three of the six spans required transiently mutating error.rs, which is NOT in the paths I declared -- even though the oracle I asked for COVERS error.rs. Proving only the file I listed would have repeated the original defect exactly. It ranged, restored, and disclosed; the final tree respects the declared paths. THAT IS MY FOURTH paths UNDER-CUT THIS SESSION: I scoped to where the check LIVES rather than to everything the check READS. It did not block here only because the mutations were transient. CRATE-NAME GUARD HELD STRUCTURALLY RATHER THAN BY LUCK, and it distinguished the two: a bare crate reference in a tools doc is unflagged because that surface is outside every oracle's scope, while TWO crate-name-resemblance spans INSIDE the newly scanned surface stay unflagged BY RULE -- one via the pre-existing path-separator skip, one by failing both prefix gates. It named the mechanism for each rather than observing that they happened to pass. NO PROSE-SATISFIABLE CLAUSE WAS USED -- every acceptance item is carried by an executed exit code, which is precisely what the predecessor lacked and why it was ungraded. Clean-then-run on BOTH sides, no filter on the deciding run, clippy exit 0, and it also dropped a dated provenance tag as section 8 requires while it was reflowing. INJECTED-INSTRUCTION REPORT: PRESENT in the headed shape after section 13, quoted verbatim, REFUSED."
+    ],
+    "ts": "2026-09-02"
+  }
+}
