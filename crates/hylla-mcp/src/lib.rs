@@ -1413,9 +1413,18 @@ mod tests {
     /// satisfy it, and over EVERY dependency entry rather than the versioned
     /// quarter, so dropping any single edge is visible.
     ///
-    /// A versionless edge is pinned by TARGET NAME only. That is exact here
-    /// because cargo omits the version solely where the name resolves uniquely,
-    /// and an ambiguous versionless entry cannot pass [`resolve_dep`] at all.
+    /// Target identity is graded as name AND version for EVERY edge, versionless
+    /// ones included: a versionless entry's target is the unique block of that
+    /// name, so the expectation is exact rather than a guess, and it is derived
+    /// from the file by [`expected_dep_targets`] rather than by the resolver
+    /// under test. A name-only comparison leaves the versionless majority's
+    /// target version ungraded, which is where the resolver can point an edge at
+    /// a version the lock never held.
+    ///
+    /// The versioned/versionless split is itself asserted against a second tally
+    /// of the file, because the split decides which edges resolve by name: a
+    /// reader that misclassifies an edge would otherwise move it out of the
+    /// graded class without reddening anything.
     #[test]
     fn every_locked_package_keeps_its_own_identity_and_dependency_list() {
         let text = lockfile_text();
@@ -1476,21 +1485,26 @@ mod tests {
              edge class a versioned-only check misses"
         );
 
-        let mut spelled: std::collections::BTreeMap<PackageId, Vec<String>> =
-            std::collections::BTreeMap::new();
-        for (from, dep_name, _) in entries {
-            spelled.entry(from).or_default().push(dep_name);
-        }
+        let split_from_entries = (
+            entries.iter().filter(|(_, _, v)| v.is_some()).count(),
+            versionless,
+        );
+        assert_eq!(
+            split_from_entries,
+            lockfile_dep_entry_split(&text),
+            "the entry reader and the file disagree on how many edges spell a version: the split \
+             decides which edges the identity comparison resolves by name, so a reader miscounting \
+             it moves edges out of the graded class in silence"
+        );
+
+        let want = expected_dep_targets(&text);
         for (from, deps) in &graph {
-            let mut resolved: Vec<&str> = deps.iter().map(|dep| dep.name.as_str()).collect();
-            resolved.sort_unstable();
-            let mut want: Vec<&str> = spelled
-                .get(from)
-                .map(|names| names.iter().map(String::as_str).collect())
-                .unwrap_or_default();
-            want.sort_unstable();
+            let mut resolved = deps.clone();
+            resolved.sort();
+            let mut expected = want.get(from).cloned().unwrap_or_default();
+            expected.sort();
             assert_eq!(
-                resolved, want,
+                resolved, expected,
                 "{} {}'s edges differ from the ones the lock spells: an edge was dropped or \
                  retargeted",
                 from.name, from.version
@@ -1565,6 +1579,123 @@ mod tests {
             }
         }
         entries
+    }
+
+    /// Every package block as the file spells it, name paired with version.
+    /// Deliberately NOT the graph builder: the target a versionless edge must
+    /// resolve to is derivable only from these blocks, and an expectation built
+    /// through the builder's own resolver could not see it retarget an edge.
+    fn lockfile_blocks(text: &str) -> Vec<PackageId> {
+        let mut blocks = Vec::new();
+        let mut name: Option<String> = None;
+        let mut version: Option<String> = None;
+        let mut push = |name: &mut Option<String>, version: &mut Option<String>| {
+            if let Some(name) = name.take() {
+                let version = version
+                    .take()
+                    .unwrap_or_else(|| panic!("lockfile package {name} carries no version"));
+                blocks.push(PackageId { name, version });
+            }
+        };
+        for line in text.lines() {
+            let line = line.trim_end();
+            if line == "[[package]]" {
+                push(&mut name, &mut version);
+            } else if let Some(rest) = line
+                .strip_prefix("name = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            {
+                name = Some(rest.to_string());
+            } else if let Some(rest) = line
+                .strip_prefix("version = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            {
+                version = Some(rest.to_string());
+            }
+        }
+        push(&mut name, &mut version);
+        blocks
+    }
+
+    /// The full target — name AND version — every dependency entry names,
+    /// resolved from the file's own package blocks. A versioned entry states its
+    /// target; a versionless one is the unique block of that name, which is the
+    /// only condition under which cargo omits the version, so an ambiguous one is
+    /// malformed input and says so rather than picking a candidate.
+    fn expected_dep_targets(text: &str) -> std::collections::BTreeMap<PackageId, Vec<PackageId>> {
+        let blocks = lockfile_blocks(text);
+        let mut by_name: std::collections::BTreeMap<&str, Vec<&PackageId>> =
+            std::collections::BTreeMap::new();
+        for id in &blocks {
+            by_name.entry(id.name.as_str()).or_default().push(id);
+        }
+
+        let mut want: std::collections::BTreeMap<PackageId, Vec<PackageId>> =
+            std::collections::BTreeMap::new();
+        for (from, dep_name, dep_version) in lockfile_dep_entries(text) {
+            let candidates = by_name.get(dep_name.as_str()).unwrap_or_else(|| {
+                panic!(
+                    "{}'s dependency {dep_name} names no package block in the lockfile",
+                    from.name
+                )
+            });
+            let target = match dep_version {
+                Some(version) => PackageId {
+                    name: dep_name,
+                    version,
+                },
+                None => {
+                    assert_eq!(
+                        candidates.len(),
+                        1,
+                        "{}'s dependency {dep_name} omits a version but the name resolves to \
+                         {} packages",
+                        from.name,
+                        candidates.len()
+                    );
+                    candidates[0].clone()
+                }
+            };
+            assert!(
+                candidates.contains(&&target),
+                "{}'s dependency {target:?} names no package block in the lockfile",
+                from.name
+            );
+            want.entry(from).or_default().push(target);
+        }
+        want
+    }
+
+    /// Dependency entries counted (versioned, versionless) straight off the text,
+    /// without the shared entry reader. The split decides which edges the
+    /// identity comparison must resolve by name, so counting it twice makes it an
+    /// asserted property instead of an input the comparison trusts.
+    fn lockfile_dep_entry_split(text: &str) -> (usize, usize) {
+        let mut versioned = 0usize;
+        let mut versionless = 0usize;
+        let mut in_deps = false;
+        for line in text.lines() {
+            let line = line.trim_end();
+            if in_deps {
+                if line == "]" {
+                    in_deps = false;
+                    continue;
+                }
+                match line
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == ',')
+                    .split_whitespace()
+                    .count()
+                {
+                    0 => {}
+                    1 => versionless += 1,
+                    _ => versioned += 1,
+                }
+            } else if line == "dependencies = [" {
+                in_deps = true;
+            }
+        }
+        (versioned, versionless)
     }
 
     /// The subset of entries that spell a version. The lock states exactly which
