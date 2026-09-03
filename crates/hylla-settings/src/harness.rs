@@ -9,7 +9,7 @@
 //! no column, field, or code path persists a key value — see the
 //! `no_secret_value_field` type-level test below.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use camino::Utf8PathBuf;
@@ -330,16 +330,83 @@ const PROFILE_SEED_SQL: &str = "INSERT INTO harness_profiles (
 /// exactly the silent default-coercion HYLLA.md §3 forbids.
 /// Called by EVERY write path so the two cannot drift (DL-164: a one-path
 /// preflight is the recorded defect).
-/// `names` comes straight from `BTreeMap::keys`, already key-sorted — no
-/// re-sort. Values are never read, so neither the error nor a log can leak one.
+///
+/// It covers EVERY persisted env-bearing field, not the one field a reader
+/// remembers: `mcp_seed` is equally a [`PROFILE_COLUMNS`] column, and the
+/// adapters render its env tables into a config file on disk. The exhaustive
+/// destructure below carries that by CONSTRUCTION — a field added to
+/// [`HarnessProfile`] fails to compile here until someone decides whether it can
+/// carry a value.
+///
+/// Names are collected into a `BTreeSet`, so the refusal is key-sorted and
+/// de-duplicated across fields. Values are never read, so neither the error nor
+/// a log can leak one.
 fn reject_env_values(profile: &HarnessProfile) -> Result<(), SettingsError> {
-    if profile.env.is_empty() {
+    let HarnessProfile {
+        name,
+        argv: _,
+        env,
+        cwd: _,
+        config_dir: _,
+        mcp_seed,
+        output_mode: _,
+        timeout_ms: _,
+        api_auth_mode: _,
+        api_key_env_var: _,
+        api_base_url: _,
+        updated_at: _,
+    } = profile;
+
+    let mut names: BTreeSet<String> = env.keys().cloned().collect();
+    if let Some(seed) = mcp_seed {
+        collect_declared_env_names(seed, &mut Vec::new(), &mut names);
+    }
+    if names.is_empty() {
         return Ok(());
     }
     Err(SettingsError::EnvValuesNotPersistable {
-        name: profile.name.clone(),
-        names: profile.env.keys().cloned().collect(),
+        name: name.clone(),
+        names: names.into_iter().collect(),
     })
+}
+
+/// Walks a persisted JSON blob for env declarations, collecting the offending
+/// variable NAMES into `out`.
+///
+/// Ranges over the WHOLE tree rather than the `mcpServers.<name>.env` shape one
+/// adapter happens to read: claude and omp serialize the seed VERBATIM — nested
+/// and non-string values included — so an env table anywhere reaches disk, and a
+/// future adapter shape needs no edit here.
+///
+/// An `env` that is not an object exposes no variable names, so the JSON PATH is
+/// reported in their place; the value itself is never read.
+fn collect_declared_env_names(value: &Json, path: &mut Vec<String>, out: &mut BTreeSet<String>) {
+    match value {
+        Json::Object(map) => {
+            for (key, child) in map {
+                path.push(key.clone());
+                if key == "env" {
+                    match child {
+                        Json::Object(env) => out.extend(env.keys().cloned()),
+                        Json::Null => {}
+                        _ => {
+                            out.insert(path.join("."));
+                        }
+                    }
+                }
+                collect_declared_env_names(child, path, out);
+                path.pop();
+            }
+        }
+        Json::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                path.push(i.to_string());
+                collect_declared_env_names(item, path, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Preflight: refuses an `api_key_env_var` that is not a canonical variable
@@ -908,6 +975,65 @@ mod tests {
             !err.to_string().contains("s3cr3t-value"),
             "rendered error must not carry an env VALUE"
         );
+    }
+
+    /// The seed's env table is a PERSISTED env-bearing field and takes the same
+    /// refusal as `profile.env`: `mcp_seed` sits in [`PROFILE_COLUMNS`], is
+    /// serialized on both write paths, and is read back by [`row_to_profile`],
+    /// so a value declared there reaches `settings.db` — and, through the
+    /// adapters that render the seed, a generated config file on disk.
+    #[tokio::test]
+    async fn upsert_rejects_env_values_declared_in_the_mcp_seed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut p = sample("codex", 90_000);
+        p.env.clear();
+        p.mcp_seed = Some(json!({
+            "mcpServers": {
+                "hylla": {
+                    "command": "lagom",
+                    "env": { "SEED_SECRET": "sk-NOT-A-REAL-KEY-0001" }
+                }
+            }
+        }));
+
+        let err = db.harness_upsert(&p).await.expect_err("must reject");
+        let SettingsError::EnvValuesNotPersistable { name, names } = &err else {
+            panic!("wrong variant: {err:?}");
+        };
+        assert_eq!(name, "codex");
+        assert_eq!(names, &["SEED_SECRET".to_string()]);
+        assert!(
+            !err.to_string().contains("sk-NOT-A-REAL-KEY-0001"),
+            "rendered error must not carry an env VALUE"
+        );
+        // Fail-loud, zero-mutation: nothing was written.
+        assert!(db.harness_get("codex").await.expect("get").is_none());
+    }
+
+    /// RANGING, not enumeration: the guard walks the WHOLE seed instead of the
+    /// single `mcpServers.<name>.env` path codex happens to read — claude and
+    /// omp serialize the seed VERBATIM, so an `env` table at any depth under any
+    /// key reaches disk. An empty table declares no value and stays accepted.
+    #[test]
+    fn seed_guard_ranges_over_env_tables_at_any_depth() {
+        let mut p = sample("omp", 1_000);
+        p.env.clear();
+        p.mcp_seed = Some(json!({
+            "servers": [{ "nested": { "env": { "DEEP_SECRET": "sk-NOT-A-REAL-KEY-0002" } } }]
+        }));
+
+        let err = reject_env_values(&p).expect_err("must reject");
+        let SettingsError::EnvValuesNotPersistable { names, .. } = &err else {
+            panic!("wrong variant: {err:?}");
+        };
+        assert_eq!(names, &["DEEP_SECRET".to_string()]);
+        assert!(
+            !err.to_string().contains("sk-NOT-A-REAL-KEY-0002"),
+            "rendered error must not carry an env VALUE"
+        );
+
+        p.mcp_seed = Some(json!({ "mcpServers": { "hylla": { "env": {} } } }));
+        reject_env_values(&p).expect("an empty env table declares no value");
     }
 
     /// Acceptance (d), path 2: every shipped default is env-empty, so the seed

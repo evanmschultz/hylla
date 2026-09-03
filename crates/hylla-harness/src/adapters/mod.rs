@@ -44,11 +44,20 @@
 //!
 //! ## Credential hygiene
 //!
-//! No [`SeedFile`] ever embeds a secret VALUE — generated configs reference the
+//! No [`SeedFile`] embeds an AUTH credential — generated configs reference the
 //! provider via the harness's own env auth (`ANTHROPIC_API_KEY`, `CODEX_HOME`
 //! auth, omp profile), whose value rides in [`SpawnRequest::env`] (from the
 //! caller-resolved `profile.env`), never in a written file. Snapshot tests
 //! assert no key value appears in any `seed_files` content.
+//!
+//! SCOPE, because the wider claim would be false: the caller's `mcp_seed` IS
+//! rendered into a `SeedFile`, env tables included — codex maps them to
+//! `[mcp_servers.*.env]`, claude and omp serialize the seed object verbatim. So
+//! a VALUE declared in a seed env table reaches disk, and no adapter can detect
+//! it: `prepare` is pure and cannot tell a variable name from a pasted secret.
+//! The refusal belongs to the persistence boundary that owns the declaration —
+//! `hylla-settings`' `reject_env_values`, which ranges over every env-bearing
+//! persisted field — so no STORED profile can reach an adapter carrying one.
 //!
 //! A subscription auth token (codex `auth.json`) rides a DISTINCT channel —
 //! [`PreparedSpawn::sensitive_copies`], a [`SensitiveCopy`] the caller

@@ -69,8 +69,16 @@
 //! [`SensitiveCopy`](crate::seed::SensitiveCopy) into `CODEX_HOME/auth.json`
 //! (0600, copy-not-link — token-refresh writes stay in the run tree, never mutate
 //! the parent). NO ambient `$HOME` lookup. Api-key mode instead verifies the
-//! resolved key VALUE rides `profile.env`. The credential NEVER enters the
-//! credential-free `config.toml` seed file.
+//! resolved key VALUE rides `profile.env`. The AUTH credential never enters the
+//! generated `config.toml`.
+//!
+//! That is a claim about AUTH only. [`render_config_toml`] renders the caller's
+//! `mcp_seed` env tables into `[mcp_servers.*.env]` VERBATIM, so a value
+//! declared THERE does reach the file. Nothing in this pure, caller-driven
+//! adapter can tell a variable name from a pasted secret; the refusal lives at
+//! the `hylla-settings` persistence boundary (`reject_env_values`), so a seed
+//! that came from a stored profile cannot carry one. A hand-built seed handed
+//! straight to the `pub` [`HarnessAdapter::prepare`] bypasses that boundary.
 
 use serde_json::{Map, Value};
 

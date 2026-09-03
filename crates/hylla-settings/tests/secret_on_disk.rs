@@ -26,6 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use camino::Utf8PathBuf;
 use hylla_settings::{ApiAuthMode, HarnessProfile, OutputMode, SettingsDb, SettingsError};
+use serde_json::json;
 use time::OffsetDateTime;
 
 /// The four artifacts SQLite may write beside a `settings.db`. Scanned
@@ -117,6 +118,101 @@ async fn journal_mode(path: &Utf8PathBuf) -> String {
         .expect("pragma text")
 }
 
+/// Unique-per-run sentinel/control pair. Dep-free uniqueness: `uuid` is not a
+/// dependency and builders never add deps.
+fn sentinel_and_control() -> (String, String) {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock >= epoch")
+        .as_nanos();
+    // Deliberately NOT `OPENROUTER_API_KEY`: that NAME is also written into the
+    // `migration.v10.env_dropped` marker, so a name-based control could be
+    // satisfied by the marker row alone and would prove nothing about the grep.
+    (
+        format!("sk-PROBE-{nanos}"),
+        format!("https://d2a-ctl-{nanos}.example/v1"),
+    )
+}
+
+/// The SECOND persisted env-bearing route: `mcp_seed`. The lock previously
+/// entered only through `profile.env`, so it shared the blind spot of the check
+/// it exists to lock — the seed column is serialized on both write paths, so a
+/// value declared in a seed env table lands in `settings.db` bytes on exactly
+/// the same terms.
+///
+/// Same positive control as case (A): a prior env-free, seed-env-free upsert
+/// puts a non-secret `api_base_url` on disk, so "sentinel absent" is only
+/// believed once the byte search is shown to work.
+#[tokio::test]
+async fn fresh_v10_refuses_seed_env_value_and_leaves_no_byte_on_disk() {
+    let (sentinel, control) = sentinel_and_control();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+
+    let base = HarnessProfile {
+        name: "d25-seed".into(),
+        argv: vec!["x".into(), "--flag".into()],
+        env: BTreeMap::new(),
+        cwd: None,
+        config_dir: Utf8PathBuf::from("cfg"),
+        mcp_seed: Some(json!({ "mcpServers": {} })),
+        output_mode: OutputMode::Jsonl,
+        timeout_ms: 90_000,
+        api_auth_mode: ApiAuthMode::ApiKey,
+        api_key_env_var: Some("OPENROUTER_API_KEY".into()),
+        api_base_url: Some(control.clone()),
+        updated_at: OffsetDateTime::UNIX_EPOCH,
+    };
+
+    let db = SettingsDb::open(&path).await.expect("open file-backed");
+    // Lands the positive control on disk.
+    db.harness_upsert(&base)
+        .await
+        .expect("seed-env-less upsert");
+
+    let mut secret = base.clone();
+    secret.mcp_seed = Some(json!({
+        "mcpServers": {
+            "hylla": {
+                "command": "lagom",
+                "env": { "OPENROUTER_API_KEY": overflow_value(&sentinel) }
+            }
+        }
+    }));
+    let err = db
+        .harness_upsert(&secret)
+        .await
+        .expect_err("seed env values must be refused");
+    let SettingsError::EnvValuesNotPersistable { name, names } = &err else {
+        panic!("expected EnvValuesNotPersistable, got {err:?}");
+    };
+    assert_eq!(name, "d25-seed");
+    assert_eq!(names, &["OPENROUTER_API_KEY".to_string()]);
+    // The error is itself a disclosure surface (logs, MCP results).
+    assert!(
+        !format!("{err}").contains(&sentinel),
+        "value leaked: Display"
+    );
+    assert!(
+        !format!("{err:?}").contains(&sentinel),
+        "value leaked: Debug"
+    );
+
+    drop(db); // close BEFORE the grep: pending journal state must be settled.
+
+    let scans = scan_artifacts(dir.path(), &sentinel, &control);
+    let rendered = render(&scans);
+    assert!(
+        scans.iter().any(|s| s.control),
+        "POSITIVE CONTROL absent — the byte search itself does not work: {rendered}"
+    );
+    assert!(
+        !scans.iter().any(|s| s.sentinel),
+        "seed env VALUE reached disk: {rendered}"
+    );
+}
+
 /// Case (A) — FRESH v10, the write-path lock: a profile carrying a non-empty
 /// `env` is refused with typed [`SettingsError::EnvValuesNotPersistable`], the
 /// error text names the VARIABLE and never the value, and no byte of the value
@@ -127,16 +223,7 @@ async fn journal_mode(path: &Utf8PathBuf) -> String {
 /// findable, proving the grep works before "sentinel absent" is believed.
 #[tokio::test]
 async fn fresh_v10_refuses_env_value_and_leaves_no_byte_on_disk() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock >= epoch")
-        .as_nanos();
-    // Dep-free uniqueness: `uuid` is not a dependency and builders never add deps.
-    let sentinel = format!("sk-PROBE-{nanos}");
-    // Deliberately NOT `OPENROUTER_API_KEY`: that NAME is also written into the
-    // `migration.v10.env_dropped` marker, so a name-based control could be
-    // satisfied by the marker row alone and would prove nothing about the grep.
-    let control = format!("https://d2a-ctl-{nanos}.example/v1");
+    let (sentinel, control) = sentinel_and_control();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
