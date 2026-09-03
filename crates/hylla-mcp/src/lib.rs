@@ -2584,6 +2584,16 @@ mod tests {
         assert_eq!(walked_domains(seam), vec!["LIVE", "ALSO_LIVE"]);
     }
 
+    /// A backslash-escaped quote is text, not a delimiter. This fixture spells
+    /// one real quote beside one escaped, so a count blind to the backslash
+    /// reads the line as even, leaves the string state alone, and harvests the
+    /// walk written inside the literal.
+    #[test]
+    fn an_escaped_quote_is_text_and_leaves_the_string_state_alone() {
+        let seam = "for row in LIVE {\nlet fixture = \"a \\\" quote\nfor row in FABRICATED {\n\";\nfor row in ALSO_LIVE {\n";
+        assert_eq!(walked_domains(seam), vec!["LIVE", "ALSO_LIVE"]);
+    }
+
     /// A stray backtick ahead of a universal must not hide it. Taking only the
     /// even pieces drops every byte after the last backtick, and the failure is
     /// SILENT: the quantifier is never read, so nothing is reported and the
@@ -2617,10 +2627,10 @@ mod tests {
 
     /// Each spelling the guard treats as universal is READ as one.
     ///
-    /// Enumerated HERE rather than iterated off [`VOCABULARY`]: a loop over the
-    /// list under test cannot fail when the list SHRINKS, and the live-seam
-    /// scan reaches only the words the seam happens to write — `every` and
-    /// `all`. Dropping any other entry is invisible to both.
+    /// Enumerated HERE rather than iterated off [`VOCABULARY`], because a loop
+    /// over the list under test goes green when the list SHRINKS. The equality
+    /// closes the other direction: a spelling added to [`VOCABULARY`] alone
+    /// fails here rather than shipping unread by this loop.
     #[test]
     fn each_universal_spelling_is_read_as_a_quantifier() {
         const READ_AS_UNIVERSAL: &[&str] = &[
@@ -2634,6 +2644,11 @@ mod tests {
             "specified",
             "specification",
         ];
+        assert_eq!(
+            VOCABULARY, READ_AS_UNIVERSAL,
+            "the loop below walks its own list, so an entry present in one and \
+             absent from the other ships unread by it"
+        );
         for word in READ_AS_UNIVERSAL {
             let sentence = format!("The rows {word} hold.");
             assert_eq!(
