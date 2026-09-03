@@ -1511,6 +1511,13 @@ mod tests {
     /// Obviously synthetic; never a real credential.
     const FAKE_SCOPE_PIN: &str = "placeholder-not-a-credential-scope";
 
+    /// The decoy arg's pinned value, DISTINCT from [`FAKE_SCOPE_PIN`] by
+    /// construction. Sharing one constant collapses "the decoy's value" and "this
+    /// arg's value" into the same bytes, and an admission keyed by `(arg, value)`
+    /// then reads identically to one keyed by value-anywhere-in-this-tool.
+    /// Obviously synthetic; never a real credential.
+    const FAKE_DECOY_PIN: &str = "placeholder-not-a-credential-decoy";
+
     /// Every `(ArgPolicy, Value)` shape the matrix oracle ranges over, with the
     /// expected admission. TOTAL match, no wildcard at any depth: a new
     /// [`ArgPolicy`], [`Constraint`] or [`Value`] arm fails to BUILD here rather
@@ -1600,14 +1607,16 @@ mod tests {
     const ADMISSION_ARGS: [&str; 4] = [ARG_ARTIFACT_ID, ARG_BRANCH, ARG_VERSION_PIN, FREE_TEXT_ARG];
 
     /// `authority_base` with `arg` declared on its kept tool, ALONGSIDE a decoy
-    /// authority arg pinned to the same string.
+    /// authority arg pinned to [`FAKE_DECOY_PIN`].
     ///
-    /// The decoy is what makes a cross-arg bind EXPRESSIBLE. `authority_base`
-    /// declares zero args, so a single-insert overlay leaves at most one pin per
-    /// tool and an admission that searched the tool's entry by VALUE alone would
-    /// be indistinguishable from one keyed by `(arg, value)`. With two entries,
-    /// presenting the decoy's value on the OTHER arg is a site the pin never
-    /// fixed.
+    /// The decoy is what makes a cross-arg bind EXPRESSIBLE, and its value must
+    /// DIFFER from the candidate's. `authority_base` declares zero args, so a
+    /// single-insert overlay leaves at most one pin per tool and an admission
+    /// searching the tool's entry by VALUE alone is indistinguishable from one
+    /// keyed by `(arg, value)`. Two entries carrying the SAME string do not fix
+    /// that: the bytes still match either way. Two entries carrying DIFFERENT
+    /// strings make "the decoy's value presented on this arg" a site the pin
+    /// never fixed, and a value-keyed admission answers it wrong.
     fn overlay_with(arg: &str, policy: ArgPolicy) -> Policy {
         let mut p = authority_base();
         let tool = p
@@ -1619,7 +1628,7 @@ mod tests {
             .find(|a| *a != arg)
             .expect("AUTHORITY_REQUIRED holds more than one arg");
         tool.args
-            .insert(decoy.to_string(), ArgPolicy::Pin(json!(FAKE_SCOPE_PIN)));
+            .insert(decoy.to_string(), ArgPolicy::Pin(json!(FAKE_DECOY_PIN)));
         tool.args.insert(arg.to_string(), policy);
         p
     }
@@ -1634,12 +1643,14 @@ mod tests {
     /// [`authority_upstream`] declares [`FREE_TEXT_ARG`] free, so a pin there
     /// would carry caller payload into `mint.json` verbatim.
     ///
-    /// Two independent narrowings, so neither can be dropped silently. DECLARED:
+    /// Three independent narrowings, so none can be dropped silently. DECLARED:
     /// the overlay declares the shape itself, so a non-string pin never becomes
     /// an admitted scope. PRESENTED: the overlay pins the string and the record
     /// presents each shape carrying that same value, so a default equal to the
-    /// pin is still refused. [`overlay_with`]'s decoy adds a second pin per tool,
-    /// so a value present under a DIFFERENT arg cannot admit this one.
+    /// pin is still refused. CROSS-ARG: [`overlay_with`]'s decoy pins a SECOND
+    /// authority arg to a DIFFERENT string, and presenting that string on this
+    /// arg must be refused — a lookup keyed by the tool's value SET rather than
+    /// by `(arg, value)` admits it, and the value reaches `mint.json` verbatim.
     #[test]
     fn exemption_admits_only_a_string_valued_pinned_authority_arg() {
         let candidates = admission_candidates();
@@ -1662,6 +1673,17 @@ mod tests {
 
         for arg in ADMISSION_ARGS {
             let authority = AUTHORITY_REQUIRED.contains(&arg);
+            let pinned = overlay_with(arg, ArgPolicy::Pin(json!(FAKE_SCOPE_PIN)));
+
+            assert!(
+                !AuthorityAdmission::from_overlay(Some(&pinned)).admits(
+                    "hylla_search",
+                    arg,
+                    &ArgPolicy::Pin(json!(FAKE_DECOY_PIN))
+                ),
+                "cross-arg bind on `{arg}`"
+            );
+
             for candidate in &candidates {
                 let (tag, shape_admits) = admission_case(candidate);
                 let want = shape_admits && authority;
@@ -1677,7 +1699,6 @@ mod tests {
                     "declared {tag} on `{arg}`"
                 );
 
-                let pinned = overlay_with(arg, ArgPolicy::Pin(json!(FAKE_SCOPE_PIN)));
                 assert_eq!(
                     AuthorityAdmission::from_overlay(Some(&pinned)).admits(
                         "hylla_search",
