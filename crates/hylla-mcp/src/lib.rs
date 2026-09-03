@@ -2386,13 +2386,103 @@ mod tests {
         })
     }
 
+    /// The words [`quantifiers`] reads as universal quantification. An
+    /// ENUMERATION, and the guard reaches no further than it does.
+    const VOCABULARY: &[&str] = &[
+        "every",
+        "all",
+        "any",
+        "always",
+        "none",
+        "never",
+        "specifies",
+        "specified",
+        "specification",
+    ];
+
+    /// The sentence with its backticked spans dropped: the text a quantifier
+    /// must be spelled in to count as one.
+    ///
+    /// WHY: `contains_word` bounds on non-alphanumerics, so `all` reads out of a
+    /// backticked `UnusableBoundary::ALL` — and the licence that word then
+    /// demands is that same span. Quantifier and licence would be the same
+    /// bytes, and the assertion could not fail. Locked by
+    /// [`a_word_read_out_of_a_domain_token_is_not_a_quantifier`].
+    fn prose_outside_backticks(sentence: &str) -> String {
+        sentence.split('`').step_by(2).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The [`VOCABULARY`] word a sentence spells outside its backticks.
+    fn quantifier_outside_backticks(sentence: &str) -> Option<&'static str> {
+        let lowered = prose_outside_backticks(sentence).to_lowercase();
+        VOCABULARY
+            .iter()
+            .copied()
+            .find(|w| contains_word(&lowered, w))
+    }
+
+    /// The quantifier-bearing sentences of `paragraph`, tagged with whether a
+    /// backticked span in THAT sentence resolves to a walked domain.
+    ///
+    /// Scope is the [`sentences`] unit rather than the paragraph, a narrowing
+    /// locked by [`a_quantifier_is_licensed_only_by_its_own_sentence`].
+    fn quantifiers<'a>(paragraph: &'a str, domains: &[&str]) -> Vec<(&'static str, &'a str, bool)> {
+        sentences(paragraph)
+            .into_iter()
+            .filter_map(|sentence| {
+                let word = quantifier_outside_backticks(sentence)?;
+                let licensed = backticked_spans(sentence, "").any(|span| domains.contains(&span));
+                Some((word, sentence, licensed))
+            })
+            .collect()
+    }
+
+    /// A word the reader can only find inside a domain token is not a claim the
+    /// author made, and the span it would cite as licence is itself.
+    #[test]
+    fn a_word_read_out_of_a_domain_token_is_not_a_quantifier() {
+        assert_eq!(
+            quantifiers("The list is `UnusableBoundary::ALL`.", &["SPELLINGS"]),
+            vec![]
+        );
+        assert_eq!(
+            quantifiers("All rows hold.", &["SPELLINGS"]),
+            vec![("all", "All rows hold.", false)]
+        );
+    }
+
+    /// The licensing span sits in the quantifier's own sentence: a backtick a
+    /// sentence away licenses nothing.
+    #[test]
+    fn a_quantifier_is_licensed_only_by_its_own_sentence() {
+        const DOMAINS: &[&str] = &["SPELLINGS"];
+        assert_eq!(
+            quantifiers("Every row holds. The rows are `SPELLINGS`.", DOMAINS),
+            vec![("every", "Every row holds.", false)]
+        );
+        assert_eq!(
+            quantifiers("Every row of `SPELLINGS` holds.", DOMAINS),
+            vec![("every", "Every row of `SPELLINGS` holds.", true)]
+        );
+    }
+
+    /// A walk inside a block comment iterates nothing, so it may license
+    /// nothing.
+    #[test]
+    fn a_commented_out_walk_licenses_no_prose() {
+        let seam = "for row in LIVE {\n/* stale:\nfor row in DEAD {\n*/\nfor row in ALSO_LIVE {\n";
+        assert_eq!(walked_domains(seam), vec!["LIVE", "ALSO_LIVE"]);
+    }
+
     /// A universal claim about the PREDICATE rots the moment the predicate
     /// moves, and an author sweeping their own prose catches some and misses
     /// some BY CONSTRUCTION — writing a universal is the default when
     /// documenting a predicate, so the sweep is not an oracle. This is.
     ///
     /// A quantifier is licensed by a domain [`walked_domains`] resolves,
-    /// backticked in the quantifier's OWN [`sentences`] unit: prose backticking
+    /// backticked in the quantifier's OWN [`sentences`] unit — and it must be
+    /// spelled OUTSIDE those backticks, or the token would license the word read
+    /// out of it. Prose backticking
     /// a table a test walks quantifies over ROWS, which the row-reconciliation
     /// tests already check, rather than over the predicate's inputs, which
     /// nothing checks. So the seam keeps its true table-quantified sentences and
@@ -2412,18 +2502,6 @@ mod tests {
     /// for an unrelated reason licenses whatever else it quantifies over.
     #[test]
     fn the_seams_prose_quantifies_universally_only_over_a_domain_a_test_walks() {
-        // An ENUMERATION, and the guard reaches no further than it does.
-        const VOCABULARY: &[&str] = &[
-            "every",
-            "all",
-            "any",
-            "always",
-            "none",
-            "never",
-            "specifies",
-            "specified",
-            "specification",
-        ];
         let seam = prose_seam(include_str!("lib.rs"));
         let domains = walked_domains(seam);
         assert!(
@@ -2437,19 +2515,25 @@ mod tests {
             "the scan must reach the seam's prose, got {} paragraphs",
             paragraphs.len()
         );
+        let mut checked = 0usize;
         for paragraph in paragraphs {
-            for sentence in sentences(&paragraph) {
-                let lowered = sentence.to_lowercase();
-                let Some(word) = VOCABULARY.iter().find(|w| contains_word(&lowered, w)) else {
-                    continue;
-                };
+            for (word, sentence, licensed) in quantifiers(&paragraph, &domains) {
+                checked += 1;
                 assert!(
-                    backticked_spans(sentence, "").any(|span| domains.contains(&span)),
+                    licensed,
                     "`{word}` quantifies over the predicate, not over a table any \
                      test walks ({domains:?}); state it as rows or drop it: {sentence}"
                 );
             }
         }
+        // The floor on the layer that ASSERTS. `paragraphs.len()` floors the
+        // layer above it, and a sentence layer yielding nothing clears that one
+        // while running zero assertions.
+        assert!(
+            checked > 0,
+            "no sentence in the seam carries a quantifier, so the licence \
+             assertion never ran and this guard checked nothing"
+        );
     }
 
     /// The ANCHOR surface: spans opening with the wire-name prefix. WIDER than
