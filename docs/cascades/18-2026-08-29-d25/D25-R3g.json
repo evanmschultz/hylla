@@ -13,7 +13,8 @@
     "D25-R3e",
     "D25-S3c",
     "D25-W1b",
-    "D25-MINT"
+    "D25-MINT",
+    "D25-ASM1"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/route_wire.rs",

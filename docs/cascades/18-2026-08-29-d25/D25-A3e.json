@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "D25-A3d"
+    "D25-A3d",
+    "D25-A3j"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"

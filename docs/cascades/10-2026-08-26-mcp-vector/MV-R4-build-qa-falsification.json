@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-R4"
+    "MV-R4",
+    "MV-R4-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

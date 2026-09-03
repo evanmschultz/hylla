@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-N2d"
+    "D25-N2d",
+    "D25-ASM1"
   ],
   "paths": [
     "crates/hylla-runtime/src/run.rs"

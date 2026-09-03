@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof lens on D25-A3i oracle-must-fire",
   "objective": "Grade D25-A3i, which closes the structural defect underneath four prior rounds: NOTHING IN THE LANDED SUITE EVER OBSERVED THE LEAK ORACLE FIRING, so a stub returning None passed all 43 tests. It lands a witness test asserting the oracle returns SOME with an exact witness, built from a synthetic rendering carrying a suffix of the stored element the caller never presented, plus a premise that the whole-element check stays GREEN on that same rendering so the gram scan is shown strictly sharper rather than merely redundant. It replaces the empty-request assert with a SHORT-request guard covering the vacuity where a request under three bytes makes the disjointness premise unable to fire while the subtraction still removes occurrences. It corrects the UTF-8 wording at THREE sites. And it converts both vocabulary constants to fragment SETS carrying the derived Debug punctuation, scanned fragment-by-fragment, eliminating the synthetic joins the continuation syntax introduced. VERIFY BY EXECUTION. The suite is 44 passed 0 skipped against a 43 baseline, the single difference by name being the new witness test. The builder reports falsifier one RED - stubbing the scan body yields one failure, exactly the witness test - and falsifier two RED at the guard, having FIRST proven the vacuity is real. It also corrected its own probe mid-flight after an initial request byte left a gram intact. Re-run what your persona permits and label anything you cannot execute ANALYTIC. THE ORCHESTRATOR HAS RUN fmt, which required rewrapping ten lines and has been APPLIED, plus clippy clean and the suite green after - so coordinates in the builder report are stale; re-derive all of them.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A3i"
@@ -42,5 +42,11 @@
   "target_id": "D25-A3i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED on all four proof-twin clauses, with 1 MAJOR and 1 MINOR against the droplet's own clause set. Method was unusually rigorous and is worth copying: the baseline was reconciled BY NAME MECHANICALLY, diffing the test-attribute and fn-name lists between HEAD and worktree - 32 attributes to 33, three helpers added without attributes, and exactly ONE new test - rather than inferring from a total. The exact witness was verified by HAND-TRACING the window order over the element to confirm the asserted gram is the FIRST hit, so the assertion pins the real return rather than merely non-emptiness. The UTF-8 claim was proved BY CONSTRUCTION rather than by example: a three-byte window is valid iff it starts and ends on a scalar boundary, and over widths two and four every boundary-aligned run sum is even, so none can be three, while a three-byte scalar is itself such a run and IS graded. The builder's mid-flight probe correction was independently confirmed CORRECT and shown to be the ONLY single-byte choice that demonstrates the vacuity, since for a five-byte element the middle byte is the only one contained in all three windows. The vocabulary fragments were checked byte-for-byte against the real producer, including that the chain renders both Display and derived Debug so the Debug punctuation genuinely belongs. MAJOR: acceptance clause 6, every assertion carries a message naming its cause, is UNMET - a messageless equality assertion sits inside the ORACLE's own test, and the lens PROVED A3i touched none of them by diffing the messageless-assertion sets between HEAD and worktree and getting an identical result. MINOR: the UTF-8 only-for claim has an unstated counterexample below three bytes. THE STUB MUTATION IS ANALYTIC, NOT EXECUTED - the persona holds no mutation rights and the write path is denied - and the lens flagged that the builder's reported falsifier counts come from a FILTERED run rather than the full binary, a discrepancy it could not reproduce in either direction. Recorded as unexplained rather than resolved."
+    ],
+    "ts": "2026-09-03"
+  }
 }

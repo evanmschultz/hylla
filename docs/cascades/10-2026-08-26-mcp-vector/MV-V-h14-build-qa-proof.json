@@ -1,0 +1,49 @@
+{
+  "id": "MV-V-h14-build-qa-proof",
+  "cascade": "mv",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "MV-V-h14 build-QA proof",
+  "objective": "Grade MV-V-h14 in crates/hylla-mcp/src/lib.rs. THIS WAS A SUBTRACTION DROPLET: it was to add NO mechanism and to make claims match code by deleting the ones that did not. SEVENTH ROUND ON THIS SEAM. h13 was refuted because message() unconditionally prepends the path and appends marker(), so a reconciliation assertion was TAUTOLOGICAL IN BOTH HALVES and the English body of every panic was asserted by nothing - while a docstring claimed the reconciliation proved those messages TRUE. WHAT h14 DID: it DELETED the tautological assertion rather than replacing it, documented the panic body as UNASSERTED, and stated plainly that NO FALSIFIER APPLIES - which is what the record asked for, and inventing one would have been the wrong answer. It also removed prior-design history per HYLLA section 8 while keeping the principle; removed the message-TRUE overclaim; replaced a three-spelling enumeration with the predicate actual range so the four-slash test case now sits inside the sentence; and removed a universal that its OWN SIBLING FIXTURE refutes. IT ALSO CAUGHT AND FIXED A UNIVERSAL IT INTRODUCED ITSELF MID-WORK, which is the universal-word sweep working as intended. THE CENTRAL QUESTION: did deleting the assertion LOSE anything real, or was it genuinely proving nothing? And is the surviving prose now TRUE - run a universal-word sweep of your own over only, every, never, no, all, the same, and check each surviving universal against the fixtures in the same file. THIS FILE HAS PRODUCED A FALSE UNIVERSAL IN THREE CONSECUTIVE ROUNDS. ANCHOR PROBLEM, STATED HONESTLY BECAUSE IT LIMITS WHAT YOU CAN CONCLUDE AND IT IS MY FAULT: h13 is UNCOMMITTED, so there is no committed anchor for the pre-h14 tree and a clean two-sided attribute-and-fn-name diff is IMPOSSIBLE. HEAD predates h13, so a diff against HEAD shows h13 hunks mixed with h14 hunks. The builder said so rather than claiming a clean reconciliation, which was correct. Reconcile what you CAN - the 480 count, and the structural claim that h14 added and removed no test fn and no test attribute, touching only doc comments, one assert-message string and one assert deletion inside an existing test fn - and state plainly what the missing anchor prevents you from concluding. Do NOT manufacture a reconciliation the tree cannot support.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every surviving universal in the seam prose is checked against the fixtures in the same file and is TRUE, or is reported false.",
+    "The deletion is verified to have lost no real coverage - confirm the detector still detects, by identifying what would redden if the guard were loosened."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED. Baseline 480. I ran fmt and clippy -D warnings after the builder, both clean. Do NOT mutate hylla-harness, hylla-runtime or hylla-test-support - sibling lanes are live.",
+    "RUSTFMT DOES NOT FORMAT INSIDE MACRO DEFINITIONS OR INVOCATIONS, and the builder edited prose in that region. I checked line widths: the only over-width lines in the file are two pre-existing string literals. Re-derive every coordinate; all reported line numbers are void. Never grep --no-ignore - grep here is ugrep and REJECTS it. Use rg."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h14",
+  "qa_phase": "build",
+  "comments": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "author": "qa-proof",
+      "body": "PROOF LENS FINDINGS (orchestrator lands verdict; this lens set no outcome/status per dispatch). SUITE VERIFIED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -> \"Summary [12.435s] 480 tests run: 480 passed, 0 skipped\", exit 0. SUPPORTED: (1) tautological assertion DELETED - message() lib.rs:1983-1986 is format!(\"{path} {body} {}\", self.marker()) and marker() :1976-1979 is format!(\"[{SCAN_BOUNDARY}:{tag}]\"), so the removed assert (git diff removed lines: message.contains(path) && message.contains(SCAN_BOUNDARY)) held in BOTH halves by construction; nothing real lost. Body documented UNASSERTED at :2131-2134 (test docstring) and :1968-1970 (ALL docstring). (2) NO FALSIFIER INVENTED - zero body-text assertions anywhere in the seam; rg over 1938-2320 finds only marker/tag assertions at :2202-2207 and the provoked-coverage loop :2209-2216. (3) HISTORY GONE, PRINCIPLE KEPT - no successor-chain / hand-written-array prose in 1938-2320; principle survives at :1950-1951. (4) message-TRUE OVERCLAIM ABSENT from ALL docstring :1966-1970, replaced by provocation-via-reconciliation with body left unasserted. (5) THREE-SPELLING ENUMERATION REPLACED by predicate range at :2020-2021 and :2097-2098 (two-or-more slashes, optionally then !); guard :2042-2045 matches exactly; the four-slash case at :2108 now sits inside the sentence. (7) RESIDUAL RECORDED at :1956-1959 naming guard site + fixture cause column, caught by neither, single source = cause INVENTORY only. MAJOR FINDING (6) THE UNIVERSAL IS NARROWED BUT STILL FALSE, refuted by fixtures in the SAME file. lib.rs:2097-2098 asserts: a line carrying nothing but whitespace and comment slashes - two or more, optionally then ! - left of the token declares a USABLE boundary. Counterexamples in this file: first_line.rs :2185-2188 (line is exactly slash-slash plus token; passes NotComment :2046-2050 and MidLine :2051-2055, then FAILS NoProseAbove :2056-2060); blank_prefix.rs :2190-2193 (same); twice.rs :2150-2153 (both declaration lines are bare slash-slash; refused Duplicated :2034-2038). The comment-opener form does not decide usability, and the sentence still says it does - disambiguated only by the FOLLOWING paragraph :2102-2104, which is the exact structure the droplet objective named as the defect. Acceptance clause \"no sentence is refuted by a fixture sitting in the same file\" therefore literally fails. Code and tests are correct; this is prose. SUGGESTED REPAIR (orchestrator to route, this lens cannot mutate): scope the sentence to the comment-opener dimension, e.g. \"The comment opener does not by itself refuse a declaration: whitespace and two-or-more slashes, optionally then !, left of the token are marker rather than prose. Usability is then decided by the other guards.\" ANCHOR LIMIT - STATED, NOT PAPERED OVER: h13 is uncommitted and HEAD predates it, so git diff mixes h13 and h14 hunks. I CANNOT conclude byte-unchanged for h13 macro / ALL / marker() / unconstructibility, and I CANNOT two-side the added-and-removed-no-test-fn claim. What the tree DOES support: 480/480 green; exactly 10 test attributes in the file now; the macro defines UnusableBoundary exactly once (:1963) with one impl (:1965), no non_exhaustive attribute, and both matches (:1977, :1984) expand only from the variant rows with no wildcard arm - so the E0599 unconstructibility property holds BY CONSTRUCTION on landed bytes (structural, not executed). REGRESSION FLOOR NOT EXECUTED BY THIS LENS - no mutation tool held. Structural argument only: loosening the MidLine guard :2051-2055 sends a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it RED via expect_err (:2197) on fixtures fabricated_left_of_token.rs :2175-2178 and doc_comment_prose_left_of_token.rs :2180-2183. Builder claims of an executed E0599 and an executed mid-line RED are UNVERIFIED here. WIDTHS: rg for lines over 100 columns returns exactly two hits, :1747 and :2748, both pre-existing string literals - orchestrator width check CONFIRMED. FMT/CLIPPY NOT RUN (METHODOLOGY 5.1, orchestrator row). NO SHELL-IO / thrifty-sonic instruction was received in this session; reporting its ABSENCE as required. DL-140 noted: Sol usage-limited to 2026-09-06, so this seam has two same-family Opus lenses."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED WITH 1 MAJOR. Six of seven claims verified. Full evidence in this node comments. Suite 480/480 unfiltered, exit 0. IT HONOURED THE ANCHOR LIMIT RATHER THAN WORKING AROUND IT, WHICH IS WHAT I ASKED FOR AND IS THE POINT WORTH RECORDING: because h13 is uncommitted there is no committed pre-h14 tree, so it declined to conclude that h13 macro, ALL and marker() are BYTE-UNCHANGED and declined to offer a two-sided test-fn reconciliation. It substituted a STRUCTURAL argument - the E0599 property - and said exactly what the missing anchor prevented it from concluding. A lens that reports the limit of its own evidence is worth more than one that manufactures a reconciliation, and the missing anchor was MY doing, not its. THE MAJOR IS THE SAME ONE THE FALSIFICATION TWIN REACHED INDEPENDENTLY: the narrowed universal is STILL FALSE, refuted by three fixtures in the same file. Two lenses, two routes, one finding, at the same coordinates. Accepted without further re-derivation. This twin returned SUPPORTED while its sibling returned REFUTED; the target is FAILED regardless, because one lens refuting IS the verdict."
+    ],
+    "ts": "2026-09-03T11:35:00Z"
+  }
+}

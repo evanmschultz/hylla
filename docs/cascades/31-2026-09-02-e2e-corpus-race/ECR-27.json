@@ -1,0 +1,50 @@
+{
+  "id": "ECR-27",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "declare the matcher count so losing one of several is loud",
+  "objective": "FOURTH ROUND, AND THE DEFECT HAS NOW WALKED DOWN THREE RUNGS OF THE SAME LADDER - constant-name selection, then bounded-proximity FILE selection, now count-based MATCHER selection within a file. EACH ROUND GENUINELY CLOSED ITS LAYER, so this is descent rather than a loop, but the next fix must close the RUNG rather than the step. ECR-26 WORK IS KEPT ENTIRELY: the ledger closes file-level selection totally and both lenses verified the reconciliation is bidirectional, recursive and unfiltered. Do not weaken it. THE BLOCKING DEFECT, CONFIRMED BY EXECUTED MUTATION RATHER THAN BY ARGUMENT: inside a declared claimant the readiness matchers are selected by whether they are READABLE, and the zero-literal guard fires ONLY AT ZERO. I replaced one of graph-scale two readiness literals with a runtime-constructed RegExp and dropped its trailing lookahead bound; settled-summary stayed 33 PASSED. A matcher lost BOTH its readability and its bound and nothing reddened, because the file OTHER literal kept the count non-zero. THE FIX IS THE MECHANISM YOU ALREADY BUILT, APPLIED ONE LEVEL DOWN. The ledger declares a disposition per FILE; have it declare the EXPECTED NUMBER of readiness matchers per CLAIMANT, and reconcile the recovered count against the declared count. Then losing one of several is a FAILURE naming the file, and adding one without declaring it is equally loud. That is the same total-by-declaration move that worked at file level, and it converts an unbounded recognition problem into bounded bookkeeping again. STATE WHICH TIER YOU REACHED. A weaker but acceptable outcome is an honest guard that names what it cannot see - claiming less and being true beats claiming more and being false - but a second count-based heuristic presented as a range is NOT acceptable. SECOND ESCAPE, SAME SHAPE AT ANOTHER LEVEL: declaredAs of fixture has ZERO CALL SITES, so a file declared fixture is scanned by nothing and tripwired by nothing and no assertion reddens. Today only the spec itself is declared that way and its own docstring justifies it, but unlike claimant - which is bounded by a non-empty assertion - the fixture set is UNBOUNDED. Bind it, so a second fixture declaration is LOUD. RE-DERIVE EVERY COORDINATE - the file is UNTRACKED so git diff shows nothing, and it was rewritten last round.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "ECR-26-build-qa-falsification"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: a claimant that loses one of several readiness matchers FAILS naming the file. State the tier reached and name the mechanism rather than asserting it is structural.",
+    "GUARD: the fixture disposition is bounded, so a file declared fixture cannot silently escape both the scan and the tripwire.",
+    "GUARD: ECR-26 file-level totality is unchanged - the reconciliation stays bidirectional, recursive and unfiltered, and the over-selection asymmetry still fails LOUD naming the file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Full Playwright against the real backend across three viewport projects; reconcile the 148 passed 68 skipped baseline and NAME every skip. Never a binding-less standalone Vite.",
+    "FALSIFIER ONE, MUST BE RUN AND MUST GO RED, AND IT IS THE ACCEPTANCE INSTRUMENT: in graph-scale.spec.ts replace one readiness literal with a runtime-constructed RegExp over a string and drop its trailing lookahead. This is GREEN at 33 passed today - I executed it myself and reverted it - and that is the entire finding. Revert before reporting.",
+    "FALSIFIER TWO, MUST BE RUN AND MUST GO RED: declare a second file as fixture and confirm it is refused rather than silently exempted.",
+    "REGRESSION FLOOR: the ledger still fails on an arriving or departing file in both directions, the three claimants still resolve, and a construction the scanner cannot read still fails LOUD naming the file."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "split - the count bound landed, the declared limit was incomplete",
+    "evidence": [
+      "SPLIT VERDICT. Proof supported with 2 MINOR; falsification REFUTED clause 1. One lens refuting IS the verdict. THE WORK IS KEPT: the ledger now declares a matcher COUNT per claimant and asserts equality rather than non-emptiness, a zero declaration cannot neuter the bound, and the fixture disposition finally has a call site. The falsifier went RED at exactly the mutation I had executed GREEN myself the round before, so the headline rung is genuinely closed by executed evidence. WHAT FAILED IS THE STATEMENT OF THE LIMIT, NOT THE BOUND. The builder declared honestly that the count makes the SIZE of a claimant readiness set total but not its IDENTITY, and named the decoy escape. The lens found a SIMPLER escape the statement does not cover: scan() recovers regex literals only and the tripwire exempts claimants, so an unbounded string-containment assertion inside a claimant holds the count and defeats the bound in ONE EDIT. An incomplete disclosure is worse than none - it reads exhaustive and stops the search. AND THE COUNT ITSELF IS HAND-MAINTAINED, so it can be edited to match a regression rather than catching one; I flagged that axis in the brief because the builder had not raised it, and the lens confirmed it is unaddressed. DEBT CARRIES TO ECR-28. THIS IS THE FOURTH ROUND ON ONE DEFECT AND THE FOURTH TIME IT HAS RELOCATED RATHER THAN CLOSED - name selection, file selection, matcher count, and now matcher RECOGNITION. Each round closed its own rung honestly, and the ladder has a bottom: recognition is undecidable in general, so ECR-28 must either bound the ASSERTION FORMS a claimant may use - which is bookkeeping again and therefore closable - or state the limit completely and stop."
+    ],
+    "ts": "2026-09-03T12:55:00Z"
+  }
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "admit is graded over the whole match-mismatch product of the four scope dimensions, never one at a time",
   "objective": "SEAM: the scope comparison INSIDE admit, crates/hylla-runtime/src/admission.rs. D25-A2 adds the artifact_id comparison, D25-A2b the branch, D25-A2c the snapshot and D25-A3 the ancestry check for the workflow, and each grades its own dimension with the other three held matching. That is the shape a CONDITIONAL SKIP hides in: a comparator that returns early when TWO dimensions differ is GREEN under every one-at-a-time table in the chain, because no such table ever drives a cell with two mismatches. Today the D25 root is the only place the product is driven, at closeout, through the CLI - so the defect would surface after the whole tree has landed and be attributed to assembly rather than to admit. This droplet drives the product at the unit level, in the crate that owns the comparator, so the failure lands on the function that caused it. It adds NO new comparison and NO new error variant: every variant it asserts is delivered by D25-A2 through D25-A3c.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-A3c",
@@ -17,7 +17,7 @@
     "D25-A2c-build-qa-proof",
     "D25-A3d",
     "D25-A3h-build-qa-proof",
-    "D25-A3h-build-qa-falsification"
+    "D25-A3j"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"
@@ -87,5 +87,11 @@
       "body": "FOUR MORE ITEMS ROUTED HERE FROM D25-A2c ROUND-2 QA, all in admission.rs and all test-quality rather than production defects. (1) THE ABOVE-DIRECTION SNAPSHOT REFUSAL HAS NO EXECUTED MUTATION-SENSITIVITY EVIDENCE. The builder substitute -- the guard test with presented above granted -- goes green under HEAD AND under the low-side mutant, so it is executed but NOT DISCRIMINATING. The lens named the exact mutation that would produce the evidence: replace the inequality at :209 with requested_snapshot < record.snapshot, whereupon rows 4 and 5 stay green so row 6 is REACHED and panics, and the guard expect_err also panics -- two independent reds in the direction currently unproven. Your match-mismatch product should subsume this. (2) THE COLUMN-NOT-VALUE GUARD IS INCIDENTALLY SAFE, NOT STRUCTURALLY SAFE. Its negative assertions are verbatim-decimal contains needles, and they pass today ONLY because the rendering happens to carry zero digits. A concrete leak defeats them: add a granted field to the variant and render it in hex, giving 0x75bcd15, and BOTH negative checks still pass while the value has reached logs. Separator-formatted and arithmetically-derived fragments do the same. THE STRUCTURAL FIX, which keeps the positive control valid because the word snapshot has no digits, is to assert the rendering contains NO ascii digit at all. Consider applying it to the branch and artifact guards too, where the fixture values DO contain the needle and the reasoning differs. (3) admission.rs:149 is a mangled docstring fragment with no subject, duplicating :148 -- an edit artifact. (4) admission.rs:567-568 STATES ITS OWN MECHANISM BACKWARDS: an unrelated digit can only make a negative contains check FAIL spuriously, never pass, so wide distinctive values buy false-RED avoidance and not the false-green avoidance the sentence claims. Correct it without widening the claim."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "BOTH LENSES CLEARED IT. Proof supported, falsification SURVIVES, each with 0 BLOCKING and 0 MAJOR. 46/46, clippy -D warnings clean, fmt clean. ZERO PRODUCTION LINES CHANGED. THE SEAM IS CLOSED: admit is now graded over the whole sixteen-cell match-mismatch product of four scope dimensions in ONE table-driven test, so a comparator returning early when TWO dimensions differ can no longer hide - and the builder proved exactly that by mutating admit to do it and observing ONLY the product test redden while all 45 pre-existing tests stayed GREEN. That single result is the entire justification for the droplet. THE NO-WRITE PROPERTY NOW RIDES AS A PER-CELL DIMENSION rather than as another per-arm test, closing the repair-one-leave-the-twin defect where a third refusal arm shipped without the guard its two siblings had. It is closed by a whole-directory digest with the connection dropped, and by a control admission asserting the digest MOVES so it cannot pass vacuously. THREE ROUTED TEST-QUALITY ITEMS REPAIRED: the widest-scope-first ordering is now pinned by two-disagreement cells so reordering the arms reddens; the column-not-value guards gained a digit-free assertion that survives a leak rendered without decimal digits; and a comment that stated its own mechanism backwards now reads correctly. TWO FURTHER ROUTED ITEMS WERE FOUND ALREADY REPAIRED AT HEAD and the builder made NO EDIT, verified independently by the proof lens as byte-identical to 428eafe0. Declining to fix correct code because a stale comment said it was broken is the behaviour I want; acting on a stale coordinate would have damaged working bytes. RESIDUALS CARRIED, NOT CLOSED: the coverage-boundary sentence states its limit on the dimension axis when the true axis is presented values, and the product cannot use the sharper digit-free snapshot grading because every sentinel carries a digit-bearing suffix. Both are recorded rather than claimed away. NO INDEPENDENT CROSS-FAMILY LENS - risky unit, Sol usage-limited, same-family blind spot unmitigated."
+    ],
+    "ts": "2026-09-03T11:05:00Z"
+  }
 }

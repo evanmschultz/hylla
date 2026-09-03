@@ -1,0 +1,44 @@
+{
+  "id": "D25-REDACT2c",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "SpawnSpec keys-only Debug and a docstring that states what the type actually gives",
+  "objective": "THE THIRD ENV-MAP TYPE IS UNSWEPT AND ITS DOCSTRING CLAIMS A GUARANTEE IT DOES NOT HAVE. SpawnSpec derives Debug and Clone at rundir.rs:376 with pub env BTreeMap at :382, so its derived Debug renders values verbatim. THE TYPE-STATE CLAIM IS FALSE IN THREE PLACES, all re-derived: the module doc at :8-9, the SeededRunDir doc at :209-212 and the SpawnSpec doc at :372-375 each assert that construction outside the intended path is a compile error. IT IS NOT: pub struct at :377, pub cwd at :379, pub env at :382, and rg for non_exhaustive across crates/hylla-harness/src returns ZERO, so a struct literal compiles from any downstream crate - and derive(Clone) additionally lets a legitimate instance be cloned and its pub env mutated. A DOCSTRING CLAIMING COVERAGE IT LACKS STOPS THE NEXT READER LOOKING FOR THE DEFECT IT NAMES, which is why this is a finding and not a nit. NOTE THE EXISTING TEST IS A POSITIVE CONTROL WITH NO NEGATIVE HALF: rundir.rs:593-595 asserts the gate in a COMMENT and :596 tests only the From impl. YOU HAVE TWO HONEST OPTIONS AND MUST STATE WHICH YOU TOOK: seal it for real - private fields with From as the sole constructor, held by a compile_fail doctest - or DELETE the claim from all three sites and state plainly what the type does and does not give. Claiming less and being true beats claiming more and being false. IF YOU SEAL IT, note that doctests DO NOT RUN UNDER NEXTEST, so the sealing test needs cargo test --doc -p hylla-harness named in your validation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-REDACT2b"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/rundir.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: the rendered Debug of SpawnSpec contains env KEYS and no env VALUE, with a landed test in which a synthetic placeholder value is present in the map and absent from the rendering.",
+    "GUARD: no docstring asserts a construction guarantee the type does not provide - either the guarantee is real and held by a compile_fail doctest, or the claim is gone from all three sites."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED, reconciling 200 passed 6 skipped BY TEST NAME and naming the six skips.",
+    "IF THE TYPE IS SEALED: cargo test --doc -p hylla-harness must be run and named, because nextest does not execute doctests and a compile_fail seal is otherwise never exercised.",
+    "FALSIFIER, MUST GO RED: render a SpawnSpec whose env holds a synthetic placeholder value and confirm the assertion fails if the manual Debug is reverted to derive."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

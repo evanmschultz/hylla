@@ -1,0 +1,44 @@
+{
+  "id": "D25-REDACT4e",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the matrix locks two of three conjuncts and skips the one that leaks",
+  "objective": "THE LOCK THE PREVIOUS ROUND ADDED COVERS THE WRONG TWO AXES. gate.rs:326 states the bound as THREE conjuncts - a string-valued ArgPolicy::Pin ON AN AUTHORITY_REQUIRED ARG. The matrix ranges exhaustively over the ArgPolicy axis and the Value axis, and then iterates the arg axis over AUTHORITY_REQUIRED ONLY, so IT NEVER PRESENTS A NON-AUTHORITY ARG THAT MUST BE REFUSED. The only non-authority Pin anywhere in the crate carries an Object, which is_string already rejects, so it exercises the VALUE conjunct and not the ARG one. MEASURED, NOT ARGUED: the orchestrator pointed the PRODUCTION harvest loop at a widened four-element arg domain including the free-text arg `query` and the whole suite stayed GREEN at 207/207, then reverted to an empty diff. THE CONSEQUENCE IS THE EXACT CLASS THIS SEAM EXISTS TO CLOSE: authority_upstream declares `query` as free text, so an overlay pinning a credential-shaped string on `query` enters the pin map, free_form_text_sites consults the admission, the site is EXEMPTED, and the value is written VERBATIM into mint.json. A second route reaches the same gap - reducing the admits lookup to a values().any() over the tool entry is also green, because the fixture overlay declares zero args on its tool so the map never holds more than one entry per tool and a cross-arg bind is structurally invisible. FIX THE FIXTURE SHAPE, NOT ONLY THE LOOP: a matrix whose fixtures cannot express the violation is not exhaustive over the property however exhaustive it is over the enum. TWO DOCSTRING REPAIRS RIDE ALONG AND ARE GUARDS, NOT ORACLES. First, :1537-1538 claims the tag set-equality fails loudly when an arm is added and left unexercised. It does not: both sides are hand-maintained or derived from the candidates, so a new unexercised arm leaves 16 versus 16 and passes. The hand-written list is the RIGHT design because it stops the check reading its answer off the thing it checks - the defect is calling a deliberate manual list an automatic forcing, so say where the forcing really lives, which is the compiler E0004 on the match. Second, :317-319 credits the SIGNATURE with an ordering the BODY holds; the signature makes the admission available, the refusal preceding the file creation is what orders it. AND DO NOT REPEAT THE ROUND-FOUR MISTAKE: this seam has now shipped a false docstring in four consecutive rounds, INCLUDING in the droplet dispatched to delete one. If you cannot state a guarantee that survives following the call sequence, DELETE THE SENTENCE rather than weakening it. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: a NON-authority argument is REFUSED for every one of the sixteen ArgPolicy/Value candidates, including the string-valued Pin that is admitted on an authority arg. Widening the production harvest to admit a non-authority arg is GREEN today at 207/207, executed and reverted, which is the finding.",
+    "GUARD, may only say NO: the fixture overlay can EXPRESS a cross-arg bind, so reducing the admission lookup to a values().any() over the tool entry goes RED. It is green today.",
+    "GUARD: no docstring in the diff asserts a forcing the code does not perform; where the forcing lives one step away, the sentence names that step or is deleted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED, baseline 207 reconciled BY NAME with cargo nextest list, which reads the built binary and is independent of git.",
+    "FALSIFIER ONE, MUST GO RED: widen the production harvest at gate.rs:343 to iterate an arg domain containing a non-authority arg such as query. EXECUTED GREEN at 207/207 today by the orchestrator.",
+    "FALSIFIER TWO, MUST GO RED: reduce the admits lookup to self.pins.get(tool).is_some_and(|args| args.values().any(|want| want == value)). GREEN today.",
+    "FALSIFIER THREE, MUST GO RED: add an exhaustive-but-unexercised arm to the admission matrix. GREEN today, and it is the MAJOR."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

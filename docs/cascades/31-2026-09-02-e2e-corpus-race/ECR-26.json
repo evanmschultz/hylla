@@ -1,0 +1,50 @@
+{
+  "id": "ECR-26",
+  "cascade": "ecr",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "make the claimant set total by declaration rather than derived by proximity",
+  "objective": "THIS IS THE THIRD ROUND ON ONE DEFECT AND THE DEFECT HAS RELOCATED TWICE RATHER THAN NARROWING. ECR-24 dropped files silently by keying selection on a constant NAME. ECR-25 fixed that with behavioural selection - a real advance that STAYS - and the silent drop REAPPEARED ONE LAYER UP in the claimant filter. Two independent lenses reached that conclusion by different routes. READ THIS BEFORE PLANNING YOUR FIX: A WIDER WINDOW IS THE WRONG REPAIR AND WILL BE REFUTED. READINESS_CLAIM is a bounded single-line proximity heuristic - it requires the literal words renderer and ready within forty characters on one line of comment-stripped code. A genuine readiness matcher that exceeds that gap, or spells the concept without both literal words, leaves the claimant set SILENTLY and the suite reports GREEN at twenty-seven tests dropping to twenty-four. Widening forty to eighty, or adding a third keyword, reproduces the identical defect one step further out; this project has already measured that exact failure on another seam where a grid was deepened from four to five to eight and was refuted every time, because the bound was policy rather than derivation. IF A REVIEWER CAN DEFEAT YOUR FILTER BY NAMING A SHAPE ONE STEP PAST ITS BOUND, YOU HAVE NOT FIXED IT. WHAT THE UNIT ALREADY BUYS AND MUST NOT LOSE: claimant selection tests bytes that scan() leaves verbatim, so a tokenizer failure to RECOGNIZE a regex leaves the file a claimant and the check fails LOUD naming the file. OVER-SELECTION CAN THEREFORE ONLY PRODUCE RED, NEVER GREEN. That asymmetry is correct and load-bearing. It is UNDER-SELECTION that has no mechanism at all, and that is the whole droplet. THE SHAPE OF A REAL FIX, and you must state which tier you reached: the strongest form makes the claimant set TOTAL BY DECLARATION rather than DERIVED BY GUESSING - every spec file in the directory is accounted for explicitly, either as a readiness claimant or as an explicit non-claimant, so a NEW file is neither silently included nor silently excluded and adding one without deciding FAILS. That converts an unbounded inference problem into a bounded bookkeeping one and it is the tier this project prefers: make the bad state inexpressible rather than detected. A weaker but acceptable outcome is an honest GUARD that states plainly what it cannot see, paired with a truthful docstring - claiming less and being true beats claiming more and being false. WHAT IS NOT ACCEPTABLE is a second heuristic presented as a range. ALSO OWED, ALL FOUND THIS ROUND: the docstring asserting the claimant set covers every file whose bytes assert readiness IN ANY FORM is FALSE and must state the actual predicate, because a docstring claiming coverage it lacks stops the next reader looking for the defect it names. The comment claiming the claimant oracle does not share the scanner blind spot is not true as written - both call scan(). The directory enumeration is non-recursive and .ts-only, which is benign today and must be stated or fixed rather than left implicit. RE-DERIVE EVERY COORDINATE - the file is UNTRACKED so git diff shows nothing, and every line number in any report is a hint.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "ECR-25-build-qa-falsification"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: a spec file that asserts renderer readiness cannot leave the claimant set silently. State which tier this achieves - total by declaration, or an honestly-labelled guard naming what it cannot see - and name the mechanism rather than asserting it is structural.",
+    "GUARD: the over-selection asymmetry ECR-25 established is preserved - a construction the scanner cannot read still fails LOUD naming the file, never disappears.",
+    "GUARD: every docstring states the predicate that actually holds, including the directory enumeration limits, with no claim of coverage the code does not deliver."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Full Playwright run against the real backend across all three viewport projects; reconcile against the 142 passed / 68 skipped / 0 failed baseline and NAME every skip. Never a binding-less standalone Vite.",
+    "FALSIFIER ONE, MUST BE RUN AND MUST GO RED, AND IT IS THE ACCEPTANCE INSTRUMENT: introduce a genuine readiness matcher that the CURRENT filter misses - one exceeding the forty-character window - and confirm it no longer vanishes. Today this goes 27 to 24 GREEN, which is the entire finding. This falsifier must exercise the CLAIMANT FILTER, not the scanner: a mutation that leaves claimant status fixed proves nothing here, which is precisely why the previous round substituted falsifier was judged non-equivalent.",
+    "FALSIFIER TWO, MUST BE RUN: add a new spec file asserting readiness and confirm it is not silently ignored. Under a declaration-based fix this must FAIL until the file is accounted for.",
+    "REGRESSION FLOOR: the three current claimant files still resolve, settled-summary still runs 27 with zero skips, and a construction the scanner cannot read still fails loud naming the file."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "split - file selection closed, matcher selection did not",
+    "evidence": [
+      "SPLIT VERDICT. Proof SUPPORTED with 4 findings none BLOCKING; falsification REFUTED with 1 BLOCKING confirmed by my own executed mutation. One lens refuting IS the verdict. THE SHIPPED WORK IS A REAL ADVANCE AND IS KEPT: the ledger closes FILE-LEVEL selection totally. Every one of the 19 directory entries carries an explicit disposition reconciled BIDIRECTIONALLY against a RECURSIVE, UNFILTERED enumeration, so an arriving or departing file FAILS rather than shifting a derived set. Both lenses verified both directions and the absence of any filter independently. The old proximity regex is demoted to a one-way tripwire on raw bytes that can add RED but can no longer SELECT, and the proof lens re-evaluated it over all fifteen non-claimant files itself rather than trusting the green. WHAT REMAINS IS ONE RUNG DOWN. Inside a claimant the readiness matchers are still selected by readability, and the guard fires only when the count reaches ZERO - so losing one matcher of two is silent. Executed and confirmed: a runtime-constructed matcher stripped of its bound left the suite at 33 passed. TWO SEPARATE ESCAPES ARE THEREFORE OPEN, and they are the same shape at different levels: a claimant can silently lose ONE of several matchers, and the fixture disposition has ZERO call sites so a file declared fixture is scanned by nothing and tripwired by nothing. Claimant is bounded by a non-empty assertion; fixture is not. DEBT CARRIES TO ECR-27. THE TIER PHRASING THE PROOF LENS SUPPLIED IS BETTER THAN MINE AND I HAVE ADOPTED IT: total-by-declaration for EXISTENCE, honest bounded guard for DISPOSITION CORRECTNESS - reconciliation forces a DECISION about every file, never a CORRECT one."
+    ],
+    "ts": "2026-09-03T11:10:00Z"
+  }
+}

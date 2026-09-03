@@ -7,7 +7,7 @@
   "lens": null,
   "title": "bind the readiness PROPERTY, not a constant name, and make a file that stops declaring LOUD",
   "objective": "REPAIRS ECR-24, which SPLIT. ECR-24's WORK STANDS and is a real advance - ranging over the spec directory is genuine, statelessness is closed, suffixes are generated in both directions. Do not revert. TWO DEFECTS, and the second is the instructive one. FIRST, THE CHECK BINDS A NAME RATHER THAN THE PROPERTY, and a FOURTH unlocked instance exists at HEAD that it cannot see: graph-scale.spec.ts:274 carries an ANONYMOUS inline readiness regex in a struct field, its own docstring claims the exact property this check exists to lock, and it is load-bearing for the FE3b camera-timing acceptance - deleting its lookahead leaves all 27 tests green. It is doubly blind because that spec also self-skips on the absent dogfood corpus. Bind the PROPERTY: find every regex literal under the e2e directory that matches the readiness word, whether or not it is assigned to a named constant, and require each to carry the bound. A named-constant matcher is an enumeration of ONE declaration form wearing a range's clothing. SECOND, RANGING CONVERTED A LOUD FAILURE INTO A SILENT DROP. The directory read pre-filters to files that already declare, so the no-declaration throw is UNREACHABLE DEAD CODE. Any per-file mutation that stops a file matching simply removes it from the derived set; the survivors keep the set non-empty so the empty-set guard never fires, the test named for that file VANISHES, totals fall from 27 to 24, and the run stays GREEN - while the docstring asserts the opposite, that absence is a hard failure and not a skip. Export-const, a type annotation, let or var, concatenated construction, a rename in one spec, non-ASCII indentation and a BOM all do this today. RANGING WITHOUT A FIXED EXPECTATION IS NOT STRONGER THAN ENUMERATION, IT IS DIFFERENTLY BLIND. Make a file that stops declaring LOUD - compare the derived set against what the tree actually contains, so a file that carries the readiness word but yields no checkable declaration FAILS rather than disappearing. THIRD, the block-comment stripper pairs any slash-star with the next star-slash anywhere in the file, including one inside a string literal, and deletes across line boundaries - so one added line containing a glob string between a doc block and a declaration deletes the declaration and the file drops out silently. FOURTH, a line-anchored declaration inside a template literal is counted as code and produces a FALSE loud failure on a file shipping exactly one declaration. OUT OF SCOPE, recorded: the patterns claim a second property, a backreference binding rendered to nodes in one snapshot, which this check does not lock.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -40,5 +40,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "split - shipped work kept, two clauses refuted",
+    "evidence": [
+      "SPLIT VERDICT. Proof supported-with-findings; falsification REFUTED clauses 2 and 4. One lens refuting IS the verdict and the agreeing half is not a pass. SHIPPED WORK IS KEPT - behavioural rather than name-keyed pattern selection is a real advance, over-selection is safe by construction, and ECR-24 survivals are intact. THE DEFECT MOVED UP A LAYER RATHER THAN CLOSING. ECR-24 dropped files silently by keying on a constant NAME; ECR-25 fixed that and the drop reappeared in the CLAIMANT FILTER, which is a bounded 40-character single-line proximity heuristic requiring the literal words renderer and ready on one line of comment-stripped code. A real readiness matcher wider than that window leaves the claimant set silently and the suite reports green at 27 to 24. Two lenses reached this independently. THE ASYMMETRY THE UNIT DID BUY IS REAL AND MUST NOT BE LOST IN THE REPAIR: claimant selection tests bytes that scan() leaves verbatim, so a tokenizer failure to RECOGNIZE a regex leaves the file a claimant and fails LOUD. Over-selection can only produce RED. It is UNDER-selection that has no mechanism. DEBT CARRIES TO ECR-26."
+    ],
+    "ts": "2026-09-03T08:55:00Z"
+  }
 }

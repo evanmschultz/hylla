@@ -1,0 +1,43 @@
+{
+  "id": "MV-V-h16-build-qa-proof",
+  "cascade": "mv",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "MV-V-h16 build-QA proof",
+  "objective": "Grade MV-V-h16 in crates/hylla-mcp/src/lib.rs, COMMITTED at c34faa0b - the previous round is at 329875da, so a diff between those two attributes every hunk to THIS droplet alone. That is a genuine two-sided anchor and I have verified it, unlike three anchor claims I made wrongly earlier today. EIGHTH ROUND. Four consecutive rounds had shipped a false universal about this predicate, the eighth added by the previous round ITSELF in the same diff as the self-sweep meant to catch it. FINDING ONE WAS CONFIRMED AND WAS WORSE THAN REPORTED: the pointer claimed the fixture tables SPECIFY the accepted spellings, and the predicate accepted FIVE uncovered classes, not two - a slash-and-bang combination, an ABSENT separator, a tab separator, a non-ascii separator and a non-ascii prefix. The last matters because trim_start ranges over Unicode whitespace, so a no-break space is DECIDED by the predicate rather than incidentally unhandled. Fixed the preferred way: both tables hoisted to consts, accepted rows 7 to 14, and an EXECUTED reconciliation of a model of the predicate against the rows now reports UNCOVERED empty on all four axes and the combination. The docstring now says the full cross product is not enumerable in rows instead of claiming it is. FINDING TWO, THE GUARD, AND IT IS NOT A WORD BLOCKLIST - THIS IS THE PART TO GRADE HARDEST: a paragraph carrying a quantifier passes ONLY IF it backticks a domain that a helper reads off the seam's own for-in lines. So a table that stops being WALKED stops LICENSING prose about it, and the licence is derived from code rather than declared. It ranges over a delimited region asserted to occur once, uses no pinned line numbers, and carries a minimum-paragraph floor so a vacuous scan fails. TWO BLIND SPOTS THE BUILDER DECLARED RATHER THAN HID, AND YOU MUST DECIDE WHETHER EACH IS CORRECTLY SCOPED OR A LIVE DEFECT. First, the quantifier vocabulary is a CLOSED WORD LIST, so a universal spelled outside it is invisible - and the eighth instance was itself quantifier-light, caught by two of those words rather than by a classic every-X phrasing, which suggests the list is doing more work than its author expects. Second, panic bodies inside the macro invocation are STRING LITERALS rather than comment lines and are UNSCANNED, and the builder names a surviving universal living there. That is arguably a NINTH instance sitting in the tree with the guard unable to see it. ATTACK THE LICENCE DERIVATION: can a domain be backticked but never actually walked, or a for-in line be spoofed to license prose about a table nothing iterates?",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The executed reconciliation is re-run independently and UNCOVERED is confirmed empty, or a sixth uncovered class is named.",
+    "Each of the two declared blind spots is graded correctly-scoped or live-defect, with the surviving universal in the unscanned panic body decided explicitly."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, baseline 481. Reconcile BY NAME with cargo nextest list, which reads the built binary and is independent of git. I ran fmt and clippy -D warnings after the builder, both clean, and the whole tree is fmt-clean.",
+    "Re-derive every coordinate. Never grep --no-ignore - grep here is ugrep and REJECTS it, silently voiding absence claims. Use rg. Do NOT mutate hylla-harness or app - lenses and a builder are live in both."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h16",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING, 0 MAJOR, 1 MINOR. Exceptionally thorough; full evidence in this node comments. Anchor re-derived independently and confirmed. Gate run unfiltered at 481/481 and fmt --check clean tree-wide. IT DECLINED CLIPPY AND WAS RIGHT TO: the methodology role table reserves it, and a builder was live in another crate, so it refused to hold the Cargo lock and marked my exit-0 claim unconfirmed BY IT rather than accepting or repeating it. That is the co-scheduling discipline applied by a lens to itself. THE MINOR IS SUBTLE AND IS THE MOST USEFUL THING IN THE VERDICT: the guard docstring says a quantifier is LICENSED BY BINDING it to a walked domain. The implementation asserts only that SOME backticked span ANYWHERE IN THE SAME PARAGRAPH resolves to a walked domain - nothing ties the span to the quantifier. So a paragraph quantifying over the PREDICATE passes merely by mentioning a table, and the lens names the consequence precisely: ADDING A TABLE BACKTICK IS THE NATURAL WAY AN AUTHOR SILENCES A RED. The guard can be defeated by the exact reflex it exists to catch. It also notes the docstring enumerates two residuals while a third exists, which is the false-completeness shape this cascade keeps producing. NOT BLOCKING, correctly: the shipped mechanism matches the acceptance clause as written, and the falsifier fires on the real historical shape. IT CORRECTED ME ON A DETAIL AND THE CORRECTION IS RIGHT: I said three prose sites were re-pointed. It is TWO paragraphs carrying three references; the other two changes were universal REMOVALS, not re-points. Substance held, precision did not."
+    ],
+    "ts": "2026-09-03T14:50:00Z"
+  }
+}

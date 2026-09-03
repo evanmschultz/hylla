@@ -1,0 +1,52 @@
+{
+  "id": "D25-REDACT3",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the free-form values reaching the mint file are unexamined and one is marked safe",
+  "objective": "NO CREDENTIAL ON DISK IS A WIDER CLAIM THAN NO ENV VALUE ON DISK, AND THE GAP IS NOW TWO NAMED PATHS RATHER THAN A VAGUE ONE. D25-REDACT2a-b closed the env-value path properly and its mechanism STAYS UNTOUCHED: exhaustive no-rest destructures across four record types, so a field added upstream is E0027 until someone decides whether it can carry a credential. Do not weaken it. THE MAJOR, FOUND BY THE FALSIFICATION LENS AND WORSE THAN THE RESIDUAL THE BUILDER NAMED: resolved.policy is placed in the SAFE LIST at gate.rs:221-222, but it reaches a free-form serde_json Value through the pin and default argument-policy arms, and that value is written VERBATIM by the same serialization call the guard exists to protect. A FIELD BOUND IN THE DESTRUCTURE AND MARKED SAFE WHEN IT IS NOT IS WORSE THAN A FIELD NOBODY LOOKED AT - the destructure exists precisely to force that decision, so here the decision was forced and answered WRONGLY, and the no-rest pattern gives false comfort exactly where it should give none. The lens named a mutation that fails today. SECOND PATH, correctly named as a residual by the previous builder rather than hidden: dynamic_inputs is likewise free-form and likewise uninspected. YOU MUST DECIDE, PER PATH, WHICH OF THREE THINGS IS TRUE, AND SAY WHICH: the value cannot carry a credential BY CONSTRUCTION and the safe classification is correct with a stated reason; or it can, and must be inspected by the same guard; or it can and inspection is impractical, in which case the honest outcome is a REFUSAL TO PERSIST or a stated limit - never a safe classification. A free-form JSON value is the hardest case precisely because no type bounds it, so a guard that walks it must range over nested structures rather than sampling top-level keys. THIRD, AND IT IS AN OPEN UNKNOWN A LENS ROUTED RATHER THAN RATIFIED: the previous round rename falsifier is only valid if the mutation hit the PRODUCTION WRITE SITE rather than the SHARED FILENAME CONSTANT - under a constant change both writer and reader move together, the control could not have fired, and the falsifier proves nothing. I could NOT settle this from the audit stream, which carries no edit payloads. RE-RUN THAT FALSIFIER UNDER OBSERVATION and state exactly which line you mutated, so the evidence stops resting on a self-report. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT2a-b-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: a synthetic placeholder value placed in each free-form path does not reach the persisted mint bytes - or, if a path is ruled safe by construction, the reason is stated and a test demonstrates the construction rather than asserting it.",
+    "GUARD: no field is marked safe in the destructure without a stated reason that survives reading, and any guard that walks a free-form value ranges over nesting rather than sampling top-level keys.",
+    "GUARD: the env-value mechanism from the previous round is unchanged - the four no-rest destructures still produce a compile error on an added field, and the refusal still precedes file creation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED. Baseline 202 passed 6 skipped; reconcile BY NAME using cargo nextest list, which reads the built binary and is independent of git. The six ignored live-harness tests must stay ignored.",
+    "FALSIFIER ONE, MUST BE RUN AND MUST GO RED: place a synthetic placeholder inside the free-form policy value and confirm it does not reach the persisted bytes. This is GREEN today for both free-form paths, which is the finding.",
+    "FALSIFIER TWO, RE-RUN UNDER OBSERVATION AND NAME THE EXACT LINE MUTATED: the rename falsifier. Mutate the PRODUCTION WRITE SITE, not the shared constant, and state which you changed - a constant change moves writer and reader together and proves nothing. This settles an UNKNOWN a lens declined to ratify.",
+    "REGRESSION FLOOR, MUST BE RUN: adding a field to the record collection site still fails to compile, and the env-value refusal still fires before the file is created."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "split - both free-form paths are now inspected, and the exemption that lets one through is unbounded",
+    "evidence": [
+      "SPLIT VERDICT. Proof supported on all eight claims; falsification REFUTED with 2 BLOCKING. One lens refuting IS the verdict. THE WORK IS KEPT AND MOST OF IT IS RIGHT: both free-form paths are now inspected where one had been wrongly classified SAFE, the criterion is categorical rather than a content heuristic, the walk recurses arrays and objects with no wildcard arm, and the previously-open UNKNOWN about the earlier rename falsifier is SETTLED - the builder mutated the production write site rather than the shared constant and got four REDs, so that earlier evidence was not vacuous. THREE THINGS FAILED AND EACH IS INSTRUCTIVE. FIRST, THE EXEMPTION IS NOT BOUNDED BY THE STEP IT NAMES, AND THE ORDERING IS BACKWARDS: it keys on argument name alone, and the verification it cites iterates only the expected tools and RUNS AFTER THE WRITE. A justification that executes after the thing it justifies is not a justification. Visible only by following the call sequence, not from either site. SECOND, THE ROUND-TRIP GATE MADE THE GUARD WEAKER AT THE EXACT INPUT IT WAS REASONING ABOUT. It was added for a real hazard - the policy type ignores unknown fields, so deserializing to walk would silently drop the hunted payload - but it is an ESCALATION rather than a NARROWING: values that round-trip identically now persist verbatim, where the categorical rule would have refused them. The repair opened the hole. THIRD, AND I SHOULD HAVE CAUGHT IT AT LANDING: the compile-time exhaustiveness property has NO LANDED FLOOR. The E0027 and E0004 evidence I praised in my own acceptance was transient - applied, observed, reverted - so nothing in the tree fails if that property is lost. I have written the rule that a clause satisfied only by a mutation reverted before commit is unfalsifiable at HEAD, and I accepted exactly that here because the technique was clever. DEBT CARRIES TO D25-REDACT4."
+    ],
+    "ts": "2026-09-03T14:15:00Z"
+  }
+}

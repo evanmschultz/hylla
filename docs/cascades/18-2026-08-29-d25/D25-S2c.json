@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-S1c"
+    "D25-S1c",
+    "D25-ASM1",
+    "D25-N2e"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/enrich.rs"

@@ -12,7 +12,9 @@
   "blocked_by": [
     "D25-S2c",
     "D25-R3",
-    "D25-R3c"
+    "D25-R3c",
+    "D25-ASM1",
+    "D25-N2e"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/enrich.rs"

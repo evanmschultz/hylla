@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-h17-build-qa-proof",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MV-V-h17",
+  "objective": "Grade MV-V-h17: the guard hardening round on the doc-scan seam. Anchor c34faa0b..827963d7, hylla-mcp/src/lib.rs only, +83/-22. Claims C1 shipped_region grammar model is byte-true and bang-before-slashes is refused; C2 never added to VOCABULARY with two sites reworded; C3 walked_domains tracks block-comment depth; C4 a new sentences helper scopes the licensing backtick to the quantifier own sentence; C5 the residual declares an OPEN set; C6 481/481 unchanged reconciled by name off the built binary; C7 rustfmt clean.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h17",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. 1 BLOCKING, 2 MAJOR, 1 MINOR, 1 BLOCKED. Target MV-V-h17 -> failed. Work KEPT, debt to MV-V-h18.\n\nANCHOR VERIFIED by the lens: git log c34faa0b..827963d7 = 2 commits; 827963d7 touches ONLY\ncrates/hylla-mcp/src/lib.rs (+83/-22). gate.rs (+227) belongs to sibling d91ef35d. First genuine\ntwo-sided anchor this seam has had.\n\nSIZING re-derived: mod tests opens at lib.rs:765; every changed line is 1958-2453.\nprod_symbols=0, prod_loc=0, prod_files=0, test_loc=+83/-22, test_files=1. Test-only droplet.\n\nBLOCKING -- THE NEW SENTENCE LAYER REINTRODUCES SILENT-GREEN VACUITY.\nThe anti-vacuity floor is paragraphs.len() >= 20 (:2435-2439) plus !domains.is_empty() (:2429-2432).\nBoth fire on an empty SCAN REGION, so an empty region does redden. But NOTHING FLOORS THE SENTENCE\nLAYER added at :2441. fn sentences(_) -> Vec::new() makes the inner loop body unreachable, zero\nassertions execute, paragraphs.len() is unchanged, and the test reports GREEN HAVING CHECKED NOTHING.\nThe diff moved the assertion one level BELOW its own floor. Verified by control flow at :2435-2452.\nNOT EXECUTED -- the persona holds no mutation (QA twins cannot mutate); the executed red is owed.\n\nMAJOR -- C3 depth branch has NO OBSERVABLE. walked_domains has one call site (:2428) on real seam\nbytes. Exhaustive scan of block-comment tokens in 1938-2273 returns three lines, all balanced or\ninside a string; NO SEAM LINE IS EVER AT DEPTH>0. Reverting :2316-2324 to the old seam.lines()\nyields an identical domain list and every test stays green. No test constructs a block-commented for.\n\nMAJOR -- C4 sentence-scoping has NO OBSERVABLE. Every VOCABULARY hit on a scanned doc line in the\nseam (:1950, :2024, :2233, :2237) already carries its licensing backtick in the SAME sentence.\n:2012-2013 is inside a string literal and unscanned. So sentences(p) -> vec![p], the pre-diff\nbehaviour, is ALSO green. The narrowing is real for future prose but UNFALSIFIED AT HEAD.\n\nMINOR -- floor slack. Seam holds 87 content doc-lines; floor is 20 paragraphs, so roughly a third\nof the seam's prose could leave the scan and still pass. Anti-vacuity guard doing its stated job,\nnot a reconciliation. Stated, not a defect.\n\nTHE SHARP CHECK I ASKED FOR -- did the two rewords launder a false universal? NO, and the lens\nquoted both before/after. Site 1 (:1958-1962) \"covers the cause INVENTORY, never that pairing\" ->\n\"and that pairing sits outside it\": vocabulary only, claim unchanged, and TRUE -- two hand spellings\nof the cause, exactly as stated. It is a NARROWING disclaimer, so the guard's redness on it was a\nFALSE POSITIVE. Site 2 (:2049-2050) \"are marker, never prose to discard\" -> \"rather than prose to\ndiscard\": vocabulary only, claim unchanged, TRUE within its own antecedent. Ruling: neither reword\nlaundered anything. But this confirms the guard is a VOCABULARY filter, not a semantic one, and the\nfix direction was \"satisfy the checker\" -- the pattern that WOULD launder a false universal if one\nexisted.\n\nSUPPORTED: C1 (grammar ^\\s*//+!?\\s*$, bang_before_slashes fixture consumed with exhaustive tag\nequality over UnusableBoundary::ALL, EXECUTED PASS), C2 (never at :2422; rg -i over 1938-2273 = zero\nremaining, so \"two sites\" is COMPLETE not sampled), C5, C6.\nC6 is STRONGER than the builder claimed: nextest list off the built binary = 477 tests:: + 4\ntests_conformance:: = 481, and the diff yields exactly two changed fn/test lines -- the fixture\nstring and + fn sentences -- ZERO #[test] and ZERO test-fn added or removed. The test SET is\nPROVABLY IDENTICAL, not merely the count.\nC7 BLOCKED: rustfmt refused by the persona allowlist; it is the orchestrator's xtask ci row. Routed\nupward, not worked around.\n\nPROCESS: shell-I/O-preference directive ABSENT for this persona, consistent with the toolset gate\n(no Edit/Write, so the attachment cannot be emitted). Persona also refused a scratchpad redirect\noutside docs/cascades/ and reported the refusal rather than routing around it.\n\nCONVERGENCE WORTH CARRYING: D25-REDACT4a's falsification twin returned in the same wave with the\nSAME SHAPE -- two bounds (ArgPolicy::Default exclusion, is_string guard) that are byte-true and have\nNO REGRESSION LOCK, mutations M4/M5 both staying GREEN. Two independent seams, same turn, both\nshipping a hardening no test locks. That is now the dominant defect class here, ahead of the false\nuniversal."
+    ],
+    "ts": "2026-09-03T09:34:02Z"
+  }
+}

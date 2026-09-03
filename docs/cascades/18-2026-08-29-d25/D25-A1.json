@@ -115,6 +115,27 @@
           "measured": 101
         }
       }
+    },
+    {
+      "ts": "2026-09-02T00:00:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 7cb7a318 numstat plus per-hunk split",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 57,
+        "test_loc": 101,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 45,
+          "measured": 57
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 101
+        }
+      }
     }
   ]
 }

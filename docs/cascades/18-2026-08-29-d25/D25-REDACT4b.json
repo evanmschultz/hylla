@@ -1,0 +1,44 @@
+{
+  "id": "D25-REDACT4b",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the round-trip arm weakens the guard it was added to strengthen",
+  "objective": "A REPAIR THAT OPENED THE HOLE IT WAS ADDED TO CLOSE - THE SHARPEST FORM OF THAT CLASS AND WORTH READING SLOWLY. The hazard the round-trip arm addresses is REAL and was correctly identified: the policy type IGNORES UNKNOWN FIELDS, so deserializing in order to walk a value would SILENTLY DROP the exact payload being hunted. That was a good catch and the reasoning behind it stays. But the arm as written is an ESCALATION RATHER THAN A NARROWING: a value that round-trips byte-identically is walked and PERSISTS VERBATIM, and a concrete object built only of declared string fields survives it - while WITHOUT that arm the categorical any-text rule would have REFUSED it outright. The mechanism added for safety made the guard WEAKER at exactly the input it was reasoning about. THE PRINCIPLE TO RESTORE: A SPECIAL CASE IN A REFUSAL MAY ONLY EVER REFUSE MORE, NEVER LESS. If a value round-trips, that tells you the WALK IS TRUSTWORTHY for it; it does not tell you the VALUE IS SAFE. Walk it AND apply the categorical rule - the round-trip result gates whether the walk is MEANINGFUL, never whether the refusal APPLIES. ALSO CLOSE TWO GAPS IN THE SAME GUARD BODY. The walk covers arg-policy VALUES ONLY and never tool or argument KEYS - which is precisely the keys-are-caller-chosen-text argument the design's own rationale rests on, and the same argument that justifies treating a non-empty object as text-bearing. The sentence is right and one code path does not implement it. And the NUMERIC domain is exempt with no stated reason: either state why a number cannot carry credential material, or refuse it too. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT4e"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: an object built only of declared string fields that round-trips byte-identically is REFUSED rather than persisted. It persists today, which is the finding.",
+    "GUARD: the walk covers KEYS as well as values, so the keys-are-text rationale the design rests on is actually implemented.",
+    "GUARD: the numeric domain is either refused or exempted with a stated reason a reader can check."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED, baseline reconciled BY NAME with cargo nextest list, which reads the built binary and is independent of git.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED: persist the round-tripping declared-string object carrying a synthetic placeholder, once in a VALUE and once in a KEY, and confirm both are refused. Both forms are GREEN today."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

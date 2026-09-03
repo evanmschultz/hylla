@@ -1,0 +1,88 @@
+{
+  "id": "D25-ASM2",
+  "cascade": "d25",
+  "parent": "D25-ASM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the api-key join lands ON the assembly path, so a declared ApiKey route becomes preparable in production",
+  "objective": "D25-CRED built crates/hylla-runtime/src/lib.rs:70 with_resolved_api_key and unit-proved it. A cross-family lens then found, and the orchestrator ratified, that it has NO PRODUCTION CALLER: its only three call sites are :166, :203 and :230, all inside the cfg(test) module opening at :81. D25-WIRE was minted to fix that, returned BLOCKED with zero bytes changed, and its outcome names the real cause -- there was nothing to wire the resolver INTO, because no production path constructed a route at all. D25-ASM1 creates that path. THIS DROPLET IS THE JOIN AND NOTHING ELSE: every profile entering the route table passes through with_resolved_api_key first, so a route declared with ApiKey auth carries the resolved value in profile.env by the time crates/hylla-harness/src/adapters/mod.rs:241 prepare_with_credentials sees it, instead of hitting the refusal at :331 that raises AdapterError::MissingApiKeyValue (:186). WHY IT CANNOT LIVE LOWER: hylla-harness may read neither hylla-settings, by the layering ruling its own manifest records, nor the process environment, by xtask env-guard -- two independent reasons either of which is sufficient -- so the caller sitting above both owns the join, exactly as the with_resolved_api_key docstring at :58-59 already states. DL-164 IS NOT NEGOTIABLE HERE: the key NAME persists in settings.db, the VALUE is resolved at spawn time onto a caller-owned clone, and the empty env map a settings-sourced row carries is that refusal WORKING AS DESIGNED. If the only way to pass the oracle is to store or render the value, report BLOCKED -- that is a design fork, not an implementation detail.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-ASM1"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/route_table.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-settings",
+    "hylla-harness",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "THE ORACLE, ONE OBSERVATION, AND IT MUST BE REPRODUCED RED BEFORE IT IS REPAIRED: with the DECLARED environment variable PRESENT in the process, a route table built by the D25-ASM1 builder for a declaration whose agent_type resolves to a harness row declaring ApiKey auth yields a route whose profile the REAL adapter accepts -- prepare_with_credentials against a real seeded RunDir returns Ok rather than AdapterError::MissingApiKeyValue. OBSERVING IT WITH THE VARIABLE SET IS THE WHOLE POINT: it discriminates a NEVER-READ failure from a missing-secret one, and rules out the entire class of operator-setup remedies. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED BEFORE ANY REPAIR: today, on that same path with that same variable set, the adapter refuses with MissingApiKeyValue naming the variable. Reproduce it by execution; do NOT cite this record for it. A repair that makes the oracle pass by giving the profile a value from anywhere other than the declared variable refutes the clause.",
+    "GUARD, may only say NO, AND IT OUTRANKS THE ORACLE: no secret VALUE is persisted, serialized, or rendered. The scan of the raw settings.db bytes for the resolved value returns ZERO hits AND the same test asserts the variable NAME IS present on disk, because a zero-hit scan with no positive control proves only that the scan ran. The Debug and serde renders of the built table and of the prepared request carry the NAME and never the VALUE, which is what the D25-REDACT manual Debug impls exist to hold -- do not re-derive them. REFUTING OBSERVATION: the value in settings.db bytes, in any render, or in any error text; or a schema change reintroducing an env value column. Use rg, NEVER grep -- grep here is ugrep, it REJECTS --no-ignore, the rejection goes to stderr, and a suppressed search prints nothing and reads exactly like a clean zero-hit result.",
+    "GUARD, may only say NO: no variable NAME is compiled in. The name is whatever the harness row api.key_env_var DECLARES, and the fixture declares a SYNTHETIC name shaped so no real credential can be confused for it. REFUTING OBSERVATION: any environment-variable name literal on the production path in crates/hylla-runtime/src/route_table.rs. A compiled default name would violate the first rule of HYLLA.md section 1 even when its value is the one we want."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:70",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "with_resolved_api_key - the mechanism, whose only call sites are inside the cfg(test) module opening at :81"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:58",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the WHY HERE docstring stating the caller above hylla-settings and the environment owns the join"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs:331",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the arm raising MissingApiKeyValue when the resolved value is absent from profile.env"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs:186",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AdapterError::MissingApiKeyValue - the variant, NOT MissingApiKeyEnv which exists nowhere in the tree"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs:241",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "prepare_with_credentials - the real adapter call the oracle observes"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/route_table.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the assembly module D25-ASM1 creates and this droplet edits"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 10,
+    "test_loc": 95,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E test(route_table). Report the SELECTED test names AND the count; a zero-selection run is a FAILED run, never a pass.",
+    "SERIALIZER, NAMED: this node runs the IDENTICAL command on the IDENTICAL crate as D25-ASM1 and writes the IDENTICAL file, so it is blocked_by D25-ASM1 and the two are never co-scheduled. Transitively it is also behind D25-R3e and D25-N2d, the other holders of the -p hylla-runtime suite under the ONE standing /private/tmp/hylla-gate target dir.",
+    "REPRODUCE THE DEFECT FIRST BY EXECUTION, WITH THE VARIABLE SET: stand up a real on-disk settings.db, declare a harness row with ApiKey auth naming a synthetic variable, put that variable in the process environment, build the table through the D25-ASM1 builder, and observe prepare_with_credentials STILL refusing with MissingApiKeyValue. Record that red before writing the join.",
+    "FALSIFIER, MUST BE RUN, MUST GO RED, AND MUST MUTATE PRODUCTION CODE AND NOT A TEST. MUTATION: delete the with_resolved_api_key call from the build path, keeping the symbol imported and the signature identical so the crate still compiles. STATE IT LEAVES: the table still builds and still answers for every declared agent_type, and its ApiKey route carries an EMPTY env. OBSERVING ASSERTION: the prepare returning Ok; REACHED because the build still succeeds and the test still reaches the prepare call. STAYS GREEN: the whole D25-ASM1 oracle -- every declared type still resolves and the deletion half still refuses -- which is precisely why the ranging clause could never have caught this and why this is a separate seam. A red obtained by weakening an assertion can never discriminate. Restore, and confirm the restoration returns the suite green.",
+    "GUARD INSTRUMENTS, RUN AND REPORTED. Secret scan with a POSITIVE CONTROL: rg the raw settings.db bytes for the synthetic VALUE and show zero hits, and in the SAME assertion show the synthetic NAME present. Name literal scan: rg over crates/hylla-runtime/src/route_table.rs production lines for any environment-variable name literal. A guard whose instrument no command runs is not a guard.",
+    "RUN CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features and CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask env-guard before reporting green. env-guard is not optional here: it forbids std::env::var outside hylla-config and this droplet works one crate away from that boundary. Capture each exit status on its own line with NOTHING after the command -- a trailing echo reports the echo status and has already produced a false green on this repository."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

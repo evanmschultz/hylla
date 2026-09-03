@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "two droplets share one acceptance array so at least one is graded wrongly",
+  "title": "MV-B4-e2 carries MV-B4-e1 acceptance array verbatim; record repair, not a build",
   "objective": "MV-B4-e2'S ACCEPTANCE ARRAY IS BYTE-IDENTICAL TO MV-B4-e1'S while their objectives describe different work, so at least one node is graded against a contract that is not its own -- found independently by both lenses. MV-B4-e2.json:9 names three observables that appear in NO clause: attaching runtimes, inverting the head case, and adding the zero-eligible sibling. An INERT migration satisfies the array as written (DL-242). The work itself shipped -- crates/hylla-ingest/src/pipeline.rs:2635-2651, :2680-2717, :2799 -- so this is a record defect, and the repair is to give MV-B4-e2 the contract its own objective already states.",
   "status": "pending",
   "risky": false,
@@ -28,13 +28,24 @@
   "validation_plan": [
     "Re-derive EVERY cited path and line before acting -- they are hints, not facts, and several citations in this cascade have already drifted.",
     "FALSIFIER, MUST BE EXECUTED AND GO RED: name the assertion, mutate so it no longer holds, confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Restore and verify by hash.",
-    "THE WORKSPACE IS RED at crates/hylla-ingest/src/content_runtime.rs:174. If a clause needs a green suite, report BLOCKED-by-red-workspace rather than editing outside your paths or faking the run."
+    "THE FORMER RED-WORKSPACE LICENCE IS WITHDRAWN. This node previously carried: the workspace is RED at crates/hylla-ingest/src/content_runtime.rs:174, report BLOCKED-by-red-workspace rather than running. MEASURED 2026-09-03: cargo check -p hylla-ingest --all-targets FINISHES CLEAN. That crate compiles. Do NOT report BLOCKED-by-red-workspace without re-deriving the failure yourself; a stale blocker excuse is how a droplet skips its own oracle and still looks compliant."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "author": "planner",
+      "body": "CLASSIFICATION (b), RECORD REPAIR, NOT A BUILD. Confirmed at bytes: MV-B4-e2.json:34-36 is byte-identical to MV-B4-e1.json:24-26, all three clauses, while the two objectives describe different work. Both nodes are complete and shipped, so no code is owed - what is wrong is the contract MV-B4-e2 was graded against. This node stays kind=build with no dispatchable file scope; it should be closed as a record defect and applied by orch, or re-minted as a kind=audit successor. I did not apply it: MV-B4-e2 is not mine.\n\nOWED RECORD EDIT - node MV-B4-e2, field acceptance. WHOLE-LIST rewrite via node.py replace --field acceptance. Exact text, three clauses, each an observable drawn from that node OWN objective (attach runtimes, invert the head case, the zero-eligible sibling):\n\nCLAUSE 1: Every site in MV-B4-P0 enumerated table that ingests ELIGIBLE content attaches a runtime, and the crate suite closes the deliberate red on that account alone. OBSERVABLE: cargo nextest run -p hylla-ingest moves from 283 passed 57 failed to 340 of 340, with every diff hunk header inside mod tests, so no production symbol moved. An INERT migration cannot satisfy this - the 57 reds are the falsifier.\n\nCLAUSE 2: The standing assertion that a vector-less ingest of a real fixture repo SUCCEEDS is INVERTED, not deleted. OBSERVABLE: that test now asserts the guard refusal on the same fixture; removing the pipeline guard turns it red rather than restoring it. Deletion would look identical in a green suite, which is why the inversion is the observable.\n\nCLAUSE 3: Five sites are deliberately NOT migrated and are NAMED with the reason - two reject above the guard, three ARE the guard and the zero-eligible lock and would be self-defeating to migrate. OBSERVABLE: the report names all five and the suite is green with them unmigrated.\n\nONE JUDGEMENT ORCH MUST MAKE BEFORE APPLYING. The node objective also names the DL-161 zero-eligible sibling, but MV-B4-e2 own comments record that the zero-eligible exemption and the reconcile-ordering lock BOTH landed with MV-B4-b and were correctly not re-done here. So a zero-eligible clause on this node would be graded against work that is another node. Clause 3 above carries that fact instead. If orch prefers the objective to be edited rather than the acceptance to diverge from it, objective is settable via node.py set.\n\nGUARD, and it is MV-R2 own second clause, preserved: MV-B4-e1 contract must NOT mutate to accommodate this. Its own repair is the narrowing recorded in the MV-R1 comment, and the two edits are independent."
+    },
+    {
+      "ts": "2026-09-03T09:31:44Z",
+      "author": "orchestrator",
+      "body": "Stale-blocker sweep. Nine NON-TERMINAL nodes carried the red-workspace licence citing content_runtime.rs:174. Re-measured: cargo check -p hylla-ingest --all-targets finishes clean, so the licence is false. Repaired here. Still carrying it: MV-B1b-build-qa-proof-r2, MV-B5a-4/B5b/B5d/B5h/B5j-build-qa-proof-r2, MV-V-e-build-qa-proof-r2 (all status blocked, all rerun-regenerated so they inherit fresh text), and EB-B4-build-qa-falsification (pending, cascade 03). Same class as the two checker signal-to-noise measurements this session: a claim true when written, load-bearing now, and false."
+    }
+  ],
   "outcome": null
 }

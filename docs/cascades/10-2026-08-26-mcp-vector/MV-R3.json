@@ -5,20 +5,64 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "three oracles cannot be discharged as written and must be rewritten",
-  "objective": "THREE SEPARATE CLAUSES ARE UNFALSIFIABLE AS WRITTEN, each in a different way, and all three were byte-verified by the cross-family lens. MV-B5b requires a compile-RED prestate that NEVER EXISTED: LiveFeApi::new kept one argument and the runtime wiring is a builder method (crates/hylla-fe-api/src/api.rs:313-319, :362-375). A before-state that is unreproducible in principle cannot be discharged by any post-hoc twin. MV-B5h prescribes a mutation that CANNOT GO RED: deleting the early return merely reaches another pre-write refusal at crates/hylla-fe-api/src/api.rs:526-536, and the node's own record reports the mutant green and keeps the clause anyway. MV-V-e's oracle is ONE-DIRECTIONAL AND SLACK -- documented-implies-live plus a floor of names.len() >= 20 (crates/hylla-mcp/src/lib.rs:1286-1302) -- so REMOVING a real documented name leaves it GREEN, which is the regression it exists to catch. A floor is not a set comparison. EACH NEEDS AN ORACLE THAT CAN ACTUALLY FAIL, not softened prose.",
+  "title": "the tools-module-doc oracle cannot see a deleted wire name",
+  "objective": "RE-SCOPED 2026-09-03 to the ONE of its three findings that is live and is CODE. The other two are record repairs on other nodes and are carried as owed edits in this node comment (one seam, one oracle - three unrelated clause rewrites are three oracles). LIVE FINDING, coordinates re-derived (the record cited crates/hylla-mcp/src/lib.rs:1286-1302; the test is at crates/hylla-mcp/src/lib.rs:2290-2307 at HEAD - the file was reformatted): every_wire_name_in_the_tools_module_docs_is_a_live_registry_entry scans the pub mod tools block (crates/hylla-mcp/src/lib.rs:31-70) for backticked hylla_ names, asserts each is LIVE via assert_live, then asserts a FLOOR of at least twenty names (crates/hylla-mcp/src/lib.rs:2302-2306). That is documented-implies-live plus a floor. DELETING a real documented name leaves it GREEN, which is the regression the test exists to catch - MV-V-e comment dated 2026-08-28 already records the executed deletion staying green at 458 of 458. A floor is not a set comparison. The sibling test at crates/hylla-mcp/src/lib.rs:2317 does have the missing direction, but only for tools/*.rs FILE HEADERS (its swept-equals-live assertion is at crates/hylla-mcp/src/lib.rs:2367-2371); the lib.rs module-doc block itself is uncovered. THE FIX IS A SET COMPARISON: the documented set from that block must EQUAL the live non-planned registry set. It is not cosmetic - crates/hylla-mcp/src/lib.rs:38-40 documents 2 concept tools while crates/hylla-mcp/src/tools/concepts.rs routes 4, so equality FAILS on the unmodified tree until the prose is corrected.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-SEAL"
+    "MV-SEAL",
+    "MV-D",
+    "MV-D-a",
+    "MV-D-a-build-qa-proof",
+    "MV-D-a-build-qa-falsification",
+    "MV-D-c",
+    "MV-D-c-build-qa-proof",
+    "MV-D-c-build-qa-falsification",
+    "MV-D-c1",
+    "MV-POSCTL-SPANS",
+    "MV-V-e",
+    "MV-V-e-build-qa-proof-r2",
+    "MV-V-h15",
+    "MV-V-h15-build-qa-proof",
+    "MV-V-h15-build-qa-falsification",
+    "MV-V-h2",
+    "MV-V-h2-build-qa-proof",
+    "MV-V-h2-build-qa-falsification"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
   "acceptance": [
-    "Each of the three clauses names an observable that CAN be false, and the mutation that makes it false is stated and has been EXECUTED going red. REFUTING OBSERVATION: a clause whose prescribed mutation leaves the suite green; a clause requiring a prestate that cannot be reconstructed; an oracle that is a floor or a one-directional implication where a set comparison is what the claim needs.",
-    "GUARD, may only say NO: no clause is weakened to make it dischargeable. REFUTING OBSERVATION: a rewrite that an INERT change satisfies -- that trades one unfalsifiable clause for another."
+    "THE ORACLE: DELETING a wire name from a tools-module doc line in crates/hylla-mcp/src/lib.rs turns the suite RED. The name set scanned out of the pub mod tools block is compared for EQUALITY against the live, non-planned crate::registry::REGISTRY set, so BOTH directions fail - a documented name that is not live, and a live tool the block does not document. OBSERVABLE, one run either way: delete hylla_graph_stats from the analytics doc line (crates/hylla-mcp/src/lib.rs:32-33) and the test names it as a live tool the docs omit; restore and it passes.",
+    "GUARD, may only say NO: the prose is corrected to satisfy the oracle, never the oracle narrowed to fit the prose. crates/hylla-mcp/src/tools/concepts.rs routes FOUR hylla_ names while crates/hylla-mcp/src/lib.rs:38-40 documents two, so equality is RED on the unmodified tree and the missing names go into the doc. REFUTING OBSERVATION: equality reached by excluding a submodule, a name, or a whole file from the scan.",
+    "GUARD, may only say NO: the sibling header oracle is untouched. every_tools_module_header_states_exactly_the_wire_surface_that_file_routes (crates/hylla-mcp/src/lib.rs:2317) already covers the tools/*.rs headers bidirectionally and its swept-equals-live assertion sits at crates/hylla-mcp/src/lib.rs:2367-2371. REFUTING OBSERVATION: that test deleted, merged away, or its equality relaxed to a subset check."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "tools block at :31-70; floor oracle at :2290-2307; sibling header oracle at :2317-2372"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/concepts.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "routes FOUR hylla_ names against two documented in lib.rs:38-40"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "file",
+      "label": "REGISTRY, the live set the equality compares against"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -26,15 +70,49 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Re-derive EVERY cited path and line before acting -- they are hints, not facts, and several citations in this cascade have already drifted.",
-    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the assertion, mutate so it no longer holds, confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Restore and verify by hash.",
-    "THE WORKSPACE IS RED at crates/hylla-ingest/src/content_runtime.rs:174. If a clause needs a green suite, report BLOCKED-by-red-workspace rather than editing outside your paths or faking the run."
+    "NARROWEST COMMAND: env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E \"test(wire_name)\". Disjoint from the re-scoped MV-R1 (-p xtask) and MV-R4 (-p hylla-cli), so the three may run concurrently. MUST NOT be co-scheduled with any agent editing or running crates/hylla-mcp.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED, AND THE MUTATION IS PRODUCTION SOURCE, NOT A TEST ASSERTION: delete hylla_graph_stats from the doc line at crates/hylla-mcp/src/lib.rs:32-33 and confirm EXACTLY the equality assertion fails naming that name. That direction is the one the current oracle cannot see - an ADDITION already reds today, so an add-a-name mutation proves nothing. Restore and verify by hash. DISTINGUISH RED FROM CRASH ON BOTH SIGNALS: case count unchanged, not fewer, AND zero tracebacks.",
+    "Re-derive EVERY line before acting. This record previously cited lib.rs:1286-1302 for a test that sits at :2290-2307 at HEAD; the file has been rewritten and reformatted across six rounds and every line number in this cascade is a hint.",
+    "Full crate run before reporting: env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast, plus cargo fmt --all -- --check."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "author": "planner",
+      "body": "RE-SCOPED. Of the three findings this node carried, ONE is a live code droplet (kept, above) and TWO are record repairs on OTHER nodes. Both are classification (b): the underlying work already shipped and only the acceptance text is wrong. Exact replacement text follows; acceptance is a WHOLE-LIST rewrite, so every clause is given, unchanged ones included.\n\nOWED RECORD EDIT 1 - node MV-B5b, field acceptance. Clause 3 demands a compile RED-BEFORE that never existed; MV-B5b comment dated 2026-08-26 already records the orchestrator running cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets to exit 0, and MV-B5a added a builder method rather than changing LiveFeApi::new arity. Re-derived at HEAD: the builder method is crates/hylla-fe-api/src/api.rs:362 with_content_embedding. Clauses 1 and 2 unchanged; clause 3 replaced by:\nNO COMPILE RED-BEFORE EXISTS AND NONE IS CLAIMED. MV-B5a added a builder method (crates/hylla-fe-api/src/api.rs:362) rather than changing LiveFeApi::new arity, so app/src-tauri compiled clean throughout. The red this node owned is BEHAVIOURAL and cargo check cannot see it: an app/-scoped cargo nextest run is the evidence, reported with literal output. It is ALSO not reachable by production start-up wiring - app/src-tauri/src/hylla.rs:377-406 declares a cfg(test) state() helper constructing LiveFeApi::new directly at :406, and the test at :814 calls it, never entering build_state_from - which is why MV-B5d owns that leg.\n\nOWED RECORD EDIT 2 - node MV-B5h, field acceptance. Clause 2 prescribes a mutation the builder EXECUTED and proved cannot go red; MV-B5h outcome already records both the negative and the substitute that does kill the test. Clauses 1 and 3 unchanged; clause 2 replaced by:\nMUTATE TO PROVE POWER, AND THE OBVIOUS MUTANT DOES NOT WORK - do not prescribe it. Removing the Unresolvable early return is ABSORBED by a typed-cause assertion 24 lines earlier, and with those assertions scaffolded out the mutant runs GREEN because the fall-through refusal still errs before any write. THE MUTANT THAT KILLS: an over-reaching cleanup inside the Unresolvable arm that deletes every artifact row and returns the same typed error. Under it every pre-existing assertion still passes - typed cause, Display, and the original absence check - and ONLY the neighbour-survival assertion reds. Paste it, then revert.\n\nNEITHER edit is applied here: I do not own those nodes, both are complete, and their acceptance arrays are field-authority the orchestrator holds. Both fields ARE writable by node.py replace --field acceptance, so neither is a permanent non-writable owed edit."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "by": "planner",
+      "basis": "No production symbol moves. prod_loc is the doc-line corrections in the pub mod tools block (concepts at minimum). test_loc replaces the floor assert with the two-direction set comparison inside the existing test.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 4,
+        "test_loc": 25,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 4
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 25
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

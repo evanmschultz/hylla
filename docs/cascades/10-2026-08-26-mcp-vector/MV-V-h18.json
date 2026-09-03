@@ -1,0 +1,44 @@
+{
+  "id": "MV-V-h18",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a hardening with no observable is not a hardening",
+  "objective": "THREE FINDINGS FROM THE h17 PROOF TWIN, AND THEY ARE ONE DEFECT WEARING THREE HATS: h17 added three narrowings and locked NONE of them. BLOCKING - THE ASSERTION MOVED BELOW ITS OWN FLOOR. The anti-vacuity floor guards paragraphs.len() >= 20 and a non-empty domain list, and both still fire on an empty scan region. But the new per-sentence loop sits BELOW that floor and nothing floors IT: a sentences helper returning an empty vector makes the inner body unreachable, zero assertions execute, paragraphs.len() is unchanged, and the test REPORTS GREEN HAVING CHECKED NOTHING. Floor the layer that actually asserts, not the layer above it - count the assertions that RAN and fail if the count is zero, which is the positive-control-on-itself rule this repo already holds. MAJOR - walked_domains block-comment depth tracking has NO OBSERVABLE: no seam line is ever at depth greater than zero, so reverting the depth branch yields an identical domain list and every test stays green. MAJOR - the sentence-scoping has NO OBSERVABLE: every vocabulary hit on a scanned doc line already carries its licensing backtick in the same sentence, so the pre-diff behaviour of one-sentence-per-paragraph is ALSO green. For each of those two: either land a fixture that FAILS on revert, or DELETE the narrowing and say the seam does not do it. Do not keep an unfalsifiable mechanism and describe it as a bound - that is the exact false-guarantee shape this whole seam exists to kill, now committed by the guard itself. AND A FOURTH THING, WHICH IS THE MOST INTERESTING AND IS NOT A REGRESSION: the guard CRIED WOLF and nobody noticed. It reddened a NARROWING DISCLAIMER - a sentence asserting that the macro covers LESS than a reader might assume - and the builder reworded it to satisfy the checker. The proof twin verified the original sentence was TRUE. A guard that penalises honest statements of limits trains authors to delete their residuals, which is the opposite of what this seam is for. Decide deliberately whether a quantifier inside a coverage DISCLAIMER should be licensed differently from one inside a coverage CLAIM, and if that cannot be told apart structurally, say so in the residual.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: a mutation that empties the sentence layer makes the guard test FAIL. It passes green today, which is the finding.",
+    "GUARD, may only say NO: each of the two unobservable narrowings is either locked by a fixture that reddens on revert, or removed. REFUTING OBSERVATION: a narrowing that survives with no test failing on its revert.",
+    "GUARD: no new universally-quantified sentence about the mechanism enters the diff without naming the fixture that demonstrates it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, baseline 481 reconciled BY NAME via cargo nextest list, which reads the built binary and is independent of git.",
+    "FALSIFIER ONE, MUST GO RED: make the sentences helper return an empty vector. GREEN today - this is the BLOCKING finding and the executed red is owed.",
+    "FALSIFIER TWO, MUST GO RED: revert the walked_domains block-comment depth branch to a plain line walk. GREEN today.",
+    "FALSIFIER THREE, MUST GO RED: make the sentences helper return the whole paragraph as one sentence, the pre-h17 behaviour. GREEN today."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

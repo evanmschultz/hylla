@@ -46,7 +46,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T09:44:38Z",
+      "author": "orchestrator",
+      "body": "SPLIT-VERDICT DISPOSITION, BACKFILLED. This node sits complete/supported while its build-QA FALSIFICATION twin sits failed/refuted. ORCHESTRATOR ERROR: one lens refuting IS the verdict, so complete is WRONG here; complete is terminal and cannot be rewritten, so this comment is the record. Unlike every falsification this session, that twin was a GENUINE CROSS-FAMILY Sol lens (evidence docs/evidence/HS4_SOL_FALSIFICATION.txt), so DL-140 was MET on this node. THE REFUTATION IS OWNED AND IS NOT ORPHANED: the single MAJOR (P3) is that the module docstring at crates/hylla-settings/src/harness.rs:5-10 claims no field or code path persists an environment-variable value, while argv is JSON-serialized verbatim and reject_env_values explicitly skips it with argv: _ -- a documentation guarantee the code does not enforce, and the lens said plainly it is NOT a vulnerability finding. That is exactly the open item D25-ARGV-RULING, which carries the three ruling options and awaits the developer. Its four MINORs were all SUPPORTED, including the twelve-field no-rest destructure that makes a new field a compile error, and one genuinely useful test-quality caveat: the settings wait at settings.rs:295 has no timeout, so a retry-removal regression there would HANG rather than fail promptly, where the harness equivalent is bounded at five seconds. That caveat is unowned and is the only part of this refutation not already tracked. Checker note: this was the ONE live finding out of nine SPLIT VERDICT reports -- six targets were already correctly failed with disposition comments and ECR-8 and D25-SRC already carried explicit dispositions, so live signal was 1 in 9."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

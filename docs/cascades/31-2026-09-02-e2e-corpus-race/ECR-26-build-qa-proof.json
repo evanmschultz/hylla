@@ -1,0 +1,43 @@
+{
+  "id": "ECR-26-build-qa-proof",
+  "cascade": "ecr",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ECR-26 build-QA proof",
+  "objective": "Grade ECR-26 in app/tests/e2e/settled-summary.spec.ts. THE FILE IS UNTRACKED so git diff shows nothing - read the bytes. THIS IS THE THIRD ROUND ON ONE DEFECT AND THE FIRST TWO BOTH RELOCATED IT RATHER THAN CLOSING IT: ECR-24 keyed selection on a constant NAME and dropped files silently; ECR-25 fixed that behaviourally and the drop reappeared one layer up in a bounded 40-character proximity heuristic. THE CLAIM NOW IS THE TOTAL-BY-DECLARATION TIER: a LEDGER assigns every one of the 19 directory entries a disposition of claimant, fixture or not-readiness, and a test reconciles those keys against a RECURSIVE, UNFILTERED enumeration IN BOTH DIRECTIONS, so an arriving or departing file FAILS rather than shifting a derived set. READINESS_CLAIM survives only as a ONE-WAY TRIPWIRE over declared not-readiness files, on RAW bytes - it can no longer SELECT anything and can only add RED. THE CENTRAL QUESTION FOR YOU: is the claimant set now genuinely TOTAL, or has the heuristic merely moved again - this time into the hand-maintained LEDGER, which is an enumeration of nineteen entries? Bidirectional reconciliation against the real directory is the mechanism that would make it total; verify it actually is bidirectional and actually recursive, and that nothing filters the enumeration. The builder reports the tripwire moved OFF scan() onto raw bytes, which both removes a shared blind spot and lets it read files that scan() would throw on. Builder reports 148 passed 68 skipped 0 failed - plus 6 versus baseline, exactly two new tests times three viewport projects - settled-summary 33 with zero skips, tsc exit 0, and biome exit 0 with ZERO DIAGNOSTICS rather than merely a zero exit. I DELETED the falsifier probe file myself after it returned and re-ran settled-summary: 33 passed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The claimant set is verified TOTAL by checking the reconciliation is genuinely bidirectional and the enumeration genuinely recursive and unfiltered - or it is reported as a nineteen-entry enumeration wearing a ledger, which is the defect relocating a third time.",
+    "The 142 to 148 delta is reconciled BY TEST NAME, and all 68 skips are confirmed to be the same skips as baseline rather than a new one masking a failure."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Reconcile against the real backend run. Never a binding-less standalone Vite - it yields a silent false PASS.",
+    "Re-derive every coordinate; the file was rewritten this round so all prior line numbers are void. Never grep --no-ignore - grep here is ugrep and REJECTS it, silently voiding absence claims. Use rg."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-26",
+  "qa_phase": "build",
+  "comments": [
+    {
+      "ts": "2026-09-03T10:35:00Z",
+      "author": "orchestrator",
+      "body": "THREE ROUTED UNKNOWNS CLOSED BY THE ORCHESTRATOR AFTER THE LENS RETURNED, PLUS ONE CORRECTION THAT IS MINE. CORRECTION FIRST: the lens reported that NO machine-readable run artifact exists to reconcile against, having looked in app/test-results and found the reporter configured as list. THE ARTIFACT DOES EXIST - the builder wrote it to the session scratchpad as run.json, 363834 bytes, timestamped during its run. THE LENS WAS NOT WRONG; MY BRIEF WAS. I referred to the builder retained JSON report WITHOUT GIVING ITS PATH, so the lens looked in the conventional location, found nothing, and correctly reported absence rather than inventing a reconciliation. That is exactly the behaviour I want and the failure is a briefing defect of mine: name an artifact PATH or do not cite the artifact. Its arithmetic reconciliation over bytes stands on its own and reached the same 148 and 33 figures. UNKNOWN 2 CLOSED - biome. Command run: biome lint on tests/e2e/settled-summary.spec.ts from the app directory. Exit 0, and the output is Checked 1 file in 7ms, No fixes applied, with ZERO DIAGNOSTICS EMITTED. Stated that way deliberately, because the lens correctly warned that biome exits 0 on warnings and that the config keeps a rule at warn level - so the exit code alone would prove nothing and the absence of any diagnostic line is what does. The lens also verified from the config that the untracked file IS in scope for linting rather than assuming it. UNKNOWN 3 CLOSED - tsc. tsc --noEmit against the e2e tsconfig: exit 0 with ZERO LINES of output. UNKNOWN 1 STILL OPEN AND CORRECTLY ROUTED: whether the 68 skips are identical to baseline and none masks a failure. That needs a live Playwright run, the falsification twin holds the single Playwright slot this round, and the lens was barred from it by my own brief. It is owned there, not dropped. THE FINDING I AM CARRYING FORWARD IS MINOR-1 AND IT IS THE LAST HOLE IN THIS SEAM: declaredAs of fixture has ZERO CALL SITES, so a file declared fixture is scanned by nothing and tripwired by nothing and no assertion reddens. Today the only such file is the spec itself, justified in its own docstring - but unlike claimant, which is bounded by a non-empty assertion, the fixture set is UNBOUNDED. That is the one remaining path a readiness-asserting file can take with no red, and it is the same shape as the defect this whole cascade has been chasing: an escape hatch that is empty today. MINOR-2 IS A RESIDUAL AND IS CORRECTLY DISCLOSED RATHER THAN HIDDEN, and the lens phrasing of the tier is better than mine and I am adopting it: TOTAL-BY-DECLARATION FOR EXISTENCE, HONEST BOUNDED GUARD FOR DISPOSITION CORRECTNESS. Reconciliation forces a DECISION about every file; it does not force a CORRECT decision, and the docstring says so plainly rather than claiming otherwise."
+    }
+  ],
+  "outcome": null
+}

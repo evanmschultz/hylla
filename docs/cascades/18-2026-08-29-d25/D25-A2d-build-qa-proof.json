@@ -1,0 +1,43 @@
+{
+  "id": "D25-A2d-build-qa-proof",
+  "cascade": "d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "D25-A2d build-QA proof",
+  "objective": "Grade D25-A2d in crates/hylla-runtime/src/admission.rs. RISKY node, and NO independent cross-family lens is available - Sol is usage-limited to 2026-09-06 - so declare same-family fallback. THE SEAM: every sibling droplet graded ONE scope dimension with the other three held matching, which is the exact shape a conditional skip hides in - a comparator returning early when TWO dimensions differ stays GREEN under every one-at-a-time table. This droplet drives the FULL sixteen-cell product of match versus mismatch over four dimensions in ONE table-driven test, asserting exactly ONE Ok and fifteen Err, with the table written as a product over four booleans rather than an enumerated list. ZERO production lines changed - every hunk is inside the test module. THE NO-WRITE PROPERTY RIDES AS A PER-CELL DIMENSION rather than as another per-arm test: a digest of the whole audit store, taken with the connection dropped, before and after every one of the sixteen calls, closed by a control admission asserting the digest DOES move so the assertion cannot pass vacuously. FOUR FALSIFIERS WERE EXECUTED AND ALL WENT RED - a two-dimension early return caught ONLY by the product while all 45 pre-existing tests stayed green; a value interpolated into the error; an inverted snapshot inequality producing three independent reds in a direction previously unproven; and a write inserted into the artifact refusal arm, caught on the no-write dimension. ATTACK THE BOUNDARY THE BUILDER DECLARED RATHER THAN THE CELLS: it states the digest assertion covers any refusing arm reached by a disagreement on these four dimensions in any precedence order INCLUDING an arm added later, but NOT an arm keyed on something the product never presents, naming the undecodable-ancestry arm as the live example, and it put that boundary in the docstring. Is that boundary statement TRUE and is it COMPLETE - is the undecodable-ancestry arm really the only such arm?",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The 45 to 46 baseline is reconciled BY TEST NAME against commit 428eafe0, confirming exactly one added test and no removal or rename.",
+    "The declared coverage boundary is verified TRUE and COMPLETE - either the undecodable-ancestry arm is the only arm outside the product, or a second one is named."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime, UNFILTERED. Do NOT mutate hylla-harness or hylla-mcp - sibling lanes are live and hylla-runtime depends on hylla-harness.",
+    "Re-derive every coordinate; I ran cargo fmt after the builder finished so all reported line numbers are void. Never grep --no-ignore - grep here is ugrep and REJECTS it, silently voiding absence claims. Use rg."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING, 0 MAJOR, 4 MINOR. Full evidence in this node comments. NO INDEPENDENT CROSS-FAMILY LENS on a risky node; both lenses are Opus-family and the proven same-family blind spot is unmitigated. Recorded per DL-140. EVERY CLAIM RE-DERIVED AND VERIFIED. Zero production lines: the test module boundary is byte-identical in HEAD and 428eafe0 and every diff hunk header sits after it, with all four production fn line numbers unmoved in both trees. The table is a genuine PRODUCT - a loop over sixteen bit patterns decoding four booleans - and not an enumerated list that would read identically in a summary. Exactly one Ok is asserted as a COUNT, and the admitting arm asserts the RETURNED RECORD, while both mismatched arms panic, so fifteen Err is forced rather than assumed. THE NO-WRITE MECHANISM IS SOUND AND THE LENS NAMED WHY: the digest hashes EVERY FILE in the store directory including WAL and SHM, taken with the connection dropped, before and after each of the sixteen calls - and the closing control performs a REAL admission and asserts the digest MOVES, so a constant digest would fail that assertion. That is the anti-vacuity property I asked for, verified rather than accepted. Sentinel disjointness was re-checked BY HAND rather than assumed. FOUR MINORS, ALL WORTH KEEPING. MINOR-1 is a real overreach in my builder's own docstring: it says an inserting arm is caught wherever it sits INCLUDING AN ARM ADDED LATER ON ONE OF THESE FOUR DIMENSIONS, but a snapshot arm keyed on the BELOW direction is on one of those dimensions and is NOT driven, because the foreign snapshot sentinel sits only ABOVE the granted one. The following sentence does carve it out, so the paragraph is defensible whole - but the memorable clause states the boundary on the DIMENSION axis when the true axis is PRESENTED VALUES. Repair is a wording change. MINOR-2 names a genuine constraint rather than an oversight: inside the product the snapshot absence check must use verbatim decimals, because the sharper digit-free grading cannot apply where every sentinel ends in a digit-bearing suffix - so the product buys shape and value coverage while the three per-arm guards buy re-spelling coverage, and neither alone is the whole property. MINOR-3 is an unreported cosmetic docstring rewrap, in-path and inert. MINOR-4 IS A CORRECTION TO ME: my own summary reported 46 passed 0 skipped and omitted the leaky qualifier that this lens observed. The leaky test is untouched by this diff and is environmental, but the qualifier should ride with the row and I dropped it. BOTH VALIDATION-PLAN FALSIFIERS REMAIN UNEXECUTED BY THIS LENS and it said so plainly rather than implying otherwise - they require mutating production admit and no Opus QA persona holds Edit. The builder DID execute all four of its own falsifiers RED, so the observed-RED evidence exists; what this lens contributes is structural verification that the observing cells are genuinely reached."
+    ],
+    "ts": "2026-09-03T11:05:00Z"
+  }
+}

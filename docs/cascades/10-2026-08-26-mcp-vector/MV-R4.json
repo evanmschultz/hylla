@@ -5,25 +5,47 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "a correction violating its own constraint, and a gate omitting the profile it needs",
-  "objective": "TWO NARROW RECORD-VERSUS-BYTES CONTRADICTIONS, both byte-verified by both lenses. MV-B4-e4 clause 3 FORBIDS referencing a decision number, and the replacement production comment at crates/hylla-cli/src/cmd/ingest.rs:263-269 reads 'the contentless ingest DL-161 explicitly permits' -- the correction landed outside its own constraint. HYLLA.md section 8 bans DL references as narrative in source precisely because Hylla INGESTS this repo and agents generate summaries from these bytes, so the graph learns our changelog instead of our system. MV-B5j's stated gate omits --cargo-profile release while the lock at crates/hylla-fe-api/src/api.rs:2026-2033 observes a compiled-out guard ONLY under that profile, so a debug_assert! downgrade passes the declared default-profile gate -- the exact regression the lock exists to catch.",
+  "title": "a production comment names a decision number in bytes Hylla ingests",
+  "objective": "RE-SCOPED 2026-09-03 to its FIRST half only. The second half is STALE and is closed by cascade 17; the evidence is in this node comment. LIVE HALF, byte-verified at HEAD: crates/hylla-cli/src/cmd/ingest.rs:269-270 reads \"Refusing here would reject the contentless ingest DL-161 explicitly permits\" - a production comment naming a decision number as narrative. MV-B4-e4 clause 3 forbade exactly that and its own replacement comment landed outside its own constraint. HYLLA.md section 8 bans DL references as narrative in source because Hylla INGESTS this repo and agents generate summaries from these bytes, so the graph learns our changelog instead of our system; the rule states new and touched material conforms NOW, and this comment was written by this cascade. THE WHY MUST SURVIVE THE EDIT: the comment exists to explain that absence of a declaration is deliberately the pipeline guard call here, unlike serve which refuses a widthless corpus outright, because only the guard knows whether THIS walk carries eligible content. That reasoning stays; the number goes. SCOPE IS THAT COMMENT ONLY - the same file carries roughly twenty other DL references that are the deferred RM24 repo-wide sweep, not this node.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "MV-SEAL",
     "MV-B4-e4",
     "MV-B4-e4d",
-    "MV-D-b3c"
+    "MV-D-b3c",
+    "MV-B4-e4d-build-qa-proof",
+    "MV-B4-e4d-build-qa-falsification",
+    "MV-D-b3c-build-qa-proof",
+    "MV-D-b3c-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
   ],
-  "crates": [],
-  "acceptance": [
-    "The production comment carries its justification without naming a decision number, and the declared gate runs the profile its lock depends on. REFUTING OBSERVATION: any DL reference as narrative surviving in crates/hylla-cli/src/cmd/ingest.rs; or the MV-B5j gate still omitting --cargo-profile release while the lock needs it.",
-    "GUARD, may only say NO: the comment still says WHY, and the lock still fails on a real downgrade. REFUTING OBSERVATION: the comment reduced to restating what the code does, which section 8 bans just as firmly."
+  "crates": [
+    "hylla-cli"
   ],
-  "context_blocks": [],
+  "acceptance": [
+    "THE ORACLE: the deferral comment immediately above the match on embedding_dim in crates/hylla-cli/src/cmd/ingest.rs - lines 261-273 at HEAD, the match opening at :274 - carries its justification with NO decision-number token. OBSERVABLE: rg -n \"DL-\" over that comment block returns ZERO, AND the surviving prose still states why absence defers to the pipeline guard here while serve refuses a widthless corpus outright. Both halves are read off the same block in one look; a rewrite that drops the number by dropping the reason fails the same observation.",
+    "GUARD, may only say NO: the comment is not reduced to restating the code. HYLLA.md section 8 bans narration of what the code does just as firmly as it bans the decision number. REFUTING OBSERVATION: a replacement that describes the match arms rather than the reason the widthless case is legitimate.",
+    "GUARD, may only say NO: scope is that one comment. crates/hylla-cli/src/cmd/ingest.rs carries roughly twenty other DL references at HEAD - :17, :18, :155, :157, :181, :196, :226, :228, :307, :327, :510, :511, :516, :520, :531, :710, :1118, :1218, :1255, :1282, :1482 - which are the deferred RM24 repo-wide sweep. REFUTING OBSERVATION: a diff hunk touching any of them."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "deferral comment :261-273, the DL token at :269-270, match at :274"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "doc",
+      "label": "section 8 comment rule, new and touched material conforms now"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -31,15 +53,55 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Re-derive EVERY cited path and line before acting -- they are hints, not facts, and several citations in this cascade have already drifted.",
-    "FALSIFIER, MUST BE EXECUTED AND GO RED: name the assertion, mutate so it no longer holds, confirm exactly that assertion fails. DISTINGUISH A RED SUITE FROM A CRASH ON BOTH SIGNALS -- case count unchanged, not fewer, AND zero tracebacks. Restore and verify by hash.",
-    "THE WORKSPACE IS RED at crates/hylla-ingest/src/content_runtime.rs:174. If a clause needs a green suite, report BLOCKED-by-red-workspace rather than editing outside your paths or faking the run."
+    "NARROWEST COMMAND: env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(ingest)\". Disjoint from the re-scoped MV-R1 (-p xtask) and MV-R3 (-p hylla-mcp), so all three may run concurrently. The suite is a REGRESSION guard here, not the oracle - a comment edit cannot turn it red.",
+    "FALSIFIER, MUST BE EXECUTED AND GO RED, AND THE MUTATION IS PRODUCTION SOURCE, NOT A TEST ASSERTION: after the edit, re-insert the token DL-161 into that comment block and show the acceptance observation reports it; remove it and show zero. STATED HONESTLY: there is NO runtime oracle for comment narrative and this node does not manufacture one. The repo-wide enforcement is RM24 and is out of scope; if the builder judges the observable too thin to be worth a dispatch, it reports BLOCKED to orch rather than inventing a lint.",
+    "cargo check -p hylla-cli and cargo fmt --all -- --check.",
+    "Re-derive the line numbers first. The record previously cited :263-269 for a block that spans :261-273 at HEAD."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "author": "planner",
+      "body": "RE-SCOPED. Half one is classification (a) and is kept above. HALF TWO IS CLASSIFICATION (c), STALE, and the bytes decide it - it was closed by cascade 17 node MD-6 before this record was ever dispatched.\n\nTHE ORIGINAL CLAIM: MV-B5j declared a gate omitting --cargo-profile release while the lock at crates/hylla-fe-api/src/api.rs:2026-2033 observed a compiled-out guard only under that profile, so a debug_assert downgrade would pass.\n\nWHY IT IS STALE, re-derived 2026-09-03. (1) THE GUARD IS NO LONGER AN ASSERTION MACRO. crates/hylla-fe-api/src/api.rs:366-370 is an explicit if plus panic, with the reason stated in place: no profile can compile the refusal out. A profile-independent panic removes the whole debug-versus-release class the finding rested on. (2) THE SOURCE-SCAN ORACLE IS GONE. rg -n include_str over crates/hylla-fe-api/src/api.rs returns ZERO; the_overwrite_guard_survives_a_release_build now sits at api.rs:2033 and EXECUTES the second declaration under catch_unwind, asserting the exact panic payload rather than scanning bytes. (3) THE OWNERSHIP IS RECORDED. MV-B5j comment dated 2026-08-28 already says THE TEST GRADES A SPELLING, NOT A SEMANTIC, and ends Owned by cascade 17. docs/cascades/17-2026-08-28-mv-defects/MD-6.json carries the fix, its validation_plan carries the release-profile command, and its landing comment records the defeating cfg wrapper going red under the new oracle.\n\nONE RESIDUAL SURVIVES AND IT IS NOT THIS NODE. MD-6 build-qa-proof recorded it: the release-profile run exists only in MD-6 validation_plan, and HYLLA.md section 2.1 has no --cargo-profile release step, so release coverage is not durable. That is a GATE-RECIPE item for orch (HYLLA.md section 2.1), not a cascade-10 droplet, and its weight is reduced by the guard now being profile-independent - the release run is what would catch a FUTURE downgrade back to an assertion macro.\n\nNO OWED FIELD EDIT IS FILED FOR MV-B5j. Its acceptance describes work that shipped and its comment already carries the supersession pointer; rewriting a complete node acceptance to record that a later cascade replaced the artifact would be changelog in a record, which is the same class HYLLA.md section 8 forbids in source."
+    },
+    {
+      "ts": "2026-09-03T00:02:00Z",
+      "author": "planner",
+      "body": "CHECKER ADVISORY ON THIS NODE IS A FALSE POSITIVE I CAUSED, and it is self-clearing only by an orch edit. check_nodes flags any comment containing both tokens O-W-E-D and F-I-E-L-D E-D-I-T (check_nodes.py:1196). My prior comment on this node contains the sentence declaring that NO such edit is filed for MV-B5j, so the substring match fires on a sentence that says the opposite of what the rule looks for. Nothing is actually owed on this node. REMEDY: strike that one sentence from that comment - it carries no information beyond declining to file an edit - or leave the advisory and record here that it is dismissed. node.py has no comment-edit verb, so I could not fix it myself."
+    },
+    {
+      "ts": "2026-09-03T12:30:00Z",
+      "author": "orchestrator",
+      "body": "ADVISORY DISMISSED, AND IT IS A FALSE POSITIVE THE PLANNER CAUSED AND THEN FLAGGED ITSELF. check_nodes.py raises an OWED-non-writable-field advisory whenever a comment contains both trigger tokens. The planner comment on this node discusses owed field edits ON OTHER NODES and therefore contains both tokens incidentally, so the advisory fires against THIS node where NOTHING is owed. Nothing is owed here. The planner spotted its own false positive and told me rather than leaving me to chase it, which is the behaviour I want. NOTE THE TOOL DEFECT THIS EXPOSES, because it is the same class I measured on the dead-edge check earlier today: check_nodes.py matches on TOKEN PRESENCE rather than on whether the comment names a field OF THIS NODE. Any comment that merely DISCUSSES owed edits mints a permanent advisory that nothing can clear, because there is no verb to strike a comment. That is a slow leak of false signal into a report I rely on, and it compounds - I have now seen the checker bury a real finding twelve-to-one on dead edges and mint a phantom here. Recorded as a tooling finding, not repaired now: node.py and check_nodes.py are EXECUTED by every planner and every landing, so editing them mid-wave risks the torn-read hazard that already produced one impossible traceback in this project."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "by": "planner",
+      "basis": "One comment block reworded; no symbol, no behaviour, no test. Thin by construction and reported as such.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 3,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

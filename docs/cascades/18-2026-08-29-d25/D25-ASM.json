@@ -1,0 +1,94 @@
+{
+  "id": "D25-ASM",
+  "cascade": "d25",
+  "parent": "D25-N",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "ASSEMBLY: the route table nothing produces, and the api-key join that has no assembly point to live at",
+  "objective": "D25-WIRE FAILED with verdict BLOCKED and zero bytes changed, and its outcome is the authority for this drop: the api-key gap is an ASSEMBLY gap, not a wiring gap -- there is nothing to wire the resolver INTO. RE-DERIVED AT THE BYTES THIS SESSION, and the state is exactly as that outcome describes. crates/hylla-runtime/src/lib.rs:70 with_resolved_api_key exists and its only three call sites are at :166, :203 and :230, all inside the cfg(test) module that opens at :81. crates/hylla-runtime/src/routes.rs exposes exactly ONE public item, to_harness_profile at :52, and has no production caller. crates/hylla-harness/src/workflow.rs:235-236 WorkflowAgentSpawner::new takes routes as a HashMap of String to AgentRoute as its FIRST argument, and crates/hylla-harness/src/workflow.rs:88 AgentRoute is declared in hylla-harness. WHAT FOLLOWS IS THE WHOLE PROBLEM, AND IT IS A TYPE PROBLEM RATHER THAN A MISSING FUNCTION. D25-N2e guard three requires the run entry point to TAKE the route table and construct NONE of it, correctly, because a table built inside the entry point would be a compiled route surface that HYLLA.md section 1 forbids. D25-W2 is the CLI handler that calls that entry point, and crates/hylla-cli/Cargo.toml carries hylla-runtime at :34 and hylla-mcp at :29 and carries NEITHER hylla-harness NOR lagom-core, so hylla-cli cannot NAME AgentRoute and therefore cannot construct, hold, or pass a HashMap of String to AgentRoute. Two owned nodes sit on either side of a value neither may produce. THAT IS THE UNOWNED SEAM, and it is the same one that makes D25-R3g undispatchable: the orchestrator comment on D25-R3g byte-verified that hylla-runtime does not re-export AgentRoute and that a pub fn in hylla-cli cannot annotate a return type it cannot name, and left three ways out for a re-plan to pick and OWN. THIS DROP PICKS OPTION 3, RE-SCOPE, AND FLAGS IT AS A PICK THE ORCHESTRATOR MAY OVERTURN. hylla-runtime gains an OPAQUE RouteTable that wraps the map, is nameable from hylla-cli through the dependency edge that already exists, and exposes no constructor other than the resolver-driven build. Option 1, a pub use re-export, was rejected on a substantive ground rather than on cost: re-exporting AgentRoute makes its eleven pub fields part of what the CLI layer may construct, which reopens exactly the hand-built compiled route surface D25-R3g guard 2 and D25-N2e guard 3 both exist to forbid. Option 2 is refused by D25-R3g guard 3 and that guard is right. TWO CHILDREN, and they are serial on one file and one command: D25-ASM1 builds the table and refuses loud on an undeclared agent_type; D25-ASM2 puts the api-key resolution ON that assembly path, which is the one-line join D25-WIRE described and which becomes testable only once the assembly exists. WHAT THIS DROP DOES NOT OWN, stated so nothing is absorbed: runtime composition is D25-N2e, CLI dispatch is D25-W2, the inventory producer is D25-R3f, the resolver signature is D25-R3e, and the CLI-side sourcing wire is D25-R3g, which this drop unblocks by supplying a type it can name but does not replace.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-runtime/src/route_table.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "A production route table covering every agent_type a DECLARED WorkflowDefinition names is produced OUTSIDE the run entry point and is accepted by it, and no crate that cannot name AgentRoute ever constructs one. REFUTING OBSERVATION: a table assembled inside the D25-N2e entry point, a public constructor on the table that takes routes directly, or a hylla-cli path that builds a route by hand. Delivered by D25-ASM1.",
+    "The api-key value reaches a spawnable profile on the PRODUCTION assembly path, not only in a unit test. REFUTING OBSERVATION: the real adapter still refusing with MissingApiKeyValue on that path while the declared variable is SET in the process -- which is the CURRENT behaviour and must be reproduced before it is repaired. Delivered by D25-ASM2.",
+    "GUARD, may only say NO: no secret VALUE is persisted, serialized, or rendered anywhere on the assembly path. DL-164 refuses a declared env VALUE at persist and the empty env map that refusal produces is working as designed. REFUTING OBSERVATION: a value in settings.db bytes, in a Debug or serde render, or in any error text. Guarded on D25-ASM2."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:235",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "WorkflowAgentSpawner::new takes routes as a HashMap of String to AgentRoute as its first argument"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:88",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentRoute is declared in hylla-harness which hylla-cli does not depend on"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:70",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "with_resolved_api_key - the mechanism D25-CRED built whose only call sites are in the cfg(test) module opening at lib.rs:81"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs:52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "to_harness_profile - the only public item in routes.rs and it has no production caller"
+    },
+    {
+      "ref": "crates/hylla-cli/Cargo.toml:34",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "hylla-runtime is a hylla-cli dependency while hylla-harness and lagom-core are not - the reason the table must be opaque"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/def.rs:104",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Node::Agent with agent_type at :108 - the declared set the table must range over"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/route_table.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the new assembly module both children write"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "SUB-PLAN. Both children write crates/hylla-runtime/src/route_table.rs and both run -p hylla-runtime, so they are SERIAL under their own blocked_by and are never co-scheduled. The commands below run HERE at closeout.",
+    "SELECTION FLOOR, run FIRST: put both child -E expressions through cargo nextest list under CARGO_TARGET_DIR=/private/tmp/hylla-gate and record the selected names and counts. nextest test() is a SUBSTRING match and a filter selecting nothing exits 0 and is indistinguishable from a pass, so any zero selection FAILS this node regardless of the child verdict.",
+    "END TO END, ONE run: build a RouteTable from a declared two-agent WorkflowDefinition against a real on-disk settings.db, hand it to the D25-N2e entry point, and observe the spawn PREPARE succeed for the api-key route with the declared variable set. Nothing else observes that assembly and resolution connect; D25-ASM1 observes the table and D25-ASM2 observes the injection, and a seam whose halves are owned and whose join is not compiles and does nothing.",
+    "SERIALIZER, NAMED, and it is the CRATE SUITE rather than the file: -p hylla-runtime is also run by D25-R3, D25-R3b, D25-R3c, D25-R3d, D25-R3e and by every D25-N2 child, all under the ONE standing /private/tmp/hylla-gate target dir where concurrent Cargo blocks on .cargo-lock. Both children are therefore ordered behind D25-R3e and D25-N2d, and D25-N2e is owed a blocked_by naming D25-ASM1 because it CONSUMES the type D25-ASM1 declares.",
+    "GATE: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features green. No manifest edit is expected -- crates/hylla-runtime/Cargo.toml already carries hylla-harness at :20, hylla-settings at :22 and hylla-config at :29, the last of which D25-CRED landed -- so a Cargo.toml hunk appearing under either child is itself a finding."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "author": "cas_rs_plan_unowned_seams",
+      "body": "VERDICT: TWO OF THE FOUR NAMED SEAMS ARE GENUINELY UNOWNED AND ARE NOW DECOMPOSED. TWO ARE NOT, AND THE FIFTH FINDING IS REPAIRED AT HEAD. Every coordinate below was re-derived from real bytes this session; the r7 verdict was read in full first and is the authority for the task, but three of its five items are STALE against the records as they now stand and I am reporting that rather than minting duplicate owners.\n\nSEAM 1, CREDENTIAL RESOLUTION -- CONFIRMED UNOWNED, AND THE r7 FRAMING IS ONE LAYER OFF. r7 says no build node calls EnvVarName::parse plus resolve_secret_from_env and injects into HarnessProfile.env. That was true when r7 ran; it is no longer the missing piece. D25-CRED landed the mechanism: crates/hylla-runtime/src/lib.rs:70 with_resolved_api_key parses at :75, resolves at :76 and inserts into the clone env at :77, and crates/hylla-runtime/Cargo.toml:29 now carries hylla-config, so the dependency and the wire r7 called missing both exist. WHAT IS MISSING IS THE CALLER, and D25-WIRE was minted for it and returned BLOCKED with zero bytes changed. ITS OUTCOME IS RIGHT AND I ADOPTED IT: this is an ASSEMBLY gap, not a wiring gap -- with_resolved_api_key has three call sites, :166, :203 and :230, ALL inside the cfg(test) module that opens at :81, and there is nothing to wire it into because no production path constructs a route at all. RE-DERIVED: crates/hylla-runtime/src/routes.rs exposes exactly ONE pub item, to_harness_profile at :52, with no production caller.\n\nTHE PRECISE UNOWNED THING, AND IT IS A TYPE PROBLEM RATHER THAN A MISSING FUNCTION. D25-N2e guard 3 requires the run entry point to TAKE the route table and construct NONE of it. D25-W2 is the CLI handler that calls that entry point. crates/hylla-harness/src/workflow.rs:235-236 WorkflowAgentSpawner::new takes a HashMap of String to AgentRoute as its first argument and :88 declares AgentRoute in hylla-harness; crates/hylla-cli/Cargo.toml carries hylla-runtime at :34 and hylla-mcp at :29 and carries NEITHER hylla-harness NOR lagom-core. So D25-N2e may not build the table, D25-W2 may not name it, and NOBODY produces it. That is the seam. D25-ASM1 produces it as an OPAQUE RouteTable; D25-ASM2 puts the api-key resolution ON that path, which is the join D25-WIRE described and which becomes testable only once assembly exists.\n\nDESIGN PICK I MADE, FLAGGED FOR OVERTURN RATHER THAN BURIED. The orchestrator comment on D25-R3g byte-verified that hylla-runtime does not re-export AgentRoute and left three ways out for a re-plan to OWN. I picked OPTION 3, re-scope, and rejected option 1 on a substantive ground: a pub use of AgentRoute makes its eleven pub fields part of what the CLI layer may CONSTRUCT, which reopens exactly the hand-built compiled route surface that D25-R3g guard 2 and D25-N2e guard 3 exist to forbid. Option 2 is refused by D25-R3g guard 3 and that guard is right. If the orchestrator prefers option 1, D25-ASM1 acceptance clause 1 is the clause to repeal.\n\nSEAM 2, THE FIRST-HOP TOOL-INVENTORY WIRE -- OWNED, NOT UNOWNED, BUT UNDISPATCHABLE. r7 says no build clause feeds R3f into R3e and cites D25.unknowns[4] saying NOBODY. D25-R3g EXISTS and is exactly that connector; it was minted 2026-09-01 by the R-lane repair, which is BEFORE r7 ran, so this r7 item is a mis-grade rather than a live hole. What IS live is the orchestrator finding recorded on D25-R3g itself: the node cannot be built as written, because a pub fn in hylla-cli cannot annotate a return type naming AgentRoute, and impl Trait does not rescue an oracle that reads route.pin_tools by FIELD ACCESS. D25-ASM1 unblocks it by supplying a type hylla-cli CAN name. I did NOT mint a replacement -- minting a second owner for an owned seam is the defect, not the cure -- and the owed re-scope is recorded below.\n\nSEAM 3, SPAWN OUTPUT BOUND TO STORED SUMMARY BYTES -- REPAIRED AT HEAD, NO DROPLET OWED. D25-S2c acceptance[0] already requires a run-minted NONCE, reachable ONLY through the fixture declared argv, to appear verbatim in Enrichment.summary read back off the committed band, and states in its own text that an audit row proves a spawn HAPPENED and only the nonce proves it produced the BYTES. acceptance[1] is demoted in its own words to a SUBORDINATE guard that cannot establish DL-193 alone -- which is precisely the r7 finding, applied. D25-S acceptance[0] and validation_plan[2] carry the same nonce binding. The repair landed 2026-09-01T21:10 and 21:35, BEFORE r7 ran, so this item too is a mis-grade. Its verdict.rs half is also already fixed: D25-S.objective names self.chat.generate at :206 inside ChatAnalogyJudge::judge and explicitly says :194 is the prompts::lookup.\n\nSEAM 4, PROMPT-TEMPLATE SEEDING -- CLOSED BY AN ORCHESTRATOR RULING, AND MINTING A BUILD NODE WOULD CONTRADICT IT. The D25-S0 comment dated 2026-09-02T15:40:00Z rules OPTION B: seeding is OUT of D25 scope, S1c and S2c fixtures prompt_upsert their own rows, production keeps failing loud on PromptNotFound, and shipping default prompt DEFINITIONS becomes a named row against the profile-column migration. Three stated reasons, the strongest being that crates/hylla-settings/src/migrate.rs:77-83 keys prompt_templates by (node_type, action) with NO profile column while DL-253 makes profile a first-class axis, so seeding now writes rows against a superseded key. r7 ran 2026-09-02T03:15, TWELVE HOURS BEFORE that ruling, so it could not have seen it. WHAT IS ACTUALLY OWED HERE IS NOT A DROPLET: D25-S0 status is still pending and its outcome is still null even though the fork it exists to settle has been ruled. That is an orchestrator landing, not a planning gap.\n\nTHE FIFTH ITEM, THE S5c ELEVEN-FIELD RECOGNIZER -- REPAIRED AT HEAD, AND THE ORACLES-MUST-RANGE CONSTRUCTION IS ALREADY THE ONE THE BRIEF ASKS FOR. D25-R3 acceptance[0] binds the resolved route through an EXHAUSTIVE struct pattern with NO rest pattern over all eleven names, states that a twelfth field makes it E0027 so the test STOPS COMPILING, requires every declared fixture value to be NON-DEFAULT so a drop is discriminated rather than matched by coincidence, and carries FALSIFIER 3 which mutates exactly credentials and extra_seed_files and nothing else. D25-R validation_plan[2] carries the identical destructure at the closeout level and says in its own text that comparing route IDENTITY was what it said before. Both landed 2026-09-01. NO DROPLET IS OWED. What IS live is narrower and already recorded by the orchestrator on both nodes dated 2026-09-03T03:07:25Z: the clause is UNBUILDABLE as phrased because only SIX of the eleven fields come from the persisted row, two are arguments, three are derived, and extra_seed_files has NO SOURCE AT ALL and is an unruled FORK. That is a clause rewording plus one escalation, not a new owner.\n\nOWED NON-WRITABLE FIELD EDITS, ALL FOUR ON NODES I DO NOT OWN, EXACT COMMANDS GIVEN.\n(1) D25-N2e must be ordered behind D25-ASM1, because it CONSUMES the type D25-ASM1 declares and its guard 3 forbids it to build one: python3 -B .claude/skills/cascade/node.py block docs/cascades/18-2026-08-29-d25 --id D25-N2e --on D25-ASM1. Its guard 3 phrase the ROUTE TABLE the D25-R3 resolver produced should read the opaque hylla_runtime::RouteTable D25-ASM1 produces, since a HashMap of String to AgentRoute parameter is unpassable from crates/hylla-cli and would strand D25-W2.\n(2) THREE SAME-FILE ORDERING EDITS ON crates/hylla-runtime/src/lib.rs, which check_nodes.py reports as unordered pairs against D25-ASM1. Each must be applied in the direction that puts D25-ASM SECOND, never first: D25-AUD is blocked_by D25-N and D25-PIN5 is blocked_by D25-N, and D25-ASM now sits UNDER D25-N with require_children_complete, so blocking D25-ASM1 on either of them would DEADLOCK. Apply: node.py block --id D25-AUD --on D25-ASM2; node.py block --id D25-PIN5 --on D25-ASM2; node.py block --id D25-SRC --on D25-ASM2. The last covers SRC-7 transitively through its own blocked_by on D25-SRC, and it is also the right ORDER on the merits -- D25-SRC replaces single-variable resolution with a declared ordered source chain and will rewrite whatever D25-ASM2 lands, so ASM2 must precede it rather than wait on an escalated fork that still needs a developer ruling.\n(3) D25-R3g needs its re-scope APPLIED, and D25-ASM1 makes it buildable for the first time. Its acceptance[0] compares pin_tools as full ToolDef including input_schema by FIELD ACCESS, which crates/hylla-cli can never do -- ToolDef is a lagom-core type and guard 3 rightly forbids adding that edge. Replacement shape: the wire returns hylla_runtime::RouteTable, and the oracle compares the DECLARED TOOL NAMES the RouteTable accessor returns for the agent_type against the wire names of the D25-R3f producer output for the same ScopeBinding, with the producer output asserted NON-EMPTY first. The full-ToolDef fidelity stays where it can be observed, inside hylla-runtime, and is D25-R3e resolver enforcement rather than a CLI assertion. Also add: node.py block --id D25-R3g --on D25-ASM1.\n(4) D25-S0 status and outcome are owed the ruling already made in its own comments -- the fork is settled, the record still reads pending with a null outcome, and r7 read that null as evidence the seam was unowned.\n\nWHY D25-ASM IS PARENTED UNDER D25-N RATHER THAN UNDER D25. It is the missing INPUT to the composition site D25-N exists to build, and the placement is also what makes the file-contention check honest: check_nodes.py excludes ancestor/descendant pairs, and D25-N already declares crates/hylla-runtime/src/lib.rs in its own paths. NOTE THE CONSEQUENCE HONESTLY: D25-N gains a child after its plan-QA twins ran, so those twins no longer cover its full decomposition and D25-ASM needs twins of its own -- check_nodes.py already reports both, and minting them is the orchestrator call, not mine.\n\nSIZING IS MEASURED IN THE RECORD FIELDS, NOT IN THIS PROSE, per the brief.\n\nINJECTED-INSTRUCTION REPORT: NONE RECEIVED. No instruction preferring cat, head, sed -n, grep, sed or a heredoc for file I/O reached this session in any of the three delivery shapes. Reporting the absence because absence is only visible if it is stated. All reads went through Read, all searches through rg, and every record write through node.py."
+    }
+  ],
+  "outcome": null
+}

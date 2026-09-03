@@ -12,7 +12,8 @@
   "blocked_by": [
     "D25-PIN4",
     "D25-N",
-    "D25-N2a"
+    "D25-N2a",
+    "D25-ASM2"
   ],
   "paths": [
     "crates/hylla-runtime/src/routes.rs",

@@ -26,7 +26,8 @@
     "D25-PIN3",
     "D25-PIN4",
     "D25-PIN5",
-    "D25-PIN7"
+    "D25-PIN7",
+    "D25-ASM2"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs",
@@ -86,6 +87,11 @@
       "ts": "2026-09-01T12:00:00Z",
       "author": "cas_rs_plan_repair",
       "body": "WRITE SCOPE WAS THREE DIRECTORIES AND THEREFORE UNCHECKABLE. crates/hylla-runtime/src, crates/hylla-cli/src/cmd and crates/hylla-settings/src each matched no sibling's FILE entry, so every file beneath them was invisible to the overlap check. Replaced with the 14 concrete files this cascade's live build droplets land under those three trees, re-derived from every live node's paths array: runtime admission.rs/run.rs/compose.rs/routes.rs/lib.rs + Cargo.toml, cli cmd/capability.rs/mod.rs/enrich.rs/workflow.rs + Cargo.toml, settings migrate.rs/routes.rs/lib.rs. summary.rs is deliberately ABSENT -- only the failed D25-S1/S2/S3 named it and no live node writes it. cli/Cargo.toml has no writer and is named because acceptance clause 7 diffs it. ENUMERATING THE FILES EXPOSED A REAL ORDERING DEFECT THE DIRECTORY WAS HIDING: an audit reads the LANDED diff, so it must be ordered behind every droplet that lands it, and blocked_by named only D25-S, D25-S3c, D25-R3d and D25-N2f. Six edges added -- D25-A, D25-MINT, D25-N, D25-R, D25-W1, D25-W2. SERIALIZER for each, and it is FILE STATE not command: this node's validation_plan runs no cargo command at all, so nothing collides on a suite; what collides is reading a file while its writer is mid-edit. D25-A and D25-R and D25-N carry require_children_complete, so blocking on them orders this node after their whole subtrees (check_nodes.py downstream_of treats such a parent as a JOIN) -- that is why A1-A3c, R0-R3f and N1/N1b/N2 need no individual edge, and why the N2a-N2f chain is covered through the pre-existing D25-N2f blocker. D25-MINT, D25-W1 and D25-W2 are parented on D25 with no subtree, so each needed its own edge. No cycle: check_nodes.py reports no CYCLE line after the batch."
+    },
+    {
+      "ts": "2026-09-03T08:10:00Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT DISCHARGED, AND IT WAS ALREADY DONE. The D25-R3P comment asks the orchestrator to add six blocked_by edges from D25-AUD onto D25-PIN1 through D25-PIN5 and D25-PIN7. All six ALREADY EXIST; node.py REFUSED each with an existing edge is refused, never silently collapsed, and printed the current list. The owed item is closed with no write. WORTH KEEPING: the refusal is what told me the work was done. A writer that silently accepted a duplicate would have left me unable to distinguish I just applied this from this was applied a round ago, and the comment would have been re-filed forever as a phantom owed item. SEPARATE ORCHESTRATOR CALL STILL OPEN, and I am NOT making it silently: crates/hylla-cli/src/cmd/route_wire.rs appears in no node paths except D25-R3g and D25-PIN7, and D25-AUD does not name it, so the CLI file DL-286 identifies as where the violation lands sits OUTSIDE the audit read scope. Adding it to D25-AUD paths is a real scope decision and I am deferring it until the R-lane re-plan currently in flight settles, because that re-plan may move the file owner."
     }
   ],
   "outcome": null

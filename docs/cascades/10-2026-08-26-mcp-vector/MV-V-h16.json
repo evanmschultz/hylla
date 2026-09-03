@@ -1,0 +1,52 @@
+{
+  "id": "MV-V-h16",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a mechanical guard against universals, because the human sweep is not an oracle",
+  "objective": "TWO FINDINGS, AND THE SECOND IS THE DEEPER ONE - h16 MUST CLOSE BOTH OR IT WILL BE REFUTED LIKE THE SEVEN ROUNDS BEFORE IT. FIRST, THE POINTER OVERCLAIMS AND THAT IS THE PRIORITY. h15 replaced a false universal with a pointer saying the accepted and refused spellings are SPECIFIED BY the fixture tables. THE PREDICATE ACCEPTS TWO SHAPES THAT APPEAR IN NO ROW, so the tables ILLUSTRATE rather than SPECIFY, and a pointer to an incomplete table is exactly as false as the sentence it replaced. Find both shapes yourself by reading the predicate rather than trusting this description, then either ADD THE MISSING ROWS so the table genuinely becomes the specification - which is the preferred fix, because it makes the pointer TRUE rather than weaker - or narrow the pointer to say precisely what the tables do and do not fix. Adding rows is preferred because it moves the specification INTO the machine-checked artifact instead of retreating into prose. SECOND: EIGHT FALSE UNIVERSALS ACROSS SEVEN ROUNDS AND FOUR AGENTS. The eighth was added by h15 ITSELF, in the same diff as the mandated sweep meant to catch it, by an agent that had already caught a different one mid-work. AN AUTHOR SWEEPING THEIR OWN PROSE IS NOT AN ORACLE, for the same reason a test sampling its own claim is not: writing a universal is the DEFAULT when documenting a predicate, so self-policing catches some and misses some by construction. Seven rounds of asking harder is enough evidence. DO NOT WRITE A NINTH PROSE PASS - BUILD THE CHECK. Land a test that reads this seam's own documentation and FAILS when a universal quantifier appears in it, the same make-it-inexpressible move that closed the ALL enumeration two rounds ago, applied to the prose. THE PROPERTIES ARE NOT NEGOTIABLE. It must RANGE over the seam rather than sampling named lines, or it is the enumeration defect one level up. It must be able to FAIL - demonstrate by adding a universal and observing RED. It must NOT fire on a universal quantified over a TABLE THE TEST ITSELF LOOPS, which is demonstrable and legitimate - the accepted-form test name is exactly that case, and a naive word-blocklist would redden a true sentence and be reverted within a round. Distinguish a claim about the PREDICATE from a claim about an ENUMERATED SET the code walks. IF YOU CANNOT DRAW THAT LINE MECHANICALLY, SAY SO AND REPORT BLOCKED - that is a legitimate and useful answer and I would rather have it than a guard that cries wolf. Fix the eighth instance itself, then let your guard prove it would have caught it. EVERYTHING ELSE FROM h15 STAYS: the counterfactual inverse-error fix, the renamed test and the narrowed residual all survived attack. RE-DERIVE EVERY COORDINATE - and note that the commit on this file is a FOUR-ROUND AGGREGATE, so it anchors future work and cannot attribute any existing hunk to a round.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h15-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: every shape the predicate accepts or refuses is present as a row in the fixture tables, so the pointer calling them the specification is TRUE. Demonstrate by deriving the predicate accepted set from the code and reconciling it against the rows - a shape decided by the code and present in no row refutes this clause.",
+    "ONE NAMED ORACLE: a universal quantifier added to this seam's documentation turns the suite RED, demonstrated by adding one.",
+    "GUARD: the universal check ranges over the seam rather than a named list of docstrings, and does not fire on a universal demonstrably quantified over a table the test walks.",
+    "GUARD: the eighth instance is fixed, and everything h15 shipped that survived attack - the counterfactual inverse-error fix, the renamed test, the narrowed residual - is unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, baseline 480. Reconcile BY NAME with cargo nextest list, which reads the built binary and is independent of git.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED: add a universal sentence to a seam docstring and confirm the guard fires naming it. Then REMOVE the guard body and confirm the eighth instance would have passed - proving the guard, not the prose, is what catches it.",
+    "FALSE-POSITIVE FLOOR, MUST BE RUN: the surviving legitimate universals - the ones quantified over tables the tests loop - must NOT fire. A guard that reddens a true sentence will be reverted and is worse than none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "split - the prose problem closed, the new guard needs hardening",
+    "evidence": [
+      "SPLIT VERDICT. Proof SUPPORTED with 0 BLOCKING 0 MAJOR; falsification REFUTED with 1 BLOCKING 2 MAJOR. One lens refuting IS the verdict. THE EIGHT-ROUND FALSE-UNIVERSAL PROBLEM IS CLOSED AND THAT SHOULD BE SAID PLAINLY. The guard catches instance 8: restoring its exact sentence produced 480 passing with the single failure being the guard itself, every other oracle untouched - which is the proof that the GUARD, not the prose, is what catches it. And the pointer overclaim is closed too: the tables are hoisted to consts, the accepted rows went 7 to 14, and a mechanism change made the separator a row axis so the previously-inexpressible classes could be covered at all. WHAT IS REFUTED IS THE NEW MECHANISM'S EDGE CASES, WHICH IS ORDINARY HARDENING OF NEW CODE RATHER THAN A NINTH LAP. Three items, all of them attacks I named in the brief and all of them in the guard rather than the prose. The grammar model may accept a bang before the slash run, which would mean the UNCOVERED-equals-empty reconciliation was run against a WRONG MODEL and proves nothing - that undercuts the evidence rather than the table, and it is the one to settle first. The closed vocabulary is already being exercised: a universal exists in the seam today spelled with a word the list does not carry. And the licence derivation can be SPOOFED by a block-commented for-in line naming a fabricated domain, because it reads those lines textually without checking they are live code. FOURTH ITEM FROM THE PROOF LENS, and it is the deepest: the docstring says a quantifier is licensed by BINDING to a domain, but the implementation only requires CO-OCCURRENCE in the same paragraph - so adding a table backtick, which is the natural way an author silences a red, defeats the guard. DEBT CARRIES TO MV-V-h17."
+    ],
+    "ts": "2026-09-03T14:50:00Z"
+  }
+}

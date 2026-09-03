@@ -1,0 +1,46 @@
+{
+  "id": "D25-REDACT2b",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "lock the redaction sweep by exhaustive destructure instead of a literal list",
+  "objective": "THE SWEEP IS A SAMPLE AND NOTHING MAKES A NEW ENV-BEARING FIELD FAIL. Both Debug renderers are hand-built field-by-field - profile.rs:184-197 and spawn.rs:202-210 - so a field added to either struct is simply not rendered and nothing complains. THE RANGING MECHANISM ALREADY EXISTS IN THIS REPO AND YOU ARE TO COPY IT: hylla-settings/src/harness.rs:344-358 destructures HarnessProfile exhaustively with NO REST PATTERN, so a newly added field FAILS TO COMPILE until someone decides whether it may carry a value - note argv underscore at :347, which is that decision being taken explicitly rather than by omission. Do the same in both renderers. ALSO FIX THE SUBSTRING FAKE ORACLE IN THE GUARD ITSELF: profile.rs:326-341 iterates a literal list asserting rendered.contains(field), and cmd at :328 is satisfied by headless_cmd rendered at :188 - so the guard passes for the wrong reason. Replace with a delimiter-aware match and show the old form goes red. DO NOT REPAIR THE ENUMERATION BY ADDING A THIRD SPELLING - the destructure IS the mechanism and the literal list should shrink or disappear. RedactedEnv must stay keys-only, value-blind and BTreeMap-ordered; it was re-verified unweakened at profile.rs:167-175 and is not to be touched.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-REDACT2a-b"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/profile.rs",
+    "crates/hylla-harness/src/spawn.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: an env-bearing field added to either struct FAILS TO COMPILE until it is explicitly accounted for, because both renderers destructure exhaustively with no rest pattern. Omission is a compile error, not a missed assertion.",
+    "GUARD: the field-presence check discriminates exactly - a field name that is a SUBSTRING of another rendered field no longer satisfies it.",
+    "GUARD: RedactedEnv remains keys-only, value-blind and ordered."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 55,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED, reconciling the 200 passed 6 skipped baseline BY TEST NAME and naming the six skips.",
+    "FALSIFIER ONE, MUST FAIL TO COMPILE: add a new pub String field to the profile struct and omit it from the renderer. Today this COMPILES and the suite stays green - that is the entire finding.",
+    "FALSIFIER TWO, MUST GO RED: restore the contains form of the field check and confirm the substring case now passes when it should not, demonstrating the old oracle was satisfiable by a longer neighbour."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

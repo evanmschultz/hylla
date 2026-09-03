@@ -1,0 +1,69 @@
+{
+  "id": "MV-V-h15-build-qa-falsification",
+  "cascade": "mv",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MV-V-h15 build-QA falsification",
+  "objective": "Grade MV-V-h15 in crates/hylla-mcp/src/lib.rs. THE FILE IS NOW COMMITTED at 329875da - I committed it after the builder returned, so a real anchor exists for the first time on this seam. SEVENTH ROUND. FOUR CONSECUTIVE ROUNDS HAD SHIPPED A FALSE UNIVERSAL about which comment forms the boundary predicate accepts, each refuted by fixtures in this same file, written by four different agents. h15's instruction was terminal: DELETE THE SENTENCE, do not write a better one, point at the fixture table that is already machine-checked. WHAT IT DID. It deleted the universal from both the function docstring and the test docstring and replaced each with a POINTER to the fixture tables as the specification, via intra-doc links. It found and fixed an INVERSE error at the same coordinates that nobody had flagged - an indicative sentence claiming prose to the left is dropped unscanned and a wire name written there would escape the registry check, which is FALSE because the code panics on exactly that case; it is now counterfactual and names the guard. It RENAMED a test whose NAME was itself a false universal about accepted forms, refuted by a fixture in the same file - that was an inherited MINOR the previous round left unfixed, and its own mandated sweep is what flagged it. And it narrowed the residual, replacing a claim that a wrong-variant guard is caught by NEITHER side with the truth: the guard site and its fixture cause column are two hand-written spellings of one pairing reconciled against each other, so editing ONE reddens and editing BOTH to agree passes. IT RAN THE MANDATED UNIVERSAL-WORD SWEEP ON ITS OWN DIFF and reported three survivors with the fixture demonstrating each, and zero occurrences of all, any and the-same. VERIFY THAT SWEEP INDEPENDENTLY - run your own over the whole seam, not just the diff, and check every survivor against a fixture. THE ONE THING TO ATTACK HARDEST: a pointer to a table is only as good as the table being the REAL specification. Confirm the fixture tables actually determine the predicate behaviour rather than merely illustrating it - if the predicate can accept or refuse a shape that appears in NO row, the pointer is as false as the sentence it replaced, and this seam will have moved the defect an eighth time.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The universal-word sweep is re-run independently over the WHOLE seam and every survivor is demonstrated against a fixture, or reported false.",
+    "The fixture tables are verified to SPECIFY the predicate rather than illustrate it - a shape accepted or refused by the code but present in no row refutes the pointer."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, UNFILTERED, baseline 480. Reconcile BY NAME using cargo nextest list, which reads the built binary and is INDEPENDENT of git - the builder used exactly that to prove one name removed and one added across its rename. Do NOT mutate hylla-harness or app - sibling lanes are live.",
+    "Re-derive every coordinate; I ran fmt and clippy after the builder, both clean. Never grep --no-ignore - grep here is ugrep and REJECTS it, silently voiding absence claims. Use rg."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h15",
+  "qa_phase": "build",
+  "comments": [
+    {
+      "ts": "2026-09-03T08:39:15Z",
+      "author": "qa-falsification",
+      "body": "LENS DECLARATION: Sol usage-limited until 2026-09-06. This is the OPUS SAME-FAMILY FALLBACK (DL-140 qa-falsification-FALLBACK), not an independent cross-family lens. MV-V-h15 is risky=false. Shell-I/O-preference instruction: NOT received this session (absence reported as required). Read-only on code and git; no Edit held. VERDICT (orchestrator lands status/outcome): REFUTED - 1 BLOCKING, 1 MAJOR, 2 MINOR. MEASURED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp = 480 tests run, 480 passed, 0 skipped, exit 0 - matches baseline 480. cargo nextest list -p hylla-mcp (reads built binary, git-independent) shows tests::every_row_of_the_accepted_comment_form_table_declares_a_usable_boundary and tests::a_file_whose_boundary_declaration_is_unusable_fails_loud_and_names_it present, no stale predecessor name; names reconcile with source."
+    },
+    {
+      "ts": "2026-09-03T08:39:30Z",
+      "author": "qa-falsification",
+      "body": "BLOCKING - h15 SHIPPED AN EIGHTH FALSE UNIVERSAL, and it is a line h15 itself ADDED. crates/hylla-mcp/src/lib.rs:2046-2047 (re-derived at 329875da): the inline comment states that the leading slashes AND an inner-doc bang are marker, NEVER prose to discard. That is a universally-quantified claim about which comment forms shipped_region accepts, which acceptance clause 1 of MV-V-h15 forbids, and it is FALSE. shipped_region (lib.rs:2048-2051) strips the two-slash opener, then trim_start_matches on slash, then strip_prefix on EXACTLY ONE bang. COUNTEREXAMPLE: a boundary line spelled with two slashes then two bangs (slash slash bang bang, then space, then the token). Trace over lib.rs:2048-2051 - strip two-slash opener leaves bang-bang-space; trim_start_matches(slash) is a no-op; strip_prefix(bang) leaves bang-space; trim leaves a bang, non-empty; so the assert at lib.rs:2057-2061 fires UnusableBoundary::MidLine. The SECOND bang was treated as PROSE. The comment says a bang is never prose. Refuted. WORSE, the refusal message is itself false: the MidLine body (lib.rs:2002-2006) says the file declares the token AFTER PROSE on its comment line - there is no prose on that line. And the seam states its own rationale at lib.rs:2109-2112: backticked_spans reads such a line as it reads a two-slash one, so prose above it IS scanned, so refusing the spelling would refuse a declaration the oracle covers - by the seam OWN stated WHY, this shape should be ACCEPTED. Confirmed at lib.rs:1905 (filter is trim_start().starts_with(doc_marker)) with doc_marker = two slashes at the production call site lib.rs:2273. STATUS: VERIFIED BY DERIVATION over a model of lib.rs:2048-2051 that reproduces all 18 existing fixture rows correctly (the 480/480 run is the positive control on the model); NOT executed, because this persona holds no Edit."
+    },
+    {
+      "ts": "2026-09-03T08:39:42Z",
+      "author": "qa-falsification",
+      "body": "MAJOR - THE POINTER IS AS FALSE AS THE SENTENCE IT REPLACED. lib.rs:2020-2024 says which spellings left of the token this ACCEPTS, and which it REFUSES, IS SPECIFIED BY the two fixture tables; lib.rs:2103-2107 says the rows below ARE the accepted-spelling specification. Both are descriptive claims about the predicate over an INFINITE input space, and both are false at two named shapes decided by NO row. (a) ACCEPTED, in no row of lib.rs:2120: three slashes then a bang (slash slash slash bang, space, token). Trace lib.rs:2048-2051 - strip two-slash opener leaves slash-bang-space; trim_start_matches(slash) leaves bang-space; strip_prefix(bang) leaves space; trim empty; ACCEPTED. (b) REFUSED, in no row of lib.rs:2150-2206: two slashes then two bangs, refused MidLine per the BLOCKING comment. So the predicate both accepts and refuses shapes the tables do not cover: the tables ILLUSTRATE, they do not DETERMINE. The pointer moved the defect an eighth time rather than closing it. REPAIR TEXT (owed, I hold no Edit): at lib.rs:2020-2024 replace the SPECIFIED-BY sentence with the checkable truth, e.g. - The rows of the two fixture tables below are the shapes this predicate is EXERCISED on. Shapes outside those rows are decided by the code at lib.rs:2048-2051 and by no test. - At lib.rs:2103-2107 replace ARE the accepted-spelling specification with ARE the exercised accepted spellings. DELETE lib.rs:2046-2047 outright rather than rewriting it (h15 own instruction: delete the sentence, do not write a better one)."
+    },
+    {
+      "ts": "2026-09-03T08:39:59Z",
+      "author": "qa-falsification",
+      "body": "MINOR x2 and the three attacks that SURVIVED. MINOR-1: the residual at lib.rs:1956-1959 claims editing ONE side of the guard/fixture pairing reddens while editing BOTH to agree passes. The SECOND half is UNPROVEN - no control was run for it and none can be run by this persona. MINOR-2: semantics restated in two places - lib.rs:2016-2018 re-narrates the five refusal causes in English, duplicating the macro panic bodies at lib.rs:1990-2010, and it is that COPY that goes false for the two-bang shape (after prose on its comment line). One of the two spellings should go. SURVIVED, and what I actually tried. (3) THE RENAMED TEST: lib.rs:2118 name quantifies over the rows of the table it loops; the table IS the array literal at lib.rs:2120 and the loop is a bare for over it with no filter, break or continue - the name cannot skip a row because the loop and the table are the same object. No finding. (5) THE INVERSE-ERROR FIX at lib.rs:2026-2031 IS TRUE and does not understate. Counterfactual leg: cut = start of the token line (lib.rs:2045) and the region returned is src[..cut] (lib.rs:2067), so the WHOLE boundary line is excluded, and a two-slash-opening line is exactly what backticked_spans reads (lib.rs:1905, doc_marker two slashes at lib.rs:2273) - so a wire name left of the token WOULD escape. Guard leg: acceptance at lib.rs:2058 requires the bytes between line start and token to trim empty after slashes and one bang, which no prose can satisfy, so there is NO two-slash-opening line carrying prose left of the token that escapes MidLine. Sound in both directions; the only defect is the OPPOSITE one (a false-POSITIVE MidLine on the two-bang shape, see BLOCKING). Prose to the RIGHT being unscanned by intent is also true (whole line excluded) and honestly stated. (2) SWEEP, run independently over lines 1900-2399 not just the diff: survivors at 1909-1911, 1926, 1940, 1950, 1959, 1975, 2008-2010, 2017, 2046-2047, 2115, 2136, 2140, 2144, 2217, 2225, 2234, 2246. All are true or scoped EXCEPT 2046-2047 (BLOCKING) and 2017 (MINOR-2). The builder swept only its own diff and reported three survivors; 2046-2047 is INSIDE its diff and its sweep missed it."
+    },
+    {
+      "ts": "2026-09-03T08:40:15Z",
+      "author": "qa-falsification",
+      "body": "MUTATIONS TO SCHEDULE (I hold no Edit; each names the file:line, the edit, and the assertion that must move). All against 329875da. M1 - proves an ACCEPTED spelling in no row. At lib.rs:2120 append the four-char string slash-slash-slash-bang to the marker array. PREDICT GREEN. A green run proves the table does not determine accepts. M2 - proves a REFUSED shape in no row, refused with a message naming the wrong cause. Insert after lib.rs:2195 a row (bang_bang.rs, source = pub fn shipped() {} newline, then slash-slash-bang-bang space HYLLA_DOC_SCAN_END space why newline, cause UnusableBoundary::MidLine). PREDICT GREEN. M2b CONTROL, run it or M2 proves nothing - same row with cause UnusableBoundary::NotComment. PREDICT RED at lib.rs:2214 with the message expected the NotComment tag and no other. M3 - the UNPROVEN half of the residual (editing BOTH to agree passes). Swap the variants used by the two asserts at lib.rs:2052-2061 so the is_some() assert panics MidLine.message(path) and the trim-empty assert panics NotComment.message(path), AND swap the cause column of the four NotComment rows (lib.rs:2169, 2174, 2179, 2184) with the two MidLine rows (lib.rs:2189, 2194). PREDICT GREEN - which is the residual claim confirmed, not a defect. M4 - the FIRST half, independently. Change ONLY lib.rs:2189 from UnusableBoundary::MidLine to UnusableBoundary::NotComment. PREDICT RED at lib.rs:2214. NOTE the provoked-coverage loop at lib.rs:2221-2228 does not fire for M4 because lib.rs:2194 still supplies MidLine - the red must come from the tag assert at 2214, and a red from 2222 instead would mean the mutation hit a different property than intended."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. 1 BLOCKING, 1 MAJOR, 2 MINOR. Four executable mutations with predicted colours in this node comments. OPUS SAME-FAMILY FALLBACK, DL-140. Measured 480/480 exit 0, and nextest list reconciles BOTH boundary test names against the BUILT BINARY with no stale predecessor - the git-independent reconciliation working exactly as intended. THE BLOCKING IS THE MOST INSTRUCTIVE RESULT OF THIS ENTIRE SEAM: lib.rs:2046-2047, A LINE h15 ITSELF ADDED, IS THE EIGHTH FALSE UNIVERSAL - and the builder's OWN MANDATED DIFF SWEEP MISSED IT. I required that sweep precisely to catch this class, the builder ran it, reported three survivors each demonstrated against a named fixture, and still shipped a new one in the same diff. THE LESSON IS NOT THAT THE BUILDER WAS CARELESS. It is that a HUMAN-RUN SWEEP OVER ONE'S OWN PROSE IS NOT AN ORACLE. Eight instances across seven rounds and four different agents, including one caught mid-work by the same agent that then missed another, is conclusive: writing a universal is the default behaviour when documenting a predicate, and asking an author to police their own output catches some and misses some by construction. That is the same defect shape this project keeps finding in code - a check that samples where a universal claim is made - applied to the prose itself. Attacks 3 and 5 SURVIVED and attack 4's second half is UNPROVEN and reported as such rather than assumed."
+    ],
+    "ts": "2026-09-03T12:55:00Z"
+  }
+}

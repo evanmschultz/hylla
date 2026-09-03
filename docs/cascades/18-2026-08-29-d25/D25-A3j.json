@@ -1,0 +1,52 @@
+{
+  "id": "D25-A3j",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "derive the vocabulary from the real rendering and land coverage for the guard",
+  "objective": "SIXTH AND LAST PLANNED ROUND ON THIS SEAM. If this one's twins refute again it goes to the developer with an honest statement of what the gram scan buys, rather than a seventh repair. A3i's TWO REAL GAINS STAND and are not to be reverted: stubbing the scan body reddens the witness test, and deleting the subtraction reddens the prefix leg. Both were independently confirmed discriminating. That closed a structural defect four earlier rounds could not see. FIRST, AND THE INSTRUCTION IS INVERTED FROM EVERY PRIOR ROUND: DELETE MY SENTENCE, KEEP YOURS. The claim that zero graded windows arises ONLY for an element built entirely of two-byte and four-byte scalars is FALSE and is MINE - it has now shipped for five consecutive rounds because I keep writing a simplified restatement of a rule that is already stated correctly beside it. An element made of a one-byte scalar followed by a four-byte scalar grades ZERO windows, and so does any element shorter than three bytes. The TRUE rule is the subordinate clause already present at one of the three sites: no scalar-boundary-aligned run sums to exactly three bytes. DELETE my restriction at all three sites and keep only that clause. Two of the three sites currently carry my false half BARE, with no qualifier. Do not write a new formulation - use the words already there. SECOND, THE GUARD ADDED TO CLOSE A VACUITY IS ITSELF VACUOUS. The short-request guard has ZERO LANDED COVERAGE: every one of its five call sites passes a request of nine bytes or more, so relaxing the threshold to zero leaves the suite GREEN and a stub guard passes everything. Land a test that PROVOKES it - a call site with a short request, or a should-panic test - so the guard is falsifiable at HEAD rather than only under a transient probe. The threshold VALUE is correct and holds for multibyte; do not change it. THIRD, DERIVE THE VOCABULARY INSTEAD OF LISTING IT. The scanned string is the chain's output, which joins Display and Debug with a SPACE and appends a trailing space. The hand-listed fragment sets carry neither, so junction grams spanning those separators exist in the real rendering and are derivable from no single fragment - and a fixture element containing one would clear the premise and then trigger a FALSE LEAK ACCUSATION, exactly what those constants exist to prevent. Build the vocabulary by RENDERING the real error with a known request and removing that request, rather than hand-maintaining fragments. That eliminates the whole class instead of patching two separators. FOURTH, STATE HONESTLY WHAT THE GRAM SCAN BUYS. The variant declares one field, the caller's own request, and attaches no source, so no production path emits a SLICE of a stored element; a regression that leaked stored content would add a field or a source, and a derived Debug renders such a field ENTIRE - which the cheaper containment check already catches. Say that plainly where the scan is introduced: it is defence in depth against a shape the code cannot currently produce, and the containment check is what covers the realistic regression. Do not overclaim it and do not delete it. FIFTH: two load-bearing premise assertions still carry no message. RE-DERIVE EVERY COORDINATE. HYLLA section 8: WHY only, never history, never dates, never round numbers.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: the short-request guard is FALSIFIABLE AT HEAD - relaxing its threshold turns the suite RED, because a landed test provokes it with a request too short to carry a three-gram.",
+    "GUARD: the vocabulary is DERIVED from a real rendering of each arm's error rather than hand-listed, so no junction gram spanning the chain's separators can escape it and produce a false leak accusation.",
+    "GUARD: my false UTF-8 restriction is DELETED at all three sites and only the already-correct scalar-boundary-run clause remains. No new formulation is introduced.",
+    "GUARD: the text introducing the gram scan states plainly that no production path currently emits a partial leak, that the containment check covers the realistic regression, and that the scan is defence in depth.",
+    "GUARD: the two messageless premise assertions carry messages naming their cause, and no production logic changes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime, UNFILTERED, reconciling against the 44 passed 0 skipped baseline BY TEST NAME, using the attribute-and-fn-name diff method rather than inferring from the total.",
+    "FALSIFIER ONE, MUST BE RUN AND MUST GO RED, and it IS the acceptance instrument: relax the short-request threshold to zero and confirm the suite goes RED. That mutation is GREEN today at 44 of 44, which is the whole finding.",
+    "FALSIFIER TWO, MUST BE RUN AND MUST GO RED: introduce a fixture element carrying a junction gram that spans the chain's Display-Debug separator, and confirm the DERIVED vocabulary premise refuses it at the fixture rather than the leak assertion firing on a refusal that leaked nothing.",
+    "FALSIFIER THREE: confirm the two gains A3i landed still discriminate - stub the scan body and observe the witness test RED, delete the subtraction and observe the prefix leg RED."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "BOTH LENSES CLEARED IT. Proof supported with 0 BLOCKING 0 MAJOR 2 MINOR; falsification SURVIVES with 0 BLOCKING 0 MAJOR 1 MINOR. Suite 45/45 post-fmt, confirmed independently by the proof lens. THE ADMISSION SEAM IS CLOSED after six rounds - A3f, A3g, A3h, A3i all refuted, A3j survives. WHAT ACTUALLY FIXED IT WAS SUBTRACTION, NOT ADDITION. Five consecutive rounds shipped a FALSE sentence of mine - that zero graded windows arise only for an element built entirely of two-byte and four-byte scalars - because I kept writing a simplified restatement of a rule the builder had already stated correctly beside it, and builders implemented my phrasing faithfully. A3j deleted mine and kept theirs. The same shape fixed the vocabulary: the hand-listed fragment sets were DELETED outright rather than extended, and replaced by a derivation from the real rendering. An enumeration is not repaired by adding the missing member. RESIDUAL, STATED NOT HIDDEN: fixture-fidelity of the constructed error rests on an ENUMERATION of the two production construction sites and is not itself asserted. That is a real limit and it is recorded rather than claimed away."
+    ],
+    "ts": "2026-09-03T08:35:00Z"
+  }
+}

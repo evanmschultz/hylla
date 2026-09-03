@@ -1,0 +1,42 @@
+{
+  "id": "D25-REDACT4d-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for D25-REDACT4d",
+  "objective": "Grade D25-REDACT4d: an exhaustive no-wildcard matrix locking that the mint exemption admits ONLY a string-valued pinned authority argument, plus docstrings rewritten to what the lock holds.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs",
+    "crates/hylla-harness/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. 1 BLOCKING, 1 MAJOR, 1 MINOR. Acceptance clause 1 (the oracle) MET; clause 2 (the GUARD)\nVIOLATED. Target D25-REDACT4d -> failed. Work KEPT, debt to D25-REDACT4e.\nOPUS SAME-FAMILY FALLBACK declared first line; risky:true; DL-140 UNMET, no cross-family lens.\nAnchor VERIFIED: d91ef35d..856d2585 over gate.rs and lib.rs = 159/16. Baseline re-derived by\nEXECUTION: 207 passed / 6 skipped.\n\nBLOCKING -- THE THIRD CONJUNCT OF THE ASSERTED BOUND HAS NO LOCK, AND IT IS THE SECURITY-RELEVANT ONE.\ngate.rs:326 asserts the property as THREE conjuncts: a string-valued ArgPolicy::Pin on an\nAUTHORITY_REQUIRED arg. The matrix at :1621 ranges exhaustively over the ArgPolicy axis and the Value\naxis, but the arg axis is `for arg in AUTHORITY_REQUIRED` -- IT NEVER PRESENTS A NON-AUTHORITY ARG\nTHAT MUST BE REFUSED. Verified crate-wide: the only non-authority-arg Pin anywhere is :1407\n\"token\" -> Pin(nested_placeholder()), whose value is an Object, so is_string() already rejects it and\nit exercises the VALUE conjunct, not the ARG conjunct.\nFAILURE SCENARIO THIS ADMITS: authority_upstream() declares `query` as FREE TEXT (:1909). An overlay\ndeclaring Pin(\"<synthetic-secret>\") on `query` enters pins; free_form_text_sites:403 consults\nadmitted.admits(...), the site is EXEMPTED, and the value is written VERBATIM into mint.json by\npersist_mint:514-522. That is the exact credential-to-disk class this seam exists to close, and the\nnew test says nothing about it.\n\n*** ORCHESTRATOR EXECUTED M-A AND CONFIRMS THE PREDICTION. *** Added\n`const AUTHORITY_WIDENED: [&str; 4] = [ARG_ARTIFACT_ID, ARG_BRANCH, ARG_VERSION_PIN, \"query\"];` and\npointed the PRODUCTION harvest loop at gate.rs:343 to it. Result: 207 passed / 6 skipped, GREEN,\nexactly as predicted. Reverted; git diff over crates/hylla-harness/ is empty and the suite re-runs\n207/207. The arg conjunct is measurably unlocked -- this is not a reading, it is a run.\n\nM-B, same root gap by another route, PREDICT GREEN (not executed): reduce :363-366 to\n`self.pins.get(tool).is_some_and(|args| args.values().any(|want| want == value))`. Green because\noverlay_with:1586 builds on authority_base():1892, whose hylla_search declares ZERO args, so `pins`\nnever holds more than one entry per tool and values().any() is indistinguishable from get(arg). The\nmatrix's FIXTURE SHAPE structurally cannot see a cross-arg bind.\n\nMAJOR -- ADMISSION_TAGS docstring is a false guarantee. :1537-1538 claims equality against the\nmatrix's own tags \"fails loudly when an arm is added there and left unexercised here\". FALSE. The\nset-equality at :1610-1614 compares candidates -> admission_case -> tags (LHS) against the\nHAND-WRITTEN ADMISSION_TAGS (RHS). Neither side is derived from admission_case's arm list, and the\nLHS is produced by mapping candidates THROUGH admission_case -- a verifier sharing the finder's blind\nspot. M-C PREDICT GREEN: insert `ArgPolicy::Pin(Value::String(s)) if s.is_empty() =>\n(\"pin/empty-string\", true),` before :1518; still exhaustive, compiles, no candidate exercises it, LHS\nstays 16, RHS stays 16, sets equal, green. The claimed loud failure fires only when the author edits\nADMISSION_TAGS, i.e. only when they already remembered.\n\nMINOR -- :317-319 attributes to the SIGNATURE what the BODY holds. \"persist_mint takes one, so the\ncheck that justifies the exemption is ordered BEFORE the write by the signature.\" The signature makes\nthe admission AVAILABLE; the ORDER is held by the body (reject_free_form_values :512, File::create\n:519) and locked at runtime by authority_arg_name_alone_admits_nothing_to_disk:1724. Swapping :512\nbelow :519 changes no signature. The type-obligation framing is stronger than the mechanism.\n\nWHAT THE LENS ATTACKED AND COULD NOT BREAK -- and one CORRECTION TO THE PROOF TWIN:\n- BOTH of the droplet's named falsifiers go RED, derived by call sequence. M-D (delete\n  `&& value.is_string()` at :345) -> RED on the DECLARED leg at :1626. M-E (widen :360 to accept\n  ArgPolicy::Default(value)) -> RED on the PRESENTED leg at :1637, because from_overlay still only\n  harvests Pin so the DECLARED leg passes. THE PRESENTED AXIS IS GENUINELY LOAD-BEARING, NOT\n  DECORATIVE.\n- ATTACK 2 (exhaustiveness at HEAD) DOES NOT APPLY, AND THIS CORRECTS THE PROOF TWIN'S FRAMING.\n  admission_case lives inside `#[cfg(test)] mod tests`, WHICH THE TEST TARGET COMPILES, unlike a\n  doctest. A new upstream Value/ArgPolicy/Constraint variant is a REAL E0004 under\n  `cargo nextest run -p hylla-harness` TODAY. THE D25-REDACT3 TRANSIENT-EVIDENCE ERROR IS NOT REPEATED\n  HERE. Residual, stated not scored: it remains a compile PROPERTY, so adding `_ => (\"other\", false)`\n  leaves 207/207 green -- inherent to compile properties, not a defect. Both twins measured the same\n  fact; this reading of it is the more precise one and is the one to carry.\n- ATTACK 4 (synthetic-value axis) AIRTIGHT. serde_json::Value's PartialEq is variant-wise with no\n  cross-variant coercion; admits:360 destructures the ArgPolicy variant BEFORE any value comparison,\n  and Constraint::Pattern(String) never reaches the comparison. Array([FAKE]), Object({k:FAKE}) and\n  Pattern(FAKE) all carry the identical string and none compares equal to String(FAKE).\n- ATTACK 5 (re-export) NO WIDENING. pins private (:329), admits private (:359), derived Default yields\n  empty pins = fail-closed, from_overlay the sole external constructor. Critically Policy was ALREADY\n  pub use'd from lagom_core at :42 and lib.rs:38 BEFORE this diff, so adding AuthorityAdmission grants\n  no forging reach that did not exist. Necessary, not speculative: persist_mint is pub and takes\n  &AuthorityAdmission, so without it the required parameter type is unnameable.\n- ATTACK 3 circularity clause STILL DECLARED AND STILL ACCURATE, VERIFIED. :322-326 states it, and\n  persist_mint:506-512 never ties `admitted` to record.resolved.policy -- the caller supplies both\n  independently. The limit is real and correctly stated.\n\nPROCESS: shell-I/O directive NOT RECEIVED, consistent with the toolset gate (this persona holds\nneither Edit nor Write). One sed -n fell into a compound command, was correctly DENIED by the\npermission layer, and was NOT retried."
+    ],
+    "ts": "2026-09-03T09:49:57Z"
+  }
+}
