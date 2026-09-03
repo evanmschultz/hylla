@@ -39,11 +39,11 @@ import { expect, test } from "@playwright/test";
  * permitted residue is empty. Over a CLAIMANT it reads the comment-stripped code
  * ITSELF and discounts only a hit some recovered literal WHOLLY contains,
  * because a claimant's own matcher and the comments explaining it are readiness
- * text by construction and would otherwise drown the signal. BLANKING THE
- * LITERAL INSTEAD DESTROYS THE HIT THAT STRADDLES IT: one word leaves with the
- * span, the other survives outside, and the pair is never adjacent in what the
- * sweep reads. Sweeping the code and classifying by span surfaces that hit
- * rather than losing it, which is the only direction a special case may move.
+ * text by construction and would otherwise drown the signal. The discount is a
+ * CLASSIFICATION, never a removal: the sweep reads the code verbatim and
+ * consults the spans, so a hit straddling a literal boundary keeps both its
+ * words adjacent in what the sweep reads and is surfaced. Removing a literal's
+ * bytes would take one word with the span and strand the other.
  *
  * WHAT A CLAIMANT MAY SAY IS DECLARED, NOT RECOGNISED. Recognising whether a
  * fragment of code asserts readiness is undecidable, so nothing here tries.
@@ -61,14 +61,21 @@ import { expect, test } from "@playwright/test";
  *
  * TIER, STATED HONESTLY: `LEDGER` makes the FILE set total, and within a
  * claimant every recovered literal is bound-checked and every unaccounted
- * readiness BYTE is declared. What remains uncovered is readiness asserted
- * without both literal words inside `READINESS_CLAIM`'s forty-character
- * single-line window: split across lines, assembled at runtime from fragments,
- * routed through a variable or a computed property, or spelled in any encoding
- * that never puts those bytes near each other. THAT SET IS NOT ENUMERABLE HERE
- * and this file does not pretend otherwise — enumerating it is recognising
- * arbitrary computation, which is the reason the checks below are bookkeeping
- * rather than recognition. A non-match remains evidence of nothing.
+ * readiness OCCURRENCE is declared — occurrences, not distinct texts, so a
+ * second hit repeating a declared entry's bytes still has to be declared.
+ * What remains uncovered is readiness asserted without both literal words
+ * inside `READINESS_CLAIM`'s forty-character single-line window: split across
+ * lines, assembled at runtime from fragments, routed through a variable or a
+ * computed property, or spelled in any encoding that never puts those bytes
+ * near each other. UNCOVERED TOO, and it is a masking mechanism rather than an
+ * absence: an assertion sited so close after a recovered literal's own
+ * `renderer` that the lazy terminator lands on the literal's own `ready`. That
+ * hit is then wholly contained, so it is discounted, and no later start
+ * recovers it — a later start needs a fresh `renderer`. THAT SET IS NOT
+ * ENUMERABLE HERE and this file does not pretend otherwise — enumerating it
+ * is recognising arbitrary computation, which is the reason the checks below
+ * are bookkeeping rather than recognition. A non-match remains evidence of
+ * nothing.
  *
  * The pattern bytes are READ OUT OF each file rather than restated: a copy held
  * here would test the copy and stay green while the specs said something else.
@@ -100,9 +107,12 @@ interface Claimant {
   readonly matchers: number;
   /**
    * Every `READINESS_CLAIM` hit in the code that no recovered literal wholly
-   * contains, deduped and sorted. A hit reaching out of a literal into live
-   * code lands here — it is exactly the form a blanking sweep cannot see. Each
-   * entry is text a reviewer read and judged to assert nothing.
+   * contains, ONE ENTRY PER OCCURRENCE, sorted — a repeat of an entry already
+   * listed is a separate assertion and gets its own entry. A hit reaching out
+   * of a literal into live code lands here only when its lazy terminator lies
+   * OUTSIDE the literal; a nearer `ready` inside makes the hit contained and
+   * therefore discounted, which the header's uncovered set names. Each entry is
+   * text a reviewer read and judged to assert nothing.
    */
   readonly unaccounted: readonly string[];
 }
@@ -419,10 +429,12 @@ function claimants(): Array<readonly [string, Claimant]> {
 }
 
 /**
- * Readiness text no recovered literal wholly contains, deduped and sorted.
- * Starts are stepped one byte at a time rather than resumed past each hit: a
- * hit a literal accounts for must not consume the bytes a straddling one needs,
- * or accounting would again decide what is visible. Comments are out of scope —
+ * Readiness text no recovered literal wholly contains, one entry per
+ * OCCURRENCE, sorted. Keyed on occurrences because the accounting claim ranges
+ * over them: collapsing equal texts would let a second, genuinely asserting hit
+ * ride in on an already-declared benign entry. Starts step one byte at a time
+ * rather than resuming past each hit, so overlapping hits are EACH classified
+ * against the spans instead of only the leftmost. Comments are out of scope —
  * a comment asserts nothing, and requiring every explanatory sentence to be
  * declared would bury the one hit that matters.
  */
@@ -441,7 +453,7 @@ function unaccountedReadiness(scanned: Scanned): string[] {
     }
     from = start + 1;
   }
-  return [...new Set(surfaced)].sort();
+  return surfaced.sort();
 }
 
 /**
