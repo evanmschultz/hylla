@@ -256,13 +256,38 @@ interface CosmosRuntimeEvidence {
   error: string | null;
 }
 
-/** Parses `nodes: N` and `rendered: R` from the graph-data-summary text. */
-function parseSummary(text: string): { nodes: number; rendered: number } {
+/**
+ * Parses `nodes: N`, `rendered: R` and the renderer readiness word from ONE
+ * graph-data-summary snapshot. Readiness rides here rather than in a fresh read
+ * because a further `textContent()` is a further snapshot: counts and readiness
+ * would again be two observations of two page states, which is the hazard.
+ * The word bound rejects a longer term merely starting with `ready`.
+ */
+function parseSummary(text: string): {
+  nodes: number;
+  rendered: number;
+  rendererReady: boolean;
+} {
   return {
     nodes: Number(/nodes:\s*(\d+)/.exec(text)?.[1] ?? "NaN"),
     rendered: Number(/rendered:\s*(\d+)/.exec(text)?.[1] ?? "NaN"),
+    rendererReady: /renderer:\s*ready(?![\w-])/.test(text),
   };
 }
+
+/**
+ * ONE settled-summary match, asserted atomically. Readiness is NON-MONOTONIC:
+ * GraphPage clears it on every view rebuild and the ~2s head poll can rebuild at
+ * any moment, so reading readiness out of a snapshot taken AFTER a separate
+ * barrier asserts a TRANSIENT state and races the next cycle. The backreference
+ * binds `rendered === nodes` and readiness to a SINGLE snapshot; Playwright's
+ * web-first retry settles it, and a renderer that never flips still times out red.
+ * The readiness term is last, so without a bound it matches any longer word that
+ * merely starts with it: the lookahead rules that out, keeping a future state
+ * spelled `readying` or `ready-stale` from reading as settled.
+ */
+const SETTLED_SUMMARY =
+  /nodes:\s*([1-9]\d*)\s*·\s*edges:\s*\d+\s*·\s*rendered:\s*\1\s*·\s*renderer:\s*ready(?![\w-])/;
 
 /** Every unavailable or failed measurement is a stop, never a skip/pass. */
 function finding(reason: string): Error {
@@ -1058,6 +1083,13 @@ async function loadExactScale(
       undefined,
       { timeout: LOAD_BUDGET_MS },
     );
+    // The seam flips in the same tick as the React state update, so the
+    // waitForFunction above releases BEFORE the summary text re-renders. This
+    // single match carries readiness AND `rendered === nodes` off ONE snapshot;
+    // the exact-count gate below is a separate property over stable counts.
+    await expect(summary).toContainText(SETTLED_SUMMARY, {
+      timeout: LOAD_BUDGET_MS,
+    });
   } catch (error) {
     throw finding(
       `live exact view unavailable: ${
@@ -1067,7 +1099,7 @@ async function loadExactScale(
   }
 
   const summaryText = (await summary.textContent()) ?? "";
-  const { nodes, rendered } = parseSummary(summaryText);
+  const { nodes, rendered, rendererReady } = parseSummary(summaryText);
   const hudRendered = await hudCount(page, "graph-rendered-count");
   const runtimeNodeCount = await page.evaluate(
     () => (window as unknown as CosmosWindow).__hyllaCosmos?.nodeCount ?? -1,
@@ -1080,6 +1112,16 @@ async function loadExactScale(
       runtimeNodeCount,
     };
   }
+  // Readiness is a PRECONDITION of camera timing, and the counts reach their
+  // exact value inside the rAF window before the renderer marks itself ready —
+  // so the count terms alone cannot witness it. Asserted off the counted
+  // snapshot, carrying its own cause so it never reads as a count drift.
+  if (!rendererReady) {
+    throw finding(
+      `renderer readiness gate unavailable: the counted snapshot reports ` +
+        `renderer not ready: ${summaryText.trim()}`,
+    );
+  }
   if (
     nodes !== EXACT_NODE_COUNT ||
     rendered !== EXACT_NODE_COUNT ||
@@ -1091,10 +1133,6 @@ async function loadExactScale(
         `hud=${hudRendered}, runtime=${runtimeNodeCount}, required=${EXACT_NODE_COUNT}`,
     );
   }
-  if (!summaryText.includes("renderer: ready")) {
-    throw finding(`renderer readiness missing: ${summaryText}`);
-  }
-
   let renderer: RendererInfo;
   try {
     renderer = await rendererInfo(page);

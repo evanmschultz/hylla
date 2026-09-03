@@ -67,6 +67,20 @@ function parseSummary(text: string): { nodes: number; rendered: number } {
   };
 }
 
+/**
+ * ONE settled-summary match, asserted atomically. Readiness is NON-MONOTONIC:
+ * GraphPage clears it on every view rebuild and the ~2s head poll can rebuild at
+ * any moment, so reading readiness out of a snapshot taken AFTER a separate
+ * barrier asserts a TRANSIENT state and races the next cycle. The backreference
+ * binds `rendered === nodes` and readiness to a SINGLE snapshot; Playwright's
+ * web-first retry settles it, and a renderer that never flips still times out red.
+ * The readiness term is last, so without a bound it matches any longer word that
+ * merely starts with it: the lookahead rules that out, keeping a future state
+ * spelled `readying` or `ready-stale` from reading as settled.
+ */
+const SETTLED_SUMMARY =
+  /nodes:\s*([1-9]\d*)\s*·\s*edges:\s*\d+\s*·\s*rendered:\s*\1\s*·\s*renderer:\s*ready(?![\w-])/;
+
 /** Reads the trailing `max_snapshot` from the head summary (`n/e/snap`). */
 function parseMaxSnapshot(text: string): number {
   return Number(/\d+\/\d+\/(\d+)/.exec(text)?.[1] ?? "NaN");
@@ -108,18 +122,18 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     await expect(summary).toBeVisible({ timeout: 30_000 });
     await expect(root).toBeVisible();
     await awaitCosmosReady(page);
+    // The seam flips in the SAME tick as the React state update, so
+    // awaitCosmosReady releases before the summary text re-renders. This single
+    // match carries the whole data-layer acceptance — node_total > 0,
+    // node_total === graph.order, renderer ready — off ONE snapshot, ahead of
+    // the screenshot so nothing incidental can stand in for the wait.
+    await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
 
     await page.screenshot({
       path: `.playwright-mcp/fe1e-load-${testInfo.project.name}.png`,
       fullPage: true,
     });
 
-    // Self-consistency: every drained node reached the graphology model
-    // (node_total === graph.order), at real corpus scale (> 0).
-    const { nodes, rendered } = parseSummary((await summary.textContent()) ?? "");
-    expect(nodes).toBeGreaterThan(0);
-    expect(rendered).toBe(nodes);
-    expect((await summary.textContent()) ?? "").toContain("renderer: ready");
     // A real WebGL canvas is mounted + fills the viewport (no letterboxing).
     expect(await root.locator("canvas").count()).toBeGreaterThan(0);
     const box = await root.boundingBox();
@@ -305,12 +319,14 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     // i.e. the refetch re-render did NOT crash/unmount into the error boundary.
     await expect.poll(() => viewRefetches, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
     await expect(summary).toBeVisible();
-    await expect(summary).toContainText("renderer: ready", { timeout: 30_000 });
-    const afterText = (await summary.textContent()) ?? "";
-    const { nodes: afterNodes, rendered: afterRendered } = parseSummary(afterText);
+    await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
+    // NON-SHRINK is the one property the settled match cannot carry: it relates
+    // this snapshot to a PRIOR one, so it needs its own read. It holds only while
+    // this artifact has a SINGLE ingesting writer — concurrent same-artifact
+    // ingest (`--repeat-each` above one worker) interleaves snapshots and this
+    // read has been observed at 411 against a `before` of 413.
+    const { nodes: afterNodes } = parseSummary((await summary.textContent()) ?? "");
     expect(afterNodes).toBeGreaterThanOrEqual(beforeNodes);
-    expect(afterRendered).toBe(afterNodes);
-    expect(afterText).toContain("renderer: ready");
     await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });

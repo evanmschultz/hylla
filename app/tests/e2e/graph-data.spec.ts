@@ -28,6 +28,20 @@ function parseSummary(text: string): { nodes: number; rendered: number } {
   return { nodes, rendered };
 }
 
+/**
+ * ONE settled-summary match, asserted atomically. Readiness is NON-MONOTONIC:
+ * GraphPage clears it on every view rebuild and the ~2s head poll can rebuild at
+ * any moment, so reading readiness out of a snapshot taken AFTER a separate
+ * barrier asserts a TRANSIENT state and races the next cycle. The backreference
+ * binds `rendered === nodes` and readiness to a SINGLE snapshot; Playwright's
+ * web-first retry settles it, and a renderer that never flips still times out red.
+ * The readiness term is last, so without a bound it matches any longer word that
+ * merely starts with it: the lookahead rules that out, keeping a future state
+ * spelled `readying` or `ready-stale` from reading as settled.
+ */
+const SETTLED_SUMMARY =
+  /nodes:\s*([1-9]\d*)\s*·\s*edges:\s*\d+\s*·\s*rendered:\s*\1\s*·\s*renderer:\s*ready(?![\w-])/;
+
 /** Parses the leading `node_count` from the head summary (`n/e/snap`). */
 function parseHeadNodeCount(text: string): number {
   return Number(/head n\/e\/snap:\s*(\d+)\//.exec(text)?.[1] ?? "NaN");
@@ -70,19 +84,17 @@ test.describe("graph data wiring (live devserver)", () => {
     const summary = page.getByTestId("graph-data-summary");
     const headSummary = page.getByTestId("graph-head-summary");
     await expect(summary).toBeVisible({ timeout: 30_000 });
+    // Readiness flips two animation frames AFTER the canvas resolves, so the
+    // paragraph is visible long before it can read "ready". Acceptance (1) —
+    // every node reached the graphology model, node_total === nodes.length ===
+    // graph.order, at real scale — rides in this ONE match, ahead of the
+    // screenshot so no incidental page work can be mistaken for the wait.
+    await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
 
     await page.screenshot({
       path: `.playwright-mcp/fe1b-${testInfo.project.name}.png`,
       fullPage: true,
     });
-
-    const text = (await summary.textContent()) ?? "";
-    const { nodes, rendered } = parseSummary(text);
-    // Acceptance (1): every node made it into the graphology model — the
-    // node_total === nodes.length === graph.order self-consistency chain.
-    expect(nodes).toBeGreaterThan(0);
-    expect(rendered).toBe(nodes);
-    expect(text).toContain("renderer: ready");
 
     // Locks the default = LARGEST-artifact pick (the real dogfood corpus, not a
     // tiny fixture that sorts first): the VIEWED scope's head.node_count must
