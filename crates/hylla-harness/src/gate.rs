@@ -310,18 +310,20 @@ fn carries_text(value: &Value) -> bool {
 /// The exempt values must reach `mint.json`: they ARE the spawn's pinned scope,
 /// and [`refire`] reproduces the projection from those bytes. So the exemption
 /// cannot be dropped — it must instead be bounded by a PROPERTY of the value.
-/// That property is identity with what [`compile_authority_overlay`] pinned for
-/// THAT tool: an arg NAME alone is a string comparison, and the same name on an
-/// unrelated tool would carry an arbitrary caller value straight to disk.
+/// That property is identity with what the admission's own source policy pinned
+/// for THAT tool: an arg NAME alone is a string comparison, and the same name on
+/// an unrelated tool would carry an arbitrary caller value straight to disk.
 ///
-/// Constructible only from the intended overlay, and [`persist_mint`] takes one,
-/// so the check that justifies the exemption is ordered BEFORE the write by the
-/// signature rather than by a caller running a post-hoc detector. `None` admits
-/// nothing: a mint with no authority overlay is refused all text.
+/// [`persist_mint`] takes one, so the check that justifies the exemption is
+/// ordered BEFORE the write by the signature rather than by a caller running a
+/// post-hoc detector. `None` admits nothing: a mint with no authority overlay is
+/// refused all text.
 ///
-/// STATED LIMIT: a caller that puts secret material in its OWN declared
-/// `artifact_id`, `branch` or snapshot pins that value here through its own
-/// overlay, and is indistinguishable at this boundary.
+/// STATED LIMIT: [`AuthorityAdmission::from_overlay`] takes ANY [`Policy`], so
+/// the admitted triples are whatever the caller passed — a hand-built policy, or
+/// a caller's own declared scope carrying secret material, is indistinguishable
+/// here. What this type bounds is the SHAPE of an exemption, and only that:
+/// a string-valued [`ArgPolicy::Pin`] on an [`AUTHORITY_REQUIRED`] arg.
 #[derive(Debug, Clone, Default)]
 pub struct AuthorityAdmission {
     pins: BTreeMap<String, BTreeMap<&'static str, Value>>,
@@ -329,7 +331,7 @@ pub struct AuthorityAdmission {
 
 impl AuthorityAdmission {
     /// Admit exactly the string-scalar [`AUTHORITY_REQUIRED`] pins `overlay`
-    /// compiles. A non-string pinned to an authority arg is NOT admitted — the
+    /// declares. A non-string pinned to an authority arg is NOT admitted — the
     /// compiler emits scalars, so anything else is payload wearing the name.
     #[must_use]
     pub fn from_overlay(overlay: Option<&Policy>) -> Self {
@@ -352,8 +354,8 @@ impl AuthorityAdmission {
     }
 
     /// Whether this exact pin is the admitted scope identity. [`ArgPolicy::Default`]
-    /// is never admitted: the compiler pins, so a default carrying an authority arg
-    /// name is not the compiled scope.
+    /// is never admitted, whatever it carries: a scope is PINNED, so a default
+    /// wearing an authority arg name is a value the pin never fixed.
     fn admits(&self, tool: &str, arg: &str, arg_policy: &ArgPolicy) -> bool {
         let ArgPolicy::Pin(value) = arg_policy else {
             return false;
@@ -1502,6 +1504,147 @@ mod tests {
         )
         .await
         .expect("authority pins are the declared scope, not free-form payload");
+    }
+
+    /// Obviously synthetic; never a real credential.
+    const FAKE_SCOPE_PIN: &str = "placeholder-not-a-credential-scope";
+
+    /// Every `(ArgPolicy, Value)` shape the matrix oracle ranges over, with the
+    /// expected admission. TOTAL match, no wildcard at any depth: a new
+    /// [`ArgPolicy`], [`Constraint`] or [`Value`] arm fails to BUILD here rather
+    /// than joining the exemption unobserved.
+    fn admission_case(policy: &ArgPolicy) -> (&'static str, bool) {
+        match policy {
+            ArgPolicy::Pin(Value::String(_)) => ("pin/string", true),
+            ArgPolicy::Pin(Value::Null) => ("pin/null", false),
+            ArgPolicy::Pin(Value::Bool(_)) => ("pin/bool", false),
+            ArgPolicy::Pin(Value::Number(_)) => ("pin/number", false),
+            ArgPolicy::Pin(Value::Array(_)) => ("pin/array", false),
+            ArgPolicy::Pin(Value::Object(_)) => ("pin/object", false),
+            ArgPolicy::Default(Value::String(_)) => ("default/string", false),
+            ArgPolicy::Default(Value::Null) => ("default/null", false),
+            ArgPolicy::Default(Value::Bool(_)) => ("default/bool", false),
+            ArgPolicy::Default(Value::Number(_)) => ("default/number", false),
+            ArgPolicy::Default(Value::Array(_)) => ("default/array", false),
+            ArgPolicy::Default(Value::Object(_)) => ("default/object", false),
+            ArgPolicy::Constrain(Constraint::Enum(_)) => ("constrain/enum", false),
+            ArgPolicy::Constrain(Constraint::Range { .. }) => ("constrain/range", false),
+            ArgPolicy::Constrain(Constraint::Pattern(_)) => ("constrain/pattern", false),
+            ArgPolicy::Passthrough => ("passthrough", false),
+        }
+    }
+
+    /// The arms [`admission_case`] enumerates. Equality against the matrix's own
+    /// tags fails loudly when an arm is added there and left unexercised here.
+    const ADMISSION_TAGS: [&str; 16] = [
+        "pin/string",
+        "pin/null",
+        "pin/bool",
+        "pin/number",
+        "pin/array",
+        "pin/object",
+        "default/string",
+        "default/null",
+        "default/bool",
+        "default/number",
+        "default/array",
+        "default/object",
+        "constrain/enum",
+        "constrain/range",
+        "constrain/pattern",
+        "passthrough",
+    ];
+
+    /// One candidate per arm. Every value-carrying shape carries the SAME string
+    /// the paired overlay pins, so a widened admission cannot pass by carrying a
+    /// value the pin never fixed.
+    fn admission_candidates() -> Vec<ArgPolicy> {
+        vec![
+            ArgPolicy::Pin(json!(FAKE_SCOPE_PIN)),
+            ArgPolicy::Pin(Value::Null),
+            ArgPolicy::Pin(json!(true)),
+            ArgPolicy::Pin(json!(7)),
+            ArgPolicy::Pin(json!([FAKE_SCOPE_PIN])),
+            ArgPolicy::Pin(json!({ "k": FAKE_SCOPE_PIN })),
+            ArgPolicy::Default(json!(FAKE_SCOPE_PIN)),
+            ArgPolicy::Default(Value::Null),
+            ArgPolicy::Default(json!(true)),
+            ArgPolicy::Default(json!(7)),
+            ArgPolicy::Default(json!([FAKE_SCOPE_PIN])),
+            ArgPolicy::Default(json!({ "k": FAKE_SCOPE_PIN })),
+            ArgPolicy::Constrain(Constraint::Enum(vec![json!(FAKE_SCOPE_PIN)])),
+            ArgPolicy::Constrain(Constraint::Range {
+                min: Some(0.0),
+                max: Some(1.0),
+            }),
+            ArgPolicy::Constrain(Constraint::Pattern(FAKE_SCOPE_PIN.to_string())),
+            ArgPolicy::Passthrough,
+        ]
+    }
+
+    /// `authority_base` with one arg policy declared on its kept tool.
+    fn overlay_with(arg: &str, policy: ArgPolicy) -> Policy {
+        let mut p = authority_base();
+        p.tools
+            .get_mut("hylla_search")
+            .expect("authority base keeps `hylla_search`")
+            .args
+            .insert(arg.to_string(), policy);
+        p
+    }
+
+    /// ACCEPTANCE: the exemption admits ONLY a string-valued [`ArgPolicy::Pin`]
+    /// on an authority arg — the whole admitted domain, ranged over rather than
+    /// sampled, across every `ArgPolicy` arm × every `Value` arm × every
+    /// authority arg.
+    ///
+    /// Two independent narrowings, so neither can be dropped silently. DECLARED:
+    /// the overlay declares the shape itself, so a non-string pin never becomes
+    /// an admitted scope. PRESENTED: the overlay pins the string and the record
+    /// presents each shape carrying that same value, so a default equal to the
+    /// pin is still refused.
+    #[test]
+    fn exemption_admits_only_a_string_valued_pinned_authority_arg() {
+        let candidates = admission_candidates();
+        let tags: BTreeSet<&str> = candidates.iter().map(|c| admission_case(c).0).collect();
+        assert_eq!(
+            tags,
+            ADMISSION_TAGS.into_iter().collect::<BTreeSet<&str>>(),
+            "matrix must exercise every arm exactly once"
+        );
+        assert_eq!(
+            candidates.len(),
+            ADMISSION_TAGS.len(),
+            "duplicate candidate"
+        );
+
+        for arg in AUTHORITY_REQUIRED {
+            for candidate in &candidates {
+                let (tag, want) = admission_case(candidate);
+
+                let declared = overlay_with(arg, candidate.clone());
+                assert_eq!(
+                    AuthorityAdmission::from_overlay(Some(&declared)).admits(
+                        "hylla_search",
+                        arg,
+                        candidate
+                    ),
+                    want,
+                    "declared {tag} on `{arg}`"
+                );
+
+                let pinned = overlay_with(arg, ArgPolicy::Pin(json!(FAKE_SCOPE_PIN)));
+                assert_eq!(
+                    AuthorityAdmission::from_overlay(Some(&pinned)).admits(
+                        "hylla_search",
+                        arg,
+                        candidate
+                    ),
+                    want,
+                    "presented {tag} against a pinned `{arg}`"
+                );
+            }
+        }
     }
 
     /// ACCEPTANCE, EXECUTED AGAINST REAL DISK BYTES: an authority arg NAME does
