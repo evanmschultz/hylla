@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for ECR-31",
   "objective": "Grade ECR-31: comment-only repair restating the readiness discount as CONTAINMENT over both endpoints, correcting an over-narrowed docstring that excluded the file's only real straddle entry. Zero code lines changed. Evidence promoted to docs/evidence/ECR31_*.txt.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -29,5 +29,18 @@
   "target_id": "ECR-31",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED on C3; C1/C2/C4/C5 SURVIVE. 1 MAJOR, 2 MINOR. Opus same-family fallback, DL-140 unmet. Executed at HEAD against the live backend: 45 passed (15 tests x 3 viewports).",
+      "MAJOR -- C3 IS FALSE AND I CONFIRMED IT BY EXECUTION, upgrading the lens's deductive+partial-execution finding to fully executed. The header frames the uncovered set EXHAUSTIVELY and narrows the masking clause to 'the only renderer within the window is that literal's OWN'. A SECOND masking geometry is constructible: a literal like /^renderer: ready/ fails readsReadiness (the caret anchor does not match summary(READY) at :408) so it is NEVER bound-checked at :536, while its span STILL discounts its own bytes because literals.push at :353 fires for EVERY recovered literal, not only readiness ones. And it accepts 'renderer: readying' -- the exact unbounded-readiness defect this file exists to lock. Both words adjacent so not class (a); no lazy terminator so not class (b).",
+      "ORCHESTRATOR EXECUTED THE PREDICTION: appended a masked probe of that shape to graph-scale.spec.ts with NO ledger change and ran the spec. Result 45 passed, exit 0, GREEN exactly as predicted. Reverted; git status app/ clean. Capture at docs/evidence/ECR31_C3_COUNTEREXAMPLE_GREEN.txt.",
+      "The same construction ALSO falsifies the UNTOUCHED header at :21-24 ('excludes shape-only ones') -- it excludes a real readiness matcher. PRE-EXISTING, same defect, not introduced by this round.",
+      "C1 SURVIVES and the prose now matches the predicate exactly: 'starts at or before AND ends at or after' is byte-equivalent to span.start <= start && end <= span.end, inclusive both ends, off-by-one either way surfaced. Spans are DISJOINT because scan advances past each literal, so no straddler can be contained by a DIFFERENT span -- the 'either direction' consequent has no exception. Round two's 'terminator lies OUTSIDE the literal' is byte-refuted by graph-scale.spec.ts:274 itself.",
+      "C2 SURVIVES by reading. MINOR: the dedup control capture (15 passed) is an HONEST demonstration that the match-start-vs-occurrence distinction is NOT LOCKED at HEAD -- C2 is verifiable only by reading. MINOR: 'one entry per renderer position' omits that a renderer with no same-line ready within 40 chars yields NO entry.",
+      "C4 SURVIVES, MEASURED not read: a diff filtered of comment-body lines counts ZERO changed code lines. C5 SURVIVES; the lens re-ran the history-narration negative search itself rather than trusting the exit code -- zero hits.",
+      "MINOR, EVIDENCE PROVENANCE, AND IT IS MY PROMOTION GAP: ECR31_MUTB_RED and ECR31_MUTA_HEAD_RED are byte-indistinguishable in KIND -- both '1 failed / 14 passed' on the same graph-scale accounting test, differing only by a one-line offset. NEITHER CAPTURE RECORDS WHICH MUTATION PRODUCED IT, so a RED token alone cannot be tied to its mutation without the node record. Promoting a capture is not enough; the capture needs provenance."
+    ],
+    "ts": "2026-09-03T10:43:27Z"
+  }
 }

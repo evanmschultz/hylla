@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for D25-REDACT4g",
   "objective": "Grade D25-REDACT4g: a ranging oracle over source x pinned-set x target (24 cells, all six ordered authority pairs plus self-pair positive controls and free-arg targets), plus two docstring corrections. prod bytes 0; 207 to 208 by name. Evidence at docs/evidence/D25_REDACT4G_FALSIFIERS.txt.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -31,5 +31,24 @@
   "target_id": "D25-REDACT4g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "C1 VERIFIED gate.rs:1685-1699 \u2014 3 sources(AUTHORITY_REQUIRED :671) x 2 pinned sets([source],all3 :1688) x 4 targets(ADMISSION_ARGS :1613) = 24 cells; assert_eq admits==(source==target) :1691-1695; 6 ordered non-self authority pairs + 3 self positive controls + 3 FREE_TEXT_ARG(query :1609) targets",
+      "C2 VERIFIED by construction: admits :361-369 does args.get(arg); or_else fallback fires only when target key ABSENT, so only the singleton pinned set expresses it \u2014 matches falsifier ONE panic 'pinned set [version_pin]' (D25_REDACT4G_FALSIFIERS.txt:64)",
+      "C3 VERIFIED scope_pin_for gate.rs:1646 (distinct value per arg via format!); overlay_pinning gate.rs:1656",
+      "C4 VERIFIED both directions: admission_case doc :1521-1528 says forces an ARM, real bound = Pin-only destructure, confirmed at admits :362 'let ArgPolicy::Pin(value) = arg_policy else'. ADMISSION_TAGS doc :1555-1556 TEST target for admission_case (:1529, inside #[cfg(test)] :1175) / LIB target for carries_text (:298, file-level production, exhaustive no-wildcard :299-304). Direction CORRECT",
+      "C6 VERIFIED BY DIFF not by state: git diff -U0 26596288..6adbe4b9 -- crates/hylla-harness/src/gate.rs hunks = @@ -1522,3 +1522,7 / @@ -1551 +1555,3 / @@ -1635,0 +1642,59 \u2014 all three below #[cfg(test)] at :1175. prod bytes 0; admits/from_overlay/carries_text byte-identical to anchor",
+      "C7 VERIFIED: anchor blob 26596288 assert! block at :1678-1685 (git show 26596288:... | grep -n), byte-exact to the log's cited span; anchor :1677 is a BLANK line, so :1677 is unconstructible as a HEAD panic coordinate -> the round-six citation was necessarily read off a shifted (mutated) tree. Methodological finding CONFIRMED",
+      "C5 PARTIAL: 208/208 GREEN independently reproduced \u2014 CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness => 'Summary [3.749s] 208 tests run: 208 passed (2 leaky), 6 skipped'. cargo nextest list -p hylla-harness = 208 names incl gate::tests::a_value_pinned_for_one_authority_arg_is_refused_on_every_other. Diff adds exactly ONE #[test], removes zero, removed lines are 4 doc lines only -> BY-NAME reconcile 207+1=208 holds. Falsifier/control ROUNDS NOT RE-EXECUTED: qa-proof persona holds no Edit, cannot mutate source; graded from promoted log only",
+      "MINOR-1 evidence-hygiene: falsifier TWO shift inconsistent across applications. Anchor pristine assert :1678 vs reported mutated :1677 = 1-line-shorter body; post-fix pristine assert gate.rs:1743 vs reported mutated :1741 = 2-line-shorter body. Same named mutation, two formattings or one mistranscribed coordinate. Does not touch C7 substance",
+      "MINOR-2 style: gate.rs:1557 orphan doc fragment '/// Equality' left by the :1555-1556 insertion; broken line mid-sentence",
+      "MINOR-3 D25_REDACT4G_FALSIFIERS.txt:3 states 'HEAD 8c98452f'; actual HEAD 6adbe4b9. Stale header",
+      "SIZING re-derived from diff: prod_symbols 0, prod_loc 0, prod_files 0; test_loc +69/-4 (net +65), test_symbols 3 (scope_pin_for, overlay_pinning, the oracle) + 2 docstrings edited; files touched 1",
+      "ROUTED UPWARD: rustfmt/clippy not on this persona allowlist \u2014 log line 87's 'rustfmt --edition 2024 --check exit 0' UNVERIFIED here; belongs to the orchestrator cargo xtask ci row",
+      "Sibling WIP crates/hylla-mcp/src/lib.rs dirty (+186/-22); hylla-harness/Cargo.toml has NO hylla-mcp dep \u2014 not a blocker, suite green",
+      "Shell-I/O-preferring instruction: ABSENT this session. No cat/head/sed-n read or sed/heredoc write directive received. All reads via Read/Grep/git-show|grep; no write tool held; record written via node.py only"
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
 }

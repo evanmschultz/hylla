@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T10:41:21Z",
+      "author": "orchestrator",
+      "body": "PROOF TWIN SUPPORTED (0 BLOCKING, 0 MAJOR, 3 MINOR; C5 graded PARTIAL because the persona holds no Edit and could not re-execute the mutation rounds -- it said so rather than inferring). Dispositions:\n\nC7 CONFIRMED AND IT IS THE METHODOLOGICAL FINDING OF THE ROUND. The lens checked the anchor BLOB: at 26596288 the assert block is :1678-1685 byte-exact to the log span, and :1677 is a BLANK LINE, so :1677 is UNCONSTRUCTIBLE as a HEAD panic coordinate and the round-six citation was NECESSARILY read off a shifted (mutated) tree. That closes a drift I propagated into a dispatch brief. Rule taken forward: a coordinate in a falsifier report is a MUTATED-TREE coordinate; cite panic sites by assertion message or symbol, never by line.\n\nMINOR-2 CONFIRMED BY MY OWN READ AND OWED: gate.rs:1557 is an orphan doc fragment, a bare \"/// Equality\" left by the :1555-1556 insertion, breaking a sentence mid-flow. Real defect in shipped bytes, cosmetic in effect but in a file Hylla INGESTS and generates summaries from, which is exactly what HYLLA section 8 exists to protect. NOT FIXED NOW: the falsification twin is grading these bytes and a rewrap would shift every coordinate in its report. Carry to the successor or apply once that lens returns.\n\nMINOR-1 EVIDENCE HYGIENE, ACCEPTED: the falsifier TWO line shift is inconsistent across applications -- anchor pristine :1678 versus reported mutated :1677 is one line shorter, post-fix pristine :1743 versus reported mutated :1741 is two lines shorter. Same named mutation, so either two formattings or one mistranscribed coordinate. Does not touch the C7 substance and is another instance of the same class.\n\nMINOR-3 IS MINE, NOT THE BUILDERS: docs/evidence/D25_REDACT4G_FALSIFIERS.txt line 3 states HEAD 8c98452f while the actual anchor is 6adbe4b9. The builder wrote that header BEFORE I committed the round, and I promoted the file without re-reading its header. A promoted artifact inherits whatever staleness it had at write time -- check the header when promoting, not just the verdict tokens.\n\nTELEMETRY NOT TO DROP: the executed reconciliation reports 208 passed (2 LEAKY), 6 skipped. Recording the leaky qualifier explicitly because I dropped a leaky count from a run summary earlier this session and a lens caught it. Two leaky in hylla-harness is consistent with the live-harness process-spawning tier and is not scored as a defect here, but it is not silently a clean 208 either."
+    }
+  ],
   "outcome": null
 }
