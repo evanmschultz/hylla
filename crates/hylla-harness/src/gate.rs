@@ -1524,8 +1524,11 @@ mod tests {
     ///
     /// An arm is NOT a candidate: nothing forces [`admission_candidates`] to
     /// present the new shape, so after the trivial `E0004` fix it can still go
-    /// unexercised. What BOUNDS the exemption is the `Pin`-only destructure in
-    /// [`AuthorityAdmission::admits`] — never this list.
+    /// unexercised. TWO mechanisms bound the exemption and naming one hides the
+    /// other: the `Pin`-only destructure in [`AuthorityAdmission::admits`] refuses
+    /// every non-`Pin` arm, and [`AuthorityAdmission::from_overlay`]'s `is_string`
+    /// harvest plus the value equality refuse a non-string pin — which PASSES the
+    /// destructure. Neither of them is this list.
     fn admission_case(policy: &ArgPolicy) -> (&'static str, bool) {
         match policy {
             ArgPolicy::Pin(Value::String(_)) => ("pin/string", true),
@@ -1550,13 +1553,13 @@ mod tests {
     /// The arms [`admission_case`] enumerates, written BY HAND so the matrix
     /// cannot read its answer off the thing it checks.
     ///
-    /// A new upstream arm is forced in one step away, by the compiler: both
-    /// [`admission_case`] and [`carries_text`] match with no wildcard, so E0004
-    /// lands before this list is ever consulted — in the TEST target for
-    /// [`admission_case`], in the LIB target for the production [`carries_text`].
-    /// Equality
-    /// against the candidate-derived tags catches the other direction — a
-    /// candidate dropped or duplicated in [`admission_candidates`].
+    /// A new upstream arm is forced in one step away, by the compiler: E0004
+    /// lands before this list is ever consulted. Both forcing sites are in the
+    /// LIB target — [`admission_case`] under `cfg(test)`, and in production
+    /// [`free_form_text_sites`] for a new [`ArgPolicy`] or [`Constraint`] arm,
+    /// [`carries_text`] for a new [`Value`] arm. Equality against the
+    /// candidate-derived tags catches the other direction — a candidate dropped
+    /// or duplicated in [`admission_candidates`].
     const ADMISSION_TAGS: [&str; 16] = [
         "pin/string",
         "pin/null",
@@ -1639,37 +1642,57 @@ mod tests {
         p
     }
 
-    /// The value pinned for `arg`, DISTINCT per arg by construction: one shared
-    /// value collapses "pinned for THIS arg" and "pinned anywhere on this tool",
-    /// and an admission keyed by either then reads identically.
-    /// Obviously synthetic; never a real credential.
-    fn scope_pin_for(arg: &str) -> String {
-        format!("placeholder-not-a-credential-{arg}")
+    /// A tool name no compiled overlay pins — the tool conjunct's negative side.
+    /// [`AuthorityAdmission::admits`] takes the tool BY NAME, so an unpinned name
+    /// is exactly what a lookup searching every tool's entries answers wrong.
+    const UNPINNED_TOOL: &str = "notes";
+
+    /// The value [`compile_authority_overlay`] pins for `arg` under
+    /// [`scope_snap`], derived from the scope rather than restated, so the axis
+    /// cannot drift from what the producer emits. DISTINCT per arg: one shared
+    /// value collapses "pinned for THIS arg" and "pinned anywhere on this tool".
+    fn producer_pin_for(arg: &str) -> Value {
+        let scope = scope_snap(5);
+        match arg {
+            ARG_ARTIFACT_ID => json!(scope.artifact_id),
+            ARG_BRANCH => json!(scope.branch),
+            ARG_VERSION_PIN => {
+                json!(scope_version_pin(&scope).expect("a concrete snapshot resolves to a pin"))
+            }
+            other => panic!("`{other}` is not an authority arg"),
+        }
     }
 
-    /// `authority_base` with exactly `args` pinned on its kept tool, each to its
-    /// own [`scope_pin_for`] value.
+    /// Every `(tool, overlay, pinned args)` shape [`compile_authority_overlay`]
+    /// can EMIT, built THROUGH it from the producer's own fixtures.
     ///
-    /// The pinned SET is an axis, not a fixture constant: a lookup that falls
-    /// back to some other entry only misbehaves where the presented arg is
-    /// ABSENT, so an overlay pinning every arg cannot express that shape.
-    fn overlay_pinning(args: &[&str]) -> Policy {
-        let mut p = authority_base();
-        let tool = p
-            .tools
-            .get_mut("hylla_search")
-            .expect("authority base keeps `hylla_search`");
-        for arg in args {
-            tool.args.insert(
-                (*arg).to_string(),
-                ArgPolicy::Pin(json!(scope_pin_for(arg))),
-            );
-        }
-        p
+    /// Cardinality is a PRODUCER property, never a test author's choice. The
+    /// compiler emits exactly two: [`AuthorityShape::Full`] pins all three args,
+    /// [`AuthorityShape::Pair`] pins `artifact_id`+`branch` only, and any other
+    /// subset is [`AuthorityShape::Partial`] — a fail-loud refusal, so a
+    /// single-pin overlay is UNEMITTABLE and ranging over one tests a shape the
+    /// system cannot produce. Pair is the only shape where an authority arg is
+    /// ABSENT, which is the only place a lookup falling back to another entry
+    /// misbehaves, so omitting it makes that failure inexpressible.
+    /// [`compile_pins_authority_triple_concrete`] and
+    /// [`compile_pins_pair_shaped_write_tool`] lock the pins these carry.
+    fn producer_overlays() -> Vec<(&'static str, Policy, Vec<&'static str>)> {
+        let scope = scope_snap(5);
+        let full = compile_authority_overlay(&scope, &authority_base(), &authority_upstream())
+            .expect("the full-shaped upstream compiles")
+            .overlay;
+        let pair = compile_authority_overlay(&scope, &pair_base(), &pair_upstream())
+            .expect("the pair-shaped upstream compiles")
+            .overlay;
+        vec![
+            ("hylla_search", full, AUTHORITY_REQUIRED.to_vec()),
+            ("hylla_graph_edit", pair, vec![ARG_ARTIFACT_ID, ARG_BRANCH]),
+        ]
     }
 
     /// ACCEPTANCE: a value pinned for one authority arg is REFUSED when presented
-    /// on any OTHER arg — ranged over the ORDERED pairs, never sampled.
+    /// on any OTHER arg — ranged over the ORDERED pairs and over every pin shape
+    /// the producer emits, never sampled.
     ///
     /// Ordered because [`AuthorityAdmission::admits`] looks the TARGET up: "source's
     /// value on target" and "target's value on source" are different lookups, and a
@@ -1679,22 +1702,101 @@ mod tests {
     /// to bound. [`FREE_TEXT_ARG`] joins the target axis because it is pinned by
     /// NOTHING, so any admission there is a value the overlay never fixed.
     ///
+    /// The pinned SET comes from [`producer_overlays`]: the Pair shape is where a
+    /// target arg is genuinely ABSENT, and a fallback lookup is invisible to every
+    /// overlay that pins the whole triple.
+    ///
     /// POSITIVE CONTROL in the same loop: the SELF pair must be ADMITTED, so a
     /// blanket refusal cannot satisfy this oracle.
     #[test]
     fn a_value_pinned_for_one_authority_arg_is_refused_on_every_other() {
-        for source in AUTHORITY_REQUIRED {
-            let presented = ArgPolicy::Pin(json!(scope_pin_for(source)));
-            for pinned in [vec![source], AUTHORITY_REQUIRED.to_vec()] {
-                let admitted = AuthorityAdmission::from_overlay(Some(&overlay_pinning(&pinned)));
+        for (tool, overlay, pinned) in producer_overlays() {
+            let admitted = AuthorityAdmission::from_overlay(Some(&overlay));
+            for source in &pinned {
+                let presented = ArgPolicy::Pin(producer_pin_for(source));
                 for target in ADMISSION_ARGS {
                     assert_eq!(
-                        admitted.admits("hylla_search", target, &presented),
-                        source == target,
-                        "`{source}` value presented on `{target}`, pinned set {pinned:?}"
+                        admitted.admits(tool, target, &presented),
+                        *source == target,
+                        "`{source}` value presented on `{target}`, `{tool}` pins {pinned:?}"
                     );
                 }
             }
+        }
+    }
+
+    /// ACCEPTANCE: the TOOL conjunct — an admitted `(arg, value)` presented on
+    /// ANY other tool is refused, with the arg and the value held IDENTICAL so
+    /// only the tool varies.
+    ///
+    /// A second tool carrying a DIFFERENT value confounds the conjuncts: wrong
+    /// tool and wrong value move together and value inequality alone satisfies
+    /// the assertion, which a tool-blind lookup also satisfies. The other tools
+    /// here are the other producer shape's real name and a name no overlay pins.
+    ///
+    /// POSITIVE CONTROL in the same loop: the OWN tool must ADMIT it.
+    #[test]
+    fn an_admitted_pin_is_refused_on_every_other_tool() {
+        let shapes = producer_overlays();
+        for (tool, overlay, pinned) in &shapes {
+            let admitted = AuthorityAdmission::from_overlay(Some(overlay));
+            for arg in pinned {
+                let presented = ArgPolicy::Pin(producer_pin_for(arg));
+                assert!(
+                    admitted.admits(tool, arg, &presented),
+                    "control: `{arg}` must be admitted on its OWN tool `{tool}`"
+                );
+                let others = shapes
+                    .iter()
+                    .map(|(other, _, _)| *other)
+                    .filter(|other| other != tool)
+                    .chain([UNPINNED_TOOL]);
+                for other in others {
+                    assert!(
+                        !admitted.admits(other, arg, &presented),
+                        "`{arg}` pin admitted on `{other}`, which `{tool}`'s overlay never pinned"
+                    );
+                }
+            }
+        }
+    }
+
+    /// ACCEPTANCE: a DEFAULT-shaped declaration admits NOTHING, even against a
+    /// presented `Pin` carrying that declaration's exact value.
+    ///
+    /// The DECLARED side has its own bound — [`AuthorityAdmission::from_overlay`]
+    /// harvests `Pin` only — and only this direction can see it: presenting a
+    /// default is refused by the `admits` destructure, so a harvest widened to
+    /// take `Default` stays invisible from there. A scope is PINNED; a default
+    /// wearing an authority arg name is a value no pin ever fixed.
+    ///
+    /// POSITIVE CONTROL in the same loop: the same value DECLARED as a pin is
+    /// admitted, so a blanket refusal cannot satisfy this oracle.
+    #[test]
+    fn a_default_shaped_declaration_admits_no_pin_carrying_its_value() {
+        for arg in AUTHORITY_REQUIRED {
+            let value = producer_pin_for(arg);
+            let presented = ArgPolicy::Pin(value.clone());
+
+            let declared_default = overlay_with(arg, ArgPolicy::Default(value.clone()));
+            assert!(
+                !AuthorityAdmission::from_overlay(Some(&declared_default)).admits(
+                    "hylla_search",
+                    arg,
+                    &presented
+                ),
+                "default-declared `{arg}` admitted a pin carrying its own value"
+            );
+
+            let declared_pin = overlay_with(arg, ArgPolicy::Pin(value));
+            assert!(
+                AuthorityAdmission::from_overlay(Some(&declared_pin)).admits(
+                    "hylla_search",
+                    arg,
+                    &presented
+                ),
+                "control: the same value declared as a PIN must be admitted"
+            );
         }
     }
 
@@ -1783,8 +1885,14 @@ mod tests {
     ///
     /// Two shapes an arg-name comparison would have waved through: the name on a
     /// tool the overlay never pinned, and the pinned tool's arg carrying a value
-    /// the overlay never compiled. Both are the same observable — the placeholder
-    /// is absent from the persisted bytes.
+    /// the overlay never compiled. Both are the same observable — the needle is
+    /// absent from the persisted bytes AT THAT TOOL.
+    ///
+    /// The cross-TOOL shape carries the value the pinned tool ITSELF pinned, so
+    /// tool and value do not vary together and value inequality alone cannot
+    /// satisfy the assertion. That value is legitimately on disk under its own
+    /// tool, which is why the hunt is scoped by [`tool_subtree`] rather than run
+    /// over the whole record.
     ///
     /// Locks the ORDER as well as the bound: the refusal precedes file creation,
     /// so running it after the persist lands the placeholder on disk and the last
@@ -1807,9 +1915,12 @@ mod tests {
             tp.args.clear();
             tp.args.insert(
                 ARG_ARTIFACT_ID.to_string(),
-                ArgPolicy::Pin(json!(FAKE_PIN_VALUE)),
+                ArgPolicy::Pin(producer_pin_for(ARG_ARTIFACT_ID)),
             );
-            r.resolved.policy.tools.insert("notes".to_string(), tp);
+            r.resolved
+                .policy
+                .tools
+                .insert(UNPINNED_TOOL.to_string(), tp);
             r
         };
         let unpinned_value = {
@@ -1827,11 +1938,14 @@ mod tests {
             r
         };
 
-        for record in [unpinned_tool, unpinned_value] {
+        for (record, tool, needle) in [
+            (unpinned_tool, UNPINNED_TOOL, scope_snap(5).artifact_id),
+            (unpinned_value, "hylla_search", FAKE_PIN_VALUE.to_string()),
+        ] {
             let serialized = serde_json::to_vec_pretty(&record).unwrap();
             assert!(
-                String::from_utf8_lossy(&serialized).contains(FAKE_PIN_VALUE),
-                "oracle control: this shape must be serializable, else absence proves nothing"
+                tool_subtree(&serialized, tool).contains(&needle),
+                "oracle control: `{tool}` must carry the needle when serialized, else absence proves nothing"
             );
 
             let (_tmp, run) = seeded().await;
@@ -1851,10 +1965,23 @@ mod tests {
                 .await
                 .expect("persisted record must exist; absence would make this oracle vacuous");
             assert!(
-                !String::from_utf8_lossy(&on_disk).contains(FAKE_PIN_VALUE),
-                "unadmitted authority pin reached {path}"
+                !tool_subtree(&on_disk, tool).contains(&needle),
+                "unadmitted authority pin on `{tool}` reached {path}"
             );
         }
+    }
+
+    /// `tool`'s slice of a serialized [`MintRecord`]'s resolved policy, or empty
+    /// when the record carries no such tool.
+    ///
+    /// The tool conjunct's needle is a value the PINNED tool legitimately carries,
+    /// so a whole-record scan can never see it arrive somewhere else; the hunt has
+    /// to be scoped to the site it must not reach.
+    fn tool_subtree(bytes: &[u8], tool: &str) -> String {
+        let doc: Value = serde_json::from_slice(bytes).expect("a mint record is JSON");
+        doc["resolved"]["policy"]["tools"]
+            .get(tool)
+            .map_or_else(String::new, ToString::to_string)
     }
 
     /// ACCEPTANCE: mint → persist → refire roundtrip yields a byte-identical
