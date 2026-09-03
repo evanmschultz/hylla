@@ -143,10 +143,9 @@ pub enum AdmissionError {
     #[error("the presented capability was minted for a different {column}")]
     ScopeMismatch {
         /// The disagreeing scope column. Every construction site passes a literal and no path
-        /// assigns a runtime value — an IMPLEMENTATION property, locked by
-        /// `admit_scope_refusal_names_the_column_and_never_either_value`, NOT by the type:
-        /// `String::leak` hands back `&'static str`, so the bound forbids nothing.
-        /// `&'static str` anyway — states the intent and makes an accidental echo awkward to write.
+        /// assigns a runtime value — an OBSERVED property, not a type guarantee: `String::leak`
+        /// hands back `&'static str`, so the bound forbids nothing. The bound is kept anyway: it
+        /// states the intent and makes an accidental echo awkward to write.
         column: &'static str,
     },
     /// The lineage is real and its scope agrees, but the capability was minted to run a
@@ -154,24 +153,32 @@ pub enum AdmissionError {
     /// GDD-writing definition at the very same scope.
     ///
     /// Carries the REQUESTED id and nothing else: that id came from the caller, so echoing it
-    /// tells the caller only what it already said. The stored ancestry is row content and stays
-    /// out of every rendering.
+    /// tells the caller only what it already said. The stored ancestry is row content, and this
+    /// refusal reads none of it — though the echoed request may itself be a byte-fragment of that
+    /// column, since a request that is a PREFIX of a granted id comes back verbatim.
     #[error("the presented capability was not minted for {requested_definition_id}")]
     DefinitionNotInAncestry {
-        /// The definition the CALLER asked to run — never a fragment of the stored column.
+        /// The definition the CALLER asked to run, and the single value this refusal renders —
+        /// the variant declares no other field and attaches no source — so it names nothing the
+        /// caller did not itself supply. A request that is a PREFIX of a granted id is echoed
+        /// too: a byte-fragment of the stored column, and still the caller's own words.
         requested_definition_id: String,
     },
     /// The stored ancestry is well-formed JSON — the column's `json_valid` CHECK admits that
     /// much — but not an array of definition ids, so membership cannot be decided over it and
     /// the capability grants nothing.
     ///
-    /// Names the COLUMN and DROPS the decode error. `serde_json`'s `Display` embeds the
-    /// offending value by construction, so forwarding it as a `#[source]` would carry stored
-    /// row content into every log, span and `Debug` dump this refusal reaches.
+    /// Names the COLUMN and DROPS the decode error. `serde_json` interpolates the offending value
+    /// for a scalar type mismatch, so forwarding it as a `#[source]` would carry stored row
+    /// content into every log, span and `Debug` dump this refusal reaches. A shape mismatch such
+    /// as a map names the type instead, which is why the leak guard's fixture carries a scalar.
     #[error("the admitted {column} is not a JSON array of definition ids")]
     AncestryNotDecodable {
         /// The column that failed to decode. Naming the primary key instead would report a
         /// cause that is not the real one.
+        ///
+        /// Every construction site passes a literal — an OBSERVED property, not a type
+        /// guarantee: `String::leak` hands back `&'static str`, so the bound forbids nothing.
         column: &'static str,
     },
     /// Reading `audit.db` failed — a lookup that never ran is not evidence of non-admission.
@@ -779,19 +786,50 @@ mod tests {
         assert_eq!(admitted, minted.record);
     }
 
-    /// The stored ancestry is row content and the refusal travels into logs and `Debug` dumps.
-    /// The REQUESTED id may be named — the caller supplied it — and no fragment of the stored
-    /// column may.
+    /// The stored ancestry is row content and the refusal travels into logs and `Debug` dumps. The
+    /// property is NOTHING BUT THE CALLER'S OWN PRESENTED REQUEST — not never-a-fragment, which
+    /// this arm cannot hold: a request that is a PREFIX of a granted id comes back verbatim and is
+    /// itself a long fragment of the stored element. Both directions run, so the oracle is shown to
+    /// DISCRIMINATE rather than merely to refuse.
+    ///
+    /// Graded down to a THREE-BYTE window, because a rendering of a SLICE of the stored element
+    /// leaks it while a whole-element absence check stays green on that slice. The whole-element
+    /// check is kept regardless: an element in which no scalar-boundary-aligned run sums to
+    /// exactly three bytes grades zero windows, and it is that case's only cover.
     ///
     /// EVERY link of the chain is read, for the same reason the scope guards read it: a value
     /// placed in a `source()` reaches the same logs.
     #[tokio::test]
     async fn admit_ancestry_refusal_names_the_request_and_never_the_stored_ancestry() {
         let (_dir, db) = on_disk().await;
+        // One binding for the mint argument and the scan, so the graded element cannot drift from
+        // the stored one.
+        let stored_element = "wf-report-s3cr3t";
+        // Both premises the gram scan rests on, at the fixture, so a rename fails LOUD naming its
+        // cause instead of surfacing as a leak accusation against a refusal that leaked nothing.
+        assert!(
+            shared_gram(UNRELATED_REQUEST, stored_element).is_none(),
+            "the fixture element shares a three-gram with the presented request, so subtracting \
+             the permitted echo would erase a real leak"
+        );
+        let vocabulary_collision = shared_gram(
+            &refusal_vocabulary(
+                &AdmissionError::DefinitionNotInAncestry {
+                    requested_definition_id: UNRELATED_REQUEST.to_string(),
+                },
+                UNRELATED_REQUEST,
+            ),
+            stored_element,
+        );
+        assert!(
+            vocabulary_collision.is_none(),
+            "the fixture element shares {vocabulary_collision:?} with the refusal's own fixed \
+             vocabulary"
+        );
         let minted = mint_and_record_root(
             &db,
             "wf-admit-ancestry-echo",
-            "wf-report-s3cr3t",
+            stored_element,
             "art-1",
             "main",
             5,
@@ -800,19 +838,49 @@ mod tests {
         .await
         .expect("mint and record");
 
-        let err = admit(&db, &minted.token, "wf-gdd-write", "art-1", "main", 5)
+        let err = admit(&db, &minted.token, UNRELATED_REQUEST, "art-1", "main", 5)
             .await
             .expect_err("a foreign definition is a refusal");
         let rendered = rendered_chain(&err);
-        // Positive control: the rendering IS non-vacuous, so the negative below cannot pass
+        // Positive control: the rendering IS non-vacuous, so the negatives below cannot pass
         // merely because nothing was rendered.
         assert!(
-            rendered.contains("wf-gdd-write"),
+            rendered.contains(UNRELATED_REQUEST),
             "vacuous rendering: {rendered}"
         );
         assert!(
-            !rendered.contains("s3cr3t"),
+            !rendered.contains(stored_element),
             "the refusal echoed the stored ancestry: {rendered}"
+        );
+        let fragment = leaked_fragment(&rendered, stored_element, UNRELATED_REQUEST);
+        assert!(
+            fragment.is_none(),
+            "the refusal rendered {fragment:?}, a fragment of the stored ancestry: {rendered}"
+        );
+
+        // The permitted echo at its widest: a PREFIX of the granted id is returned verbatim, so the
+        // refusal legitimately carries a long fragment of the stored element and the oracle must
+        // still read GREEN. Forbidding fragments outright refuses this correct refusal.
+        let prefix = "wf-report";
+        assert!(
+            stored_element.starts_with(prefix),
+            "the permitted echo is only at its widest while the request is a prefix of the \
+             stored element"
+        );
+        let err = admit(&db, &minted.token, prefix, "art-1", "main", 5)
+            .await
+            .expect_err("a prefix of the granted definition is a refusal");
+        let rendered = rendered_chain(&err);
+        assert!(rendered.contains(prefix), "vacuous rendering: {rendered}");
+        assert!(
+            !rendered.contains(stored_element),
+            "the refusal echoed the stored ancestry: {rendered}"
+        );
+        let fragment = leaked_fragment(&rendered, stored_element, prefix);
+        assert!(
+            fragment.is_none(),
+            "the oracle read {fragment:?} as a leak of the stored ancestry when the refusal \
+             rendered nothing but the caller's own request: {rendered}"
         );
     }
 
@@ -878,10 +946,147 @@ mod tests {
     /// names none for a shape mismatch such as a map.
     const MALFORMED_ANCESTRY: &str = r#"["wf-report", 8675309]"#;
 
-    /// A value with no substring in common with the column NAME, so an absence assertion over
-    /// the stored CONTENT and a presence assertion over the column name cannot satisfy or
-    /// contradict each other.
+    /// The SCALAR element — the one `serde_json` would interpolate into a forwarded source. Shares
+    /// no substring with the column NAME, so an absence assertion over the stored CONTENT and a
+    /// presence assertion over the column name cannot satisfy or contradict each other.
     const ANCESTRY_SENTINEL: &str = "8675309";
+
+    /// The STRING element. A leak of it renders the same bytes as a request that repeats it, so
+    /// the leak arm presents an unrelated request and the absence below then discriminates.
+    const ANCESTRY_STRING_ELEMENT: &str = "wf-report";
+
+    /// Presented on the leak arms. Its ALPHABET is disjoint from the columns those arms store, so
+    /// an echo of THIS constant cannot spell bytes of a stored element and read as a leak. The
+    /// undecodable arm asserts that alphabet disjointness against its own fixture; the ancestry
+    /// arm asserts only the weaker gram disjointness, which is all its gram scan needs. A call
+    /// site presenting some other request is outside what either assertion reaches.
+    const UNRELATED_REQUEST: &str = "quizlambda";
+
+    /// Every byte a refusal renders of its OWN accord, taken from the REAL rendering with the only
+    /// caller-supplied value removed.
+    ///
+    /// The gram scan reads the WHOLE rendering, so an element sharing a three-gram with any fixed
+    /// byte of it is reported as a leak on a refusal that leaked nothing. Whole-element containment
+    /// could not collide this way; the sharper oracle can, and this is the premise that buys it.
+    ///
+    /// DERIVED, never hand-listed. `rendered_chain` joins `Display` and `Debug` with a separator
+    /// and appends another, so grams spanning those junctions are in the real rendering and belong
+    /// to no single fragment — a listed set omits them, and an element carrying one clears the
+    /// premise and is then accused of a leak.
+    ///
+    /// `err` is constructed rather than provoked so the vocabulary cannot pick up the very element
+    /// the caller is about to grade, which would report a real leak as a premise collision.
+    fn refusal_vocabulary(err: &AdmissionError, presented_request: &str) -> String {
+        rendered_chain(err).replace(presented_request, "\u{0}")
+    }
+
+    /// The definition the undecodable leak arm's capability is minted for. It reaches NO observable
+    /// that arm reads: minting routes it into `definition_ancestry`, which the fixture then
+    /// overwrites, so swapping this constant moves nothing the test can see. Kept for the reader —
+    /// sharing no byte with either stored element means a mint argument visible in the fixture
+    /// setup cannot be mistaken for the content under test.
+    const MINTED_DEFINITION: &str = "quizgamma";
+
+    /// The FIRST three-byte window of `element` present in `haystack`, if any.
+    ///
+    /// A window is graded only when it is valid UTF-8, which drops it IFF it BEGINS or ENDS inside
+    /// a multibyte scalar — a window spanning a whole interior scalar is valid and IS graded. A
+    /// three-byte scalar is itself one such window, so an element of them grades fine. ZERO graded
+    /// windows arises for an element in which no scalar-boundary-aligned run sums to exactly three
+    /// bytes; a rendering carrying such an element entire passes this scan untouched. The
+    /// whole-element containment assertions are the
+    /// only cover for that case: the fragment scan subsumes them on every fixture present here,
+    /// and they are still not redundant.
+    ///
+    /// Three bytes is the granularity, not a floor: shorter fragments stay outside this, as does
+    /// any comparison that normalises before matching — case, whitespace, quotes.
+    fn shared_gram(haystack: &str, element: &str) -> Option<String> {
+        element
+            .as_bytes()
+            .windows(3)
+            .filter_map(|window| std::str::from_utf8(window).ok())
+            .find(|gram| haystack.contains(gram))
+            .map(str::to_string)
+    }
+
+    /// The first three-byte window of `element` the rendering carries BEYOND the caller's own
+    /// presented request, if any.
+    ///
+    /// Grades the property these refusals actually hold — NOTHING BUT THE CALLER'S OWN REQUEST —
+    /// rather than never-a-fragment, which they cannot hold: a request that is a PREFIX of a
+    /// granted id is echoed verbatim and is itself a long fragment of the stored element. So the
+    /// permitted echo is SUBTRACTED before scanning; forbidding a class that contains it would
+    /// report a leak on a refusal that leaked nothing. Callers assert NONE, so one window settles
+    /// it — the return is a WITNESS for the failure message, never an inventory.
+    ///
+    /// Subtraction is byte-exact, and it erases a real leak wherever element and request share
+    /// bytes. The unrelated-request sites assert that disjointness at their fixture; the prefix
+    /// site deliberately violates it, and buys only that the permitted echo reads GREEN. A request
+    /// needing `Debug` escaping renders bytes this does not remove and stays outside it.
+    ///
+    /// DEFENCE IN DEPTH, and the claim is no wider than that. `DefinitionNotInAncestry` declares
+    /// ONE field — the caller's own request — and attaches no source, so no production path emits
+    /// a SLICE of a stored element for this to find. A regression that leaked stored content adds
+    /// a field or a source, and a derived `Debug` renders such a field ENTIRE; the cheaper
+    /// containment assertions beside every call site catch that realistic shape already.
+    fn leaked_fragment(rendered: &str, element: &str, presented_request: &str) -> Option<String> {
+        // The disjointness premise asks whether the REQUEST carries a three-gram of the element,
+        // so a request too short to hold one answers NO whatever it is, while the subtraction
+        // still removes every occurrence — a silent green over an erased leak. Covers the empty
+        // request, which subtracts everywhere.
+        assert!(
+            presented_request.len() >= 3,
+            "presented request {presented_request:?} is too short to carry a three-gram, so the \
+             disjointness premise cannot fire"
+        );
+        shared_gram(&rendered.replace(presented_request, "\u{0}"), element)
+    }
+
+    /// THE GUARD'S OWN PROVOCATION. Every other call site presents a request long enough to clear
+    /// the length guard, so without this the threshold could be relaxed to admit anything and the
+    /// suite would stay green.
+    ///
+    /// The fixture is the case the guard refuses: the rendering carries the element ENTIRE, and
+    /// subtracting a request too short to carry a three-gram erases it — the scan would answer
+    /// `None` over a rendering that leaked the whole thing.
+    #[test]
+    #[should_panic(expected = "too short to carry a three-gram")]
+    fn leaked_fragment_refuses_a_request_too_short_to_carry_a_three_gram() {
+        let element = "s3c";
+        let too_short = "s3";
+        // The guard fires ahead of any return, so there is no value here to assert on.
+        let _ = leaked_fragment(&format!("leaked {element}"), element, too_short);
+    }
+
+    /// THE SCAN'S OWN POSITIVE CONTROL. Every other call site asserts `None`, so a scan that found
+    /// nothing would satisfy all of them and every claim about what this catches would be unheld.
+    ///
+    /// The rendering carries a SUFFIX of the stored element that the caller never presented —
+    /// the shape a real leak takes — appended to the REAL rendering of the arm's refusal, so the
+    /// fixture cannot drift from what that refusal actually emits. The whole-element check stays
+    /// green on it, so this also shows the gram scan is strictly sharper than the containment
+    /// assertions beside it.
+    #[test]
+    fn leaked_fragment_witnesses_an_element_window_the_request_never_carried() {
+        let element = "wf-report-s3cr3t";
+        let never_presented = &element[10..];
+        let rendered = format!(
+            "{}{never_presented}",
+            rendered_chain(&AdmissionError::DefinitionNotInAncestry {
+                requested_definition_id: UNRELATED_REQUEST.to_string(),
+            })
+        );
+        assert!(
+            !rendered.contains(element),
+            "the fixture renders the element entire, so the containment check would catch it and \
+             this says nothing about the gram scan: {rendered}"
+        );
+        assert_eq!(
+            leaked_fragment(&rendered, element, UNRELATED_REQUEST),
+            Some("s3c".to_string()),
+            "the scan missed a stored fragment the rendering carries: {rendered}"
+        );
+    }
 
     /// THE ORACLE. The column's `json_valid` CHECK constrains the text to JSON, which is weaker
     /// than an array of strings, so a row reaching `admit` can fail the decode. That refusal is
@@ -933,9 +1138,23 @@ mod tests {
         assert_eq!(admitted, control.record);
     }
 
-    /// THE ORACLE'S LEAK ARM, over the SAME refusal the oracle grades. `serde_json` embeds the
-    /// offending value in its own `Display`, so attaching the decode error as a source would
-    /// carry the stored column into every rendering this error reaches.
+    /// THE ORACLE'S LEAK ARM, over the SAME refusal the oracle grades. `serde_json` interpolates
+    /// the offending value for a scalar type mismatch, so attaching the decode error as a source
+    /// would carry the stored column into every rendering this error reaches.
+    ///
+    /// The request is alphabet-disjoint from the stored column, which is what lets the absences
+    /// tell a LEAK of stored content from the permitted echo of the caller's own words: a request
+    /// repeating a stored element renders identical bytes either way and grades nothing.
+    ///
+    /// BOTH elements are asserted absent, because the property is over the column while any one
+    /// element only samples it — and each is additionally scanned down to a THREE-BYTE fragment,
+    /// because a rendering of a SLICE of the column leaks stored content while a whole-element
+    /// absence check stays green. The whole-element checks are kept regardless: the fragment scan
+    /// subsumes them on these fixtures, but an element in which no scalar-boundary-aligned run sums
+    /// to exactly three bytes grades zero windows and they are its only cover.
+    ///
+    /// This arm's refusal names the column and no request, so the scan's subtraction of the
+    /// permitted echo removes nothing here.
     ///
     /// The whole chain is walked to `source()` exhaustion: `thiserror` does not fold a source
     /// into its parent's `Display`, so reading the top level alone is blind to exactly the
@@ -945,7 +1164,7 @@ mod tests {
         let (_dir, db) = on_disk().await;
         let mut minted = mint_root_admission(
             "wf-admit-ancestry-undecodable-echo",
-            "wf-report",
+            MINTED_DEFINITION,
             "art-1",
             "main",
             5,
@@ -956,18 +1175,44 @@ mod tests {
             minted
                 .record
                 .definition_ancestry
-                .contains(ANCESTRY_SENTINEL),
-            "the fixture must carry the sentinel or the absence below is unfalsifiable"
+                .contains(ANCESTRY_SENTINEL)
+                && minted
+                    .record
+                    .definition_ancestry
+                    .contains(ANCESTRY_STRING_ELEMENT),
+            "the fixture must carry both elements or the absences below are unfalsifiable"
+        );
+        assert!(
+            !UNRELATED_REQUEST
+                .chars()
+                .any(|ch| minted.record.definition_ancestry.contains(ch)),
+            "the request shares an alphabet with the stored column, so an echo of the request \
+             could satisfy the absences below"
+        );
+        // The gram scan reads the whole rendering, so the elements must clear the refusal's own
+        // fixed vocabulary too, or a rename reddens a refusal that leaked nothing.
+        let vocabulary = refusal_vocabulary(
+            &AdmissionError::AncestryNotDecodable {
+                column: "definition_ancestry",
+            },
+            UNRELATED_REQUEST,
+        );
+        let scalar_collision = shared_gram(&vocabulary, ANCESTRY_SENTINEL);
+        let string_collision = shared_gram(&vocabulary, ANCESTRY_STRING_ELEMENT);
+        assert!(
+            scalar_collision.is_none() && string_collision.is_none(),
+            "a stored element shares {scalar_collision:?}/{string_collision:?} with the refusal's \
+             own fixed vocabulary"
         );
         db.record_admission(&minted.record)
             .await
             .expect("the fixture is valid JSON, so the column CHECK admits it");
 
-        let err = admit(&db, &minted.token, "wf-report", "art-1", "main", 5)
+        let err = admit(&db, &minted.token, UNRELATED_REQUEST, "art-1", "main", 5)
             .await
             .expect_err("an undecodable ancestry is a refusal");
         let rendered = rendered_chain(&err);
-        // Positive control: the rendering IS non-vacuous, so the absence below cannot pass
+        // Positive control: the rendering IS non-vacuous, so the absences below cannot pass
         // merely because nothing was rendered.
         assert!(
             rendered.contains("definition_ancestry"),
@@ -975,7 +1220,24 @@ mod tests {
         );
         assert!(
             !rendered.contains(ANCESTRY_SENTINEL),
-            "the refusal echoed the stored column: {rendered}"
+            "the refusal echoed the scalar element of the stored column: {rendered}"
+        );
+        assert!(
+            !rendered.contains(ANCESTRY_STRING_ELEMENT),
+            "the refusal echoed the string element of the stored column: {rendered}"
+        );
+        let scalar_fragment = leaked_fragment(&rendered, ANCESTRY_SENTINEL, UNRELATED_REQUEST);
+        assert!(
+            scalar_fragment.is_none(),
+            "the refusal rendered {scalar_fragment:?}, a fragment of the scalar element of the \
+             stored column: {rendered}"
+        );
+        let string_fragment =
+            leaked_fragment(&rendered, ANCESTRY_STRING_ELEMENT, UNRELATED_REQUEST);
+        assert!(
+            string_fragment.is_none(),
+            "the refusal rendered {string_fragment:?}, a fragment of the string element of the \
+             stored column: {rendered}"
         );
     }
 
@@ -1037,8 +1299,17 @@ mod tests {
         let quoted = r#"wf-"report"-quoted"#;
         let near_miss = r#"xf-"report"-quoted"#;
         let after_quote_near_miss = r#"wf-"report"-quoted-extended"#;
-        assert_eq!(quoted.len(), near_miss.len());
-        assert!(after_quote_near_miss.starts_with(quoted));
+        assert_eq!(
+            quoted.len(),
+            near_miss.len(),
+            "equal length is what makes the first near miss a divergence in CONTENT rather than \
+             in span"
+        );
+        assert!(
+            after_quote_near_miss.starts_with(quoted),
+            "the second near miss must agree through the closing quote, or it says nothing about \
+             a comparison truncated at the first escape"
+        );
         let minted = mint_and_record_root(&db, "wf-admit-quoted", quoted, "art-1", "main", 5, 1)
             .await
             .expect("mint and record");
