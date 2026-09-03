@@ -595,6 +595,12 @@ mod tests {
             !rendered.contains("s3cr3t"),
             "the refusal echoed an artifact id: {rendered}"
         );
+        // Sharper than the needle above, which a re-spelled fragment clears: the column word
+        // carries no digit, so a digit in the rendering means something else supplied it.
+        assert!(
+            !rendered.contains(|ch: char| ch.is_ascii_digit()),
+            "the refusal rendered a digit, so a scope value reached it: {rendered}"
+        );
     }
 
     /// THE SNAPSHOT ORACLE. A grant is PINNED to one snapshot, and pinned means EQUALITY. Spent
@@ -627,8 +633,13 @@ mod tests {
     /// The snapshot a grant is pinned to is user content, and the refusal travels into logs and
     /// `Debug` dumps. The column may be named; NEITHER the granted nor the presented snapshot may.
     ///
-    /// The two values are wide and distinctive, so a digit already present in the rendering for an
-    /// unrelated reason cannot satisfy the negative check.
+    /// Graded as ASCII-DIGIT ABSENCE, not as two verbatim-decimal needles: a value re-rendered in
+    /// hex, with separators, or arithmetically derived clears both needles while reaching the logs
+    /// intact. The column word carries no digit, so the positive control survives the sharper
+    /// grading. The verbatim needles are kept beside it for a leak spelled without digits.
+    ///
+    /// Wide distinctive values buy avoidance of a SPURIOUS RED — an unrelated digit in the
+    /// rendering could only fail an absence check, never satisfy one.
     #[tokio::test]
     async fn admit_snapshot_refusal_names_the_column_and_never_either_snapshot() {
         let (_dir, db) = on_disk().await;
@@ -663,6 +674,10 @@ mod tests {
         assert!(
             !rendered.contains(&presented.to_string()),
             "the refusal echoed the presented snapshot: {rendered}"
+        );
+        assert!(
+            !rendered.contains(|ch: char| ch.is_ascii_digit()),
+            "the refusal rendered a digit, so a snapshot reached it in some spelling: {rendered}"
         );
     }
 
@@ -703,6 +718,12 @@ mod tests {
         assert!(
             !rendered.contains("s3cr3t"),
             "the refusal echoed a scope value: {rendered}"
+        );
+        // Sharper than the needle above, which a re-spelled fragment clears: the column word
+        // carries no digit, so a digit in the rendering means something else supplied it.
+        assert!(
+            !rendered.contains(|ch: char| ch.is_ascii_digit()),
+            "the refusal rendered a digit, so a scope value reached it: {rendered}"
         );
     }
 
@@ -755,6 +776,201 @@ mod tests {
         .expect("control admission");
         drop(db);
         assert_ne!(store_digest(&dir), before, "the digest never moves");
+    }
+
+    /// The granted scope of the product oracle's ONE capability. No value here CONTAINS another,
+    /// nor any column name the refusals render, so value-ABSENCE and column-PRESENCE are
+    /// independent assertions rather than one that contradicts itself.
+    const GRANTED_ARTIFACT: &str = "zqx-alpha-9f3";
+    const GRANTED_BRANCH: &str = "zqx-bravo-9f3";
+    const GRANTED_SNAPSHOT: i64 = 8_675_309;
+    const GRANTED_WORKFLOW: &str = "zqx-delta-9f3";
+
+    /// What the product presents on a MISMATCHING dimension. Distinct from the granted sentinels,
+    /// because a refusal echoing the caller's own scope value reaches the same logs as one echoing
+    /// the stored row, and a guard reading only the stored side is blind to half of that.
+    ///
+    /// The snapshot sits ABOVE the granted one: an ordering comparison widening the pin upward
+    /// admits it, so the above-direction is where such a comparison surfaces.
+    const FOREIGN_ARTIFACT: &str = "zqx-foxtrot-9f3";
+    const FOREIGN_BRANCH: &str = "zqx-golf-9f3";
+    const FOREIGN_SNAPSHOT: i64 = 9_876_543;
+    const FOREIGN_WORKFLOW: &str = "zqx-hotel-9f3";
+
+    /// THE PRODUCT ORACLE. Its siblings each grade ONE scope dimension with the other three held
+    /// matching, and a comparator that gives up when TWO disagree stays green under every such
+    /// table, because no such table drives a cell with two disagreements. This drives the whole
+    /// match-versus-mismatch product of the four dimensions against ONE grant, so those cells run.
+    ///
+    /// Written as a product over four booleans rather than as a list of cases: a cell cannot be
+    /// dropped by transcription.
+    ///
+    /// The all-matching cell is the CONTROL. Fifteen refusals with no admission is satisfied by a
+    /// comparator that compares nothing and refuses everything.
+    ///
+    /// The expected column follows the widest-first order the comparison declares, so a cell where
+    /// two dimensions disagree pins which one gets reported and reordering the arms reddens.
+    ///
+    /// NO-WRITE rides as a DIMENSION of each cell rather than as one more per-arm test: the digest
+    /// of the whole store is taken with every connection dropped and compared after each call, so
+    /// an arm that INSERTS is caught wherever in this order it sits, including an arm added later
+    /// on one of these four dimensions. Its reach is what this product PRESENTS — a refusal keyed
+    /// on something outside these four, the undecodable-ancestry arm among them, is not driven here
+    /// and is not covered.
+    #[tokio::test]
+    async fn admit_scope_product_admits_exactly_the_all_matching_cell() {
+        #[derive(Clone, Copy, Debug)]
+        enum Expect {
+            Admits,
+            Scope(&'static str),
+            Ancestry,
+        }
+
+        let (dir, db) = on_disk().await;
+        let minted = mint_and_record_root(
+            &db,
+            "wf-admit-product",
+            GRANTED_WORKFLOW,
+            GRANTED_ARTIFACT,
+            GRANTED_BRANCH,
+            GRANTED_SNAPSHOT,
+            1,
+        )
+        .await
+        .expect("mint and record");
+        drop(db);
+        let quiet = store_digest(&dir);
+
+        let mut admitted = 0usize;
+        for bits in 0..16u8 {
+            let artifact_matches = (bits & 0b1000) != 0;
+            let branch_matches = (bits & 0b0100) != 0;
+            let snapshot_matches = (bits & 0b0010) != 0;
+            let workflow_matches = (bits & 0b0001) != 0;
+
+            let artifact = if artifact_matches {
+                GRANTED_ARTIFACT
+            } else {
+                FOREIGN_ARTIFACT
+            };
+            let branch = if branch_matches {
+                GRANTED_BRANCH
+            } else {
+                FOREIGN_BRANCH
+            };
+            let snapshot = if snapshot_matches {
+                GRANTED_SNAPSHOT
+            } else {
+                FOREIGN_SNAPSHOT
+            };
+            let workflow = if workflow_matches {
+                GRANTED_WORKFLOW
+            } else {
+                FOREIGN_WORKFLOW
+            };
+
+            let expected = if !artifact_matches {
+                Expect::Scope("artifact_id")
+            } else if !branch_matches {
+                Expect::Scope("branch")
+            } else if !snapshot_matches {
+                Expect::Scope("snapshot")
+            } else if !workflow_matches {
+                Expect::Ancestry
+            } else {
+                Expect::Admits
+            };
+
+            let db = reopen(&dir).await;
+            let outcome = admit(&db, &minted.token, workflow, artifact, branch, snapshot).await;
+            drop(db);
+            assert_eq!(
+                store_digest(&dir),
+                quiet,
+                "cell {bits:04b} wrote to the store"
+            );
+
+            let err = match (outcome, expected) {
+                (Ok(record), Expect::Admits) => {
+                    assert_eq!(record, minted.record, "cell {bits:04b}");
+                    admitted += 1;
+                    continue;
+                }
+                (Ok(record), _) => {
+                    panic!("cell {bits:04b} expected {expected:?}, admitted {record:?}")
+                }
+                (Err(err), Expect::Admits) => {
+                    panic!("cell {bits:04b} refused the granted scope: {err:?}")
+                }
+                (Err(err), _) => err,
+            };
+
+            match (expected, &err) {
+                (Expect::Scope(column), AdmissionError::ScopeMismatch { column: named }) => {
+                    assert_eq!(*named, column, "cell {bits:04b}");
+                }
+                (
+                    Expect::Ancestry,
+                    AdmissionError::DefinitionNotInAncestry {
+                        requested_definition_id,
+                    },
+                ) => assert_eq!(requested_definition_id, FOREIGN_WORKFLOW, "cell {bits:04b}"),
+                _ => panic!("cell {bits:04b} expected {expected:?}, got {err:?}"),
+            }
+
+            let rendered = rendered_chain(&err);
+            // Positive control: the rendering IS non-vacuous, so the absences below cannot pass
+            // merely because nothing was rendered.
+            let named = match expected {
+                Expect::Scope(column) => column,
+                Expect::Ancestry => FOREIGN_WORKFLOW,
+                Expect::Admits => unreachable!("the admitting cell returned early"),
+            };
+            assert!(
+                rendered.contains(named),
+                "cell {bits:04b} vacuous rendering: {rendered}"
+            );
+
+            let mut forbidden = vec![
+                GRANTED_ARTIFACT.to_string(),
+                GRANTED_BRANCH.to_string(),
+                GRANTED_SNAPSHOT.to_string(),
+                GRANTED_WORKFLOW.to_string(),
+                FOREIGN_ARTIFACT.to_string(),
+                FOREIGN_BRANCH.to_string(),
+                FOREIGN_SNAPSHOT.to_string(),
+                minted.token.clone(),
+            ];
+            // The ancestry refusal renders the caller's OWN request by design, and the positive
+            // control above asserts it; a scope refusal renders nothing the caller supplied.
+            if matches!(expected, Expect::Scope(_)) {
+                forbidden.push(FOREIGN_WORKFLOW.to_string());
+            }
+            for value in &forbidden {
+                assert!(
+                    !rendered.contains(value.as_str()),
+                    "cell {bits:04b} rendered {value}: {rendered}"
+                );
+            }
+        }
+        assert_eq!(admitted, 1, "exactly the all-matching cell admits");
+
+        // Non-vacuity: a REAL admission does move the digest, so the equalities above cannot pass
+        // because the observable never changes.
+        let db = reopen(&dir).await;
+        mint_and_record_root(
+            &db,
+            "wf-admit-product-control",
+            GRANTED_WORKFLOW,
+            GRANTED_ARTIFACT,
+            GRANTED_BRANCH,
+            GRANTED_SNAPSHOT,
+            2,
+        )
+        .await
+        .expect("control admission");
+        drop(db);
+        assert_ne!(store_digest(&dir), quiet, "the digest never moves");
     }
 
     /// THE ANCESTRY ORACLE. Scope says WHERE a capability reaches; ancestry says WHAT it may run
@@ -994,9 +1210,8 @@ mod tests {
     /// three-byte scalar is itself one such window, so an element of them grades fine. ZERO graded
     /// windows arises for an element in which no scalar-boundary-aligned run sums to exactly three
     /// bytes; a rendering carrying such an element entire passes this scan untouched. The
-    /// whole-element containment assertions are the
-    /// only cover for that case: the fragment scan subsumes them on every fixture present here,
-    /// and they are still not redundant.
+    /// whole-element containment assertions are the only cover for that case: the fragment scan
+    /// subsumes them on every fixture present here, and they are still not redundant.
     ///
     /// Three bytes is the granularity, not a floor: shorter fragments stay outside this, as does
     /// any comparison that normalises before matching — case, whitespace, quotes.
