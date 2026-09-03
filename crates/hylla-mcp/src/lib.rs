@@ -1863,31 +1863,39 @@ mod tests {
     /// prefix against the registry rather than escaping the oracle.
     fn documented_wire_names(block: &str, doc_marker: &str) -> Vec<String> {
         let mut names = Vec::new();
-        for line in block
-            .lines()
-            .filter(|l| l.trim_start().starts_with(doc_marker))
-        {
-            for span in line.split('`').skip(1).step_by(2) {
-                assert!(
-                    !span.starts_with("hylla."),
-                    "`{span}` is dotted; shipped wire names are underscored"
-                );
-                if !span.starts_with("hylla_") || span.contains("::") {
-                    continue;
-                }
-                if let Some((prefix, _)) = span.split_once('*') {
-                    assert!(
-                        crate::registry::REGISTRY
-                            .iter()
-                            .any(|t| t.wire_name.starts_with(prefix)),
-                        "`{span}` claims a tool family no registry entry joins"
-                    );
-                    continue;
-                }
-                names.extend(expand_braces(span));
+        for span in backticked_spans(block, doc_marker) {
+            assert!(
+                !span.starts_with("hylla."),
+                "`{span}` is dotted; shipped wire names are underscored"
+            );
+            if !span.starts_with("hylla_") || span.contains("::") {
+                continue;
             }
+            if let Some((prefix, _)) = span.split_once('*') {
+                assert!(
+                    crate::registry::REGISTRY
+                        .iter()
+                        .any(|t| t.wire_name.starts_with(prefix)),
+                    "`{span}` claims a tool family no registry entry joins"
+                );
+                continue;
+            }
+            names.extend(expand_braces(span));
         }
         names
+    }
+
+    /// The raw claim surface. Shared so a coverage floor counts the SAME spans
+    /// the resolver judges — a second span-splitter could drift and report
+    /// coverage the oracle never had.
+    fn backticked_spans<'a>(
+        block: &'a str,
+        doc_marker: &'a str,
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        block
+            .lines()
+            .filter(move |l| l.trim_start().starts_with(doc_marker))
+            .flat_map(|line| line.split('`').skip(1).step_by(2))
     }
 
     /// Panics unless every name is a registry entry that is actually callable —
@@ -1902,6 +1910,55 @@ mod tests {
                 !spec.planned,
                 "{origin} names `{name}` as shipped, but the registry flags it \
                  `planned` (never callable)"
+            );
+        }
+    }
+
+    /// Registry and error prose describe the SPEC-COMMITTED surface, which
+    /// includes entries carried `planned` (documented, never callable,
+    /// §1.1.26). Membership is therefore the property, not liveness — but a
+    /// name absent from the registry entirely is still fabricated.
+    fn assert_registered(names: &[String], origin: &str) {
+        for name in names {
+            assert!(
+                crate::registry::find(name).is_some(),
+                "{origin} names `{name}`, which is absent from registry::REGISTRY"
+            );
+        }
+    }
+
+    /// Test prose deliberately names retired coinages in order to assert their
+    /// absence, so only the shipped region carries wire-name claims.
+    fn shipped_region(src: &str) -> &str {
+        src.split_once("\n#[cfg(test)]")
+            .expect("the file separates its shipped items from its test module")
+            .0
+    }
+
+    /// `registry.rs` and `error.rs` name tools in module headers, variant docs
+    /// and inline array comments — prose no header oracle reads, where a dotted
+    /// or globbed spelling is invisible to a filter matching only the
+    /// underscored form. Scans every comment form in each file's shipped region
+    /// so a fabricated name fails the build at the span that writes it.
+    #[test]
+    fn every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry() {
+        // Floors are an empty-scan tripwire only: a filter that selects nothing
+        // exits green and is indistinguishable from a clean pass.
+        const SOURCES: &[(&str, &str, usize)] = &[
+            ("registry.rs", include_str!("registry.rs"), 14),
+            ("error.rs", include_str!("error.rs"), 3),
+        ];
+
+        for (path, src, floor) in SOURCES {
+            let prose = shipped_region(src);
+            assert_registered(&documented_wire_names(prose, "//"), path);
+            let claims = backticked_spans(prose, "//")
+                .filter(|span| span.starts_with("hylla_"))
+                .count();
+            assert!(
+                claims >= *floor,
+                "{path} yielded {claims} wire-name spans against a floor of \
+                 {floor}: the scan stopped reaching the prose"
             );
         }
     }

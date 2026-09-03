@@ -10,11 +10,10 @@
 //! against, not a mirror of whatever happens to already be wired.
 //!
 //! Wire-name discipline (SPEC §1.1.20, project CLAUDE.md): the Hylla-side
-//! primitive is always a **skill** (`hylla_skill_*`); the old `hylla_debrief_*`
-//! coinage is dropped (rename ratified 2026-07-13) and MUST NOT appear
-//! anywhere in this registry — enforced by the `no_legacy_debrief_aliases`
-//! test below (a `#[cfg(test)]` item, so it cannot be an intra-doc link
-//! target).
+//! primitive is always a **skill** (`hylla_skill_*`); the old hylla_debrief_*
+//! coinage is dropped and MUST NOT appear anywhere in this registry — enforced
+//! by the `no_legacy_debrief_aliases` test below (a `#[cfg(test)]` item, so it
+//! cannot be an intra-doc link target).
 
 /// The AUTHORITY class of a tool — which lagom-pinned authority domain it acts
 /// in, and therefore which per-spawn pin dimensions its future enforcing
