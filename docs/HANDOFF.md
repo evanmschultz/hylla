@@ -18,8 +18,27 @@
 > flight, which is exactly why it is re-derived rather than read out of this file — no block here
 > states whether the tree is clean.
 >
-> - **⏱ 2026-09-02, LATEST WAVE — SIX DROPLETS SHIPPED, TWO `BLOCKED` RESULTS THAT WERE THE RIGHT
->   ANSWER, AND A GATE+PUSH STILL OWED.** Shipped: `D25-REDACT` (manual redacting `Debug` closes a
+> - **⏱ 2026-09-02, WAVE 2 — NINE DROPLETS SHIPPED AND EVERY ONE GRADED BY BOTH LENSES, COMMITTED IN
+>   NINE UNITS.** `CW-GATE` (a REAL BYPASS of our own write boundary: `function f { tee HYLLA.md; }`
+>   AND the `git push` form were both ALLOWED at HEAD, because the head's NAME was yielded as a command
+>   word and `{` never reopened position) · `ECR-10` (root CI gains a `frontend-static` job) · `FE-2`,
+>   `FE-3`, `FE-4` (both e2e mock arms now fail the way their commands fail, behind a DETERMINISTIC
+>   oracle) · `MD-VEC` (vector refusals typed to the wire) · `HS-4` (harness writes share the busy-retry
+>   contract) · `EV-OVERLAP` (an apply overlapping a CLOSED EDGE window is refused) · `CM-10-B` (the
+>   lockfile oracle grades target VERSION across all 1,965 edges) · `CM-5-DOC` (a false shell-history
+>   justification removed).
+>   **THREE FINDINGS FROM THIS WAVE OUTLIVE IT, ALL RANGING GAPS FOUND BY LENSES ASKED TO RANGE:**
+>   `HS-5` (TEN bare `.execute(` sites remain on `settings.db` across `trust.rs`, `event_log.rs`,
+>   `skills.rs` — §9's budget is true of the harness path and false of these) · `EV-OVERLAP-VEC` (a
+>   THIRD instance of the open-only-filter shape in `vector.rs`; shape proven, REACHABILITY NOT —
+>   establish constructibility first) · `D25-SEED-FIX` (the DL-164 refusal inspects only `profile.env`
+>   and never walks the persisted `mcp_seed`, so a value there leaks to settings.db AND to disk).
+>   **`CW-GATE-DATA` is a LIVE FALSE-DENIAL**, pre-existing and proven by execution: `for git in a b`,
+>   `case git in x)` and `[[ git == value ]]` are all DENIED because a data word lands in command
+>   position. `CW-GATE-LOCK` closes a tautological keyword-set assertion. **Both touch the hook every
+>   subagent executes and MUST run with nothing else in flight.**
+> - **⏱ 2026-09-02, WAVE 1 — SIX DROPLETS SHIPPED, TWO `BLOCKED` RESULTS THAT WERE THE RIGHT
+>   ANSWER. GATED AND PUSHED (`8a68e3fd`); CI run `33694439457` green.** Shipped: `D25-REDACT` (manual redacting `Debug` closes a
 >   credential leak on `HarnessProfile`/`SpawnRequest`, reproduced in BOTH debug forms before repair),
 >   `D25-CRED` (`hylla-runtime::run::with_resolved_api_key` — the MECHANISM only, see below),
 >   `HS-2` (a failing spawned agent now surfaces its own stderr on a bounded self-announcing carrier —
