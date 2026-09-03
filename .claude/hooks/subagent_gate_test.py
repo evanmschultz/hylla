@@ -640,6 +640,31 @@ CASES = [
      "((cd crates && tee ../HYLLA.md))", BUILD, "DENY-MECHANISM"),
     ("a cd inside a subshell binds the segments after it",
      "(cd crates); tee HYLLA.md", BUILD, "DENY-MECHANISM"),
+    # --- the KEYWORD spelling of a function, which carries no paren at all, so
+    # the case above proves the word-SPLITTER and proves nothing about the
+    # keyword logic. The name is the head's operand, not a command word;
+    # yielding it CLOSED command position and `{` is not punctuation, so the
+    # body was never examined. Measured ALLOWING against the real hook.
+    # RED-BEFORE / GREEN-AFTER.
+    ("a function body behind the KEYWORD spelling — THE MEASURED BYPASS",
+     "function f { tee HYLLA.md; }", BUILD, "DENY-MECHANISM"),
+    ("an in-place edit behind the keyword spelling",
+     "function f { sed -i s/a/b/ HYLLA.md; }", BUILD, "DENY-MECHANISM"),
+    ("both spellings at once", "function f() { tee HYLLA.md; }", BUILD,
+     "DENY-MECHANISM"),
+    ("a subshell body behind the keyword spelling",
+     "function f ( tee HYLLA.md )", BUILD, "DENY-MECHANISM"),
+    ("a keyword function nested in a loop body",
+     "for x in 1; do function f { tee HYLLA.md; }; done", BUILD,
+     "DENY-MECHANISM"),
+    # `coproc`'s name is OPTIONAL, so both spellings must reach the body: read
+    # off the head alone, the named form hides it and the bare form has its
+    # command word swallowed as a name.
+    ("a named coproc body", "coproc c { tee HYLLA.md; }", BUILD,
+     "DENY-MECHANISM"),
+    ("a bare coproc command", "coproc tee HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a coproc body with no name", "coproc { tee HYLLA.md; }", BUILD,
+     "DENY-MECHANISM"),
     # The guards: re-splitting must not refuse the work builders exist to do,
     # and a paren-bearing segment is ordinary in a build lane.
     ("a subshell running cargo", "(cargo check -p hylla-model)", BUILD, "ALLOW"),
@@ -658,6 +683,19 @@ CASES = [
     ("a loop body of subshells still builds",
      "for p in a b; do (cargo check -p $p); done", BUILD, "ALLOW"),
     ("a function defined to build", "f() { cargo check; }", BUILD, "ALLOW"),
+    ("a keyword function defined to build",
+     "function f { cargo check; }", BUILD, "ALLOW"),
+    ("a keyword function writing outside the repo",
+     f"function f {{ tee {SCRATCH}/out.txt; }}", BUILD, "ALLOW"),
+    ("a coproc running cargo", "coproc cargo check -p hylla-model", BUILD,
+     "ALLOW"),
+    # A reserved word is reserved in COMMAND position only; anywhere else it is
+    # an ordinary argument. Reopening position on the word itself would refuse
+    # these, and a gate that refuses ordinary work is routed around.
+    ("`function` as an argument is not a keyword",
+     "rg -n function .claude/hooks", BUILD, "ALLOW"),
+    ("a loop variable named for a mutator is not one",
+     "for coproc in a b; do echo $coproc; done", BUILD, "ALLOW"),
     # Each non-builder unconfined persona is named LITERALLY: confining one by
     # omission disables the work it is assigned. cas_probe executes GF-P1.
     ("cas_probe runs python3", "python3 -B probe.py", "cas_probe", "ALLOW"),
@@ -1226,6 +1264,14 @@ CASES = [
      "if false; then true; elif true; then git push; fi", BUILD, "DENY"),
     ("case arm hiding git push", "case x in x) git push;; esac", BUILD, "DENY"),
     ("function body hiding git push", "f() { git push; }", BUILD, "DENY"),
+    # The paren spelling above is caught by the word-SPLITTER, so it says
+    # nothing about the keyword one, which carries no paren.
+    ("keyword function body hiding git push — THE MEASURED BYPASS",
+     "function f { git push; }", BUILD, "DENY"),
+    ("keyword function body hiding a mutating gh",
+     "function f { gh pr merge 1; }", BUILD, "DENY"),
+    ("coproc body hiding git push", "coproc c { git push; }", BUILD, "DENY"),
+    ("bare coproc running git push", "coproc git push", BUILD, "DENY"),
     ("subshell nested in a loop body",
      "for f in x; do (git push); done", BUILD, "DENY"),
     ("brace group after &&", "true && { git push; }", BUILD, "DENY"),
@@ -1245,6 +1291,8 @@ CASES = [
      "for b in a; do git log --oneline; done", BUILD, "ALLOW"),
     ("read-only git in an if-then — GREEN/GREEN control",
      "if true; then git diff; fi", BUILD, "ALLOW"),
+    ("read-only git in a keyword function — GREEN/GREEN control",
+     "function f { git status; }", BUILD, "ALLOW"),
     # The separators must still SPLIT. Trading a construct hole for a separator
     # hole is not a fix, so each is asserted in both directions.
     ("pipe still splits, read side", "git status | head", BUILD, "ALLOW"),
@@ -1536,7 +1584,29 @@ def _names_real_error(agent_type):
     return (got + ("+named" if "AttributeError" in reason else "+MUTE"), reason)
 
 
+def _keyword_partition():
+    """Every reserved word classed EXACTLY once.
+
+    SHELL_KEYWORDS is derived from the union, so coverage holds by
+    construction and only overlap can go wrong — and an overlap is silent:
+    the word keeps working while the class that decides it depends on read
+    order. Ranging over the partition is the whole fix, so a word in two
+    classes, or in none, is the defect this asserts against.
+    """
+    parts = [gate.KEYWORDS_BEFORE_COMMAND, gate.KEYWORDS_NAME_THEN_COMMAND,
+             gate.KEYWORDS_BEFORE_WORDS, gate.KEYWORDS_AFTER_COMMAND]
+    counts = {w: sum(w in p for p in parts) for w in gate.SHELL_KEYWORDS}
+    off = {w: c for w, c in counts.items() if c != 1}
+    if off:
+        return "MULTI", repr(off)
+    if sum(len(p) for p in parts) != len(gate.SHELL_KEYWORDS):
+        return "MULTI", "union size disagrees with the parts"
+    return "ONCE", ""
+
+
 EXTRA = [
+    ("every reserved word is classed exactly once", _keyword_partition,
+     "ONCE"),
     # --- fail-CLOSED on internal error, for EVERY subagent ---
     ("injected internal error DENIES for a confined persona",
      lambda: _invoke(json.dumps(_payload(

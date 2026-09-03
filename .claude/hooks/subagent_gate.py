@@ -1516,11 +1516,35 @@ def _skip_wrapper(tokens, i: int):
 # §1 rules out — those fail because their complement (`python3.13`, `perl5.34`)
 # is open. It is honoured only in COMMAND position, exactly as the shell
 # honours it, so `grep -r git .` keeps `git` an argument.
-SHELL_KEYWORDS = frozenset({
-    "!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else",
-    "esac", "fi", "for", "function", "if", "in", "select", "then", "until",
-    "while",
+#
+# PARTITIONED BY WHAT MAY FOLLOW, because the four classes are read differently
+# and a keyword judged by the wrong class either hides a command or invents one.
+# SHELL_KEYWORDS is DERIVED from the partition, so a reserved word added later
+# lands in exactly one class by construction and cannot join the set unclassed.
+
+# A command may follow, so the parser stays in reserved-word position.
+KEYWORDS_BEFORE_COMMAND = frozenset({
+    "!", "{", "do", "elif", "else", "if", "then", "until", "while",
 })
+# A NAME, then a COMPOUND COMMAND. THE BYPASS LIVED HERE: the name is not a
+# command word, but it was yielded as one, which CLOSED command position — and
+# nothing reopens it, since a keyword is a keyword only in reserved-word
+# position and `{` is not punctuation. So `function f { tee HYLLA.md; }` walked
+# past its own body while the paren spelling was refused by the word-splitter.
+KEYWORDS_NAME_THEN_COMMAND = frozenset({"coproc", "function"})
+# A NAME or a WORD LIST, never a command — a loop variable and a case pattern
+# stand here, so treating one as a command position invents a command word out
+# of data and refuses ordinary work.
+KEYWORDS_BEFORE_WORDS = frozenset({"[[", "case", "for", "in", "select"})
+# Terminators. They close a construct; what follows is a separator, which
+# `split_segments` already ends the segment on.
+KEYWORDS_AFTER_COMMAND = frozenset({"]]", "}", "done", "esac", "fi"})
+SHELL_KEYWORDS = (KEYWORDS_BEFORE_COMMAND | KEYWORDS_NAME_THEN_COMMAND
+                  | KEYWORDS_BEFORE_WORDS | KEYWORDS_AFTER_COMMAND)
+# What a NAME_THEN_COMMAND head's body opens with. `coproc`'s name is OPTIONAL,
+# so the body decides whether a name stands there at all: without this test
+# `coproc tee HYLLA.md` would have its command word swallowed as a name.
+COMPOUND_OPENERS = frozenset({"(", "{"})
 # Metacharacters, so they break a word wherever they stand and open a command
 # position even mid-token: `f()` is three tokens to the shell and one to shlex.
 CMD_POS_PUNCT = frozenset({"(", ")"})
@@ -1603,6 +1627,17 @@ def command_word_indices(tokens):
     unenumerated nesting resolve: a subshell inside a loop body, a brace group
     after `&&`, a function body, all reduce to the same question of whether the
     parser is currently expecting a command.
+
+    ONLY punctuation reopens a CLOSED position, and that is the shell's own
+    rule rather than a gap: a reserved word is reserved in command position and
+    is an ordinary argument anywhere else, so `echo do git push` runs echo.
+    Reopening on a keyword here refuses that, and a gate that refuses ordinary
+    work is routed around. Position is reopened where the SHELL reopens it —
+    past a NAME_THEN_COMMAND head, whose name never closed it in the first
+    place.
+
+    Separators need no entry: `split_segments` cuts on `;`, `&&`, `||`, `&`,
+    `|` and newline, so each starts a fresh segment with position already open.
     """
     i, n, at_cmd = 0, len(tokens), True
     while i < n:
@@ -1622,6 +1657,13 @@ def command_word_indices(tokens):
             return
         if tokens[k] in CMD_POS_PUNCT or tokens[k] in SHELL_KEYWORDS:
             i = k + 1
+            # The head's NAME is data, so it is consumed WITH the head and
+            # command position survives into the body. Read from the body's
+            # opener rather than from the head's spelling: an optional name is
+            # present only when a compound command follows it.
+            if (tokens[k] in KEYWORDS_NAME_THEN_COMMAND
+                    and tokens[k + 2:k + 3] and tokens[k + 2] in COMPOUND_OPENERS):
+                i = k + 2
             continue
         yield k
         i, at_cmd = k + 1, False
