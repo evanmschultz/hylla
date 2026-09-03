@@ -1958,7 +1958,8 @@ mod tests {
     /// RESIDUAL, open: a guard site and its fixture cause column are two hand
     /// written spellings of one pairing, reconciled against each other — so
     /// editing ONE of them reddens, while editing BOTH to agree passes. This
-    /// declaration covers the cause INVENTORY, never that pairing.
+    /// declaration covers the cause INVENTORY, and that pairing sits outside
+    /// it.
     macro_rules! unusable_boundary {
         ($($variant:ident => $tag:literal, $body:literal;)+) => {
             #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2046,7 +2047,7 @@ mod tests {
         );
         let cut = src[..at].rfind('\n').map_or(0, |nl| nl + 1);
         // `///` and `//!` are read by the span scanner exactly as `//` is, so the
-        // slashes and an inner-doc bang are marker, never prose to discard.
+        // slashes and an inner-doc bang are marker rather than prose to discard.
         let in_comment = src[cut..at].trim_start().strip_prefix("//").map(|rest| {
             let slashes = rest.trim_start_matches('/');
             slashes.strip_prefix('!').unwrap_or(slashes)
@@ -2123,6 +2124,11 @@ mod tests {
     /// [`UnusableBoundary::MidLine`] (`fabricated_left_of_token.rs`), and a
     /// declaration with only whitespace above it as
     /// [`UnusableBoundary::NoProseAbove`] (`first_line.rs`).
+    ///
+    /// The bang sits AFTER the slash run. A slash to its right survives the
+    /// strip and reads as prose, so that spelling is refused as
+    /// [`UnusableBoundary::MidLine`] (`bang_before_slashes.rs`) — which is why
+    /// the axis has row `"///! "` and no row for the reverse order.
     const ACCEPTED_BOUNDARY_FORMS: &[&str] = &[
         "// ",
         "/// ",
@@ -2196,6 +2202,11 @@ mod tests {
         (
             "fabricated_left_of_token.rs",
             "pub fn shipped() {}\n// see `hylla_bogus` HYLLA_DOC_SCAN_END why\n",
+            UnusableBoundary::MidLine,
+        ),
+        (
+            "bang_before_slashes.rs",
+            "pub fn shipped() {}\n//!/ HYLLA_DOC_SCAN_END\n",
             UnusableBoundary::MidLine,
         ),
         (
@@ -2296,8 +2307,22 @@ mod tests {
     /// Read off the seam's own bytes, so a table that stops being walked stops
     /// licensing prose quantified over it, and a table newly walked starts
     /// licensing it — no second list to keep in step.
+    ///
+    /// Lines inside a `/* … */` comment are dropped: a commented-out walk
+    /// iterates nothing, so it may license nothing. The depth counter reads the
+    /// two tokens textually, so either of them written inside a string literal
+    /// moves it.
     fn walked_domains(seam: &str) -> Vec<&str> {
-        seam.lines()
+        let mut depth = 0usize;
+        let mut live = Vec::new();
+        for line in seam.lines() {
+            if depth == 0 {
+                live.push(line);
+            }
+            let (opened, closed) = (line.matches("/*").count(), line.matches("*/").count());
+            depth = (depth + opened).saturating_sub(closed);
+        }
+        live.into_iter()
             .filter_map(|l| l.trim().strip_prefix("for "))
             .filter_map(|rest| rest.split(" in ").nth(1))
             .map(|domain| domain.trim_end_matches('{').trim())
@@ -2327,6 +2352,30 @@ mod tests {
         out
     }
 
+    /// The paragraph cut at a period that closes a sentence: one followed by
+    /// whitespace, or one ending the paragraph.
+    ///
+    /// The unit a quantifier and the reference licensing it must share. The
+    /// period inside `first_line.rs` is followed by a letter, so a filename
+    /// does not cut; an abbreviation spelled with a trailing space would.
+    fn sentences(paragraph: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        for (at, _) in paragraph.match_indices('.') {
+            let end = at + 1;
+            let next = paragraph[end..].chars().next();
+            if next.is_none_or(char::is_whitespace) {
+                out.push(paragraph[start..end].trim());
+                start = end;
+            }
+        }
+        let tail = paragraph[start..].trim();
+        if !tail.is_empty() {
+            out.push(tail);
+        }
+        out
+    }
+
     /// True when `word` occurs in `haystack` bounded by non-alphanumerics, so
     /// `all` does not read out of `really` nor `any` out of `company`.
     fn contains_word(haystack: &str, word: &str) -> bool {
@@ -2342,25 +2391,35 @@ mod tests {
     /// some BY CONSTRUCTION — writing a universal is the default when
     /// documenting a predicate, so the sweep is not an oracle. This is.
     ///
-    /// A quantifier is licensed by binding it to a domain [`walked_domains`]
-    /// resolves: prose backticking a table a test walks quantifies over ROWS,
-    /// which the row-reconciliation tests already check, rather than over the
-    /// predicate's inputs, which nothing checks. So the seam keeps its true
-    /// table-quantified sentences and loses the rest.
+    /// A quantifier is licensed by a domain [`walked_domains`] resolves,
+    /// backticked in the quantifier's OWN [`sentences`] unit: prose backticking
+    /// a table a test walks quantifies over ROWS, which the row-reconciliation
+    /// tests already check, rather than over the predicate's inputs, which
+    /// nothing checks. So the seam keeps its true table-quantified sentences and
+    /// loses the rest.
     ///
-    /// RESIDUAL, open: the vocabulary is a closed word list, so a universal
-    /// spelled outside it is invisible here — the quantifier-free completeness
-    /// claim is the shape that reached this seam. Panic bodies inside the
-    /// [`unusable_boundary!`] invocation are string literals rather than
-    /// comment lines, so they are unscanned too.
+    /// The sentence IS the association. Inside it the tie is CO-OCCURRENCE, not
+    /// a parse of what the quantifier ranges over — nothing here reads scope.
+    ///
+    /// RESIDUAL, open, and NOT enumerable — what follows is the known part.
+    /// The vocabulary is a closed word list, so a universal spelled outside it
+    /// is invisible, and the quantifier-free completeness claim is the shape
+    /// that reached this seam. Only a line OPENING `//` is prose to this scan,
+    /// so string literals — panic bodies inside the [`unusable_boundary!`]
+    /// invocation, assertion messages — the interior of a block comment, and a
+    /// comment trailing code go unread. Prose outside the seam markers is
+    /// ungoverned, this docstring included. And a sentence naming a walked table
+    /// for an unrelated reason licenses whatever else it quantifies over.
     #[test]
     fn the_seams_prose_quantifies_universally_only_over_a_domain_a_test_walks() {
+        // An ENUMERATION, and the guard reaches no further than it does.
         const VOCABULARY: &[&str] = &[
             "every",
             "all",
             "any",
             "always",
             "none",
+            "never",
             "specifies",
             "specified",
             "specification",
@@ -2379,15 +2438,17 @@ mod tests {
             paragraphs.len()
         );
         for paragraph in paragraphs {
-            let lowered = paragraph.to_lowercase();
-            let Some(word) = VOCABULARY.iter().find(|w| contains_word(&lowered, w)) else {
-                continue;
-            };
-            assert!(
-                backticked_spans(&paragraph, "").any(|span| domains.contains(&span)),
-                "`{word}` quantifies over the predicate, not over a table any \
-                 test walks ({domains:?}); state it as rows or drop it: {paragraph}"
-            );
+            for sentence in sentences(&paragraph) {
+                let lowered = sentence.to_lowercase();
+                let Some(word) = VOCABULARY.iter().find(|w| contains_word(&lowered, w)) else {
+                    continue;
+                };
+                assert!(
+                    backticked_spans(sentence, "").any(|span| domains.contains(&span)),
+                    "`{word}` quantifies over the predicate, not over a table any \
+                     test walks ({domains:?}); state it as rows or drop it: {sentence}"
+                );
+            }
         }
     }
 
