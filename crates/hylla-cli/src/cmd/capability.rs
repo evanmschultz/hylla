@@ -43,9 +43,9 @@ pub struct MintArgs {
 /// [`common::resolve_dirs`], the SOLE env reader — never `std::env` here), prints
 /// the token on stdout and returns it.
 ///
-/// Prints the BARE token, so the line feeds `hylla workflow run --capability`
-/// verbatim; a decorated line would have to be edited, and an operator editing a
-/// secret by hand is how it reaches a shell history.
+/// Prints the BARE token so the line feeds `hylla workflow run --capability`
+/// verbatim, with no editing step. Ergonomics only — the format buys NO
+/// containment: the very next command carries the token in argv.
 ///
 /// ONE admission row per workflow id: a second mint is a loud
 /// `AuditError::RunAlreadyExists`, never a silent second credential for one run.
