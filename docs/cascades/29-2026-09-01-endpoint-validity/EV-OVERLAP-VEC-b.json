@@ -1,0 +1,48 @@
+{
+  "id": "EV-OVERLAP-VEC-b",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the non-overlap universal rests on caller discipline and nothing structural holds it",
+  "objective": "A CROSS-FAMILY SOL LENS SUPPORTED THE UNCONSTRUCTIBLE CLAIM, AND DID IT TO THE RIGHT STANDARD -- IT ATTEMPTED THE CONSTRUCTION RATHER THAN CONFIRMING THAT KNOWN ROUTES ARE BLOCKED. Production seeded a closed window, reopening the node strictly INSIDE it failed with CasDrift naming both intervals, the enumerated rows were unchanged, and reopening at the legal boundary produced ABUTTING rather than overlapping windows. THE CLAIM HOLDS. WHAT DOES NOT HOLD IS THE EVIDENCE STRUCTURE, AND THAT IS WHAT THIS DROPLET IS FOR. THE MAJOR: the shipped 76-line test module is a meaningful DEPENDENCY LOCK -- it catches missing or wrong structural embedding retirement, removal or weakening of the sibling node-overlap guard, and rejection or mis-stamping of ordinary boundary re-embedding -- but IT IS NOT A UNIVERSAL TEST. It does not exercise migration, candidate application, checkpoint abandonment, promotion, error rollback, or an independent-handle close-open interleaving. THE LENS STATED THE CONSEQUENCE PLAINLY: THIS ENTIRE TEST MODULE COULD PASS WHILE ANOTHER PRODUCTION ROUTE GENUINELY PERMITTED OVERLAP. The universal is supported by a STATIC MUTATION AND CALLER INVENTORY, retained at docs/evidence/EV_OVERLAP_VEC_SOL_FALSIFICATION.txt, NOT by the test. THE MINOR THAT MAKES IT FRAGILE: THERE IS NO SCHEMA-LEVEL NON-OVERLAP GUARANTEE. The only uniqueness rule is a composite primary key INCLUDING version_start, which PERMITS overlapping rows with different starts; there is no interval CHECK, no exclusion constraint, and no unique partial index over open rows. The ANN expression index is not an integrity constraint. So the property rests entirely on CALLER DISCIPLINE, transaction serialization, and the node-window guard -- and a future route added by someone who has not read the inventory would break it with nothing structural to catch them. THIS DROPLET DOES NOT PRESCRIBE THE REMEDY. Weigh at least: a unique partial index over open rows per key, which is cheap and structural but constrains only the open head; a route-ranging test that exercises the six unexercised paths; promoting the inventory into a durable in-repo artifact the next reader can re-run; or something better. RULE, AND STATE WHAT YOUR CHOICE DOES NOT COVER. RE-DERIVE every coordinate; all are hints.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "A RULING IS MADE AND ITS BLIND SPOT IS NAMED. Whatever you choose, state explicitly which of the six unexercised routes it does and does not cover: migration, candidate application, checkpoint abandonment, promotion, error rollback, and independent-handle close-open interleaving. REFUTING OBSERVATION: a remedy presented without saying what it misses.",
+    "THE EVIDENCE FOR THE UNIVERSAL IS RE-RUNNABLE BY THE NEXT READER. Today it exists only as one lens verdict in docs/evidence/. Whether by a test, a checked-in inventory command, or a structural constraint, a future maintainer must be able to RE-ESTABLISH the property rather than trust a retained transcript. REFUTING OBSERVATION: the only evidence remaining a prose artifact.",
+    "GUARD, may only say NO: the existing 76-line test module is NOT weakened or deleted. It is a genuine dependency lock on three specific regressions and it keeps that job. REFUTING OBSERVATION: any removed or loosened assertion in it.",
+    "GUARD, may only say NO: if you add a schema-level constraint, it must not reject a LEGAL abutting pair. The lens measured that reopening at the boundary correctly yields two rows, closed-then-open, sharing an endpoint. REFUTING OBSERVATION: an abutting pair newly refused.",
+    "GUARD, may only say NO: no count(*) and no bare SELECT 1 existence probe is used as evidence about this table. Both were MEASURED on 2026-09-02 to take the same covering-index plan, and this table carries the expression index that makes that a false zero. Enumerate ordered rows through the library connection, as the lens did. REFUTING OBSERVATION: either form appearing as an oracle.",
+    "GUARD, may only say NO: whatever prose you write survives a universal-word sweep -- only, every, never, no, all, the same -- checked against the code. NINE false-guarantee sentences have been found in this codebase, and a claim of UNCONSTRUCTIBLE is the strongest universal there is."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql with NO filter, counts BEFORE and AFTER. Baseline 415 passed, 0 skipped, measured by the lens.",
+    "FALSIFIER, MUST GO RED, MUTATING PRODUCTION NOT THE TEST: whatever you ship, name and run the mutation that reintroduces the hazard it prevents. If you add a structural constraint, remove it and confirm an overlapping pair becomes insertable. If you add route coverage, break ONE route and confirm only that route reddens.",
+    "RE-RUN THE LENS CONSTRUCTION ATTEMPT and confirm it still fails the same way: seed a closed window, reopen the node STRICTLY INSIDE it, and confirm CasDrift naming both intervals; then reopen at the legal boundary and confirm the result is ABUTTING, not overlapping. That is the live proof of the claim and it should be re-derived, not inherited.",
+    "SCHEDULING: this crate is a dependency of hylla-cli and hylla-mcp. Do not start while any agent is running either of those suites; the orchestrator owns that ordering.",
+    "cargo clippy -p hylla-storage-libsql --all-targets --all-features -- -D warnings, and cargo fmt -p hylla-storage-libsql -- --check. Capture EACH exit status on its OWN line with NOTHING after the command."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

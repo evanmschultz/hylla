@@ -1,0 +1,53 @@
+{
+  "id": "HS-6",
+  "cascade": "HS",
+  "parent": "HS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "rule the CAS retry-budget conflict that HS-5 could not resolve",
+  "objective": "HS-5 SHIPPED WITH A NAMED RESIDUAL AND ESCALATED IT CORRECTLY. Two contended settings.db writes are deliberately left bare -- trust.rs:415 (TOFU compare-and-swap) and trust.rs:430 (refcount bump) -- with the reason recorded in code at trust.rs:407-410. Both sit inside trust_acquire_first_write, whose own RESERVE_ACQUIRE_MAX_ATTEMPTS is 16. Wrapping them in execute_with_lock_retry (LOCK_RETRY_MAX_ATTEMPTS 8) makes worst-case statement executions 16 x 8 = 128 -- the exact PRODUCT that HS-5 no-product guard forbids, and a guard may only say NO. THE ORACLE AND THE GUARD CANNOT BOTH HOLD HERE; that is a PLANNING DEFECT IN HS-5, not a builder failure. This droplet exists to DECIDE, with an executed observation behind the decision. Candidate resolutions, none pre-blessed: (a) a SHARED attempt budget threaded through both loops, which HS-5 was explicitly forbidden from inventing because it merges two policies; (b) accept 128 as bounded and prove the wall-clock ceiling is acceptable; (c) restructure so the CAS loop retries the TRANSACTION rather than the statement, making the executor redundant at these two sites; (d) ratify the bare sites permanently under HYLLA.md section 2.9 tier three as an honestly-labelled exception naming exactly what it misses. MEASURE BEFORE CHOOSING: derive the actual worst-case wall clock from cooperative_lock_backoff, do not reason about 128 as if it were a duration. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/trust.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A RULING IS MADE AND DEFENDED WITH A MEASUREMENT. The chosen resolution among (a) shared budget, (b) accept the product, (c) retry the transaction, (d) ratify bare under section 2.9 tier three, is stated with the WALL-CLOCK worst case DERIVED FROM cooperative_lock_backoff -- not reasoned about as a bare count. REFUTING OBSERVATION: a decision argued from the number 256 without a duration behind it.",
+    "THE FALSE UNIVERSAL AT trust.rs:407-410 IS GONE. The comment must name the LOOP, not the CRATE. As written it says these are the crate only unwrapped contended writes, which is byte-false. REFUTING OBSERVATION: any surviving sentence asserting crate-wide scope.",
+    "GUARD, may only say NO: if the residual stays bare, its label names WHAT IT MISSES rather than asserting nothing is missed. That is the difference between a section 2.9 tier-three exception and a false-guarantee comment. REFUTING OBSERVATION: a label a reader could take as a completeness claim.",
+    "GUARD, may only say NO: no new retry policy, classifier or backoff. LOCK_RETRY_MAX_ATTEMPTS stays the sole production ceiling whatever is decided. REFUTING OBSERVATION: a second bound in production.",
+    "GUARD, may only say NO: settings.rs and harness.rs stay UNMODIFIED. HS-4 contract locks and the DL-164 secret-name tests are byte-frozen. REFUTING OBSERVATION: either file in the diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings, NO filter, counts BEFORE and AFTER. Baseline 152 passed, 0 skipped.",
+    "FALSIFIER, MUST GO RED, MUTATING PRODUCTION NOT THE TEST: whatever resolution you choose, name and run the mutation that reintroduces the hazard it prevents. If you ratify the sites bare under (d), the falsifier is instead a test proving the CAS loop STILL SURFACES a busy lock loudly rather than swallowing it -- mutate it to swallow and confirm red. A ruling with no red behind it is an opinion.",
+    "DERIVE THE WALL CLOCK: sum cooperative_lock_backoff over the real attempt range and report the worst-case duration, not just the execution count. Capture each exit status on its OWN line with NOTHING after the command; PIPESTATUS is empty in this shell, so redirect to a log and read it back.",
+    "cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings, and cargo fmt -p hylla-settings -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-03T02:42:09Z",
+      "author": "orchestrator",
+      "body": "POST-QA, BOTH HS-5 LENSES. THIS DROPLET NOW ALSO OWNS NARROWING THE FALSE UNIVERSAL AT trust.rs:407-410 -- \"the crate only contended writes NOT under the shared lock retry\" is byte-false, there are THIRTEEN not two, and both lenses flagged it independently. Owed REGARDLESS of how the residual resolves, because it is a false-guarantee comment in production bytes that will stop the next sweep. ALSO: THE PRODUCT IS 256, NOT 128 -- the builder undercounted, there are TWO wrapped statements inside the 16-iteration loop, so worst case is 16 x (8+8). The undercount STRENGTHENS the objection. The loop is genuinely re-enterable (retries on a trusted-plus-claimable classify at trust.rs:454-459), so the product is REACHABLE, not hollow. Re-derive both before acting."
+    }
+  ],
+  "outcome": null
+}

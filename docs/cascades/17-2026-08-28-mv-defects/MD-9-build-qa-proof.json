@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-9",
   "objective": "Grade MD-9 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE SET OF TABLES ASSERTED ROWLESS EQUALS THE COMPLETE SET THE SCHEMA CREATES. Rowlessness over a hand-listed subset is the staleness this node exists to kill: a table added later is silently unchecked. Read the schema, compare the sets, and FAIL on any difference in either direction.\n  2. THE ROW COUNTS ARE READ THROUGH libsql AND ARE CORRECT UNDER BOTH ANALYZE STATES. DL-192 measured the external sqlite3 binary returning 0 and then 2 for the same rows on node_embeddings, because an empty-b-tree expression index gets chosen as covering - so the observable is that the assertion holds after an explicit ANALYZE as well as before. A count that flips with planner state is not a residue proof. FALSIFIER: running ANALYZE and watching the assertion change.\n  3. THE TYPED CorpusWidthUnresolved ASSERTION AND THE settings.db ABSENCE ASSERTION SURVIVE UNMODIFIED. Modifying an existing assertion to accommodate a new one is how a residue proof stops proving anything.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-9"

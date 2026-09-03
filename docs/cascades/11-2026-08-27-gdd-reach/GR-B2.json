@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the lsp module doc names the legs the gate actually covers",
   "objective": "The LSP gate's universal over-claim is retracted in the PLAN but still SHIPPED in Rustdoc. crates/hylla-cli/src/cmd/lsp.rs:4-5 states that without this surface 'every code-language GDD edit stays refused by the MCP lsp-unavailable gate'. That is false: the gate covers CONTENT-LANDING legs only - edit_region and the create_file/move_file DESTINATION - while delete_file and a move's SOURCE are explicitly UNAFFECTED, stated in the tool's own description at crates/hylla-mcp/src/tools/gdd.rs:1729. A module doc that overstates a gate teaches every future reader, and every summary Hylla generates from these bytes, that a refusal covers cases it does not. Correct the doc to what the gate does; change no behaviour. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE, NEVER A FACT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "NO-OP: ACCEPTANCE ALREADY SATISFIED AT HEAD, ZERO BYTES CHANGED. The premise was DEAD before dispatch -- the correction landed in commit 14f2d36f two days earlier, as a +5/-2 hunk on crates/hylla-cli/src/cmd/lsp.rs. The builder re-derived BOTH halves rather than editing on the strength of the brief, and correctly made NO EDIT. git show f72d8790 carries the false sentence at :4-5 (\"so every code-language GDD edit stays refused by the MCP lsp-unavailable gate that reads it\"); git diff and git status on that path are both EMPTY at HEAD. CURRENT TEXT AT lsp.rs:4-8 names the gated legs explicitly -- edit_region and the create_file/move_file DESTINATION -- and states that removal legs (delete_file, a move_file SOURCE) vacate a path instead of landing bytes, make no structural claim, and are NOT gated. THE CONTRADICTING PRODUCTION DESCRIPTION IS WHERE THE RECORD SAID, gdd.rs:1729, and the two partitions now match LEG FOR LEG with none missing or mis-sided. Corroborated by the gate own rustdoc at gdd.rs:3730-3735 and by two named tests, gdd.rs:9838 tools_gdd_delete_file_on_text_path_is_not_lsp_gated and gdd.rs:9877 tools_gdd_move_file_destination_missing_code_lsp_refuses_source_untouched. Executed: cargo nextest -p hylla-cli -E test(lsp) = 6 passed, 137 skipped, EXIT 0; cargo fmt --check EXIT 0. THE BUILDER ALSO SUPPLIED THE READING-FALSIFIER THE CLAUSE NEEDS, since a doc has no runtime oracle: the over-claim RETURNS if a future edit drops the CONTENT-LANDING qualifier from :5, or deletes the :6-8 removal-legs sentence leaving only the gated half (which reads as exhaustive by omission -- the exact original failure mode), or adds a fourth content-landing leg to the gdd.rs gate without adding it at lsp.rs:5-6. NOTHING IN THE BUILD ENFORCES THAT CORRESPONDENCE: the two texts are unlinked prose, and lsp_gate_lifts_e2e.rs proves the GATE behaviour, not the DOC agreement with it. That residual is real and is NOT closed by this node. ORCHESTRATOR DEFECT RECORDED: I dispatched without re-deriving the premise at HEAD. Checking blockers and seals is not enough -- a PENDING droplet premise can be killed by any commit landing after it was minted."
+    ],
+    "ts": "2026-09-03T03:00:19Z"
+  }
 }

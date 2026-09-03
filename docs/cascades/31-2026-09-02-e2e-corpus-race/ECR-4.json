@@ -9,7 +9,9 @@
   "objective": "A REAL, MEASURED, UNATTRIBUTED FLAKE. Five full e2e runs after ECR-1 produced four green at 115 passed / 68 skipped and ONE RED: graph.spec.ts node-detail panel at desktop-1280x800, with three tests not run. The spec passes 3 of 3 in isolation and is the slowest in the suite at roughly 24 seconds. ECR-1 added THREE concurrent POST /ingest writes, one per viewport project, each 442 nodes into the single shared in-memory corpus, running in parallel with it -- a plausible contention contributor on exactly the shared-mutable-corpus surface cascade 31 exists to police. THE FALSIFICATION LENS DID NOT ASSERT CAUSATION AND NEITHER DO I: it could not run the parent-commit control because QA personas hold no write tool, so attribution is UNKNOWN. THIS PROBE EXISTS TO ATTRIBUTE IT, NOT TO ASSUME IT. It is RISKY because the honest answer may be that cascade 31 traded one flake for another, and because the error text was never captured -- the failure did not recur across three further attempts, so the probe must be prepared to report that it could not reproduce rather than to manufacture a cause.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-20-build-qa-proof"
+  ],
   "paths": [
     "app/tests/e2e/graph.spec.ts"
   ],

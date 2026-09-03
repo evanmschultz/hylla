@@ -1,0 +1,37 @@
+{
+  "id": "MD-9c-build-qa-falsification",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for MD-9c",
+  "objective": "DL-213 droplet QA. Grade MD-9c against its OWN record and the REAL BYTES at HEAD. It repaired a CONFORMANCE defect: serve.rs previously probed with a constant-selecting SELECT 1, while vector.rs:1093-1104 and HYLLA.md:931 both require naming a real column. THE BUILDER CORRECTED THE ORCHESTRATOR BRIEF AND THE CORRECTION LOOKS RIGHT -- VERIFY IT: the brief suggested SELECT rowid, and the builder REJECTED rowid because SQLite index entries CARRY the rowid, so an expression index would still cover it, making rowid nominally a name and materially not the rule. It instead reads the FIRST DECLARED COLUMN out of PRAGMA table_info. Check that reasoning and that the chosen column is always non-null and always present. THE HEADLINE MEASUREMENT IS THE THING TO GRADE HARDEST, because it partly undercuts the droplet own motivation and the builder reported it anyway: ON LIBSQL, NAMING A COLUMN DOES NOT MOVE THE PLAN. It measured EXPLAIN QUERY PLAN pre- and post-ANALYZE, three forms per table, and got IDENTICAL plans in every cell -- on all ten residue tables AND on a synthetic vector-shaped table carrying a libsql_vector_idx expression index with one real row, where the row was FOUND in every form and state. That agrees with vector.rs:1100 own parenthetical that stock sqlite3 exhibits the false zero while libsql 0.9.30 does not. CONFIRM THE MEASUREMENT AND THE CONCLUSION DRAWN FROM IT: the droplet is a CONFORMANCE repair to a reviewed rule, NOT a behaviour fix, and the hazard is LATENT rather than live. Check the docstring says exactly that and claims no more. ALSO VERIFY: no count( appears anywhere, including that the builder deliberately rewrote its own citation to avoid the literal while keeping the citation meaningful; the shadow filter, the five-suffix set and the spelling work from MD-9b are byte-unchanged; the three pre-existing assertions are byte-unchanged; the enumeration now names node_embeddings_vec_idx_shadow and explains that it carries no vtab prefix; and the temporary measurement tests were removed byte-for-byte. Sweep all new prose for only, every, never, no, all, the same -- TEN false-guarantee sentences have been found in this codebase.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-9c"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-9c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

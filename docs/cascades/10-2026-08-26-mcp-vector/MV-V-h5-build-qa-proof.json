@@ -1,0 +1,45 @@
+{
+  "id": "MV-V-h5-build-qa-proof",
+  "cascade": "MV",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MV-V-h5",
+  "objective": "DL-213 droplet QA. Grade MV-V-h5 against its OWN record and the REAL BYTES at HEAD (lib.rs carries uncommitted work by design). IT MADE A RULING I DELIBERATELY LEFT OPEN, and the ruling plus its stated costs are the primary thing to grade. It chose ENFORCE POSITION AND ACCEPT CHURN: the anchor check is now an assert_eq on wire_name_spans(prose).last() equalling the deepest, where wire_name_spans filters backticked_spans to hylla_-prefixed spans. FOUR COSTS ARE STATED: churn when a new hylla_ span lands below an anchor; no single-deletion detection for middle spans; an explicit REJECTION of restoring a floor, on the grounds that a floor decay is SILENT and advertises a detection it stops having; and a disclosed residual that non-hylla_ spans below the anchor stay unguarded, rejecting last() over ALL backticked spans because the crate-name-resemblance spans would then churn on any backticked word. VERIFY EACH COST IS REAL AND EACH REJECTION IS SOUND. THE SECOND THING TO GRADE IS AN HONEST NEGATIVE RESULT THAT CHANGED THE DESIGN, and it directly answers a criticism the h4 lens made: the first over-match red went GREEN at 478 passed, because every negative case was ALSO rejected by the module clause, so the widening was MASKED -- and the builder states that a clean git diff between reds would have HIDDEN that. It then rewrote the negative arm so each pair isolates ONE clause: three gate a mod so only the test-itself predicate excludes them, two carry a test predicate so only the module requirement excludes them. CONFIRM THAT ISOLATION ACTUALLY HOLDS, because it is the difference between mutation non-overlap and property distinctness. THIRD: it found and closed a spelling nobody had named -- a gate split across lines compiles and was invisible to per-line matching -- and it verified EVERY claimed spelling with rustc and exit codes: six single-space insertions, six newline splits, four indents, five negatives, and the path-qualified form rejected at exit 1. RE-DERIVE a sample of those rather than trusting the table. FOURTH: an explicit ANTI-GUARANTEE was added stating coverage is bounded by what the test pins and that an attribute macro expanding to a cfg gate is outside its reach, and the builder deliberately did NOT write \"every spelling\". Sweep all new prose for universals anyway -- NINE false-guarantee sentences have been found in this codebase.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h5"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/error.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. 1 MAJOR, 3 MINOR; everything else supported. Unfiltered 478 passed / 0 skipped, EXIT 0, with the new shape test PASSING by name; 477 to 478 confirmed. registry.rs and error.rs BYTE-CLEAN, only lib.rs modified. Sizing re-derived: +185/-19, mod tests opens at :765 and every added line is at or beyond :1885, so prod_symbols/prod_loc/prod_files are ZERO and the drift is on test_loc alone. CLAUSE 1 SUPPORTED, AND COST 3 IS MEASURED STRONGER THAN THE BUILDER CLAIMED: the registry.rs shipped region holds FIFTEEN hylla_ spans against h4 floor of 14, and error.rs holds FIVE against a floor of 3 -- SO THE DELETED FLOOR ALREADY HAD NO SINGLE-MIDDLE-DELETION DETECTION, which vindicates rejecting the floor option more strongly than the builder argued. Cost 4 rejection also measured sound: last() over ALL backticked spans would anchor a crate path and a Display mention. CLAUSE 2 SUPPORTED AND RUSTC RE-DERIVED RATHER THAN TRUSTED -- newline-split, hash-space-bracket, interior-spaced, indented cfg(all(test)), trailing-space and the cfg(test) use form ALL compile at exit 0, while two interior-token splits and the path-qualified form are REJECTED at exit 1, confirming the prior lens. THE BOUNDARY SET IS THEREFORE EXHAUSTIVE OVER RUSTC-ACCEPTED INTERIOR INSERTIONS -- A GENUINE RANGE, NOT A SAMPLE. CLAUSE 3 SUPPORTED, all five negatives compile and all are rejected, executed green. CLAUSE 4 SUPPORTED: neither half of the h4 inversion survives and the corrected sentence matches first-match-wins plus the two-gate assert. CLAUSE 7 SUPPORTED: the diff touches no line in the region holding the other two oracles, both are byte-unchanged, and 478 green means no false positive on real prose. THE ISOLATION OF THE NEGATIVE ARM HOLDS -- the h4 criticism is answered -- byte-traced per case into three property-distinct pairs rather than mutation non-overlap. BLOCKED AND DISCLOSED: the executed clause-attribution probe could not run because the persona gate refuses executing a self-built binary (it compiled at exit 0, execution refused), so the attribution is a byte-trace over deterministic string code plus the shipped test outcomes, NOT execution. MAJOR, CLAUSE 5 REFUTED -- THE SELF-CONTRADICTION IS RELOCATED, NOT RESOLVED. :2089 and :2101 are reconciled, but lib.rs:2025 now says \"The spans a wire-name oracle can judge\", while wire_name_spans filters only on the hylla_ prefix and therefore INCLUDES the :: path that is the error.rs anchor -- yet documented_wire_names SKIPS :: spans and :2101 still says error.rs yields NO resolvable names. Both sentences survive unreconciled, which is the clause own refuting observation. The lens supplied an exact replacement docstring, recorded in the comments for MV-V-h6. MINOR-1, AND IT MATTERS: THE RESIDUAL IS UNDERSTATED. Cost 4 words it as non-hylla_ spans only, but the correctness-relevant escape is COMPOSED -- a region truncation BELOW the anchor PLUS a new claim in the truncated tail leaves last() still equal to the anchor while assert_registered never sees the claim. NO FLOOR WOULD CLOSE THAT EITHER. Verified non-hypothetical: a bare hylla mention sits one line below the error.rs anchor. MINOR-2: :1888-1889 says the splitter yields EVERY backticked span, but it is per-line, so a span WRAPPING a line or an odd backtick count silently drops or parity-shifts. MINOR-3: :2064-2066 says only the test-itself predicate keeps the first three out, which is false for the cfg_attr case, excluded earlier at the prefix strip -- the essential isolation still holds. The anti-guarantee at :1961-1963 is present and honest. INFORMATIONAL: a floor SURVIVES at :2161-2165 on the other oracle, in tension with the builder floor-rejection reasoning, but guard 7 forbade touching it."
+    ],
+    "ts": "2026-09-03T03:53:44Z"
+  }
+}

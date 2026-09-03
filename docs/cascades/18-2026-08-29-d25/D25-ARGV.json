@@ -41,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T02:53:27Z",
+      "author": "orchestrator",
+      "body": "INDEPENDENT CROSS-FAMILY CONFIRMATION, 2026-09-02. A Sol falsification lens run against HS-4 (a different droplet, in a different cascade) REFUTED it on exactly this gap, reaching the finding by its own route and grading HEAD 3b6595117e385f867c6a7d611d195cc05dfae269 rather than the dirty working tree. It re-derived the coordinates: argv is JSON-serialized and stored VERBATIM at harness.rs:165 and :266, written through the parameter vectors at :174-190 and :267-283. BOTH preflights DO run first (:163-164 and :264-265) -- so this is not a missing call, it is a SCOPE gap: reject_env_values explicitly ignores argv via an argv: _ binding at :345-358, and reject_non_name_key_var examines ONLY api_key_env_var and name at :427-438. IT ALSO SUPPLIED THE FULL TWELVE-FIELD PERSISTENCE TABLE, which widens this droplet beyond argv alone and should be read before scoping the fix. Fields STORED and inspected by NEITHER preflight: argv (JSON, verbatim), cwd (nullable text), config_dir (text), api_base_url (nullable text), and name (stored as text; used only for error labelling and never screened). Fields adequately handled: env (not stored at all, non-empty key set rejected), mcp_seed (recursively inspected for members named env), output_mode and api_auth_mode (fixed enum discriminants, not arbitrary text), timeout_ms (integer, only checked for zero), updated_at (caller value ignored, current timestamp stored), api_key_env_var (separate canonical-name validation). Column set at harness.rs:300-322; struct is TWELVE fields at :103-130. ALSO CONFIRMED, and it bounds what a fix must preserve: reject_env_values destructures all twelve WITHOUT a rest pattern at :345-358, so adding a thirteenth field is a compile error -- that construction is sound and must be kept; it simply cannot remedy the deliberate argv: _ omission. Raw verdict retained at docs/evidence/HS4_SOL_FALSIFICATION.txt. THIS DROPLET ORIGINAL FRAMING STANDS AND IS ENDORSED: a documentation and enforcement-scope defect, not an exploit, and a shape-based argv refusal is still probably the wrong answer."
+    }
+  ],
   "outcome": null
 }

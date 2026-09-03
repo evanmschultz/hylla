@@ -7,18 +7,22 @@
   "lens": null,
   "title": "the renderer assertion must wait, not ride an accidental screenshot",
   "objective": "ROOT-CAUSED CAUSALLY BY THE ECR-14 PROBE with a one-variable accept-versus-control. The renderer-readiness assertion in graph-data.spec.ts is a ONE-SHOT containment check on a string captured BEFORE the value can be guaranteed: the summary paragraph and the canvas render in the same pass, but readiness only flips after the canvas reports ready PLUS two animation frames. THE ONLY THING THAT MAKES IT PASS IS AN INCIDENTAL FULL-PAGE SCREENSHOT SITTING BETWEEN THE TWO. Remove the screenshot and the failure rate is 24 of 32; restore it and 0 of 32. The durations OVERLAP -- screenshot minimum 83ms against readiness maximum 151ms -- so the margin is thin and accidental, and any change that speeds up screenshots or slows the canvas flips it. THE SPEC IS PASSING FOR A REASON THAT HAS NOTHING TO DO WITH WHAT IT ASSERTS. Viewport-dependent, as a rendering-init cost should be: zero at the smallest viewport, higher as the canvas grows. RE-DERIVE every coordinate.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
-    "app/tests/e2e/graph-data.spec.ts"
+    "app/tests/e2e/graph-data.spec.ts",
+    "app/tests/e2e/graph.spec.ts",
+    "app/tests/e2e/graph-scale.spec.ts"
   ],
   "crates": [],
   "acceptance": [
-    "ORACLE. The readiness assertion WAITS for readiness rather than sampling once. It must pass DETERMINISTICALLY with the screenshot REMOVED, since the screenshot is not a synchronization primitive and must never be load-bearing. REFUTING OBSERVATION, MUST BE RUN AND OBSERVED FIRST: delete the screenshot and reproduce the failure at the LARGEST viewport, confirming the rate before repairing.",
-    "ORACLE. With the fix, the spec passes with the screenshot REMOVED across at least 32 iterations at the LARGEST viewport -- the configuration that fails 24 of 32 today. A single green run is exactly the evidence that proved insufficient on FE-2. REFUTING OBSERVATION: any failure in that set.",
-    "GUARD, may only say NO: NO FIXED SLEEP. A timed wait converts a race into a slower race and is the same defect in costume. REFUTING OBSERVATION: any unconditional delay.",
-    "GUARD, may only say NO: the assertion still FAILS when the renderer genuinely never becomes ready. A wait that cannot time out is a hang, not an oracle. PROVE IT: mutate the component so readiness never flips and confirm the spec REDDENS within its timeout rather than hanging.",
+    "ORACLE, RANGES OVER THE PRODUCTION SET -- THE POPULATION IS THREE SITES, NOT ONE. Every one-shot readiness containment read in app/tests/e2e/ WAITS for readiness rather than sampling once. The three known members, all re-derived at HEAD: graph-data.spec.ts:85, graph.spec.ts:122, and graph-scale.spec.ts:1094. THE THIRD IS THE WORST AND HAS NO SCREENSHOT AT ALL -- its only barrier is toBeVisible at :1055 plus waitForFunction on __hyllaCosmos.ready === true at :1056-1060, which releases BEFORE the two animation frames, a strictly tighter race than the one ECR-14 measured. RE-DERIVE all three; do not trust these numbers.",
+    "ORACLE. THE CORRECT IDIOM ALREADY EXISTS IN THIS REPO, one function away, at graph.spec.ts:308 -- await expect(summary).toContainText(\"renderer: ready\", {timeout: 30_000}). Adopt it; do not invent a new waiting primitive. REFUTING OBSERVATION: a bespoke polling helper where toContainText suffices.",
+    "ORACLE. With the fix, the affected specs pass with the screenshot REMOVED across at least 32 iterations at the LARGEST viewport -- the configuration that fails 24 of 32 today. A single green run is exactly the evidence that proved insufficient on FE-2. REFUTING OBSERVATION: any failure in that set.",
+    "GUARD, may only say NO, PHRASED ON THE ABSENCE OF A BARRIER AND DELIBERATELY NOT ON THE CONTAINMENT FORM: no readiness containment read may execute unless an awaited containment barrier on the SAME locator precedes it. REFUTING OBSERVATION: a .toContain or .includes on \"renderer: ready\" reached without a preceding awaited barrier. NOTE, AND DO NOT REGRESS IT: graph.spec.ts:313 is a FOURTH textual match and is CONFORMING -- it re-reads a string captured at :309 after the :308 barrier already passed. A guard written against the containment FORM rather than the missing barrier fires on this correct line. The ECR-14 lens proposed exactly that form-based wording; it was corrected here. DO NOT EDIT :313.",
+    "GUARD, may only say NO: NO FIXED SLEEP IN THE SHIPPED FIX. A timed wait converts a race into a slower race and is the same defect in costume. REFUTING OBSERVATION: any unconditional delay surviving in the committed spec.",
+    "GUARD, may only say NO: the assertion still FAILS when the renderer genuinely never becomes ready. A wait that cannot time out is a hang, not an oracle. PROVE IT: mutate the component so readiness never flips and confirm each repaired spec REDDENS within its timeout rather than hanging.",
     "GUARD, may only say NO: the screenshot may be KEPT for its evidence value, but nothing may DEPEND on it. REFUTING OBSERVATION: a pass that requires the screenshot to remain."
   ],
   "context_blocks": [],
@@ -30,15 +34,23 @@
   },
   "validation_plan": [
     "Run at all THREE viewports against the live self-started backend. Capture exit status on its own line with NOTHING after the command; PIPESTATUS is empty in this shell, so redirect to a log and read it back.",
-    "FALSIFIER, MUST GO RED, MUTATING THE COMPONENT NOT THE TEST: prevent readiness from ever flipping and confirm the spec fails within its timeout, naming the condition. Restore.",
-    "REAP YOUR PROCESSES. Track EXACT PIDs and kill by PID, never pkill -f. Confirm 4952, 1420 and 4953 free at the end.",
-    "NOTE a SEPARATE live defect in this same file owned by ECR-16 -- a version minted from a milliseconds modulo. DO NOT fix it here; the two are different seams and ECR-16 is ordered after this one on the same file."
+    "SALVAGE THE CONFOUNDED ARM, adopted from the ECR-14 lens: ECR-14 could not separate barrier LENGTH from init LENGTH because the screenshot supplies both at once. Replace the screenshot with a FIXED-DURATION barrier and SWEEP the duration. This is a MEASUREMENT step to characterise the race, not the shipped fix -- the shipped fix carries no fixed delay.",
+    "FALSIFIER, MUST GO RED, MUTATING THE COMPONENT NOT THE TEST: prevent readiness from ever flipping and confirm each of the three repaired specs fails within its timeout, naming the condition. Restore.",
+    "RETAIN A RAW ARTIFACT under docs/evidence/. ECR-14 was graded MAJOR for having none: every number it reported lives only as prose in a node record, which HYLLA.md section 9 bars for measured FE claims. Do not repeat it -- the iteration log is the evidence, the summary is not.",
+    "REAP YOUR PROCESSES. Track EXACT PIDs and kill by PID, never pkill -f, which would kill other sessions. Confirm 4952, 1420 and 4953 free at the end.",
+    "NOTE a SEPARATE live defect owned by ECR-16 -- a version minted from a milliseconds modulo, present in TWO of your three files. DO NOT fix it here; the two are different seams and ECR-16 is ordered after this one on the shared files."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T03:13:33Z",
+      "author": "orchestrator",
+      "body": "COORDINATE CORRECTION TO MY OWN ACCEPTANCE, FOUND BY THE BUILD-QA PROOF LENS. ACCEPTANCE CLAUSE 4 (the barrier-absence GUARD) CITES graph.spec.ts:313 AS THE CONFORMING FOURTH TEXTUAL MATCH AND SAYS ITS BARRIER IS AT :308. THAT WAS PRE-DIFF NUMBERING AND IS NOW WRONG AT HEAD. The +16 lines this droplet added shifted both: AT HEAD THE BARRIER IS :313 AND THE FOURTH TEXTUAL MATCH IS :318. So a guard implemented literally against :313 would target THE BARRIER, not the read -- the exact inversion the clause exists to prevent. THE CLAUSE INTENT IS UNCHANGED AND STILL CORRECT: the guard keys on the ABSENCE OF A PRECEDING AWAITED BARRIER, never on the containment FORM, and the conforming line must not be edited. Only its coordinates moved. THE FULL RE-DERIVED SET AT HEAD, from the proof lens and to be re-derived again by anyone acting on it: reads at graph-data.spec.ts:90, graph.spec.ts:127, graph.spec.ts:318 and graph-scale.spec.ts:1100, each preceded by an awaited barrier on the SAME locator at :77, :115, :313 and :1064 respectively. The builder reported the assertions at :74, :111 and :1061; those are also stale by the same shift. THIS IS A GENERAL HAZARD I KEEP HITTING: an acceptance clause that pins a LINE NUMBER in a file the droplet itself edits is self-invalidating by construction. Clauses should name the CONSTRUCT and the PROPERTY; line numbers belong in prose marked as hints. ALSO ROUTED, NOT CLOSED: the graph-scale arm could not be independently re-verified, because that lens may write only under docs/cascades/ and so could not stage the 283 MB dogfood fixture to scratch, while pointing the devserver at the versioned fixture would open it for write. Re-verifying it needs an agent holding scratch write scope."
+    }
+  ],
   "outcome": null
 }

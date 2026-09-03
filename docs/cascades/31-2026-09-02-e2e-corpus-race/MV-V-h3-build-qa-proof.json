@@ -1,0 +1,43 @@
+{
+  "id": "MV-V-h3-build-qa-proof",
+  "cascade": "MV",
+  "parent": "MV-V-h3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MV-V-h3",
+  "objective": "DL-213 droplet QA. Grade MV-V-h3 against its OWN record and the REAL BYTES at HEAD, never against the builder report. MV-V-h3 tightened two latent tripwires in crates/hylla-mcp/src/lib.rs: shipped_region now fails loud on a SECOND column-anchored cfg(test) marker instead of taking the first-match win, and the SOURCES coverage floors were raised to re-derived measured counts (registry.rs 14 to 15, error.rs 3 to 5). THE CENTRAL THING TO GRADE IS THE CHURN TRADE, because the guard says a threshold whose maintenance cost is not argued FAILS: the builder chose FLOOR-AT-CURRENT-MEASURE over an exact count, arguing that a floor catches every lost span with zero churn while an exact count would additionally catch a spurious ADDED span at the price of a mandatory test edit per legitimate addition -- and that the added-span case is already covered by assert_registered, which rejects a fabricated name BY NAME. VERIFY THAT LAST CLAIM AT THE BYTES; if assert_registered does not actually cover it, the trade collapses and the floor is the wrong choice. ALSO GRADE THE SCOPE DISCLOSURE: the builder TRANSIENTLY mutated error.rs, which is OUTSIDE its declared paths, because the oracle READS that file -- it disclosed this and restored byte-for-byte. Judge whether the restoration is complete and whether proving the property required it.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/error.rs",
+    "crates/hylla-mcp/src/registry.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, 477/477 unfiltered, NEXTEST_EXIT=0. Span counts re-derived BY HAND from the oracle own splitter rather than an invented regex: error.rs = 5 at :19,:35,:52,:146,:169; registry.rs = 15 at :4,:13,:36,:44,:45,:48,:52,:58,:61,:91,:103,:127,:297,:338,:340. Floors at lib.rs:1965-1966 equal the measure. Second-marker guard: exactly one column-anchored marker per file at HEAD (error.rs:242, registry.rs:465), so shipped_region returns the identical slice today and asserts only when rest contains the marker. Both existing oracles byte-unchanged; full diff is two hunks in one file, +24/-7. No false positives: the planned tool hylla_shadow_delete is a real registry entry, the anti-claim glob is UN-backticked so backticked_spans never yields it, and the three resemblance spans stay excluded by the starts_with filter or the :: skip. Scope disclosure ACCEPTED: error.rs restoration verified byte-identical to HEAD, and the reasoning holds because the oracle input IS the scanned file bytes, so the second-marker property is only observable by mutating a scanned file. RAISED A MINOR THAT THE FALSIFICATION TWIN LATER PROMOTED TO MAJOR AND THE ORCHESTRATOR UPHELD AT THE HIGHER SEVERITY: the comment at lib.rs:1962-1963 claims a spurious ADDED span is caught by the resolver by name, but documented_wire_names CONTINUES on :: paths (:1871) and prefix-checks globs (:1874-1882), so ZERO of the five error.rs floor spans reach assert_registered by name. This lens graded it comment-wording-only; that grading was WRONG, because the floor adequacy rests on that premise. TWO PROCESS ITEMS AGAINST THE ORCHESTRATOR, both accepted: MV-V-h3 validation_plan mandated cargo clippy, which this persona is BARRED from under methodology section 5.1 -- an unexecutable clause and a brief defect; and the persona gate denies ALL shell redirection outside docs/cascades/, so the standing \"redirect to a log and read it back\" instruction is unexecutable for QA lanes and must stop being written into their briefs."
+    ],
+    "ts": "2026-09-03T02:52:38Z"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "id": "D25-A3b-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for D25-A3b",
+  "objective": "Grade D25-A3b shipped work against its own acceptance array on the WORKING TREE. The proof twin asks whether the claim is SUPPORTED by re-derived bytes and executed suites; the falsification twin attacks to REFUTE. Authored by the orchestrator per methodology section 4.6, so the target author does not define the test it is graded by.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A3b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, with one MAJOR that is a FALSE-GUARANTEE DOCSTRING and is routed to D25-A3d rather than waived.\n\nDL-140 DECLARED IN THE VERDICT'S SECOND LINE: same-family Opus fallback, the independent cross-family lens was NOT obtained. Codex/Sol hit its provider usage limit and refuses until 2026-09-06. THE FALLBACK STILL EARNED ITS KEEP HERE - it found the one thing the proof twin missed, which is worth recording because the standing worry about Opus-vs-Opus is that it cannot.\n\nEXECUTED: 41 tests run / 41 passed / 0 skipped unfiltered; filtered 17 SELECTED / 17 passed / 24 skipped, with the selected count reported so a silent-zero selector is excluded. Both new tests selected by name and green. It also re-derived the file at 1140 lines, agreeing with the proof twin and confirming both the builder's 1061 and HYLLA section 10's 744 are stale.\n\nCLAUSE 3 HOLDS - NO PRODUCTION LINE. Nine production hunks in the working tree, ALL attributable to the A2d snapshot arm or the A3 ancestry arm; the ancestry arm is the decode-plus-element-equality form; no containment or prefix call survives anywhere in production, with the only hit being a docstring word; the variant set is unchanged. The falsifier mutation is genuinely reverted.\n\nCLAUSE 1 NON-VACUITY HOLDS, AND THE LENS CHECKED THE RIGHT THING: both halves mint from ONE root and present artifact, branch and snapshot IDENTICALLY, so the three scope arms are structurally unreachable, and the refusal asserts the VARIANT with a catch-all panic on any other. So the refusing half CANNOT pass because an unrelated arm fired first - which is the classic false lock in a file with four refusal arms ordered widest-first, and it is excluded by construction rather than by observation.\n\nMAJOR - THE QUOTED TEST'S DOCSTRING RATIONALE IS INVERTED, AND THE MUTANT IT NAMES IS UNCOVERED. The docstring says the near miss differs OUTSIDE the quoted region and matches within it, so a comparison stopping at the escape would ADMIT it. The bytes say otherwise: the two ids differ at INDEX 0, BEFORE the quoted region. A comparison stopping at the first escape therefore compares two prefixes that already DIFFER, and REFUSES. The stated oracle is backwards. The lens named the concrete surviving mutant - a comparison over the first escape-delimited segment - under which all 41 tests stay GREEN while a caller granted the quoted id is admitted for a longer id sharing that prefix. ANALYTIC, correctly declared, since the lens holds no Edit. NOTE PRECISELY WHY THIS IS NOT A REFUTATION: acceptance clause 2 asks for a near miss differing only OUTSIDE the quoted region, and index 0 IS outside it, so the clause is LITERALLY SATISFIED. The defect is that the docstring claims a detection the pair does not have - the false-guarantee class that stops a future reader searching for the gap. To actually catch the escape-boundary mutant the near miss must differ AFTER the closing quote. Routed to D25-A3d.\n\nMINOR: the truncation assertion is redundant and its comment names an impossible state - the whole-record equality one line above already compares the ancestry column byte for byte, so the decode-and-compare below it cannot fail independently. This does not weaken the test; the comment is simply wrong about why it is there.\nMINOR: the reverse-direction substring mutant is uncovered - comparing whether the REQUESTED id contains the GRANTED one leaves both new tests green while admitting every id that EXTENDS a granted one. Clause 1's prose about separating element equality from a raw containment is directionally narrower than it reads. ANALYTIC.\nMINOR: the equal-length assertion compares two adjacent literals and cannot fail at HEAD - an editor guard rather than an oracle. Its side effect is genuinely useful and the lens said so: it is why a length-comparison mutant reddens the near-miss half.\n\nMUTANT MATRIX, ANALYTIC AND LABELLED AS SUCH - this is the most valuable part of the verdict because it bounds what the lock actually covers. CAUGHT: the raw-column containment mutant the falsifier names; a prefix-comparison mutant; a length-comparison mutant. NOT CAUGHT: case-folding or trimming comparisons, because nothing in the file discriminates them; a first-element-only comparison, because every ancestry here is a single-element root mint; and the escape-boundary truncation above. A lock that catches one mutation and nothing adjacent is weaker than its prose implies, and now the record says which adjacents are open.\n\nCLAUSE 4 HOLDS with one caveat the lens raised against itself: the required closure statement is present where a test reader sees it and correctly says the pair DETECTS a later swap and does not PREVENT one; there is no date, no DL number as narrative and no was-X-now-Y in the added prose, verified by a ranged search. The caveat is that one sentence phrases the closure in UNCONSTRUCTIBLE-tier language while holding for the current bytes rather than by type - the following clause self-limits it, so it is minor rather than a finding, but it is the exact phrasing this project has twice ratified falsely.\n\nWHAT IT TRIED AND FAILED TO BREAK, which is real evidence: making the refusing half pass via a scope arm; making the exact-admit half pass without the decode; finding a surviving production delta; and a silent-zero test selector. All four attacks failed, and it reported the failures rather than omitting them."
+    ],
+    "ts": "2026-09-03T04:39:56Z"
+  }
+}

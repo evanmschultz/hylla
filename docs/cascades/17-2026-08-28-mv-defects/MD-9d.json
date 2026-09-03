@@ -1,0 +1,52 @@
+{
+  "id": "MD-9d",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the residue probe names a column no index over that table is guaranteed to carry, for every residue table not just the ones that happen to conform",
+  "objective": "SEAM: the residue probe column selection in crates/hylla-cli/src/cmd/serve.rs, inside its cfg(test) module. Re-derive every coordinate; the file is uncommitted along with MD-9 and MD-9b so a diff against HEAD shows all of them combined. MD-9c is FAILED and this replaces it. DO NOT REVERT MD-9c - most of what it shipped is correct and was verified under attack: it DELETED the false mitigation sentence that killed MD-9b, its remaining planner-state sentence states a MOTIVE rather than a coverage claim, its LATENT-hazard framing is honest and says in terms that what the named column escapes on this residue today is as yet nothing, the storage crate diff is empty, and the pre-existing assertions are byte-unchanged. ONE DEFECT REMAINS AND IT IS THE ONE THAT MATTERS. The probe picks its column by taking the FIRST row of PRAGMA table_info and reading the name field, unconditionally, with no predicate. On external_facts - a table already in RESIDUE_TABLES - the first declared column is rowid INTEGER PRIMARY KEY, so the probe emits a select of rowid, and the index over that table carries the rowid by construction, so that index is COVERING for the probe. The mechanism the repair rests on - that an index lacking the named column cannot answer the probe - is therefore INERT on that table. This is the shape the repair exists to prevent, it is reachable on a shipped table today, and nothing guards it. SECOND, THE RULE THIS REPAIR CITES SAYS NON-NULL AND THE CODE NEVER READS THE NULLABILITY FIELD. All ten residue tables happen to lead with a NOT NULL or primary-key column today, so the code is correct on the current population while claiming a property it does not enforce - the range-versus-sample defect. THE PROPERTY MUST HOLD OVER THE RESIDUE SET AS A SET, not over the ten tables that currently exist. This droplet writes no production line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "THE ORACLE, ONE observable, and it must RANGE over the residue set rather than sample it: for EVERY table the probe visits, the column it selects is NOT a rowid alias and is declared NOT NULL. Drive this as a loop or a table-driven case over the SAME collection the probe itself reads, so a table added to that collection later is covered automatically and cannot silently opt out. Enumerating today ten tables by name FAILS this clause - that is the defect being repaired, not a way to repair it. When no column of a table satisfies the property, the probe FAILS LOUD naming the table; it must never fall back to a constant, to the first column, or to a rowid, because each of those silently reinstates the hazard while looking repaired.",
+    "THE REGRESSION CASE, named because it is the one that is live: on external_facts the selected column is NOT rowid. Its first declared column is a rowid alias and its index carries the rowid, so before this repair the probe there is answerable from a covering index. Assert the selected column for that table specifically, in addition to the ranged clause, so the case that motivated this droplet has its own observable and cannot be lost in a passing aggregate.",
+    "GUARD: the surviving prose states what the probe DOES enforce and does not present the index-lacking-the-column mechanism as a guarantee that holds for every residue table unless the code now makes it so. State plainly what the choice does not cover. Sweep your own prose for only, every, never, no, all, always, cannot, guarantees before shipping - MD-9b died on exactly one such sentence and MD-9c shipped a weaker one.",
+    "GUARD: no production line is written, no count( appears anywhere in the file, the storage crate diff stays EMPTY, and the three pre-existing assertions plus the shadow-suffix set and filter stay byte-unchanged. This clause only says NO and carries no falsifier of its own."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli. Baseline 142 passed / 1 skipped. Run it UNFILTERED - a test() selector is a substring match that can select ZERO SILENTLY and read as a pass; if you filter at all, report the SELECTED NAMES and count.",
+    "FALSIFIER, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING. MUTATION: restore the unconditional pick - first table_info row, name field, no predicate - keeping everything else in place. OBSERVING ASSERTION: the external_facts case goes RED because the selected column is once again rowid, and the ranged clause goes RED with it. STAYS GREEN: every other residue table, because each currently leads with a conforming column - which is precisely why the ranged clause and the named regression case are BOTH required, and why a sampled check over the other nine would have stayed green through this whole defect.",
+    "MEASUREMENT OWED AND EXPLICITLY UNRESOLVED, ROUTED TO YOU BECAUSE YOU MAY WRITE SCRATCH: the plan-level claim is UNMEASURED. The MD-9c lens tried to build a scratch database and run EXPLAIN QUERY PLAN and was denied by its persona gate, so it graded the claim SUSPECTED rather than asserting it - correctly. The BYTE facts are verified and already sufficient to justify this droplet, so you do NOT need the measurement to proceed. If you can measure it, do: build a scratch database from the real schema, populate external_facts, and record the chosen plan for the rowid probe and for the repaired probe, on libsql. If you cannot, say UNMEASURED plainly and do not convert the byte argument into a plan claim."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-03T05:20:47Z",
+      "author": "orchestrator",
+      "body": "BUILDER SHIPPED; TWINS OWED. 142 passed / 1 skipped unfiltered matching baseline, clippy exit 0 UNPIPED so the status is the compilers and not a pipelines, fmt exit 0, test module only, no production line. FOUR THINGS RECORDED BECAUSE THEY ARE WHAT A LATER READER WOULD LOSE. FIRST, IT CORRECTED MY BRIEFS PREDICTION WITH A MEASUREMENT. I wrote that only external_facts would redden under the falsifier. TWO of ten redden: activation also fails, because its leading column is a TEXT PRIMARY KEY which table_info reports as notnull ZERO - measured, not reasoned - so its leading column is not conforming either. My named regression case was correct and my count was wrong, and the correction STRENGTHENS the droplet rather than weakening it: a sampled check over the other eight would still have stayed green through the whole defect. SECOND, IT PROVED THE NAMED CASE IS INDEPENDENTLY RED RATHER THAN SHADOWED, which is the check that separates real coverage from an aggregate that aborts early. Because the tables sort alphabetically, activation panics BEFORE external_facts is ever reached, so the named assertion could have been dead behind the ranged one. It ran TWO supplementary attribution probes, each temporarily neutralising one earlier assert so the later one becomes reachable, and observed the external_facts case fire on its own - then reverted both. That is exactly the rigor the clause needed and I did not ask for it. THIRD, THE OWED MEASUREMENT IS DONE AND THE ANSWER IS NOT THE FLATTERING ONE. On real libsql, with the real DDL and index and a row present, the query plan DOES NOT MOVE between the rowid form and the repaired form: both take the same covering index and both find the row, before and after ANALYZE. The reason is that the repaired column is the indexs LEADING column, so the index is covering for it too. So this is a CONFORMANCE repair against the storage-layer convention plus future-proofing across a libsql bump - NOT a live behaviour fix, and the false zero does not reproduce on libsql today. The builder recorded that IN THE DOCSTRING so a later re-deriver who measures agreement does not conclude the rule is wrong, which is the failure mode that would otherwise delete this work. It agrees with what MD-9c already carried. FOURTH, IT STATED WHAT THE CHOICE DOES NOT COVER rather than leaving it implied: nullability is not meaningful on the virtual table, where table_info reports notnull zero for every column so the rowid half carries the selection alone; rowid-alias detection is deliberately CONSERVATIVE, skipping a composite key whose leading column is an integer rather than naming it; and nothing here asserts which plan the engine chooses. GUARDS HOLD: zero count-open-paren occurrences with the exit code reported, the storage crate diff EMPTY, the shadow-suffix set and its filter untouched, the three pre-existing assertions intact, and a prose sweep for the banned universals returning zero hits. ATTRIBUTION CAVEAT STATED, NOT GUESSED: serve.rs is uncommitted alongside MD-9 and MD-9b so no hunk is attributable to one droplet by diff, and it declined to guess. PROCESS: it RECEIVED the auto-mode shell-I/O directive and REFUSED it; one Bash call attempting a shell write into a scratch path was blocked by the hook and it re-ran the same measurement with no file written rather than retrying through another vector."
+    }
+  ],
+  "outcome": null
+}

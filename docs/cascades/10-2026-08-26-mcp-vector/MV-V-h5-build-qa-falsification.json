@@ -1,0 +1,47 @@
+{
+  "id": "MV-V-h5-build-qa-falsification",
+  "cascade": "MV",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for MV-V-h5",
+  "objective": "DL-213 droplet QA. Grade MV-V-h5 against its OWN record and the REAL BYTES at HEAD (lib.rs carries uncommitted work by design). IT MADE A RULING I DELIBERATELY LEFT OPEN, and the ruling plus its stated costs are the primary thing to grade. It chose ENFORCE POSITION AND ACCEPT CHURN: the anchor check is now an assert_eq on wire_name_spans(prose).last() equalling the deepest, where wire_name_spans filters backticked_spans to hylla_-prefixed spans. FOUR COSTS ARE STATED: churn when a new hylla_ span lands below an anchor; no single-deletion detection for middle spans; an explicit REJECTION of restoring a floor, on the grounds that a floor decay is SILENT and advertises a detection it stops having; and a disclosed residual that non-hylla_ spans below the anchor stay unguarded, rejecting last() over ALL backticked spans because the crate-name-resemblance spans would then churn on any backticked word. VERIFY EACH COST IS REAL AND EACH REJECTION IS SOUND. THE SECOND THING TO GRADE IS AN HONEST NEGATIVE RESULT THAT CHANGED THE DESIGN, and it directly answers a criticism the h4 lens made: the first over-match red went GREEN at 478 passed, because every negative case was ALSO rejected by the module clause, so the widening was MASKED -- and the builder states that a clean git diff between reds would have HIDDEN that. It then rewrote the negative arm so each pair isolates ONE clause: three gate a mod so only the test-itself predicate excludes them, two carry a test predicate so only the module requirement excludes them. CONFIRM THAT ISOLATION ACTUALLY HOLDS, because it is the difference between mutation non-overlap and property distinctness. THIRD: it found and closed a spelling nobody had named -- a gate split across lines compiles and was invisible to per-line matching -- and it verified EVERY claimed spelling with rustc and exit codes: six single-space insertions, six newline splits, four indents, five negatives, and the path-qualified form rejected at exit 1. RE-DERIVE a sample of those rather than trusting the table. FOURTH: an explicit ANTI-GUARANTEE was added stating coverage is bounded by what the test pins and that an attribute macro expanding to a cfg gate is outside its reach, and the builder deliberately did NOT write \"every spelling\". Sweep all new prose for universals anyway -- NINE false-guarantee sentences have been found in this codebase.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h5"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/error.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "docs/evidence/MV_V_H5_SOL_FALSIFICATION.txt",
+      "raw capture retained outside the repo at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/h5_sol.jsonl",
+      "VERDICT: refuted\n\nGraded the uncommitted working tree, as requested.\n\n## BLOCKING\n\n- **P1 \u2014 REFUTED: the shape predicate is both too narrow and too wide.**\n\n  Too narrow:\n\n  - `#[cfg(any(test))] mod tests`: `rustc --test` exit 0; test listing exit 0 and included the test. The predicate returned `false`.\n  - `#[cfg(all(test,))] mod tests`: `rustc --test` exit 0; test listing exit 0 and included the test. The predicate returned `false`.\n  - `#[cfg(test)] pub(self) mod tests`: `rustc --test` exit 0; test listing exit 0 and included the test. The predicate returned `false`.\n\n  The first two fail because only repeated `all(` wrappers are removed before requiring `test)` at [lib.rs:1977](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1977). The visibility form fails because module recognition strips only `pub` and `pub(crate)` at [lib.rs:1939](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1939).\n\n  Too wide:\n\n  - `#[cfg(test)] modular!();` compiled with rustc exit 0 but the exact predicate returned `true`, because `opens_a_module` merely checks `starts_with(\"mod\")` at [lib.rs:1945](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1945).\n  - A multiline string containing lines `#[cfg(test)]` followed by `mod not_a_module_gate {` compiled with rustc exit 0, yet the predicate returned `true`. `shipped_region` applies textual matching to every source line without lexical awareness at [lib.rs:2008](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:2008), so the later real gate triggers the misleading second-gate assertion at [lib.rs:2013](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:2013).\n\n  Controls worked: hash-space, indented, and split-across-lines gates each compiled with rustc exit 0 and the predicate returned `true`.\n\n## MAJOR\n\n- **P3 \u2014 REFUTED overall, although the position check itself is supported.** The code compares `wire_name_spans(...).last()` with the named anchor at [lib.rs:2121](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:2121), so it enforces position rather than presence. The filter is exactly `starts_with(\"hylla_\")` at [lib.rs:2031](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:2031), matching the prose\u2019s \u201cdeepest `hylla_`-prefixed span.\u201d\n\n  However, this guarantee is false:\n\n  > \u201cScans every comment form in each file's shipped region so a fabricated name fails the build at the span that writes it.\u201d\n\n  It appears at [lib.rs:2085](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:2085). `backticked_spans` accepts only lines whose trimmed text begins with `//` at [lib.rs:1897](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1897). Rust block comments and trailing `//` comments after code are not scanned. This violates h5\u2019s universal-word guard.\n\n## MINOR\n\n- **P2 \u2014 SUPPORTED.** None of the five negative rows is doubly rejected.\n\n  | Case | Rejecting clause | Other clause |\n  |---|---|---|\n  | `cfg(not(test))` + module | exact-test predicate, [lib.rs:1981](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1981) | module accepts |\n  | `cfg(feature=\"testing\")` + module | exact-test predicate | module accepts |\n  | `cfg_attr(test, \u2026)` + module | cfg-attribute-form check, [lib.rs:1974](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1974) | module accepts |\n  | same-line `cfg(test) use` | module requirement, [lib.rs:1987](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1987) | predicate accepts |\n  | `cfg(test)` then function | module requirement, [lib.rs:1991](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1991) | predicate accepts |\n\n  The `cfg_attr` row is slightly misdescribed as a \u201ctest-itself predicate\u201d rejection: it exits earlier because it is not syntactically `cfg(...)`. That does not create the masking defect, since its module arm independently accepts.\n\n- **P4 \u2014 SUPPORTED.** The unfiltered oracle passed. The planned `hylla_shadow_delete` claim at [registry.rs:340](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/registry.rs:340) resolves to its planned registry entry at [registry.rs:419](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/registry.rs:419). The un-backticked `hylla_debrief_*` anti-claim remains outside extraction at [registry.rs:13](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/registry.rs:13). The `hylla-mcp/src/view.rs`, bare `hylla`, and `hylla_settings::SettingsDb::lsp_set` path-like spans remain non-fabricated-name cases; the Rust path is explicitly skipped by the resolver at [lib.rs:1871](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1871).\n\n- **P5 \u2014 SUPPORTED.** `CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp` ran without a name filter or lock wait: **478 run, 478 passed, 0 skipped**, exit 0. Additional contract checks: clippy exit 0; fmt check exit 0.\n\n- **P6 \u2014 SUPPORTED.** Both scanned files are byte-identical to HEAD and clean in both worktree and index. `git diff --quiet` and `git diff --cached --quiet` returned 0. Blob hashes matched exactly:\n\n  - `registry.rs`: `09c7e452593bc7917a2ed072c6624d7be92ee7cd`\n  - `error.rs`: `a41fb5aec53c6afe3a1726ef3f7a269f15a92d7c`\n\n  A repository-wide targeted probe-signature sweep outside cascade records found no surviving planted probe."
+    ],
+    "ts": "2026-09-03T03:56:11Z"
+  }
+}

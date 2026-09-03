@@ -1,0 +1,51 @@
+{
+  "id": "HS-8",
+  "cascade": "HS",
+  "parent": "HS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the contention tests must assert that a retry actually happened",
+  "objective": "BLOCKING-2 FROM THE HS-5 FALSIFICATION LENS, UPHELD BY THE ORCHESTRATOR AT THE BYTES OVER A PROOF LENS THAT CONCLUDED THE OPPOSITE. HS-5 four new contention tests HAVE NO CONTENTION ORACLE. At retry.rs:116-151 the sequence is barrier, sleep 5ms, release_write_lock. If the spawned contender does not reach its statement inside that 5ms window -- spawn plus scheduling plus the normalize_abs_gated / now_rfc3339 prelude, two worker threads, loaded machine -- the holder has ALREADY COMMITTED and the contender writes UNCONTENDED, FIRST TRY. Every assertion in all four tests is \"the row landed\", which is satisfied identically on that path AND BY UNWRAPPED CODE. Nothing detects the lost race. The 63ms budget bounds how long a retry MAY survive; it does not establish the contender ARRIVED in time to need one. THE CRATE ALREADY KNOWS HOW TO DO THIS AND HS-5 REGRESSED IT: setting_create_with_retry_observer (settings.rs:52) and harness_upsert_with_retry_observer (harness.rs:149) thread an on_retry hook that the test blocks inside until the holder commits, then assert_eq!(retry_count, 1) at settings.rs:309 and harness.rs:908 -- an assertion that CANNOT PASS without an observed SQLITE_BUSY. HS-5 built no observer variant for its new paths; every new call site hardwires the hook to a no-op at trust.rs:270, :290, :355, :545, :566, :617, and in event_log.rs and skills.rs. ADOPT THE EXISTING PATTERN, do not invent a second one. CONSEQUENCE ALREADY MEASURED: the builder one observed red on skills_set was conditional on the timing gamble landing that run -- a flaky refutation, not a proof, and silent about the other three. RE-DERIVE every coordinate; note the cfg(test) boundary in trust.rs is at :860, not the :851 that two earlier reports carried.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "HS-7"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/retry.rs",
+    "crates/hylla-settings/src/trust.rs",
+    "crates/hylla-settings/src/event_log.rs",
+    "crates/hylla-settings/src/skills.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE. Each of the four contention tests ASSERTS AN OBSERVED RETRY, not merely that the row landed. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: with the current tests in place, make the holder release BEFORE the contender arrives (lengthen the prelude or shorten the hold) and confirm all four still PASS. That pass is the defect; record it before repairing.",
+    "ORACLE. With the fix, an UNWRAPPED write path FAILS each of the four tests. This is the discriminating property: a test that passes against both wrapped and unwrapped code is not an oracle. REFUTING OBSERVATION: any of the four staying green with its execute_with_lock_retry removed.",
+    "GUARD, may only say NO: REUSE the existing _with_retry_observer pattern from settings.rs:52 and harness.rs:149. Two spellings of one technique is how this seam drifts, and inventing a second is what produced this droplet. REFUTING OBSERVATION: a bespoke contention detector.",
+    "GUARD, may only say NO: the observer variant stays PRIVATE and the public API is unchanged. The existing pattern is a private fn with a no-op-defaulted public wrapper; match it. REFUTING OBSERVATION: a new pub item, or a changed signature on an existing pub fn.",
+    "GUARD, may only say NO: the 30ms/63ms coupling defect is fixed or explicitly documented as a hazard. release_write_lock (retry.rs:95-106) hand-rolls a 30 x 1ms bound whose docstring claims it is \"far shorter than the contender own budget\", with NOTHING coupling the two. Setting LOCK_RETRY_MAX_ATTEMPTS to 5 makes the budget 15ms, LESS than 30ms, silently inverting the invariant and turning all four tests intermittent with no compile error. REFUTING OBSERVATION: the two bounds still independent and the claim still unqualified.",
+    "GUARD, may only say NO: settings.rs and harness.rs stay UNMODIFIED. You READ their pattern; you do not edit them. HS-4 contract locks and the DL-164 secret-name tests are byte-frozen. REFUTING OBSERVATION: either file appearing in the diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings with NO filter. Counts BEFORE and AFTER. Current baseline is 152 passed, 0 skipped.",
+    "FALSIFIER, FOUR MUTATIONS, FOUR REDS, MUTATING PRODUCTION NOT THE TEST: remove execute_with_lock_retry from each of the four exercised write paths in turn and confirm the matching test REDDENS each time. Four independent reds -- the builder ran ONE and that is precisely what the refutation was about. Restore each byte-for-byte.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings, and cargo fmt -p hylla-settings -- --check. Capture EACH exit status on its OWN line with NOTHING after the command; PIPESTATUS is empty in this shell, so redirect to a log and read it back."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

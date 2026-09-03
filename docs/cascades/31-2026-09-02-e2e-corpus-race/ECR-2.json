@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "ECR-SEAL",
-    "ECR-1"
+    "ECR-1",
+    "ECR-20-build-qa-proof"
   ],
   "paths": [
     "app/tests/e2e/graph-data.spec.ts",

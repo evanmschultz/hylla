@@ -1,0 +1,56 @@
+{
+  "id": "MV-V-h8",
+  "cascade": "MV",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the scanned files declare where their shipped region ends, so the cut does not depend on how the test module is spelled",
+  "objective": "SEAM: how the doc-consistency test finds where the shipped region of crates/hylla-mcp/src/registry.rs and crates/hylla-mcp/src/error.rs ends. THIS IS THE FIFTH ROUND AND THE FOUR BEFORE IT ALL FAILED THE SAME WAY, so the ruling this time is mine and not yours to re-open: STOP INFERRING THE BOUNDARY FROM THE TEXT SHAPE. Rounds three, four, six and seven each patched a predicate that reads Rust source without a lexer, and each closed some spellings and missed others. Round seven changed the unit from a line to an item token run - a real improvement that survived attack on its mechanism - and two lenses still compiled SIX defeating forms against it: a spaced visibility scope on its own line trips the token-width break; an attribute sharing a line with the gate, or with the item, or wrapped across lines, defeats the gather; a SECOND attribute between gate and item is discarded ALONG WITH ITS PREDICATE so the region SHORTENS and a module gated by test AND a feature reads as gated by test alone; and comment depth LEAKS OUT OF A STRING LITERAL and swallows the module line. Three of those invert directions the previous round had DISCLOSED as safe. The class is unbounded because Rust attribute and visibility grammar is unbounded, and every round has also shipped a false universal describing the coverage it did not have. THE SCOPE CONSTRAINT THAT KEPT THE RIGHT FIX UNAVAILABLE IS NOW REMOVED, AND THAT WAS MY DEFECT: round seven identified a declared boundary as the strongest option and correctly ruled it OUT OF SCOPE, because such a marker must live in the two SCANNED files and its paths named only the test file. Its paths now include all three. HAVE THE TWO SCANNED FILES DECLARE THEIR OWN BOUNDARY and split on it. That cut is EXACT, needs no lexer, and is immune to every spelling question above, at the cost of two production files carrying one marker line each. THE COST IS REAL AND YOU MUST PAY IT HONESTLY: the marker is a comment in production source, so it obeys HYLLA section 8 and states WHY it exists - that it marks the end of the region the documentation-consistency test scans - never what the code does and never any history. A MISSING MARKER MUST FAIL LOUD, so the boundary cannot rot silently. You MAY rule differently if you can close all six classes and say how, but a fifth text-shape patch that closes some and misses others is a REFUSAL condition: report BLOCKED rather than shipping one. This droplet may write production COMMENT lines in the two scanned files and no production logic anywhere.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h7"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/error.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "THE ORACLE, ONE observable: THE REGION CUT IS THE SAME WHATEVER SPELLING THE TEST MODULE USES. Drive a TABLE over the sixteen spellings this cascade has already compiled - the ten round-seven recognised plus the six that defeated it: a spaced visibility scope on its own line, an attribute sharing a line with the gate, an attribute sharing a line with the item, an attribute wrapped across lines, a second attribute carrying its own predicate, and a comment terminator inside a string literal. For EACH, the cut must land at the SAME byte offset. This is what makes the property spelling-independent instead of spelling-enumerated, and it is the clause four rounds could not satisfy.",
+    "GUARD: a scanned file with NO boundary declaration FAILS LOUD and NAMES THE FILE. It must never fall back to a text-shape guess, to the whole file, or to an empty region - each of those silently restores the class this droplet exists to end, and one of them would read as a passing scan over nothing.",
+    "GUARD: the failure message names the REAL cause. Four rounds have shipped a message describing a cause that was not the real one, and round seven shipped one asserting the scan carries no lexical state while the code carried comment depth - a false clause that reached the reader AT THE MOMENT OF FAILURE. Whatever your message says must be true of the code that raises it.",
+    "GUARD: no production LOGIC changes. Comment lines declaring the boundary are permitted in the two scanned files and are the only production edit allowed. The two sibling oracles and the position enforcement they rest on stay byte-unchanged, verified by call graph as well as by diff - an untouched test can still change behaviour if a helper beneath it moved.",
+    "GUARD: the shipped prose survives a universal-word sweep over only, every, never, no, all, always, cannot, guarantees - and STATES WHAT THE CHOICE DOES NOT COVER. Every round of this node has shipped a false universal, including the round that was correcting the previous rounds false universal. If your construction has a residual - a forgeable marker, a file the scan does not reach - name it where the claim is made, not 138 lines away."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, with NO filter, ever - a name-substring selector can select ZERO SILENTLY and read as a pass. Baseline is 480 passed / 0 skipped. Plus clippy with warnings denied and a format check for this package.",
+    "EVERY SPELLING IN YOUR TABLE MUST BE COMPILED, NOT ASSERTED. For each, run rustc with the 2021 edition twice and confirm the pair of exit codes that identifies a genuine test-module gate, and confirm a test is actually COLLECTED - a form that compiles but collects nothing is not a gate either. Round seven used a presence marker plus a collection marker with BOTH controls inverting; hold that standard. A spelling you did not compile proves nothing, and a previous round misattributed a compiler error code for exactly this reason.",
+    "FALSIFIER ONE, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING: remove the boundary declaration from ONE scanned file, leaving the other intact. OBSERVING: the loud named failure fires and IDENTIFIES THAT FILE. Repeat for the second file. STAYS GREEN: everything else. If removal produces a silent pass, a whole-file scan, or a failure naming the wrong file, the guard is not delivered.",
+    "FALSIFIER TWO, AND IT IS THE ONE THAT PROVES THE POINT OF THE WHOLE DROPLET: take any TWO of the sixteen spellings, rewrite the test module in the scanned file from one to the other, and observe that the cut and every downstream name assertion are UNCHANGED. Under the previous rounds predicate this rewrite MOVED the cut for at least six of the sixteen. If your construction is spelling-independent this falsifier cannot redden - state that plainly and say why that is evidence rather than an absence of it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-03T05:17:36Z",
+      "author": "orchestrator",
+      "body": "MINTED AND HELD ON A TRANSITIVE SERIALIZER. A builder is concurrently mutating crates/hylla-cli, and hylla-cli DEPENDS ON hylla-mcp, so its narrow build COMPILES the crate you would be editing - dispatching you now would let it compile a half-edited lib.rs and then misdiagnose the breakage as its own defect. Waiting on that builder, not on any blocker in your record. TWO DEFECTS IN MY OWN PLANNING PRODUCED PART OF THE PREVIOUS ROUNDS CHURN AND ARE BOTH FIXED HERE, recorded so the pattern is visible rather than repeated. FIRST, MV-V-h7 SHIPPED WITH AN EMPTY ACCEPTANCE ARRAY AND AN EMPTY VALIDATION PLAN. I minted it with an objective and never filled either, so BOTH of its twins were forced to grade against prose with no per-criterion oracle, and one of them said so as a finding. A build node graded against an empty contract cannot be refuted precisely, only argued about. This node ships with five acceptance clauses and four validation entries. SECOND, ITS PATHS NAMED ONLY THE TEST FILE, which made the correct fix structurally unavailable: the builder identified a declared boundary as the strongest option and had to rule it OUT OF SCOPE because such a marker must live in the two SCANNED files. It was right to refuse rather than widen silently - that is the one-seam rule working - but the refusal was forced by my paths, not by the problem. This node names all three files. THE STANDING ORDER FOR YOU IS THEREFORE DIFFERENT FROM EVERY PREVIOUS ROUND: a fifth text-shape patch is a REFUSAL condition, not a deliverable. Four rounds have shown the class is unbounded because Rust attribute and visibility grammar is unbounded. If you find yourself adding a spelling case, stop."
+    }
+  ],
+  "outcome": null
+}

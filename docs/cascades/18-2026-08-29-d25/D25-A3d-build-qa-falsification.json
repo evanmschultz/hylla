@@ -1,0 +1,39 @@
+{
+  "id": "D25-A3d-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for D25-A3d",
+  "objective": "Grade D25-A3d shipped work against its own acceptance array on the WORKING TREE. Authored by the orchestrator per methodology section 4.6.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A3d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING, 0 MAJOR, 4 MINOR. DL-140 declared in the second line: same-family Opus fallback, the independent cross-family lens was NOT obtained (Sol rate-limited to 2026-09-06). EXECUTED INDEPENDENTLY: 43 run / 43 passed / 0 skipped unfiltered; 19 SELECTED / 19 passed / 24 skipped filtered, with the quoted test observed present and green. File re-derived at 1291 lines - a FIFTH distinct figure for this file today, after 744, 1061, 1140 and 1265, which is itself the argument for re-deriving every coordinate. IT ANSWERED THE SHARPER QUESTION I SET IT, AND THE ANSWER IS WHAT EARNS THIS DROPLET ITS KEEP. I asked whether any mutant reddens the NEW case while leaving the EXISTING prefix-lock sibling green - because if every such mutant reddens both, the new case adds no discrimination the suite already had and the droplet is a no-op dressed as coverage. It found TWO. Under the segment mutant the granted id and the new extension share their pre-quote segment so the new case ADMITS and reddens, while the prefix-lock pair carries no quote at all and its segments already differ, so that sibling still refuses and stays green. And under REVERSE CONTAINMENT - asking whether the requested id contains the granted one - the new case reddens because the extension contains the granted id, while the prefix lock stays green because its request is SHORTER. So the new case is genuinely non-redundant, AND it incidentally CLOSES the reverse-containment gap that the D25-A3b falsification lens had routed forward as an uncovered mutant. That was not asked for and is real added coverage. THE DOCSTRING IS TRUE OF BOTH IDS, checked against actual byte indices: the index-0 divergence is refused under a whole-id comparison AND under one stopping at the escape, while the extension case agrees on the truncated span and would be admitted - which is precisely what makes the post-escape bytes load-bearing. A word-boundary sweep over the replaced prose returns EXIT 1, zero hits, so no banned universal survived, and there is no date, round reference or was-X-now-Y. THE FALSIFIER IS HONEST: the mutant is a real reduction of the membership predicate with error construction and control flow untouched, the reported panic text matches the assertion site byte for byte, no assertion was loosened, and the lens verified that only that one test CAN fail by establishing that no non-admit-named test calls admit at all. MINOR 1, AND IT IS A PRECISION CORRECTION TO MY RECORD RATHER THAN A DEFECT - I am carrying its exact phrasing: the index-0 near miss assertions EXECUTE and PASS under the mutant, but they share a test FUNCTION with the new case, so the mutant RED is ONE TEST and the discrimination is read from the PANIC MESSAGE, not from a green-versus-red test split. The builders 18-passed-1-failed is true at ASSERTION level and misleading at TEST level. MINOR 2: the starts_with assertion compares two adjacent literals and cannot fail at HEAD - an editor guard rather than an oracle, same class as the equal-length assertion, useful but not evidence. MINOR 3, A COVERAGE BOUND NOW ON THE RECORD: a QUOTE-NORMALISING comparison, stripping the quote characters before comparing, SURVIVES THE WHOLE PAIR - both near misses still differ once the quotes are removed. Added to this file mutant matrix as NOT CAUGHT, alongside the case-folding, trimming and first-element-only gaps already recorded on D25-A3b. MINOR 4: the redundant truncation comment and assertion carried forward from the A3b lens is untouched here, correctly, since it is A3e adjacent rather than this droplet clause. HONEST LIMITS THE LENS STATED RATHER THAN PAPERED OVER: isolating this droplet by git diff is IMPOSSIBLE because the whole quoted test is uncommitted alongside sibling hunks, so the blanket zero-production-lines claim is VERIFIED for escape-related production surface - a ranged search over the production region returns exit 1 - and only SUSPECTED-clean in general. Clippy and fmt were handed back unrun per the role table, so the builder clean claim stays unverified by this lens."
+    ],
+    "ts": "2026-09-03T05:11:04Z"
+  }
+}

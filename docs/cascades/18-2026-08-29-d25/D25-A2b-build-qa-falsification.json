@@ -1,0 +1,43 @@
+{
+  "id": "D25-A2b-build-qa-falsification",
+  "cascade": "D25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for D25-A2b",
+  "objective": "DL-213 droplet QA. Grade D25-A2b against its OWN record and the REAL BYTES at HEAD, never the builder report. It added an artifact_id comparison to admit in crates/hylla-runtime/src/admission.rs, ahead of the untouched D25-A2 branch comparison, and changed admit signature to take requested_artifact_id: &str. GRADE THE GUARD HARDEST: the error must name the COLUMN and NEVER either artifact id. The builder tests this through the crate rendered_chain helper, which walks Error::source() to exhaustion under a 64-link bound, asserting the rendering CONTAINS artifact_id (a positive control against a vacuous pass) and does NOT contain the secret-shaped substring. Verify that helper genuinely reaches Display, Debug AND every wrapped source, and that column still takes a compile-time literal only. TWO ITEMS THE BUILDER RAISED AGAINST ITSELF and you must independently judge: (a) its falsifier produced a SECOND red in the guard test, which it argues is COLLATERAL rather than detection because that test reaches its assertions only through an expect_err precondition the mutation removes -- decide whether that reasoning holds or whether the two tests are entangled; (b) the art-1 positive control inside the oracle sits in the tail AFTER the panic, so it was not strictly observed under the mutant, and the builder substitutes a different test that presents a matching artifact and stayed green -- decide whether that substitution is adequate. ALSO CHECK a claim that gates the arity change: it says rg over crates, app/src-tauri/src and xtask excluding admission.rs returns ZERO external admit( callers and ZERO AdmissionError references. Re-run that range yourself.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2b"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED on both acceptance clauses. DL-140 DECLARED IN THE FIRST LINE: same-family opus lens against an opus builder on a risky:true droplet -- SOL WAS NOT OBTAINED AND THE INDEPENDENT CROSS-FAMILY LENS IS NOT WHAT PRODUCED THIS VERDICT. Recorded as a known weakness of this pass. Unfiltered re-run 34 passed / 0 skipped, EXIT 0. ATTACKS THAT FAILED, i.e. the claim survived: (1) NOT TAUTOLOGICAL -- :193-205 is the sole Unique arm with no earlier return and no wildcard, and all thirteen admit( call sites pass STRING LITERALS for requested_artifact_id, none derived from minted.record.artifact_id. (2) NO GUARD LEAK -- a search for tracing/log/eprintln/println over the crate returns zero at exit 1, and the negative assertion is falsifiable because both ids carry the seeded substring. (3) NOT ENTANGLED -- the guard test has TWO oracle-independent failure modes at :518 and :522. (4) POSITIVE CONTROL IS BETTER THAN THE BUILDER CLAIMED -- THREE sites present a matching artifact through the same arm and get Ok (:312, :459, :485), and a TRANSPOSITION mutant is caught by the expect at :485, which IS reachable under it. (5) ARITY CONFIRMED ZERO with the range validated by a sanity hit at exit 0. (6) BASELINE 32 IS CORRECT: composition at HEAD is admission 23 + routes 6 + run 4 + 1 = 34, A2b added 2, so BEFORE was 32; D25-A2 28 was correct then and the four-test gap is the run:: api-key tier landing between them.\nMAJOR ADJACENT FINDING, VERIFIED BY READING AND NOT BY EXECUTION (the persona holds no Edit): THE NEW ARTIFACT REFUSAL ARM SHIPS WITH NO NO-WRITE GUARD WHILE ITS TWO SIBLINGS HAVE ONE. Insert an audit.record_admission before the Err at :196-199 and 34/34 STAYS GREEN. Every candidate observer is blind: admit_writes_nothing_when_it_refuses (:337) drives the ABSENT arm; admit_writes_nothing_when_it_refuses_a_foreign_branch (:566) presents art-1/dev so the artifact MATCHES and the new arm is never taken; the two new tests assert only the error value and the rendering. THIS IS THE EXACT HOLE A SOL LENS FOUND ON D25-A2, which the store_digest repair at :250 closed for the two arms that existed THEN -- the third arm was added without it. Repair-one-leave-the-twin. It is NOT a graded-clause failure, because A2b acceptance carries no no-write clause: it is an ACCEPTANCE GAP BY THE PLANNER, which is mine. Carried forward by D25-A2c.\nMINOR: admission.rs:194-195 claims an ordering property NOTHING LOCKS -- widest scope first, an artifact disagreement reported as such rather than as whichever narrower column differs alongside it. No test presents a row where BOTH artifact and branch differ, so swapping :196 and :200 leaves 34/34 green. A comment asserting behaviour with no oracle. Also carried by D25-A2c.\nMINOR: the droplet TITLE overstates what is proven. A capability minted for one artifact cannot be spent on another is a SYSTEM claim; what is locked is that admit refuses. admit has ZERO production callers, and AuditDb::admission_by_capability_hash is pub at hylla-audit/src/lib.rs:866 and returns the record with no scope narrowing, so the raw API is an unnarrowed path to the same record. Per HYLLA.md section 10 and DL-274 this is D25-N2d integration gate, not a finding here -- recorded so it is never mistaken for coverage.\nMINOR: rendered_chain iterations 2..n and its 64-link bound remain UNREACHABLE at HEAD. NIT: :148 is a sentence fragment; content true, grammar broken. clippy and fmt HANDED BACK under section 5.1."
+    ],
+    "ts": "2026-09-03T03:01:40Z"
+  }
+}

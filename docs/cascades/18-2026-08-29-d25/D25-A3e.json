@@ -1,0 +1,52 @@
+{
+  "id": "D25-A3e",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the leak oracle can tell a leak of a stored element from the permitted echo of the request",
+  "objective": "SEAM: the no-leak guard on the ancestry refusals in the cfg(test) module of crates/hylla-runtime/src/admission.rs, plus the three prose claims that describe what those refusals promise. Re-derive every coordinate. THE ORACLE WEAKNESS IS THE REAL WORK AND IT IS SUBTLE. The undecodable-ancestry leak test presents a requested definition id that is BYTE-IDENTICAL to the string element of the malformed stored ancestry, and asserts only that the NUMERIC element is absent from the rendered chain. So the test cannot distinguish a LEAK of the stored string element from the PERMITTED ECHO of the caller own request - they are the same bytes. A drift that added a string field populated from a partial parse would leak that element while BOTH current tests stayed GREEN, and the acceptance clause those tests serve is UNIVERSAL over fragments of the stored column while the oracle samples ONE element. THREE PROSE CLAIMS MUST BECOME TRUE AT THE SAME TIME, and they are guards on the same property, not separate seams. FIRST, a field doc says the requested id is NEVER A FRAGMENT of the stored column. A PASSING test in this very file contradicts it: it stores an extended id, presents its PREFIX, and asserts the error carries that prefix - which IS a byte-fragment of the stored column. The universal is false; the true property is that the error names NO VALUE THE CALLER DID NOT ITSELF SUPPLY. SECOND, a variant doc says serde_json Display embeds the offending value BY CONSTRUCTION. False as a universal: for a SHAPE mismatch the message names the type and no value. This droplet own sibling record and the test-module doc in this same file BOTH state the distinction correctly, so the file contradicts itself and the correct wording already exists nearby to copy. THIRD, the caveat that makes the no-leak bound an OBSERVED property rather than a type guarantee - leaking a String into a static field type-checks, so the type forbids nothing - is stated on one variant field and not on the other. State it where the claim is made. This droplet writes NO production line and adds NO error variant.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A3d"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE, ONE observable: the no-leak guard DISCRIMINATES a leak of a stored element from the permitted echo of the request. Make the requested definition id DISJOINT from every element of the stored ancestry, then assert the rendered chain contains NEITHER the numeric element NOR the string element, while a positive control still asserts the column NAME is present so a silently-empty rendering cannot pass for silence. The disjointness must be visible in the test rather than incidental - if a reader cannot see that the request and the stored elements share no bytes, the next edit will quietly re-align them.",
+    "GUARD: the three prose claims are TRUE of the bytes. The requested-id field doc says the error names no value the CALLER DID NOT SUPPLY rather than no fragment of the stored column, because a passing test in this file presents a prefix of a stored id and the error carries it. The undecodable-ancestry doc says serde_json interpolates the offending value FOR A SCALAR TYPE MISMATCH rather than by construction, because a shape mismatch names no value - the correct wording already exists in the test-module doc in this same file, so copy it rather than inventing a third phrasing. And the observed-not-guaranteed caveat is stated where the no-leak claim is made, not only on the sibling field.",
+    "GUARD: no production line is written, no error variant is added or changed, and no existing test assertion is weakened. Strengthening the fixture must not remove the numeric-sentinel assertion - that one still guards the scalar-mismatch route, which is the route where serde_json DOES interpolate a value. This clause only says NO and carries no falsifier of its own.",
+    "GUARD: the prose survives a universal-word sweep over only, every, never, no, all, always, cannot, guarantees. This file has now taken THREE false-guarantee findings and the codebase is at twelve. Where a claim holds over the four literal construction sites but not by type, say so in the sentence that makes the claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 25,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\". Report the SELECTED NAMES and the count - a test() selector is a substring match that selects nothing SILENTLY, so a zero-selection run is a FAILED run and never a pass. Baseline 19 selected / 19 passed / 24 skipped, and unfiltered 43 passed / 0 skipped. Run unfiltered at least once.",
+    "FALSIFIER, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING - and it is the mutation the current oracle CANNOT see, which is the whole point. MUTATION: add a String field to the undecodable-ancestry variant populated from the stored column, and render it. RESULTING STATE: the refusal now carries a stored element into the rendered chain. OBSERVING ASSERTION: your strengthened guard goes RED on the STRING element. CONFIRM, AND REPORT IT EXPLICITLY: that the guard AS IT STANDS TODAY would stay GREEN under this same mutation, because today the request and the stored string element are the same bytes and only the numeric element is asserted absent. If both the old and new forms redden, your fixture is not disjoint and the strengthening did nothing.",
+    "SECOND FALSIFIER, for the scalar route you must not weaken: restore an attachment of the decode error as a source. The NUMERIC sentinel assertion must still go RED. If it does not, you removed the assertion that guards the route where serde_json genuinely does interpolate the offending value."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-03T05:11:39Z",
+      "author": "orchestrator",
+      "body": "UNBLOCKED BUT HELD, AND THE REASON IS TRANSITIVE RATHER THAN DIRECT. D25-A3d is complete so your declared blocker is satisfied, but a builder is concurrently mutating crates/hylla-cli, and hylla-cli DEPENDS ON hylla-runtime - so its -p hylla-cli build COMPILES the very crate you would be editing. The named serializer is never co-schedule a builder MUTATING a crate with an agent BUILDING that crate, and it reaches through path dependencies, which is the half I keep applying too narrowly. Dispatching you now would let that builder compile a half-edited admission.rs and then misdiagnose the breakage as its own. WHEN YOU RUN, THREE THINGS LANDED SINCE YOU WERE MINTED that change your coordinates and one that changes your work. The file has now been measured at 744, 1061, 1140, 1265 and 1291 lines by five different readers today - re-derive everything, and treat any number in your record as a hint that has already drifted five times. D25-A3c added an AncestryNotDecodable variant and restructured the ancestry arm into a three-arm match. D25-A3d added a second near miss past the closing quote and rewrote the docstring above it. AND THE MUTANT MATRIX FOR THIS FILE HAS GROWN - your prose should not claim coverage these bounds contradict. Recorded as NOT CAUGHT by the current ancestry oracles: case-folding and trimming comparisons, a first-element-only comparison, escape-boundary truncation before A3d closed it, and now a QUOTE-NORMALISING comparison that strips the quote characters before comparing, which survives BOTH near misses because they still differ once the quotes are gone. Your leak-oracle work does not have to close those, but it must not write prose that implies they are closed."
+    }
+  ],
+  "outcome": null
+}

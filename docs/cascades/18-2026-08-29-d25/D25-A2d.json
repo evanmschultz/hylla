@@ -12,7 +12,10 @@
   "blocked_by": [
     "D25-A3c",
     "D25-A1-build-qa-proof",
-    "D25-A1-build-qa-falsification-r2"
+    "D25-A1-build-qa-falsification-r2",
+    "D25-A2c-build-qa-falsification-r2",
+    "D25-A2c-build-qa-proof",
+    "D25-A3d"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"
@@ -70,6 +73,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T03:03:50Z",
+      "author": "orchestrator",
+      "body": "TWO ITEMS OWED BY THE D25-A2b BUILD-QA FALSIFICATION LENS, ROUTED HERE BECAUSE THIS IS THE RANGING NODE. Both are MY acceptance gaps, not builder faults, and I nearly minted a duplicate droplet for them before finding this node already existed. (1) MAJOR, VERIFIED BY READING, LIVE AT HEAD: the artifact refusal arm ships with NO NO-WRITE GUARD while its sibling arms have one. Insert an audit.record_admission before the Err at roughly admission.rs:196-199 and the suite STAYS GREEN at 34/34. Every candidate observer is structurally blind -- admit_writes_nothing_when_it_refuses (~:337) drives the ABSENT arm, admit_writes_nothing_when_it_refuses_a_foreign_branch (~:566) presents art-1 with branch dev so the ARTIFACT MATCHES and the arm is never taken, and the two D25-A2b tests assert only the error VALUE and the error RENDERING. THIS IS THE EXACT HOLE A SOL LENS FOUND ON D25-A2, closed then by the store_digest repair at ~:250 for the two arms existing at the time; the third arm was added without it. Repair-one-leave-the-twin. YOUR PRODUCT GRADING SHOULD CARRY THE NO-WRITE PROPERTY AS A DIMENSION OF EVERY REFUSING CELL, not as one more per-arm test -- and it must cover the snapshot arm D25-A2c adds and the workflow/ancestry arms D25-A3/A3b/A3c add, which is precisely why this belongs here rather than in an early one-off droplet. STATE EXPLICITLY whether your observable would catch a LATER arm added after you; if it would not, the defect is reset rather than fixed. (2) MINOR: the comment at roughly :194-195 asserts WIDEST SCOPE FIRST -- an artifact disagreement reported as such rather than as whichever narrower column differs alongside it. NOTHING LOCKS IT: no test presents a row where BOTH differ, so swapping the arms leaves the suite green. Your match-mismatch product is the natural instrument -- a cell where two dimensions BOTH mismatch is exactly the missing observation. Same false-guarantee class found five other times today, so whatever you write must survive a universal-word sweep: only, every, never, no, all, the same. (3) NIT, unowned and small: admission.rs:148 is a sentence fragment reading as a dangling continuation of the line above; content true and correctly narrow, grammar broken. Repair it WITHOUT widening the claim."
+    },
+    {
+      "ts": "2026-09-03T03:22:43Z",
+      "author": "orchestrator",
+      "body": "FOUR MORE ITEMS ROUTED HERE FROM D25-A2c ROUND-2 QA, all in admission.rs and all test-quality rather than production defects. (1) THE ABOVE-DIRECTION SNAPSHOT REFUSAL HAS NO EXECUTED MUTATION-SENSITIVITY EVIDENCE. The builder substitute -- the guard test with presented above granted -- goes green under HEAD AND under the low-side mutant, so it is executed but NOT DISCRIMINATING. The lens named the exact mutation that would produce the evidence: replace the inequality at :209 with requested_snapshot < record.snapshot, whereupon rows 4 and 5 stay green so row 6 is REACHED and panics, and the guard expect_err also panics -- two independent reds in the direction currently unproven. Your match-mismatch product should subsume this. (2) THE COLUMN-NOT-VALUE GUARD IS INCIDENTALLY SAFE, NOT STRUCTURALLY SAFE. Its negative assertions are verbatim-decimal contains needles, and they pass today ONLY because the rendering happens to carry zero digits. A concrete leak defeats them: add a granted field to the variant and render it in hex, giving 0x75bcd15, and BOTH negative checks still pass while the value has reached logs. Separator-formatted and arithmetically-derived fragments do the same. THE STRUCTURAL FIX, which keeps the positive control valid because the word snapshot has no digits, is to assert the rendering contains NO ascii digit at all. Consider applying it to the branch and artifact guards too, where the fixture values DO contain the needle and the reasoning differs. (3) admission.rs:149 is a mangled docstring fragment with no subject, duplicating :148 -- an edit artifact. (4) admission.rs:567-568 STATES ITS OWN MECHANISM BACKWARDS: an unrelated digit can only make a negative contains check FAIL spuriously, never pass, so wide distinctive values buy false-RED avoidance and not the false-green avoidance the sentence claims. Correct it without widening the claim."
+    }
+  ],
   "outcome": null
 }

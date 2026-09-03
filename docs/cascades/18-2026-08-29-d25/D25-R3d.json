@@ -14,6 +14,7 @@
     "D25-R3f"
   ],
   "paths": [
+    "crates/hylla-harness/src/gate.rs",
     "crates/hylla-runtime/src/routes.rs"
   ],
   "crates": [
@@ -74,6 +75,11 @@
       "ts": "2026-08-30T01:33:11Z",
       "author": "orchestrator",
       "body": "The 'errors nowhere' premise was corrected on D25-R and D25-R3e and SURVIVED here, where it contradicted this node's own acceptance clause -- the record simultaneously asserted the empty case errors nowhere and that it currently errors as SchemaDrift. Corrected. ONE THING REMAINS GENUINELY OPEN and the builder must settle it rather than assume: whether an empty upstream ALWAYS yields SchemaDrift depends on whether base carries tool pins. With upstream empty the gate.rs:620 loop is a no-op, overlay.tools stays empty, and validate(&merged, []) errors only if merged -- i.e. base -- names tools. Unexecuted; prove it before relying on it."
+    },
+    {
+      "ts": "2026-09-03T02:59:27Z",
+      "author": "orchestrator",
+      "body": "PATHS REPAIRED, DEFECT FOUND BY D25-R0 AND VERIFIED AT THE BYTES BY THE ORCHESTRATOR. This node declared paths of routes.rs ALONE while its acceptance, its context block and its validation_plan all target crates/hylla-harness/src/gate.rs -- the validation runs cargo nextest -p hylla-harness -E test(gate) and the acceptance is about the empty-inventory branch surfacing a distinct typed error instead of SchemaDrift. A BUILDER CANNOT EDIT THE FILE ITS ORACLE GRADES, so this droplet was unbuildable as written and would have burned a dispatch on arrival. gate.rs is now first in paths; routes.rs is kept because the lowering may need it. This is the sixth paths under-cut recorded this session and the second where the declared scope could not satisfy the droplet own oracle."
     }
   ],
   "outcome": null

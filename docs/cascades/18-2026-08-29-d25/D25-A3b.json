@@ -6,8 +6,8 @@
   "kind": "build",
   "lens": null,
   "title": "Ancestry membership is a decoded array element, never a substring of the column",
-  "objective": "mint_root_admission serialises the ancestry with serde_json (crates/hylla-runtime/src/admission.rs:65-66) and hylla-audit stores the text VERBATIM, never parsing it (crates/hylla-audit/src/model.rs:216-218). A membership test written as a contains on the raw column admits every workflow id that is a PREFIX or infix of a granted one. D25-A3 oracle does not discriminate that. This droplet makes the decode-then-compare the thing under test.",
-  "status": "pending",
+  "objective": "SEAM: the ancestry membership arm inside admit, crates/hylla-runtime/src/admission.rs. THIS NODE NO LONGER HUNTS A DEFECT - THE DEFECT IT WAS WRITTEN FOR IS CLOSED BY CONSTRUCTION, AND SAYING SO IS PART OF THE DELIVERABLE. D25-A3 shipped the arm as a serde_json decode into a Vec of String followed by element EQUALITY, so every substring, prefix, coercion and normalisation route is foreclosed by the TYPE rather than by any test: a non-string, numeric, nested or null member fails the decode outright and serde_json performs no coercion into String, while String-to-str equality is byte equality with no case folding, no Unicode normalisation and no trimming. Two independent lenses, one of them cross-family, enumerated those routes and reached that conclusion separately. WHAT REMAINS IS REAL AND IS WHY THE NODE LIVES. FIRST, A REGRESSION LOCK: the property holds today by construction, and a later swap of the element comparison to a substring call would silently restore the original defect. A test that passes now and reddens on that edit is cheap here because the fixture already exists, and it is the only thing that would catch the regression. SECOND, GENUINE UNCOVERED SURFACE: an ancestry id containing a DOUBLE QUOTE, matched exactly on the ADMIT side, has no test at all - the existing hostile-id round-trip covers the MINT side only, so the decode-then-compare path has never been exercised against a JSON-escaped identifier. This droplet adds NO production line and NO error variant. If you find yourself changing production code to make a clause pass, you have found a defect in the D25-A chain: report BLOCKED and name it rather than widening the production surface from a test.",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-A3",
@@ -21,8 +21,10 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "THE ORACLE: an admission whose ancestry array holds exactly the single element wf-report-extended, presented for wf-report, is REFUSED with AdmissionError::DefinitionNotInAncestry. Presenting wf-report-extended against the same row returns the record. A raw contains implementation admits the first case, so this pair is what separates the two implementations.",
-    "GUARD: the comparison is over DECODED string elements, so a JSON-escaped id round-trips - an ancestry holding an id containing a double quote is matched exactly and neither panics nor is truncated."
+    "THE ORACLE, ONE observable - the verdict of admit on a prefix pair, asserted in BOTH directions in one test. An admission whose ancestry array holds exactly the single element wf-report-extended, presented for wf-report, is REFUSED with AdmissionError::DefinitionNotInAncestry; presenting wf-report-extended against that same row returns the record. THIS PASSES AT HEAD AND IS EXPECTED TO - it is a REGRESSION LOCK, not a defect hunt, and a green first run is the correct result rather than evidence the test is vacuous. Its value is directional: it is the pair that separates element equality from a raw contains, so a later swap to a substring call reddens the refusing half while the admitting half stays green. Both halves are required - the refusal alone is satisfied by an implementation that refuses everything.",
+    "THE SECOND OBSERVABLE, and the one covering surface nothing reaches today: an ancestry id containing a DOUBLE QUOTE is matched EXACTLY on the ADMIT side. Present a row whose ancestry holds such an id and admit it by presenting that same id verbatim; present a near-miss differing only outside the quoted region and see it REFUSED. This is a distinct oracle from clause one and is the reason this node is not a no-op: the existing hostile-id coverage exercises the MINT side only, so the decode-then-compare path has never seen a JSON-escaped identifier. Neither direction may panic and neither may truncate.",
+    "GUARD: this droplet writes NO production line and adds NO error variant. Every variant it asserts already ships from D25-A3. This clause only says NO and carries no falsifier of its own.",
+    "GUARD: the shipped test prose STATES that the substring defect this node was originally written to catch is already closed by construction, and states it where a future reader of the test will see it, so the lock is never mistaken for a fix. It must not claim the test PREVENTS the defect - it DETECTS a regression - and it must survive a universal-word sweep over only, every, never, no, all, always, cannot, guarantees."
   ],
   "context_blocks": [
     {
@@ -53,6 +55,59 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-03T04:08:20Z",
+      "author": "orchestrator",
+      "body": "PREMISE AT RISK -- RE-DERIVE BEFORE ANY DISPATCH. D25-A3 shipped the ancestry membership arm using serde_json decode into a Vec of String followed by element EQUALITY, with NO substring test on the raw column anywhere. The builder claims that leaves NO SUBSTRING PATH FOR THIS DROPLET TO CATCH, i.e. that your premise is discharged BY CONSTRUCTION rather than still open. IF THAT HOLDS, THIS NODE PREMISE IS DEAD and dispatching it would burn a builder on a defect that no longer exists -- which happened four times earlier in this session and cost a real dispatch on GR-B2. DO NOT TAKE THE BUILDER WORD FOR IT: read the shipped membership arm at HEAD and decide whether a prefix collision remains constructible by ANY route -- a differently-typed element, a nested array, a numeric or non-string JSON member, a decode that silently coerces, or an equality on a normalised form. IF THE PREMISE IS GENUINELY DEAD, land this node as a verified no-op with the bytes that killed it, exactly as GR-B2 was landed. IF A ROUTE SURVIVES, the droplet stands and is now SHARPER, because it must name a collision the equality check cannot see. Either outcome is a real result; guessing is not."
+    },
+    {
+      "ts": "2026-09-03T04:13:53Z",
+      "author": "orchestrator",
+      "body": "RE-SCOPED, NOT KILLED -- AND THE DISTINCTION IS THE POINT. The D25-A3 proof lens RULED your DEFECT-HUNT premise DEAD and enumerated the routes rather than asserting it. The shipped arm decodes into a Vec of String and compares elements, so every route this node was written to catch is closed BY THE TYPE rather than by a test: a differently-typed, numeric, nested or non-string member makes the decode return an error, and serde_json performs NO coercion into String, so the refusal is reached; no silent coercion exists; and equality between a String and a str resolves through the byte-equality impl -- no case folding, no Unicode normalisation, no trimming. There is no substring or prefix call anywhere on the path, and the raw column is consumed ONLY by the decode. The lens then RE-RAN YOUR OWN ORACLE AT HEAD: an ancestry holding a longer id, presented with its prefix, REFUSES; the control presenting the full id ADMITS. BOTH OF YOUR ACCEPTANCE CLAUSES ALREADY HOLD. SO DO NOT DISPATCH THIS AS A DEFECT HUNT -- that is the already-applied pattern that cost a real dispatch earlier in this session. BUT DO NOT LAND IT AS A PURE NO-OP EITHER, BECAUSE TWO THINGS SURVIVE AND THE LENS FLAGGED BOTH AS MY CALL. FIRST, AS A REGRESSION LOCK THIS NODE IS STILL NON-VACUOUS: the property holds today by construction, and a later swap of the element comparison to a substring call would go RED against your oracle. A test that passes today and reddens on a plausible future edit is worth having, and it is CHEAP because the fixture already exists. SECOND, AND THIS IS GENUINELY UNCOVERED: your GUARD clause about an ancestry id CONTAINING A QUOTE CHARACTER, matched exactly on the ADMIT side, HAS NO TEST TODAY -- the existing hostile-id round-trip covers the MINT side only. THAT IS REAL WORK, NOT A NO-OP. RE-SCOPE ACCORDINGLY: this droplet now LOCKS an existing property and COVERS the hostile-id admit side, and its objective must say plainly that the defect it was written to hunt is already closed by construction, so no future reader mistakes the lock for a fix. Re-derive every coordinate before acting; the lens numbers are hints."
+    },
+    {
+      "ts": "2026-09-03T04:40:32Z",
+      "author": "orchestrator",
+      "body": "BOTH TWINS SUPPORTED; ONE MAJOR ROUTED TO D25-A3d RATHER THAN WAIVED, AND THE ROUTING REASON MATTERS. The falsification lens found that the quoted-id test docstring is INVERTED against its own bytes: it says the near miss differs OUTSIDE the quoted region and matches WITHIN it, so a comparison stopping at the escape would ADMIT it - but the two ids differ at INDEX ZERO, before the quoted region, so such a comparison compares prefixes that already differ and REFUSES. The sentence claims a detection the pair does not have. That is the tenth false-guarantee sentence in this codebase and it is shipping now. WHY THIS DOES NOT REFUTE A3b, and I want the reasoning on the record so nobody reopens it: acceptance clause 2 asked for a near miss differing only OUTSIDE the quoted region, and index zero IS outside it, so THE TEST SATISFIES ITS CLAUSE. The clause was mine and it was satisfiable in a way I did not intend - which is my authoring defect, not the builders, and it is the third time this session that a clause of mine admitted a compliant reading I did not want. THE UNCOVERED PROPERTY IS REAL AND IS THE ACTUAL WORK: a comparison over only the first escape-delimited segment leaves the whole suite GREEN while admitting a longer id that shares that segment. D25-A3d adds a second near miss differing AFTER the closing quote, which is what makes the shared quoted region load-bearing, and corrects the sentence. THE MUTANT MATRIX IS THE MOST USEFUL THING IN THE VERDICT and is now recorded on the twin: this lock CATCHES the raw-column containment mutant, a prefix comparison and a length comparison; it does NOT catch case-folding or trimming, a first-element-only comparison, or the escape-boundary truncation. Two of those three are unobservable at HEAD because every ancestry in the file is a single-element root mint - which is itself a coverage note worth carrying into D25-A2d, the node that ranges over the product. AND A NOTE ON THE FALLBACK LENS: this was same-family Opus because Sol is rate-limited until 2026-09-06, declared as DL-140 requires. It still found what the proof twin missed. That does not repeal DL-140 - one instance is not a refutation of a measured blind spot - but it is evidence the fallback is worth running rather than skipping while Sol is down."
+    }
+  ],
+  "outcome": {
+    "verdict": "verified",
+    "evidence": [
+      "BOTH TWINS SUPPORTED. Proof: 0 BLOCKING / 0 MAJOR / 3 MINOR, executed 41 passed 0 skipped unfiltered and 17 selected 17 passed filtered. Falsification (same-family Opus fallback, DL-140 declared, Sol rate-limited to 2026-09-06): SUPPORTED with 1 MAJOR and 3 MINOR, independently executing the same totals and reporting the SELECTED count so a silent-zero selector is excluded. THE RE-SCOPE IS VINDICATED BY EXECUTION RATHER THAN ARGUMENT. Both lenses verified SPECIFICALLY that the pre-existing D25-A3 ancestry oracle STAYS GREEN under the containment mutant while A3b pair reddens - so the older oracle genuinely CANNOT separate element equality from containment, and this lock is non-vacuous. Had A3 oracle also reddened, this droplet would have added nothing and the re-scope would have been wrong. ZERO PRODUCTION CHANGE CONFIRMED TWICE: the falsifier mutation is byte-exactly reverted, no containment or prefix call survives in production, the variant set is unchanged, and every production hunk in the working tree is attributable to an A2 or A3 sibling. NON-VACUITY CHECKED AT THE RIGHT PLACE: both halves mint from ONE root and present artifact, branch and snapshot IDENTICALLY, so the three scope arms are structurally unreachable and the refusal asserts the VARIANT with a catch-all panic - the refusing half therefore cannot pass because an unrelated arm fired first, which is the classic false lock in a file whose four refusal arms are ordered widest-first. CARRIED FORWARD, NOT LOST. The MAJOR is an INVERTED DOCSTRING on the quoted-id test - it claims a near miss that differs BEFORE the quoted region would defeat a comparison stopping at the escape, when such a comparison refuses it - and the escape-boundary property it describes is genuinely UNCOVERED. Acceptance clause 2 is nonetheless literally satisfied, so this does not refute; it is minted as D25-A3d, which adds a near miss differing AFTER the closing quote and corrects the sentence. THE COVERAGE BOUNDS ARE NOW ON THE RECORD, which is the durable value here: the lock catches raw-column containment, prefix comparison and length comparison; it does NOT catch case-folding, trimming, a first-element-only comparison, or escape-boundary truncation. The last two are unobservable at HEAD because every ancestry in this file is a single-element root mint - a note that belongs to D25-A2d, the node that ranges over the product. Three MINORs stand: a redundant truncation assertion whose comment names an impossible state, an uncovered reverse-direction containment mutant, and an equal-length assertion over two adjacent literals that cannot fail at HEAD but usefully makes a length mutant reddenable. Sizing re-derived at 79 test lines against the 45 I recorded, caused by both tests carrying positive and non-vacuity controls - the standard this cascade demands, so the estimate was low and the code is not."
+    ],
+    "ts": "2026-09-03T04:40:50Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-03T04:21:09Z",
+      "by": "orchestrator",
+      "basis": "RE-SCOPE, not drift. The planner sized this as production work - one symbol, 15 production lines - because it expected to REPLACE a substring implementation with a decode-then-compare. D25-A3 shipped that decode-then-compare first, so the production change this number priced is ALREADY IN THE TREE and cannot be delivered twice. What remains is test-only: a regression lock over the prefix pair plus first coverage of a JSON-escaped id on the admit side. Production drops to zero because there is nothing left to write, not because the node shrank in ambition, and test_loc rises from 40 to 45 for the second oracle. Sizing a re-scoped node against its ORIGINAL premise would have made a correct build look like a 100 percent production underrun.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 45,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 0
+        },
+        "prod_loc": {
+          "recorded": 15,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 45
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    }
+  ]
 }

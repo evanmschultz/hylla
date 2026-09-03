@@ -1,0 +1,41 @@
+{
+  "id": "ECR-15-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-15",
+  "objective": "DL-213 droplet QA. Grade ECR-15 against its OWN record and the REAL BYTES at HEAD, never the builder report. It replaced three one-shot renderer-readiness containment reads with the existing awaited idiom from graph.spec.ts:308, at graph-data.spec.ts:74, graph.spec.ts:111 and graph-scale.spec.ts:1061, +16 lines across three files. THE MOST IMPORTANT THING TO GRADE IS ITS MEASUREMENT, WHICH CONTRADICTS THE PROBE THAT COMMISSIONED IT. ECR-14 framed the flake as barrier DURATION: remove the incidental screenshot and 24 of 32 fail. ECR-15 sweep reports failure rate NON-MONOTONIC in barrier length (0/32 at 25ms, 75ms and 200ms, but 2/32 at 300ms) and an init tail past 500ms, over three times ECR-14 stated 151ms readiness maximum. It concludes the dominant variable is CONTENTION, not duration, citing a 13x swing at CONSTANT barrier length: the same spec scores 1/32 alone and 13/32 with a sibling in flight. IF THAT IS RIGHT, the screenshot was never a sufficient barrier, only a rate-depressor, and no defensible fixed sleep exists. Verify the numbers against the retained artifact at docs/evidence/ECR15_RENDERER_READINESS_BARRIER.txt and say whether the contention conclusion is supported or overreaches. ALSO GRADE A DISCLOSURE THE BUILDER MADE AGAINST ITSELF: graph-scale.spec.ts CANNOT reach green on this machine at any viewport because headless Chromium supplies SwiftShader while the spec requires hardware WebGL2, failing at :1123 -- pre-existing and outside the droplet scope. The builder argues its barrier is still evidenced because :1123 is AFTER the readiness leg, so reaching it proves the barrier passed. Decide whether that argument holds or whether the graph-scale arm is simply unverified here.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/graph-data.spec.ts",
+    "app/tests/e2e/graph.spec.ts",
+    "app/tests/e2e/graph-scale.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-15",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. INDEPENDENT EXECUTION EXCEEDED THE BUILDER CLAIM: 32/32 at repeat-each 16, then 96/96 at repeat-each 48 -- 128 tests over 64 iterations across 2 specs, ZERO failures, on the self-started live backend at desktop-1280x800 with 6 workers, exit 0 on its own line both times. Shipped 3-viewport config: 45 tests, 16 passed, 29 skipped, 0 failed, byte-identical to the retained artifact ARM 5. Per-breakpoint MCP checks at all three viewports all read summary \"nodes: 1610 edges: 1830 rendered: 1610 renderer: ready\" with seam.ready true, one canvas, ZERO error-surface elements and ZERO console errors. ALL SEVEN ACCEPTANCE CLAUSES SUPPORTED. The oracle RANGES: every summary-string readiness containment read in app/tests/e2e/ was re-derived at HEAD -- graph-data.spec.ts:90, graph.spec.ts:127, graph.spec.ts:318, graph-scale.spec.ts:1100 -- each now preceded by an awaited barrier on the SAME locator at :77, :115, :313 and :1064. graph-canvas, graph-nav-breakpoints and search use only the awaited seam predicate and are correctly outside the population. THE CONTENTION CONCLUSION IS SUPPORTED, WITH TWO REFINEMENTS THE LENS INSISTED ON AND I ACCEPT. (a) NON-MONOTONIC IS A SHAPE CLAIM n=32 BUCKETS CANNOT CARRY. Sweep aggregate is 11/288 = 0.038 and the nine buckets (1,0,3,0,1,1,3,0,2 of 32) are within Poisson noise of a CONSTANT rate. The supported statement -- which the artifact itself makes -- is NO DETECTABLE DEPENDENCE ACROSS 0 TO 300ms, not non-monotonicity. (b) THE SCREENSHOT WAS NEVER A SUFFICIENT BARRIER, supported on an INDEPENDENT leg: a 500ms FIXED barrier still failed 1/32, which is an existence proof of an init tail beyond 500ms -- over 6x ECR-14 83ms screenshot minimum and over 3x its 151ms readiness maximum. Contention as the dominant variable is supported IN DIRECTION: 1/32 against 13/32 at constant barrier length, Fisher exact about 6e-4. MAJOR TELEMETRY FINDING AGAINST THE ARTIFACT, NOT THE CONCLUSION: the comparison is NOT one-variable and the artifact says ALONE when it was not -- repeat-each on a single spec still runs 6-way parallel, so that arm is contended WITH ITSELF, and the real difference is the sibling spec ingest load. Worse, THE ARM WORKER COUNT IS NOT RECORDED (only the tail arm records 6 workers), and that is precisely the parameter the conclusion attributes the effect to. The conclusion survives; the artifact does not record its own key variable. THE graph-scale ARGUMENT HOLDS AS AN INFERENCE BUT THE ARM IS INDEPENDENTLY UNVERIFIED HERE: exactly one site emits the software-renderer finding, graph-scale.spec.ts:1123, strictly downstream of the barrier :1064, the capture :1075, the exact-count gate :1089-1099 and the one-shot :1100, on a straight-line path with no alternate entry -- so an OBSERVED :1123 finding entails the barrier passed. But the lens could not reproduce it: its persona may write only under docs/cascades/, so copying the 283 MB dogfood fixture to scratch was DENIED, and pointing the devserver at the versioned fixture would open it for write. UNKNOWN ROUTED UPWARD: re-verifying that arm needs an agent holding scratch write scope. FALSIFIER RESTORATION VERIFIED (GraphCanvas.tsx diff and status both empty) and the mutation design is genuinely discriminating -- :444 setting projectionReadyRef.current and :446 calling onReady are SEPARATE statements, so voiding :446 leaves every seam barrier releasing. The RED itself is UNVERIFIABLE BY THIS PERSONA, which holds no Edit. MINOR COORDINATE DRIFT, all re-derived: the assertions are at :77, :115 and :1064, NOT the :74, :111 and :1061 the builder reported; graph.spec.ts:111 is the awaitCosmosReady call one line before. Artifact :121 cites graph-scale.spec.ts:1068 as the new barrier, but :1068 is the throw wrapper and the barrier is :1064-1066. SIZING: test_loc planner 0 against +16 actual across three files, zero deletions."
+    ],
+    "ts": "2026-09-03T03:12:50Z"
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "id": "MV-V-h3",
+  "cascade": "MV",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the wire-name scan's tripwires must catch what they exist for",
+  "objective": "TWO MINORS FROM THE MV-V-h2 PROOF LENS, BOTH THE SAME CLASS AS THE DEFECT MV-V-h2 JUST FIXED -- a check whose scope or threshold is looser than the property it advertises. FIRST AND SHARPER: the coverage floor on the error-prose file is THREE against a MEASURED FIVE. A shipped region ending anywhere in the wide band between the third and fifth span yields exactly three and PASSES, SILENTLY DROPPING the deepest protected span -- one of the five spans this cascade exists to keep oracled. The floor's stated job is to catch a vacuous scan; at that value it does not catch losing a span it was built to protect. A floor far below the real count is a weak tripwire, which is the sampling-instead-of-ranging shape again, one level up. SECOND: the shipped-region split fails loud when the marker is ABSENT but NOT when a SECOND one appears earlier. A future column-anchored test marker above the current one would silently SHORTEN the scan and every assertion would keep passing over the truncated prefix. The rustdoc explains why the split exists but does not say this. Today exactly one such marker exists per file, so neither is live -- these are LATENT, and the point is to make the properties STRUCTURAL rather than incidentally true. RE-DERIVE every coordinate.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE. Losing a protected span from the scanned region FAILS. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: shorten the scanned region so the deepest protected span falls outside it and confirm the suite PASSES today. That pass is the defect; record it before repairing.",
+    "ORACLE. A SECOND column-anchored test marker appearing earlier in a scanned file FAILS LOUD rather than silently shortening the scan. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: introduce one and confirm the suite still passes today over the truncated prefix.",
+    "GUARD, may only say NO: the tightened floor does not become a CHURN TRIPWIRE. If it is pinned to an exact count, every legitimate new span edits the test -- decide deliberately between an exact count and a floor set at the current measure, and STATE the trade. REFUTING OBSERVATION: a threshold whose maintenance cost is not argued.",
+    "GUARD, may only say NO: the two existing wire-name oracles and their scopes are UNCHANGED. This droplet tightens tripwires; it does not re-scope the checks. REFUTING OBSERVATION: any change to what either oracle reads.",
+    "GUARD, may only say NO: no false positive is introduced on correct prose. The planned-tool name, the anti-claim glob and the three crate-name-resemblance spans must all stay unflagged. REFUTING OBSERVATION: any of them newly flagged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -- counts BEFORE and AFTER with NO filter. Baseline 477. A sibling lens hit the filter hazard live on this crate; do not use an exact-match filter.",
+    "FALSIFIER, TWO MUTATIONS, TWO REDS, MUTATING THE SCANNED SOURCE OR THE REGION BOUND, NOT THE ASSERTION: shorten the region past the deepest protected span; and separately plant an earlier column-anchored test marker. Each must redden, each restored. Two latent defects, two independent reds.",
+    "cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings. Capture each exit status on its own line with NOTHING after the command; PIPESTATUS is empty in this shell."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

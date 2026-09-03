@@ -1,0 +1,44 @@
+{
+  "id": "ECR-14-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR-14",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-14",
+  "objective": "DL-213 droplet QA. Grade ECR-14 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate. CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it and nothing re-opens a droplet when that happens.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, SAY SO and route it upward. Do NOT convert an unrun command into a claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: acceptance requires reconciling this report against real bytes, and a self-landed verdict DELETES that step. That is the reason, not merely the rule."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-14",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. ECR-14's headline mechanism is byte-verified: the flake is TIMING, not renderer\nfailure, and the accept-vs-control split (24/32 failing without the incidental screenshot, 0/32\nwith it) turns on ONE variable.\n\nSTRENGTHENED BY THE LENS, from sampled to structural -- both of ECR-14's negative results are\nstronger than the probe's own sampling established:\n  - NOT-DATA: GraphPage.tsx:265 gates the summary on `view && graph`, so whenever the summary\n    exists at all its counts are correct. Structural, not sampled.\n  - NOT-ECR-13: a swallowed fetch failure renders the alert INSTEAD of the summary\n    (status === \"error\" branch, :211-222), so that mechanism CANNOT produce a visible summary\n    carrying correct counts.\nThe lens also bounded the inconclusive half honestly: 0/42 yields a ~7% one-sided upper bound,\nwhich CONTAINS 1/16 = 6.25%, so the harness arm cannot exclude the observed field rate.\n\nFINDINGS ARE AGAINST THE ORCHESTRATOR'S SPLIT RECORDS (ECR-15/ECR-16), NOT ECR-14's mechanism.\nAll four re-derived at HEAD by the orchestrator before acceptance; one lens claim CORRECTED.\n\nF2 BLOCKING -- CONFIRMED, coordinates exact. The section 2.1 modulo mint is at TWO sites:\n  app/tests/e2e/graph-data.spec.ts:125 and app/tests/e2e/graph.spec.ts:266\nBoth carry `version: 0.1.${Date.now() % 100_000}` and both target the SAME artifact, declared\nidentically as `graph-e2e-growth` at graph-data.spec.ts:46 and graph.spec.ts:37. Under\nfullyParallel the two specs can mint the IDENTICAL value inside one run -- a strictly stronger\nhazard than the 100-second recurrence ECR-16 describes. ECR-16 named one file.\n\nF3 BLOCKING -- CONFIRMED as three defect sites, WITH ONE LENS CLAIM CORRECTED.\nDefect sites (one-shot containment on a singly-captured string, no awaited barrier):\n  graph-data.spec.ts:85    expect(text).toContain(\"renderer: ready\")\n  graph.spec.ts:122        expect((await summary.textContent()) ?? \"\").toContain(...)\n  graph-scale.spec.ts:1094 if (!summaryText.includes(\"renderer: ready\"))\ngraph-scale.spec.ts:1094 is the WORST of the three and has NO screenshot at all: its only\nbarrier is toBeVisible (:1055) plus waitForFunction(__hyllaCosmos.ready === true) (:1056-1060),\nwhich releases BEFORE the two animation frames -- a strictly tighter race than the one ECR-14\nmeasured.\nCORRECTION TO THE LENS: a FOURTH textual match exists at graph.spec.ts:313\n(`expect(afterText).toContain(\"renderer: ready\")`) and is NOT a defect. It is preceded at :308\nby the correct idiom -- `await expect(summary).toContainText(\"renderer: ready\", {timeout:\n30_000})` -- and re-reads a string captured at :309 AFTER that barrier passed. The lens's\nproposed GUARD wording (\"any .toContain/.includes on a singly-captured string\") would have\nfired on this conforming line and directed a builder to \"repair\" correct code. The guard landed\non ECR-15 is therefore phrased on the ABSENCE OF A PRECEDING AWAITED BARRIER, not on the\ncontainment form.\n\nF4 MAJOR -- CONFIRMED. ECR-16 validation_plan[3] asserted \"the dev corpus currently holds ~45\nartifacts\". REFUTED: the devserver is IN-MEMORY unless --db is passed\n(crates/hylla-fe-api/src/bin/devserver.rs:83-96, :188) and app/playwright.config.ts:228-230\npasses none. The ~45 was within-process accumulation in the probe's own reused devserver, never\ndurable state. As written it would have misled ECR-16's builder into reasoning about residue\nthat does not survive a restart. Replaced.\n\nF1 MAJOR -- CONFIRMED AND ACCEPTED AS AN ORCHESTRATOR DEFECT. No retained raw artifact backs\nany ECR-14 number; docs/evidence/ holds no ECR-14 file. Every figure (24/32, 0/32, 83ms, 151ms,\n0/42) exists only as prose inside the node record, which HYLLA.md section 9 bars for measured\nFE claims. This is the second instance of a lost measurement artifact in this session (D25-SEED's\nhexdump was the first). Recorded as a process defect, not charged against ECR-14's mechanism --\nthe mechanism reproduces from the record, the numbers do not.\n\nCOMPETING EXPLANATION THE PROBE DID NOT EXCLUDE, correctly raised and correctly bounded: the md:\nbreakpoint layout fork at 768px. The lens notes it does not explain the observed gradient shape,\nso it does not displace the timing account, but it was never controlled for.\n\nSALVAGE PATH for ECR-14's confounded arm, adopted into ECR-15's acceptance: replace the\nscreenshot with a FIXED-DURATION barrier and sweep the duration, isolating barrier LENGTH from\ninit LENGTH -- the two variables the screenshot conflates.\n\nORCHESTRATOR DISPOSITION: verdict accepted. ECR-15 and ECR-16 repaired below. F2/F3 are the\nFIFTH and SIXTH `paths` under-cuts recorded this session (after HS-1, HS-3, D25-WIRE, MV-V-h2):\nin every one I scoped a droplet to where a defect was OBSERVED rather than to the population\nthat shares its shape."
+    ],
+    "ts": "2026-09-03T02:31:12Z"
+  }
+}

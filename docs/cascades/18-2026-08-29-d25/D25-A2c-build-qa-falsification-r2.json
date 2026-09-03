@@ -1,0 +1,43 @@
+{
+  "id": "D25-A2c-build-qa-falsification-r2",
+  "cascade": "D25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for D25-A2c",
+  "objective": "DL-213 droplet QA. Grade D25-A2c against its OWN record and the REAL BYTES at HEAD, never the builder report. It added the THIRD scope comparison to admit in crates/hylla-runtime/src/admission.rs: admit gained requested_snapshot: i64 at :192, the comparison sits at :209-212 AFTER branch, and returns ScopeMismatch with column snapshot. Suite 34 to 36. THE POINT OF THE DROPLET IS THE RELATION, NOT THE COMPARISON: pinned means EQUALITY, because widening a grant with less-than-or-equal would COMPILE IN A POLICY, and HYLLA.md section 1 forbids that -- a range grant is a RULING, not an implementation. So grade whether the test genuinely discriminates EQUALITY from an ORDERING. GRADE THE BUILDER OWN DISCLOSURE HARDEST, because it is the subtle part: under the mutant (the less-than-or-equal widening) the three-row table PANICS AT ROW 4 and therefore NEVER EXECUTES ROW 6, so the above-direction green is NOT observed by the oracle. The builder argues the executed evidence for that direction is instead the GUARD test, whose presented value 987654321 exceeds its granted 123456789 and which PASSED under the mutant -- and says it ordered those values deliberately so the NO-only guard clause would not become the observing assertion. DECIDE WHETHER THAT SUBSTITUTION ACTUALLY ESTABLISHES THE ABOVE DIRECTION or whether row 6 is simply unverified under mutation. Also confirm the wide distinctive values genuinely avoid the substring-match fake-oracle class, and that the docstring changes at :139-142 and :165-186 claim no more than the code holds -- the stale sentence about snapshot and ancestry was narrowed to ancestry alone and must not have been over-narrowed.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2c"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, both clauses, by execution. 0 BLOCKING, 0 MAJOR, 4 MINOR, 1 INFO. DL-140 DECLARED: same-family opus fallback -- ROUND 1 WAS THE CROSS-FAMILY LENS, this round is not independent by family. Re-ran 36/36 exit 0, then RE-RAN AGAIN AFTER cargo clean -p hylla-runtime (3286 files, 302.7 MiB removed) to exclude the poisoned-cached-artifact hazard in the silent direction -- 36/36 exit 0. CLAUSE 1 SUPPORTED: the table at :552-561 executes ALL THREE ROWS at HEAD with no early exit, and row 5 Ok is NOT the sole non-vacuity holder -- the branch test at :469-472 and the artifact test at :495-498 also admit at matching snapshot 5, so weakening :558 would still be caught twice. CLAUSE 2 SUPPORTED: rendered_chain walks source() to exhaustion over Display AND Debug with a 64-link cycle guard; the error format interpolates only column; the rendering carries ZERO digits so neither needle can be satisfied and neither is a substring of the other, so there is no false-red either. MINOR-1 CONFIRMS WHAT BOTH ROUND-1 LENSES FOUND: the record STAYS-GREEN claim for row 6 under the low-side mutant is NOT an observation, because row 4 yields Ok, falls to the catch-all panic at :559, and aborts the loop. The claim is true in principle and unobserved in fact. MINOR-2, AND IT NAMES THE EXACT REMEDY: the above-direction refusal has NO executed mutation-sensitivity evidence anywhere, because the builder substitute goes green under HEAD AND under the mutant -- executed but not discriminating. The mutation that WOULD produce it is to replace the inequality at :209 with requested_snapshot < record.snapshot: rows 4 and 5 stay green, so row 6 is REACHED and panics, and the guard expect_err at :586 also panics -- TWO independent reds in the above direction. Until run, the high-side lock is structural-by-reading only. MINOR-3, A CONCRETE LEAK THAT PASSES THE CURRENT NEEDLES: add a granted field to the variant and render it in hex, and the rendering carries 0x75bcd15 while BOTH negative contains checks still pass -- the granted snapshot has reached logs. The same holds for separator-formatted or arithmetically-derived fragments. THE ZERO-DIGIT PROPERTY IS INCIDENTAL TO THE CURRENT FORMAT STRING, NOT STRUCTURAL. The fix that makes it structural while keeping the positive control valid, since the word snapshot has no digits, is to assert that the rendering contains NO ascii digit at all. MINOR-4: :149 is a mangled fragment with no subject, duplicating :148, an edit artifact of the docstring rewrite. INFO: :567-568 states its own mechanism BACKWARDS -- an unrelated digit can only make a negative contains check FAIL spuriously, never pass, so wide values buy false-RED avoidance, not false-green avoidance. VERIFIED AND NOT FINDINGS: the universal-word sweep over :118-186 holds at every hit, including that NO variant carries the presented token and that EVERY ScopeMismatch construction site in the workspace passes a literal; and ANCESTRY IS STILL NOT CHECKED is not over-narrowed because the following sentence still covers depth. ARITY RE-DERIVED: 16 hits, 1 definition plus 15 call sites, all at or below :316 and therefore inside mod tests -- round 1 count confirmed, the builder 14/13 was off by two, and the zero-production-callers conclusion holds. ROUTED ELSEWHERE and correctly not driving this verdict: widest-scope-first to D25-A2d, the missing no-write observables on the artifact and snapshot arms to D25-A2d (which also makes the :159-160 universal observed for only 2 of 4 arms), and the depth docstring to D25-A2e."
+    ],
+    "ts": "2026-09-03T03:22:43Z"
+  }
+}

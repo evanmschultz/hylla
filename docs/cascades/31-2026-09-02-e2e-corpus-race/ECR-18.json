@@ -1,0 +1,51 @@
+{
+  "id": "ECR-18",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "attribute the graph.spec node-detail flake at desktop-1280x800",
+  "objective": "A REAL OPEN FLAKE, MEASURED AND DELIBERATELY LEFT UNATTRIBUTED BY THE ECR-1 LENS RATHER THAN GUESSED. Five full e2e runs: FOUR green at 115 passed / 68 skipped, and ONE RED -- graph.spec.ts node-detail panel at desktop-1280x800, with 3 tests not run. That spec passes 3 of 3 IN ISOLATION and is the slowest in the suite at about 24 seconds. THE HYPOTHESIS, NOT THE CONCLUSION: ECR-1 added THREE concurrent POST /ingest writes, one per viewport project, each 442 nodes into the single shared corpus, running in parallel with that spec -- plausible contention, and the very shared-mutable-corpus surface ECR-1 existed to police. The lens explicitly did NOT assert causation, could not run the parent-commit control, and routed it. It did not recur across three further attempts and THE ERROR TEXT WAS NOT CAPTURED. YOUR JOB IS ATTRIBUTION, NOT REPAIR. Run the parent-commit control the lens could not. CAPTURE THE ERROR TEXT -- its absence is why this is still open. TWO FACTS THAT CONSTRAIN YOU: the dev corpus is IN-MEMORY unless --db is passed (crates/hylla-fe-api/src/bin/devserver.rs) and playwright.config.ts passes none, so cross-RUN accumulation is impossible and only within-process contention is available as a mechanism; and ECR-15 is concurrently repairing a DIFFERENT, causally root-caused renderer-readiness race in this same file, so RUN AFTER IT LANDS and state explicitly whether its fix changes your rate. A negative result honestly bounded is a SUCCESS here.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "ECR-15"
+  ],
+  "paths": [
+    "app/tests/e2e/graph.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ATTRIBUTION, NOT REPAIR. The verdict states whether the desktop-1280x800 node-detail failure is caused by ECR-1 concurrent ingest traffic, by the ECR-15 readiness race, or by neither -- each with the evidence that discriminates. AN HONESTLY BOUNDED NEGATIVE RESULT IS A PASS. A guess presented as a cause is a FAIL.",
+    "THE ERROR TEXT IS CAPTURED AND RETAINED under docs/evidence/. Its absence is the whole reason this is still open; a reproduction that loses it again has not advanced the question.",
+    "THE CONTROL IS RUN: the same iteration count at the PARENT COMMIT of ECR-1, which the previous lens could not execute. REFUTING OBSERVATION: a rate reported without its control.",
+    "GUARD, may only say NO: the observed rate is reported with its DENOMINATOR and a stated confidence bound. One red in five runs is not a rate. REFUTING OBSERVATION: a bare count with no interval.",
+    "GUARD, may only say NO: NO PRODUCTION OR SPEC FIX IS SHIPPED FROM THIS NODE. It is a probe. A repair discovered here is minted as a separate droplet. REFUTING OBSERVATION: any surviving edit to app/ outside evidence files."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "MEASURE BEFORE AND AFTER ECR-15 LANDS and state whether its readiness fix changes the rate. That single comparison discriminates the two candidate causes better than any amount of argument.",
+    "Run the parent-commit control WITHOUT mutating the working tree: git is orchestrator-only and you are READ-ONLY on it. If the control requires a checkout you cannot perform, SAY SO and route it to me rather than reporting an unrun control.",
+    "REAP YOUR PROCESSES by exact PID, never pkill -f. Confirm ports 4952, 1420 and 4953 free at the end."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MINTED IN ERROR BY THE ORCHESTRATOR AND RETIRED WITHOUT DISPATCH. The probe was ALREADY RUN as ECR-4, which reached a STRONGER result than the one I was asking for: it REFUTED the hypothesis at the mechanism level. ECR-1 IS NOT IMPLICATED. The flake is a pre-existing, LOAD-SENSITIVE TIMEOUT in graph.spec own hover sweep, and it reproduces with ECR-1 concurrent ingests REMOVED. ECR-4 also did the methodological work my node was going to demand: it PRE-DECLARED its falsifier (the same failure at comparable rate in the control arm) and PRE-DECLARED N of 8 per arm with an explicit power calculation showing the budget CANNOT separate 1/9 from 0, since P(zero reds in eight runs) = 0.39 -- declaring the experiment underpowered IN ADVANCE, which is what stops a quiet control arm being misread as exoneration. The follow-up fix is ECR-5, which landed a hover-sweep helper carrying its own budget; app/tests/e2e/hover-sweep.ts exists at HEAD with a SWEEP_BUDGET symbol. BYTE-VERIFIED before retiring. Same root cause as ECR-17."
+    ],
+    "ts": "2026-09-03T02:45:31Z"
+  }
+}

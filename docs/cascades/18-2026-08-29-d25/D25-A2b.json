@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A capability minted for one artifact cannot be spent on another",
   "objective": "AdmissionRecord.artifact_id is REQUIRED and non-Option precisely so an admit-time comparison can narrow it - its own docstring at crates/hylla-audit/src/model.rs:225-228 says an admit-time comparison against an absent scope always passes. D25-A2 compares only branch. This droplet adds the artifact_id comparison to the same ScopeMismatch surface.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-A2",
@@ -48,5 +48,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "BOTH BUILD-QA TWINS SUPPORTED. The artifact_id comparison is shipped in admit ahead of the untouched D25-A2 branch comparison; unfiltered hylla-runtime 34 passed / 0 skipped, verified independently by both lenses. Non-vacuity, guard exhaustiveness, arity safety and the 28-to-32 baseline drift were each re-derived rather than accepted. THREE THINGS ARE OWED AND ARE CARRIED BY D25-A2c, NOT BY THIS NODE: the missing no-write guard on the new refusal arm (an ACCEPTANCE GAP BY THE PLANNER, since A2b carried no such clause -- its two sibling arms are guarded and the third was added without one), the unlocked widest-scope-first ordering comment at :194-195, and the :148 sentence fragment. SCOPE HONESTY, recorded so it is never read as coverage: what is locked is that admit REFUSES. admit has ZERO production callers at HEAD, so the system-level claim in this droplet title is a DL-274 integration gate owned by D25-N2d."
+    ],
+    "ts": "2026-09-03T03:01:40Z"
+  }
 }

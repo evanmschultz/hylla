@@ -1,0 +1,55 @@
+{
+  "id": "MD-9b",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "settle whether an existence probe escapes the planner hazard a count does not",
+  "objective": "THREE ITEMS OWED BY THE MD-9 BUILD-QA FALSIFICATION LENS, THE FIRST OF WHICH IT COULD NOT SETTLE BECAUSE ITS PERSONA WAS DENIED sqlite3 AND HELD NO Write -- IT RECORDED THE DENIAL RATHER THAN WORKING AROUND IT, SO THE FINDING IS SUSPECTED AND YOURS TO PROMOTE OR KILL BY EXECUTION. (1) THE MAJOR, AND IT IS THE EIGHTH FALSE-GUARANTEE DOCSTRING FOUND IN THIS CODEBASE. crates/hylla-cli/src/cmd/serve.rs:551-553 says rowlessness is decided by row EXISTENCE rather than a count, because a count can be answered from an index whose emptiness is planner-state dependent. THE CONTRAST MAY BE UNFOUNDED: SELECT 1 FROM the table LIMIT 1 requests NO COLUMNS, so EVERY index on that table is covering and the planner may scan an index rather than the table b-tree -- the same door DL-192 walked through, whose measured direction is a FALSE ZERO, which for a rowlessness assertion is a false PASS. If that holds, the sentence claims a mitigation that does not exist, and the REAL mitigation is the double run before and after ANALYZE, which the docstring already states separately. SETTLE IT BY EXECUTION: EXPLAIN QUERY PLAN the actual probe against a table carrying an index, and report what the planner chooses. INERT on this fixture because node_embeddings is deliberately absent; LIVE the moment the helper is pointed at a vector-configured corpus or node_embeddings enters RESIDUE_TABLES. (2) THE SHADOW-FILTER NAMESPACE HOLE, VERIFIED BY THE LENS. serve.rs:538-542 drops any name matching a vtab prefix BY NAME, so a new table under an ALREADY-PRESENT vtab prefix that is absent from the constant is discarded from the equality AND never probed for rows -- a nodes_fts_queue carrying a written row PASSES. The scope is measured and narrow: a future vtab whose name is an underscore-boundary prefix of an existing table would DELETE that table from the declared set and the equality then fails RED, so the only SILENT path is one namespace, today strictly nodes_fts_*. (3) THE WORDING AT :512-513 says the filter widens with the SCHEMA; it widens with the VTAB INVENTORY BY NAME PREFIX and never consults what a vtab actually owns -- which is precisely where item 2 bites. RE-DERIVE every coordinate.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "THE PLANNER QUESTION IS SETTLED BY EXECUTION, NOT BY READING. Report what EXPLAIN QUERY PLAN actually chooses for the existence probe against a table carrying an index, and state whether the docstring contrast holds. BOTH ANSWERS ARE ACCEPTABLE OUTCOMES -- if the probe genuinely escapes the hazard, say so and the sentence stays; if it does not, the sentence goes. REFUTING OBSERVATION: a verdict reached by argument with no query plan behind it.",
+    "THE DOCSTRING MATCHES WHATEVER YOU MEASURED. If the contrast is unfounded, delete the count-versus-existence clause and keep the before-and-after-ANALYZE statement, which is the mitigation that does exist. REFUTING OBSERVATION: a surviving sentence asserting a mitigation the query plan does not support.",
+    "ORACLE. A residue table under an already-present vtab prefix, carrying a row, FAILS. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: add such a table to the schema, let a row reach it, and confirm the suite is GREEN today. That green is the defect; record it before repairing.",
+    "GUARD, may only say NO: the LOUD directions the lens verified must stay loud. A vtab whose name is an underscore-boundary prefix of an existing table must still fail RED on the missing name. REFUTING OBSERVATION: that case going silent.",
+    "GUARD, may only say NO: the three pre-existing assertions -- the typed CorpusWidthUnresolved refusal, corpus.is_file(), and settings.db absence -- stay BYTE-UNCHANGED, as they did through MD-9. REFUTING OBSERVATION: any removal line touching them.",
+    "GUARD, may only say NO: no count is introduced anywhere, whatever the query plan turns out to say. If existence and count share the hazard, the answer is the double run, not a count. REFUTING OBSERVATION: any count( appearing in this file.",
+    "GUARD, may only say NO: whatever you write survives a universal-word sweep -- only, every, never, no, all, the same. EIGHT false-guarantee docstrings have been found here, and MD-9 shipped one WHILE REMOVING ANOTHER. Do not make it nine."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli with NO filter, counts BEFORE and AFTER. Baseline 142 passed, 1 skipped -- the skip is a pre-existing ignore hitting live Crossref/OpenAlex and must stay a SKIP, never a silent pass.",
+    "EXECUTE THE QUERY PLAN. You hold the tools the lens did not; EXPLAIN QUERY PLAN the probe and paste the output. Also settle, or state as unsettled, whether ANALYZE mints sqlite_stat1 on this database -- the lens correctly DECLINED to assert SQLite documented behaviour as an observation, and noted the conclusion is robust either way.",
+    "REFUTING OBSERVATION FIRST for the namespace hole, then a RED. Mutate the SCHEMA or the FIXTURE, never an assertion, and restore byte-for-byte.",
+    "ALSO CORRECT A RECORD DEFECT OF MINE, reported by the lens: MD-9 acceptance clause 2 named a falsifier that CANNOT OCCUR, because no planner state can flip an existence probe over genuinely empty tables -- it is aimed at ROWS while the only mutation it discriminates is a FILTER property. Say what the correctly-aimed falsifier for the double run is, so the next droplet inherits a live one.",
+    "cargo clippy -p hylla-cli --all-targets --all-features -- -D warnings, and cargo fmt -p hylla-cli -- --check. Capture EACH exit status on its OWN line with NOTHING after the command; PIPESTATUS is empty in this shell."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-03T03:45:27Z",
+      "author": "orchestrator",
+      "body": "PLANNER-RECORD DEFECT AGAINST ME, FOUND BY THE PROOF LENS, AND THE LESSON IS GENERAL. My acceptance clause 4 said the LOUD direction must be preserved by the underscore-boundary-prefix vtab case still failing RED ON THE MISSING NAME. THAT TEXT IS REFUTED. The new filter leaves ingest_checkpoints SURVIVING rather than deleting it, so the case fails RED ON THE EXTRA NAME instead -- ingest is not in RESIDUE_TABLES. LOUDNESS IS PRESERVED, WHICH IS THE PROPERTY I ACTUALLY CARED ABOUT; what I wrote down was the MECHANISM by which the old implementation happened to achieve it. I ENCODED AN IMPLEMENTATION DETAIL INTO AN ACCEPTANCE CLAUSE, so a correct fix that changed the mechanism made my own clause false. This is the same shape as pinning a LINE NUMBER in a clause whose droplet edits that file, which bit me on ECR-15 the same day. ACCEPTANCE CLAUSES MUST NAME THE OBSERVABLE -- here, \"the case still fails loudly and names which table is unexpected\" -- NOT the route by which todays code reaches it. ALSO OWED AND STILL ABSENT FROM BYTES: validation_plan[3] asked for the correctly-aimed falsifier for the double run to be STATED as a record deliverable. The builder supplied a candidate and the proof lens then refined it -- arming is measured against a WRITTEN ROW, not against the current passing state, and against a written row the pre-ANALYZE run does discriminate, while the SECOND run has no known discriminating mutation. Capture that refinement wherever this seam is next touched."
+    }
+  ],
+  "outcome": null
+}

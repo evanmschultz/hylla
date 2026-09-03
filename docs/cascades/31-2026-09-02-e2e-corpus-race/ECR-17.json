@@ -1,0 +1,50 @@
+{
+  "id": "ECR-17",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the artifact picker must be oracled on identity, not on a row count",
+  "objective": "OWED BY A REFUTING BUILD-QA LENS ON ECR-1, WHICH WAS MARKED COMPLETE OVER THE REFUTATION. That completion was an orchestrator error -- one lens refuting IS the verdict -- and since complete is terminal this droplet carries the debt. THE DEFECT IS AN ACCEPTANCE THAT CANNOT FAIL. ECR-1 acceptance claims the seeded fixture AND the spec own provisioned artifact BOTH list, and its comment says the picker must show every tracked artifact and not a subset. NO ASSERTION CHECKS EITHER IDENTITY. The only oracles are a not-zero-rows check and toBeGreaterThanOrEqual(2). CONCRETE COUNTEREXAMPLE IN THE REAL CORPUS STATE: a picker rendering graph-e2e-growth and artifacts-e2e-scope while OMITTING the seeded fixture yields rowCount 2 and the spec is GREEN while both the acceptance clause and the not-a-subset claim are FALSE. This is the count-versus-identity failure, sibling to the substring-match and enumeration defects already recorded against this project. THE REMEDY IS ONE CALL AWAY AND WAS NOT TAKEN: ECR-1 itself added the request fixture to this test, so comparing rendered row IDENTITIES against GET /artifacts is now available -- find the existing corpus-scope helper and reuse its idiom rather than inventing one. The weakness is INHERITED, but ECR-1 rewrote the comment and minted the clause, so HYLLA.md section 8 new-and-touched-material-conforms-NOW applies and this is owed. RE-DERIVE every coordinate.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/artifacts.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE ON IDENTITY, NOT COUNT. The spec asserts that the SET of artifact identities rendered in the picker EQUALS the set returned by GET /artifacts. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: with the current assertions in place, drive the picker to render a 2-row subset that OMITS the seeded fixture and confirm the spec is GREEN today. That green is the defect; record it before repairing.",
+    "ORACLE. The repaired assertion FAILS on that same omission. A check that cannot distinguish the counterexample from the correct state has not fixed anything.",
+    "GUARD, may only say NO: reuse the EXISTING corpus-scope identity idiom rather than inventing a second one. Two spellings of one property is how the seam drifts. REFUTING OBSERVATION: a bespoke identity comparison where a helper already exists. If no such helper exists, SAY SO explicitly rather than silently writing a new one.",
+    "GUARD, may only say NO: the assertion must not become order-dependent. Set equality, not sequence equality -- the picker order is not a contract this droplet is entitled to freeze. REFUTING OBSERVATION: a failure caused only by reordering.",
+    "GUARD, may only say NO: no new shared-corpus WRITE is introduced. This droplet strengthens an oracle; it does not add ingest traffic. ECR-1 added three concurrent ingests and is the leading suspect for a still-open flake (ECR-18). REFUTING OBSERVATION: any added POST /ingest."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run at all THREE viewports against the live self-started backend. Exit status on its OWN line with NOTHING after the command; PIPESTATUS is empty in this shell, so redirect to a log and read it back.",
+    "FALSIFIER, MUST GO RED, MUTATING THE RENDER PATH OR THE FIXTURE, NOT THE ASSERTION: cause the picker to omit one tracked artifact and confirm the repaired spec REDDENS naming the missing identity. Restore.",
+    "REAP YOUR PROCESSES by exact PID, never pkill -f. Confirm ports 4952, 1420 and 4953 free at the end.",
+    "RETAIN A RAW ARTIFACT under docs/evidence/ for the before-green and after-red observations, per HYLLA.md section 9."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MINTED IN ERROR BY THE ORCHESTRATOR AND RETIRED WITHOUT DISPATCH. The debt was ALREADY DISCHARGED by ECR-3 (complete, verdict SHIPPED), which landed the identity oracle in the same file. BYTE-VERIFIED BEFORE RETIRING, not inferred from the status: app/tests/e2e/artifacts.spec.ts:89-90 reads the wire and builds a deduped id set via new Set(wire.map(a => a.artifact.artifact_id)); :128 asserts toContain(SCOPE_ARTIFACT.artifact_id); :168 asserts toEqual([]) on the difference. That is identity membership, not cardinality -- exactly what the ECR-1 lens demanded. ECR-3 also constructed the discriminating mutation correctly, filtering the fixture out of the RENDERED read only while ingesting a third artifact so the mutated set still held two members, and reported that BOTH the old count oracle and the read-set-size guard PASSED under it. ROOT CAUSE OF THE ERROR: I acted on a refuting lens finding without first checking whether a LATER node had already landed the repair. My own recorded guidance says to do exactly that check and gives the measured rate at which findings are already-applied. This is the third such duplicate in one turn (with ECR-18 and ECR-19)."
+    ],
+    "ts": "2026-09-03T02:45:31Z"
+  }
+}

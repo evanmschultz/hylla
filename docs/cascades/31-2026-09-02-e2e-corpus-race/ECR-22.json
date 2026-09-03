@@ -1,0 +1,44 @@
+{
+  "id": "ECR-22",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the scale exact-count gate reads readiness off the same snapshot it counts",
+  "objective": "SEAM: the exact-count gate in app/tests/e2e/graph-scale.spec.ts. Re-derive every coordinate. THE DEFECT IS A SNAPSHOT SPLIT, NOT A MISSING ASSERTION, and reading it as the latter will produce the wrong fix. ECR-20 replaced a readiness check that ran on summaryText - the SAME text snapshot the exact-count gate parses - with a settled-summary match that runs EARLIER, at roughly :1076. summaryText is then re-read at roughly :1087, parsed at :1088, and the gate at roughly :1101-1111 tests four count terms with NO readiness term at all. So readiness and the counts were CONJOINED on one snapshot and are now two observations of two DIFFERENT snapshots. WHY IT IS REACHABLE: a new view clears the graph and sets readiness false together, and the canvas runs loadProjection and then TWO requestAnimationFrame hops before marking ready. Inside that window all four gate terms already equal the exact node count - including the runtime count, which reads the renderer point count that loadProjection sets BEFORE the rAFs - while the summary still renders the not-ready word. The gate therefore passes over a not-ready renderer. Before ECR-20 that threw a readiness-specific finding; now nothing does, in the one file whose PURPOSE is camera-timing measurement, where readiness is a measurement PRECONDITION. HONEST REACH, so you do not oversell the fix: VERIFIED-unguarded but SUSPECTED-reachable - it needs a view refetch inside that window, the scale corpus is static so head does not move, and downstream camera probes gate on the readiness ref and would likely time out into a different finding. This is a correctness repair on a measurement precondition, NOT a live failing test. DO NOT REVERT ECR-20 and do not touch the other three call sites: the same snapshot shift exists at two of them, but nothing downstream consumes the summary there, so nothing is lost and changing them is scope you were not given. This droplet writes no production line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "ECR-21"
+  ],
+  "paths": [
+    "app/tests/e2e/graph-scale.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE, ONE observable: the readiness term is asserted on THE SAME text snapshot the exact-count gate parses. Concretely, the snapshot read into summaryText must be shown to carry readiness before or as part of the gate that tests the four count terms - so a not-ready renderer whose counts have already reached the exact value CANNOT pass the gate. Assert it off that snapshot, not off a fresh read: a second textContent call is a THIRD snapshot and reintroduces the same split one step later.",
+    "GUARD: the failure remains a FINDING and never degrades into a SKIP. The surrounding construction converts failures into a named finding carrying a prefix; whatever you add must keep that, and its message must name READINESS as the cause rather than folding into the generic unavailable-view label - the diagnostic specificity ECR-20 broadened is part of what this repairs.",
+    "GUARD: the settled-summary match at roughly :1076 STAYS. It is doing a different job - releasing the wait once the view has re-rendered - and deleting it in favour of the new assertion would trade one snapshot split for a missing barrier. This clause only says NO and carries no falsifier of its own.",
+    "GUARD: no production line is written, app/src stays byte-clean, and the other three settled-summary call sites are untouched."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 12,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "THE HONEST VALIDATION PROBLEM, STATED FIRST BECAUSE IT SHAPES EVERYTHING: this file SKIPS ENTIRELY without a dogfood corpus that the default seed never mints. Its whole describe block sits behind a beforeEach dogfood gate, so a default run gives you a SKIP and a skip is not a pass. Do NOT report green off a run that never executed this file. Either run against the dogfood corpus and say so, or state plainly that the change is CONSTRUCTION-PROVEN and that execution remains owed - which is the same honest position ECR-20 correctly took at this site.",
+    "RUN ANYWAY, for the surrounding tier: from app/, pnpm exec tsc --noEmit -p tsconfig.e2e.json, and pnpm exec playwright test tests/e2e/graph.spec.ts tests/e2e/graph-data.spec.ts with HYLLA_E2E_REUSE_SERVER UNSET so the suite starts its own backend. Baseline 16 passed / 20 skipped exit 0, where the 20 skips are viewport gates - two ungated tests across three projects plus ten gated across three of which ten run. Report the arithmetic, not just the totals, so a silent failure cannot hide inside the skip count.",
+    "FALSIFIER, AND IT IS CONSTRUCTIBLE WITHOUT THE DOGFOOD CORPUS - this is the point of the droplet. MUTATION: make the renderer report not-ready while the counts are already correct, which is exactly the two-frame window the defect lives in. Simplest form is to delay the readiness flag past the point the counts settle. OBSERVING ASSERTION: the new same-snapshot readiness assertion goes RED. STAYS GREEN: the settled-summary match at roughly :1076, because it waits and would eventually see readiness - which is precisely the demonstration that the earlier match does NOT cover the gate snapshot and that the two are different observations. If you cannot execute this file at all, derive the mutation outcome analytically and SAY IT IS ANALYTIC rather than presenting it as run."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

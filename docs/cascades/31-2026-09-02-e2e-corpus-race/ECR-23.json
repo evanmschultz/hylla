@@ -1,0 +1,44 @@
+{
+  "id": "ECR-23",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the readiness bound is locked by a check that lives in the tree and runs in the tier",
+  "objective": "SEAM: the SETTLED_SUMMARY readiness bound shipped by ECR-21, and the absence of anything in the repository that fails when it is removed. THE PROPERTY IS CORRECT AND UNLOCKED - that distinction is the entire droplet. ECR-21 bounded the readiness term with a negative lookahead so a longer word beginning with the readiness word cannot read as settled, and it PROVED that with an oracle that reads the pattern bytes out of each spec file and exercises both directions. But that oracle lives in EPHEMERAL SESSION SCRATCH: it is not in the repository, not in docs/evidence/, and not in any suite. A ranged search for its name across the tree returns exactly one hit, inside a cascade record. AND THE TIER STAYS GREEN UNDER THE REVERTED BOUND BY DESIGN, because the component emits only two readiness literals today, so the browser tier cannot see this defect at all. PUT TOGETHER: REVERTING THE BOUND TODAY REDDENS NOTHING IN ANY GATE. A future edit that drops the lookahead - or a refactor that rewrites the constant - passes every check this repository runs. THIS IS THE SAME LESSON ECR-20 ALREADY PAID FOR when the traces it cited aged out under a retention cap: a retention-capped or session-scoped artifact is NOT durable evidence, and a property whose only proof is outside the tree is unenforced. The fix is small: land a check that lives in the repository, runs under the tier the gate already invokes, and READS THE PATTERN BYTES rather than restating them - a check that hardcodes its own copy of the regex tests the copy and would pass while the specs said something else. This droplet writes no production line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-21"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE, ONE observable: a check that LIVES IN THE REPOSITORY fails when the readiness bound is removed from any of the three definitions. It must READ THE PATTERN BYTES out of each spec file rather than restating the pattern - a check carrying its own copy tests the copy and would pass while the specs said something else - and it must assert BOTH directions, that a longer word beginning with the readiness word is REJECTED and that the bare readiness word is ACCEPTED. Removing the bound from ONE definition must fail it, not only removing it from all three.",
+    "GUARD: it runs under the command the gate already invokes for this tier, so it is reached without anyone remembering to run it. A check that only runs when invoked by hand is the same unenforced state this droplet exists to leave behind. Name in your report the exact command that reaches it and confirm you observed it reached.",
+    "GUARD: the check does not require a browser, a backend, or the dogfood corpus. The property is a pure property of a regular expression; binding it to a rendered page would make it skip in exactly the runs that matter and would put it behind the corpus gate that already hides the scale site. If your construction needs a live page, you have built the wrong thing.",
+    "GUARD: no production line, no change to the three shipped patterns, and no change to the four existing call sites. This clause only says NO and carries no falsifier of its own."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: from app/, pnpm exec tsc --noEmit -p tsconfig.e2e.json, plus the command that actually reaches your check. Report the exact invocation and its exit code, and confirm the new check APPEARS in the run output by name - a check that is silently not collected is worse than no check, because it reads as coverage.",
+    "FULL TIER: from app/, pnpm exec playwright test tests/e2e/graph.spec.ts tests/e2e/graph-data.spec.ts with HYLLA_E2E_REUSE_SERVER UNSET so the suite starts its own backend. Baseline 16 passed / 20 skipped exit 0, where the 20 skips are viewport gates - two ungated tests across three projects plus ten gated across three of which ten run. Report that arithmetic rather than the totals alone. Your new check ADDS to these counts; state the new totals and what they should be.",
+    "FALSIFIER, RUN IT AND OBSERVE RED, REVERT BEFORE REPORTING - and it must be run THREE TIMES, once per definition site, because that is the property. MUTATION: remove the readiness bound from ONE definition file, leaving the other two intact. OBSERVING ASSERTION: your check goes RED and NAMES WHICH FILE drifted. Repeat for each of the three. STAYS GREEN: the entire browser tier, every time - which is the point rather than a weakness, since the component emits only two readiness literals so the tier cannot see this defect at all. That is precisely why this check has to exist separately from the tier. Report all three reds and confirm the tier stayed green in each."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

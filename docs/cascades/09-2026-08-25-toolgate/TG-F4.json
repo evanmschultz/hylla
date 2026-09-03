@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T05:23:49Z",
+      "author": "orchestrator",
+      "body": "TERMINAL AND CANNOT BE REOPENED, SO THE REPAIR IS TG-F26 - but the finding belongs here where a reader of this node will meet it. Its never-run falsification twin was finally executed and found a LIVE BYPASS of the git guard, which I confirmed independently at the bytes: a ranged search for the re-evaluating parameter-expansion operator family across both hook files returns EXIT 1, ZERO MATCHES, and an existing green suite case proves the shell-dash-c carrier is ALLOWED for a builder persona. So a builder can reach a git mutation through it today. WHAT MAKES THIS NODE THE CAUTIONARY CASE RATHER THAN JUST A DEFECT: its own validation plan says FALSIFIER, MUST BE RUN AND GO RED. Its own outcome says verbatim that there was NO EXECUTED FALSIFIER and that the suite passing is a floor rather than a lens. AND IT WAS MARKED COMPLETE ANYWAY, with a verdict token that is not a lens verdict at all. The node recorded its own incompleteness and was closed over it. That is DL-213 and DL-236 in their purest form, and the cost was a real bypass sitting behind a green board for a week. IT ALSO SHIPPED paths EMPTY against two real files and sizing all zeros against roughly ninety production lines, so no baseline existed for anyone to re-derive against - which is how the gap stayed invisible to every later reader. I sampled this twin deliberately, out of ninety-three unrun twins on complete targets, because it guards MY OWN enforcement boundary and every git-safety claim in this session rests on it. One sample, one live bypass. That is evidence about the remaining ninety-two, not a reason to feel done."
+    }
+  ],
   "outcome": {
     "verdict": "SHIPPED",
     "evidence": [

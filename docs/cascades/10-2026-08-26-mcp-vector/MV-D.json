@@ -9,7 +9,9 @@
   "objective": "DL-162 F1. HyllaServer holds a RESOLVED ContentEmbeddingRuntime, resolved at build_server, crates/hylla-cli/src/cmd/serve.rs:111, before a byte is served. run_ingest, crates/hylla-mcp/src/tools/ingest.rs:428, attaches it via IngestPipeline::with_content_embedding, crates/hylla-ingest/src/pipeline.rs:505. BYTE-VERIFIED PRE-STATE. crates/hylla-mcp/src/tools/ingest.rs:456 builds IngestPipeline::<_, PdfiumDocLoader, _>::new with adapter, doc_loader, blobs, and crates/hylla-mcp/src/tools/ingest.rs:458 calls .ingest with repo, artifact.clone, snapshot, and NEVER calls with_content_embedding. A literal grep for IngestPipeline::new MISSES it because the form is turbofished. THE SHARED RESOLVER ALREADY EXISTS AND NEEDS NO LIFT. hylla_ingest::resolve_content_embedding_runtime at crates/hylla-ingest/src/content_runtime.rs:239 takes a Cascade reference plus a Resolved NonZeroU32 corpus width and returns Result of ContentEmbeddingRuntime, ContentRuntimeError. Exported at crates/hylla-ingest/src/lib.rs:40. hylla-mcp already depends on hylla-ingest, crates/hylla-mcp/Cargo.toml:21, and on hylla-config, crates/hylla-mcp/Cargo.toml:27. THE DISPATCH BRIEF WAS WRONG on this point. crates/hylla-cli/src/cmd/common.rs:277 is a SECOND, DUPLICATE, anyhow-based copy still called from crates/hylla-cli/src/cmd/ingest.rs:190, and EMBED_CONTENT_ALGO is defined FOUR times, at crates/hylla-ingest/src/content_runtime.rs:31, crates/hylla-cli/src/cmd/common.rs:178, crates/hylla-fe-api/src/bin/devserver.rs:113, app/src-tauri/src/hylla.rs:243. Deduping the CLI copy is EMB2-C and is OUT of MV scope. WIDTH SOURCE. build_server calls common::open_storage at crates/hylla-cli/src/cmd/serve.rs:132. The width comes from common::resolve_embed_content_dim, crates/hylla-cli/src/cmd/common.rs:218, via resolve_dirs_and_embedding_dim, crates/hylla-cli/src/cmd/common.rs:241. The SAME Cascade must feed the resolver, never a second build_cascade.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-V-h7"
+  ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs",
     "crates/hylla-cli/src/cmd/serve.rs",

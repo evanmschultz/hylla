@@ -1,0 +1,38 @@
+{
+  "id": "ECR-14-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR-14",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-14",
+  "objective": "DL-213 droplet QA. Grade ECR-14 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate. CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it and nothing re-opens a droplet when that happens.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass.",
+    "Any target claim that RANGES over a population is checked as a range, never by sampling one member.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, SAY SO and route it upward. Do NOT convert an unrun command into a claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Write NO cascade records: acceptance requires reconciling this report against real bytes, and a self-landed verdict DELETES that step. That is the reason, not merely the rule."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-14",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

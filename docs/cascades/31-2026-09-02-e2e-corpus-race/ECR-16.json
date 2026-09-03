@@ -6,14 +6,15 @@
   "kind": "build",
   "lens": null,
   "title": "the graph-data artifact version must be genuinely unique",
-  "objective": "A LIVE SECTION 2.1 VIOLATION found by the ECR-14 probe's rule audit and correctly separated from the flake it was hunting. The spec mints its artifact version from a MODULO OF THE CURRENT MILLISECONDS. HYLLA.md section 2.1 names that EXACT form as a measured hazard: it REPEATS EVERY 100 SECONDS, and a re-mapped snapshot fails the mapping check in the fe-api layer. THIS IS NOT THE RENDERER FLAKE -- a collision surfaces as an ingest failure at the POST site, which never occurred across 42 harness runs -- so do NOT conflate the two. It is a separate, dormant, and genuinely intermittent failure that will fire when two runs land inside the same 100-second window, which is exactly what a busy CI machine or a repeat flag makes likely. ORDERED AFTER ECR-15 on the same file. RE-DERIVE the coordinates.",
+  "objective": "A LIVE SECTION 2.1 VIOLATION found by the ECR-14 probe rule audit and correctly separated from the flake it was hunting. The spec mints its artifact version from a MODULO OF THE CURRENT MILLISECONDS. HYLLA.md section 2.1 names that EXACT form as a measured hazard: it REPEATS EVERY 100 SECONDS, and a re-mapped snapshot fails the mapping check in the fe-api layer. THE SAME MINT EXISTS AT TWO SITES, NOT ONE -- graph-data.spec.ts:125 AND graph.spec.ts:266 -- AND BOTH TARGET THE SAME graph-e2e-growth ARTIFACT, declared identically at graph-data.spec.ts:46 and graph.spec.ts:37. Under fullyParallel the two specs can mint the IDENTICAL value within a SINGLE run, which is a STRICTLY STRONGER hazard than the 100-second recurrence and does not require two runs to collide at all. THIS IS NOT THE RENDERER FLAKE -- a collision surfaces as an ingest failure at the POST site, which never occurred across 42 harness runs -- so do NOT conflate the two. ORDERED AFTER ECR-15 on the shared files. RE-DERIVE every coordinate; these are hints.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-15"
+    "ECR-20"
   ],
   "paths": [
-    "app/tests/e2e/graph-data.spec.ts"
+    "app/tests/e2e/graph-data.spec.ts",
+    "app/tests/e2e/graph.spec.ts"
   ],
   "crates": [],
   "acceptance": [
@@ -31,15 +32,27 @@
   },
   "validation_plan": [
     "Run at all THREE viewports against the live self-started backend, exit status on its own line with NOTHING after the command.",
-    "FALSIFIER, MUST GO RED: restore the modulo form and reproduce the mapping conflict; then restore the fix and confirm it clears. If the collision cannot be forced deterministically, SAY SO and state exactly what you could and could not show -- do not report a pass over an unrun check.",
+    "FALSIFIER, MUST GO RED: restore the modulo form and reproduce the mapping conflict; then restore the fix and confirm it clears. THE IN-RUN COLLISION IS THE EASIER ONE TO FORCE -- two concurrent specs minting at the same instant needs no 100-second wait. If neither collision can be forced deterministically, SAY SO and state exactly what you could and could not show; do not report a pass over an unrun check.",
+    "THE DEV CORPUS IS IN-MEMORY, NOT DURABLE. The devserver holds no database unless --db is passed (crates/hylla-fe-api/src/bin/devserver.rs:83-96 and :188) and app/playwright.config.ts:228-230 passes none. Expect a FRESH corpus on every devserver start; any artifact accumulation you observe is within ONE reused devserver process only. An earlier draft of this plan asserted a standing ~45-artifact corpus and was REFUTED by the ECR-14 lens -- do not reason about residue that no restart preserves.",
     "REAP YOUR PROCESSES by exact PID, never pkill -f. Confirm the three ports free.",
-    "NOTE the dev corpus currently holds ~45 artifacts from a prior repeat-heavy run and there is NO de-ingest route. Do not treat pre-existing artifacts as your own residue, and do not attempt to clean them."
+    "RETAIN A RAW ARTIFACT under docs/evidence/ for any measured claim, per HYLLA.md section 9. ECR-14 was graded MAJOR for reporting numbers that survive only as prose."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T04:03:04Z",
+      "author": "orchestrator",
+      "body": "A THIRD HAZARD ON THE SAME SHARED graph-e2e-growth ARTIFACT, FOUND BY EXECUTION DURING ECR-20 AND ROUTED HERE BECAUSE THIS NODE OWNS THAT SEAM. THE NON-SHRINK ASSERTION IN graph.spec.ts IS NOT ACTUALLY MONOTONE. Observed 1 of 96: an assertion that the after-count is at least 413 RECEIVED 411. The assertion is UNCHANGED from HEAD and is not ECR-20 work. CAUSE: repeat-each above one worker runs CONCURRENT iterations POSTing /ingest into the SAME graph-e2e-growth artifact, so interleaved snapshots can SHRINK node_total. NOTE WHAT THE ECR-20 BUILDER DID WITH THAT, because it is the right instinct: its first draft comment CLAIMED monotonicity, execution REFUTED the claim, and it REWROTE the comment to state the limit and cite the observed 411-versus-413 rather than shipping a sentence the run had already falsified. SO THIS NODE NOW HAS THREE DISTINCT HAZARDS ON ONE ARTIFACT, and they are separate seams with separate oracles: (1) the section 2.1 modulo mint at graph-data.spec.ts:125 and graph.spec.ts:266, which under fullyParallel can mint the IDENTICAL version in one run; (2) the in-memory corpus fact, since the devserver holds no database unless --db is passed and playwright.config passes none, so accumulation is within one process only; and (3) THIS -- concurrent ingests into one artifact making node_total non-monotone, which breaks a non-shrink assertion that reads as an invariant. DO NOT WIDEN THIS DROPLET TO FIX ALL THREE AT ONCE. Decide which belong here and mint for the rest; a droplet is one seam with one oracle. ALSO REPOINTED: this node was blocked_by ECR-15, which is now FAILED and therefore terminal, so it could never have started. It is now blocked_by ECR-20, the live successor."
+    },
+    {
+      "ts": "2026-09-03T04:55:09Z",
+      "author": "orchestrator",
+      "body": "HELD, NOT FORGOTTEN - AND THE REASON IS A MEASURED FILE COLLISION, NOT A DEPENDENCY. A live-collision sweep over every cascade shows ECR-16 and ECR-21 both write app/tests/e2e/graph-data.spec.ts AND app/tests/e2e/graph.spec.ts with NO blocker ordering them. ECR-21 is IN FLIGHT right now, so dispatching ECR-16 would put two builders on the same bytes - the named serializer, and the one collision check that actually catches this class. There is also a second reason that would bind even if the files were disjoint: both are Playwright work, and the tier shares ports 4952/4953/1420 and one mutable corpus, so only ONE browser lane may run at a time. DO NOT DISPATCH THIS UNTIL ECR-21 AND ITS TWINS ARE DONE, and when you do, re-derive the collision rather than trusting this note - ECR-21 changes a shared constant in three spec files and its twins re-run its falsifier, which MUTATES, so a twin is a WRITER on those files and not a reader."
+    }
+  ],
   "outcome": null
 }
