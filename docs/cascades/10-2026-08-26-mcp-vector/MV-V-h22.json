@@ -1,0 +1,44 @@
+{
+  "id": "MV-V-h22",
+  "cascade": "mv",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the loop asserts nothing the equality does not",
+  "objective": "THE PAIR OF CHECKS COLLAPSES TO ONE. The previous round added an equality between the vocabulary and a literal enumeration, keeping the per-word loop on the stated ground that the loop still discriminates a case the equality cannot, namely both lists shrunk together. MEASURED: deleting the same three spellings from BOTH lists runs GREEN at 493 of 493 with no-fail-fast, so all 493 actually ran. The equality is satisfied because both sides shrank equally and the loop is satisfied because every surviving word is still read. THE LOOP DISCRIMINATES NOTHING IN THAT CASE. Either give the loop a case it alone catches -- which means a fixture whose SENTENCE exercises reading rather than a list that exercises membership -- or delete it and keep the equality plus one reading fixture. A check retained on a justification that does not hold is worse than no check, because the justification is what the next reader trusts. AND A THIRD UNBACKED CLAIM SLIPPED PAST THE PROSE CONSTRAINT BY NOT BEING A DOCSTRING. The assertion MESSAGE says an entry present in one list and absent from the other ships unread by it. That is SYMMETRIC and true in ONE DIRECTION ONLY: an entry in the vocabulary but missing from the enumeration IS unread by the loop, but an entry in the enumeration and missing from the vocabulary IS read and fails with the not-read message -- it does not ship unread. The panic therefore prints a sentence that misdescribes the very case it fired on. An assertion message is prose, and it is the prose a reader meets while debugging, so the round constraint covers it: no factual claim about reach without a fixture, in docstrings AND in messages.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: shrinking both lists together is caught, or the loop is gone and the remaining checks state only what they hold. Both lists shrunk together is GREEN today, which is the finding.",
+    "GUARD, may only say NO: the add and shrink directions stay locked. REFUTING OBSERVATION: either going green.",
+    "GUARD: no assertion message states a symmetric claim that holds in one direction only."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast, UNFILTERED, baseline 493 reconciled BY NAME. RUN EVERY FALSIFIER WITH --no-fail-fast so the capture shows the FULL count and mutation isolation is verifiable, not just the named red.",
+    "FALSIFIER ONE, MUST GO RED: delete the same entries from both lists. EXECUTED GREEN at 493/493 by the orchestrator today.",
+    "FALSIFIER TWO, MUST GO RED: append an entry to the enumeration only. Predicted RED today but with a message that misdescribes its own case.",
+    "SWEEP the diff for quantifiers across docstrings AND assertion messages, and report the result even if empty."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for D25-REDACT4h",
   "objective": "Grade D25-REDACT4h: the admission axis is now built THROUGH compile_authority_overlay from real Full and Pair fixtures with values derived from the producer, replacing a hand-built axis that enumerated an unemittable cardinality and omitted the only production multi-pin shape. Adds cross-tool and default-declared conjunct tests and un-confounds the disk test. prod bytes 0; 208 to 210 by name. Evidence at docs/evidence/D25_REDACT4H_*.txt.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -31,5 +31,27 @@
   "target_id": "D25-REDACT4h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "ANCHOR VERIFIED: HEAD=a7ebbe2150d65e1831a4807bc284245818f56037; git diff 6adbe4b9..a7ebbe21 -- crates/hylla-harness/src/gate.rs = +177/-50, 8 hunks, ALL at old-lines >=1524",
+      "C1 SUPPORTED: axis built THROUGH compile_authority_overlay at gate.rs:1681 (Full: authority_base+authority_upstream) and :1684 (Pair: pair_base:2471+pair_upstream:2488); AuthorityShape enum gate.rs:767-782 has Full/Pair/Partial so cardinality-1 is UNEMITTABLE; producer_overlays gate.rs:1679-1691 returns exactly 2 shapes",
+      "C2 SUPPORTED (root fix): producer_pin_for gate.rs:1654-1664 derives ARG_ARTIFACT_ID/ARG_BRANCH from scope_snap(5) fields and ARG_VERSION_PIN through the PRODUCTION fn scope_version_pin(&scope) (gate.rs:1025); zero restated literals in the axis. Hand-built helpers DELETED: rg scope_pin_for / overlay_pinning over gate.rs = ZERO hits",
+      "C3 SUPPORTED with arithmetic note: 20 cells = Full 3 sources x 4 ADMISSION_ARGS (gate.rs:1616) + Pair 2 x 4, loop gate.rs:1713-1725. Six ordered pairs, 5 self-controls, 5 free-arg targets, 2 absent-target cells all present. NOTE the four listed categories sum to 18, not 20 - Pair's (artifact_id->branch) and (branch->artifact_id) are re-covered instances of two of the six ordered pairs. Descriptive, not a defect",
+      "C4 SUPPORTED: an_admitted_pin_is_refused_on_every_other_tool gate.rs:1739-1762 holds arg AND value identical via producer_pin_for, own-tool control at :1745-1748; disk test un-confounded - gate.rs:1918 uses producer_pin_for(ARG_ARTIFACT_ID) (the value hylla_search itself pins) and the hunt is scoped by tool_subtree gate.rs:1980-1985",
+      "C5 SUPPORTED: a_default_shaped_declaration_admits_no_pin_carrying_its_value gate.rs:1776-1801, default-declared refusal :1782-1789 + pin-declared control :1792-1799",
+      "C6 SUPPORTED: orphan /// Equality fragment GONE - rg '/// Equality' gate.rs = ZERO; sentence now whole at gate.rs:1560-1562. Two-bounds repair at :1527-1531, target-split repair at :1556-1562 naming free_form_text_sites and carries_text",
+      "prod bytes 0 BY DIFF, VERIFIED BY BYTE-IDENTITY not by current state: #[cfg(test)] at gate.rs:1175, mod tests :1176; diff <(git show 6adbe4b9:...|head -1175) <(git show a7ebbe21:...|head -1175) = EMPTY. carries_text:298, from_overlay:339, admits:361, free_form_text_sites:389 all byte-unchanged",
+      "SIZING re-derived: prod_symbols 0, prod_loc 0, prod_files 0 - MATCHES planner. test_loc: planner stated 0, real diff is +177/-50 (net +127) entirely inside mod tests. Drift reported, not a finding (DL-241)",
+      "C7 REFUTED IN PART - MAJOR. Numeric half SUPPORTED: my own unfiltered run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness = 'Summary [3.532s] 210 tests run: 210 passed, 6 skipped'. Name reconciliation EXACT: diff of 'cargo nextest list -p hylla-harness' (210 names) against the executed name set = EMPTY. Skip half is FALSE: 'cargo nextest list -p hylla-harness --run-ignored=only' lists SIX, not zero - isolation_live::{claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds, codex_isolated_home_sees_only_generated_config_and_smoke_runs, codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth, lagom_gated_spawn_loads_only_the_minted_server, omp_first_run_inherits_zero_parent_mcp_and_smoke_runs} + workflow_spawner_live_binary::spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir. Source attributes: tests/isolation_live.rs:177,295,417,543,628 and tests/workflow_spawner_live_binary.rs:191, all #[ignore = spawns real ...; set HYLLA_TEST_HARNESS=1]. THE EARLIER ROUND WAS RIGHT: the 6 skips ARE an #[ignore] live-harness tier, env-gated and UNEXERCISED in every run cited by this round. Contradiction resolved AGAINST this round",
+      "LEAKY QUALIFIER: ABSENT, stated explicitly. grep -ci leak over my run output = 0; over the five promoted logs = 0/0/0/1/1, and both 1s are the TEST NAME seed::tests::materialize_missing_source_fails_typed_without_leaking_contents, not a nextest LEAK qualifier",
+      "C8 SUPPORTED. F1 RED: docs/evidence/D25_REDACT4H_F1_MUT_two_entry_pin_map_fallback.txt:72 'assertion failed: (left == right): artifact_id value presented on version_pin, hylla_graph_edit pins [artifact_id, branch]' - the red is cited by assertion message and names the PAIR shape at an ABSENT target, i.e. exactly the cell that was inexpressible before this round. F3 RED: ..._F3_...txt:56 a_default_shaped_declaration_admits_no_pin_carrying_its_value",
+      "C8 F2 DOUBLE RED VERIFIED, and the MUTATION IS PRODUCTION not test: ..._F2_MUT_tool_key_dropped_search_every_tool.txt:6-10 carries 'warning: unused variable: tool --> crates/hylla-harness/src/gate.rs:361:22 fn admits(&self, tool: &str, ...)', proving the tool key was dropped from the PRODUCTION lookup. Red 1 at :67 an_admitted_pin_is_refused_on_every_other_tool. Red 2 at :112-113 authority_arg_name_alone_admits_nothing_to_disk 'called Result::unwrap_err() on an Ok value: .../lagom/mint.json' - persist_mint SUCCEEDED, i.e. the refusal never fired at all. Summary :117 '59/210 tests run: 57 passed, 2 failed, 6 skipped'. That second red is observable ONLY because tool and value are now un-confounded, and it retroactively grades the earlier round's cross-tool control as confounded",
+      "MINOR: F1 and F3 logs carry no compiler warning or mutation diff pinning their edit to production; only F2 is byte-proven prod-side. F1/F3 prod-siting is SUSPECTED (inference from the failure shape + a pristine FINAL log), not VERIFIED. Promote the mutation diff alongside future falsifier logs",
+      "OBSERVATION not a finding: pair_upstream gate.rs:2488-2512 is a captured MIRROR of the rmcp-2.1 generated hylla_graph_edit schema, and its own docstring gate.rs:2486-2487 says the authoritative live-surface proof is G12b's registry-generated profile, not this fixture. Producer named, honesty stated",
+      "TESTS I RAN, pasted: 4/4 PASS - gate::tests::a_default_shaped_declaration_admits_no_pin_carrying_its_value, a_value_pinned_for_one_authority_arg_is_refused_on_every_other, an_admitted_pin_is_refused_on_every_other_tool, authority_arg_name_alone_admits_nothing_to_disk. Filtered-run skip count is 212 (206 filter + 6 ignore), which is how the two skip classes get conflated",
+      "NO shell-I/O-preferring instruction was received in this session - stated per protocol, including its absence. rustfmt/clippy NOT run (not on this persona's allowlist) - routed upward to the orchestrator's cargo xtask ci row. No write tools held, no git mutation, target record D25-REDACT4h.json NOT touched"
+    ],
+    "ts": "2026-09-03T11:03:57Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for ECR-32",
   "objective": "Grade ECR-32: LiteralSpan now carries its compiled pattern and discounting applies only to spans whose pattern is bound-checked, so the discounting set and the bound-checked set are the same predicate over the same array. Falsifier RED across three viewports, control GREEN. Evidence at docs/evidence/ECR32_*.txt.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -29,5 +29,16 @@
   "target_id": "ECR-32",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED, 2 BLOCKING, 2 MAJOR. Opus same-family fallback, DL-140 unmet. Executed unmutated at HEAD against the real devserver: 45 passed. Capture promoted to docs/evidence/ECR32_QA_LENS_UNMUTATED_HEAD.txt.",
+      "BLOCKING-1 -- THE FIX HAS NO REGRESSION LOCK, AND I CONFIRMED IT BY EXECUTION. Reverting the production change (dropping the readsReadiness filter and testing containment against all literals) leaves the suite GREEN at 45 passed. Capture at docs/evidence/ECR32_M1_REVERT_PRODUCTION_FIX_GREEN.txt. The falsifier only reddened because the mutation ADDED an out-of-scope readiness literal; no claimant in the tree contains one, so the guard is armed solely by a hypothetical future edit and the production change itself is uncovered. The lens also identified why settled-summary.spec.ts cannot serve as that fixture: the ledger declares it fixture, which exempts it from BOTH the scan and the tripwire. A lock needs a NEW claimant fixture carrying an anchored literal plus its declared residue.",
+      "BLOCKING-2 -- A THIRD MASKING GEOMETRY EXISTS, NEEDS NO LEDGER EDIT, AND THIS ROUND'S OWN NEW PROSE ASSERTS IT CANNOT. A caret-anchored literal whose renderer-to-ready source distance exceeds the forty-character window fails readsReadiness (never bound-checked) AND never trips the readiness claim inside itself (zero residue, zero ledger edit). Net: an UNBOUNDED readiness read ships into a claimant with the whole instrument green. The over-forty-window class IS enumerated as uncovered, so the enumeration survives -- but two sentences authored by THIS diff contradict it two lines earlier, inside the section headed TIER, STATED HONESTLY.",
+      "MAJOR-1 -- the Claimant.unaccounted docstring now CONTRADICTS the implementation it governs: it still says each entry is text a reviewer judged to assert nothing, while the same commit's failure message says the list is where a bound-check-excluded readiness literal lands. Opposite contracts for one array. Worse, the message instructs declaring it only if it asserts nothing, but the mechanism offers no other green path for a genuine anchored matcher -- the prose forbids the only remedy it makes available, and nothing enforces the prohibition. The claim of four corrected doc sites is also short: nine doc hunks are in the diff, and the site carrying the false clause for this list was reflowed rather than corrected.",
+      "MAJOR-2 -- PROVENANCE, AND IT IS MINE: the promoted control and falsifier captures retain only Playwright stdout, not the mutated bytes, so neither mutation can be reproduced or checked for confounds. From the control's green bound-test the added literal must have been bounded with the matcher count bumped -- INFERRED, not recorded. Third provenance finding in a row; builders now promote the mutation diff alongside the log.",
+      "SURVIVED: C1's merge loses nothing -- both consumers read the same push-ordered array with the same predicate, and the reverse-straddle and two-adjacent-literal attacks both fail containment and surface, spans being disjoint by construction. The named example is verified to fail readsReadiness, so it is not an over-correction. C5's ledger is byte-identical with no claimant count changed, and the message change ADDS information. All four evidence logs plus the lens's own run show the real Rust devserver, never a binding-less Vite. A tokenizer false-span attack found no reachable case."
+    ],
+    "ts": "2026-09-03T11:08:30Z"
+  }
 }

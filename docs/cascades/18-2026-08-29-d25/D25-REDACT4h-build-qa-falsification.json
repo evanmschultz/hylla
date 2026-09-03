@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for D25-REDACT4h",
   "objective": "Grade D25-REDACT4h: the admission axis is now built THROUGH compile_authority_overlay from real Full and Pair fixtures with values derived from the producer, replacing a hand-built axis that enumerated an unemittable cardinality and omitted the only production multi-pin shape. Adds cross-tool and default-declared conjunct tests and un-confounds the disk test. prod bytes 0; 208 to 210 by name. Evidence at docs/evidence/D25_REDACT4H_*.txt.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -31,5 +31,23 @@
   "target_id": "D25-REDACT4h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS SAME-FAMILY FALLBACK: Sol usage-limited to 2026-09-06; node risky=true; DL-140 cross-family lens NOT obtained",
+      "BLOCKING-1 C1 FALSE (completeness direction): producer_overlays gate.rs:1679-1697 builds TWO SEPARATE SINGLE-TOOL overlays; compile_authority_overlay gate.rs:907-948 loops the whole upstream and inserts EVERY kept authority tool into ONE overlay. Shipped profiles emit exactly that: packaging/lagom/gdd-editor.toml:24,34,38,42,48 keeps hylla_graph_edit + 3x hylla_shadow_* (Pair) AND hylla_search (Full) in one policy; packaging/lagom/researcher.toml:20,27,31,35,41,45,49,53 likewise. NO test in the crate builds a >=2-authority-tool policy - every base keeps exactly one (gate.rs:1187,2152,2247,2277,2474,2559; tests/authority_mint_boundary.rs:40). AuthorityAdmission::from_overlay gate.rs:344-354 is never exercised past one loop iteration.",
+      "BLOCKING-1 mutation M1, PREDICTED GREEN 210/210: gate.rs:344 for (tool, tool_policy) in &overlay.tools -> .iter().take(1). Production effect: gdd-editor overlay (BTreeMap puts hylla_graph_edit first) harvests only its 2 pins; hylla_search's 3 legitimately pinned scope strings become un-admitted, carries_text true, GateError::FreeFormValuesNotPersistable - EVERY gdd-editor spawn refuses to mint. Silent-cap class, invisible to the axis.",
+      "BLOCKING-1 mutation M2, PREDICTED GREEN 210/210: gate.rs:349 key the pins entry by overlay.tools.keys().next() instead of tool. Production effect: hylla_search's version_pin filed under hylla_graph_edit, so admits(hylla_graph_edit, version_pin, ..) returns true for a tool whose schema declares no such arg, and that value is written verbatim to mint.json as ADMITTED. Credential-to-disk class - the exact failure this seam exists to prevent.",
+      "BLOCKING-2 C7 SECOND HALF FALSE, absence claim VOID: the 6 skips ARE #[ignore], not nextest-filter skips. Exactly six #[ignore] attributes: tests/isolation_live.rs:177,295,417,543,628 + tests/workflow_spawner_live_binary.rs:191 = 6, matching '6 skipped' on every run. Builder's cited oracle does not exist in this nextest: cargo nextest list -p hylla-harness --ignored=only -> error: unexpected argument '--ignored' found, non-zero exit, zero test lines. A tool that NEVER RAN was read as 'lists 0'. Silent-skip-reports-green class.",
+      "MINOR-1 C2 scope: producer_pin_for gate.rs:1659-1670 restates no LITERAL (verified - values from scope_snap(5) fields + a live scope_version_pin call, byte-matching pinned_tool_policy gate.rs:830-847), but it DOES restate the arg->scope-FIELD mapping. Caught loudly by the 5 self-pair positive controls, so the drift is closed; state the mechanism as 'controls catch mapping drift', not 'no restatement exists'.",
+      "SURVIVES C1 cardinality direction: AuthorityShape gate.rs:767-782 = None/Full/Pair/Partial; Partial -> Err :913, None -> no pins :912. Emittable pin cardinalities = {3,2}. Cardinality 1 genuinely UNEMITTABLE; round nine's defect is fixed.",
+      "SURVIVES C3 re-derived: 3x4 + 2x4 = 20 cells; 6 ordered authority pairs; 5 self-pair controls; 5 free-arg targets; 2 absent-target cells (Pair x version_pin x 2 sources). All correct.",
+      "SURVIVES C4/C5: arg and value held identical, only tool varies gate.rs:1741-1760; disk needle is scope_snap(5).artifact_id under UNPINNED_TOOL :1942; C5 discriminates both ways via the Pin(X) control :1791-1799 with overlay_with's decoy making a value-keyed admission expressible.",
+      "SURVIVES C6 BOTH HALVES VERIFIED: free_form_text_sites gate.rs:403-410 matches ArgPolicy AND Constraint with no wildcard (new arm = E0004, LIB target); carries_text gate.rs:299-304 matches Value with no wildcard; admission_case gate.rs:1533-1550 is cfg(test) inside src/gate.rs = LIB target. Exclusive names both bounds accurately (Pin-only destructure :362, is_string harvest :347). Orphan /// Equality fragment gone.",
+      "SURVIVES attack-3 tool_subtree narrowing gate.rs:1980-1985: path drift guarded by the SAME-PATH positive control :1946-1949; scrub-and-write bypass blocked by unwrap_err() :1959 running first; sources.dynamic_inputs (the record's second copy of the same values) is outside the scoped hunt but has its own oracle gate.rs:1414,1432. Residual stated, not a finding.",
+      "RE-DERIVED BY EXECUTION: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness -> 210 passed, 6 skipped. C7 first half and C8 confirmed: F1 1 failed, F2 2 failed, F3 1 failed, all nextest_exit=100. Anchor 6adbe4b9..a7ebbe21 -- crates/hylla-harness/src/gate.rs = 1 file, +177/-50; a7ebbe21 IS HEAD.",
+      "NO shell-read/heredoc-write instruction was received at any point in this session. Reporting the ABSENCE as required."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
 }

@@ -1,0 +1,44 @@
+{
+  "id": "D25-REDACT4i",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every fixture overlay declares one tool so the tool loop is unexercised",
+  "objective": "A PRODUCTION MUTATION ON A CREDENTIAL GUARD PASSES THE WHOLE SUITE. MEASURED: reducing the harvest loop to take only the FIRST tool runs GREEN at 210 of 210 with no-fail-fast. A second route to the same gap is predicted GREEN: keying the harvested entry by the first tool name rather than the actual tool. THE CAUSE IS THAT EVERY FIXTURE OVERLAY DECLARES EXACTLY ONE TOOL, so the loop over tools has never been exercised even though the cross-tool ASSERTION added last round is real. That assertion varies the tool at the ADMITS side; nothing varies it at the HARVEST side. Build an overlay carrying TWO tools with different pinned values through the producer, and assert that each tool pins are harvested under its OWN key -- a value pinned for one tool must never be admitted on another, at the harvest level and not only at the lookup level. RESTORE AN ACCURATE STATEMENT ABOUT THE IGNORED TIER. This round reported the six skips as filter skips with an ignored-only listing of zero; the correct flag lists SIX, all ignore-attributed and env-gated on a harness variable, in the isolation and spawner live-binary suites. THE EARLIER CHARACTERISATION WAS RIGHT AND MUST BE RESTORED WHEREVER THIS ROUND WEAKENED IT. Note the mechanism, because it is a known class here: a WRONG FLAG RETURNED NOTHING and that was read as a clean zero, indistinguishable in appearance from a real empty result. Any absence claim resting on a flag must show the flag was ACCEPTED. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: pins are harvested under the tool that declared them, for an overlay carrying MORE THAN ONE tool. Reducing the harvest to the first tool alone is GREEN today, which is the finding.",
+    "GUARD, may only say NO: the producer-driven axis, the cross-tool admits assertion and the default-declared test stay red under their mutations.",
+    "GUARD: the statement about the ignored tier names the accepted flag and the six attributed tests."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --no-fail-fast, UNFILTERED, baseline 210 reconciled BY NAME. Report the leaky count explicitly, including its absence.",
+    "FALSIFIER ONE, MUST GO RED: harvest only the first tool. EXECUTED GREEN at 210/210 by the orchestrator today.",
+    "FALSIFIER TWO, MUST GO RED: key the harvested entry by the first tool name instead of the actual tool. Predicted GREEN today.",
+    "PROMOTE THE MUTATION DIFF ALONGSIDE EACH FALSIFIER LOG. A capture that cannot be tied to the bytes that produced it grades as an assertion, not evidence -- three rounds running have been marked down for this."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
