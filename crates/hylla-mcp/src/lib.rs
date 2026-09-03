@@ -2302,25 +2302,53 @@ mod tests {
         &src[from..to]
     }
 
+    /// Double quotes that open or close a literal. A backslash-escaped quote is
+    /// text, so counting it would flip [`walked_domains`]'s string state on a
+    /// line that opens nothing.
+    fn unescaped_quotes(line: &str) -> usize {
+        let mut count = 0usize;
+        let mut escaped = false;
+        for ch in line.chars() {
+            match ch {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => count += 1,
+                _ => {}
+            }
+        }
+        count
+    }
+
     /// The domains the seam's code walks: what a `for … in <Ident>` iterates.
     ///
     /// Read off the seam's own bytes, so a table that stops being walked stops
     /// licensing prose quantified over it, and a table newly walked starts
     /// licensing it — no second list to keep in step.
     ///
-    /// Lines inside a `/* … */` comment are dropped: a commented-out walk
-    /// iterates nothing, so it may license nothing. The depth counter reads the
-    /// two tokens textually, so either of them written inside a string literal
-    /// moves it.
+    /// Lines inside a `/* … */` comment or inside a multi-line string literal
+    /// are dropped: neither walk iterates anything, so neither may license
+    /// prose. A fixture spelling a walk it never runs is the shape that
+    /// otherwise mints a domain out of nothing.
+    ///
+    /// Both states are read TEXTUALLY, line at a time. A line whose
+    /// [`unescaped_quotes`] count is odd flips the string state, which is what
+    /// a literal opening or closing mid-file looks like; a raw string spelling
+    /// a lone backslash-quote, or a `'"'` character literal, flips it wrongly.
     fn walked_domains(seam: &str) -> Vec<&str> {
         let mut depth = 0usize;
+        let mut in_string = false;
         let mut live = Vec::new();
         for line in seam.lines() {
-            if depth == 0 {
+            if depth == 0 && !in_string {
                 live.push(line);
             }
-            let (opened, closed) = (line.matches("/*").count(), line.matches("*/").count());
-            depth = (depth + opened).saturating_sub(closed);
+            if !in_string {
+                let (opened, closed) = (line.matches("/*").count(), line.matches("*/").count());
+                depth = (depth + opened).saturating_sub(closed);
+            }
+            if unescaped_quotes(line) % 2 == 1 {
+                in_string = !in_string;
+            }
         }
         live.into_iter()
             .filter_map(|l| l.trim().strip_prefix("for "))
@@ -2408,8 +2436,22 @@ mod tests {
     /// demands is that same span. Quantifier and licence would be the same
     /// bytes, and the assertion could not fail. Locked by
     /// [`a_word_read_out_of_a_domain_token_is_not_a_quantifier`].
+    ///
+    /// An UNCLOSED final piece is prose, not a span, and is kept. [`sentences`]
+    /// cuts on a period and can cut a span in half, leaving one half an odd
+    /// backtick count; taking only the even pieces would drop every byte after
+    /// the last backtick and report nothing — a SILENT miss, not a false alarm.
+    /// Locked by [`a_quantifier_after_an_odd_backtick_count_is_still_read`].
     fn prose_outside_backticks(sentence: &str) -> String {
-        sentence.split('`').step_by(2).collect::<Vec<_>>().join(" ")
+        let pieces: Vec<&str> = sentence.split('`').collect();
+        let last = pieces.len() - 1;
+        pieces
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| at % 2 == 0 || *at == last)
+            .map(|(_, piece)| *piece)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// The [`VOCABULARY`] word a sentence spells outside its backticks.
@@ -2441,10 +2483,9 @@ mod tests {
     /// REFUSES.
     ///
     /// Named so a fixture drives this decision too. Liveness proved on prose
-    /// this file owns cannot depend on what the
-    /// seam happens to say this week, and a floor that did depend on it made
-    /// quantifier-free seam prose — the end state the guard pushes toward —
-    /// the failing case.
+    /// this file owns cannot depend on what the seam happens to say this week:
+    /// a floor read off the seam would make quantifier-free prose — the end
+    /// state the guard pushes toward — the failing case.
     fn unlicensed<'a>(paragraphs: &'a [String], domains: &[&str]) -> Vec<(&'static str, &'a str)> {
         paragraphs
             .iter()
@@ -2469,15 +2510,30 @@ mod tests {
         assert_eq!(unlicensed(&admitted, DOMAINS), vec![]);
     }
 
-    /// The strip DROPS the spans and KEEPS the rest, so a quantifier spelled
-    /// AFTER a backticked span still counts. An input with a span ahead of the
-    /// quantifier is what separates the strip from a truncation at the first
-    /// backtick.
+    /// The strip DROPS the spans and KEEPS the rest, whatever the quantifier's
+    /// position relative to them. A span AHEAD of the quantifier separates the
+    /// strip from a truncation at the first backtick; a span BEHIND it, and a
+    /// sentence carrying two, separate it from a strip that keeps only one
+    /// piece. Odd counts are
+    /// [`a_quantifier_after_an_odd_backtick_count_is_still_read`].
     #[test]
     fn a_quantifier_spelled_after_a_backticked_span_is_still_read() {
+        const DOMAINS: &[&str] = &["SPELLINGS"];
         assert_eq!(
-            quantifiers("The `SPELLINGS` rows all hold.", &["SPELLINGS"]),
+            quantifiers("The `SPELLINGS` rows all hold.", DOMAINS),
             vec![("all", "The `SPELLINGS` rows all hold.", true)]
+        );
+        assert_eq!(
+            quantifiers("All `SPELLINGS` rows hold.", DOMAINS),
+            vec![("all", "All `SPELLINGS` rows hold.", true)]
+        );
+        assert_eq!(
+            quantifiers("The `SPELLINGS` and `SENTENCES` rows all hold.", DOMAINS),
+            vec![(
+                "all",
+                "The `SPELLINGS` and `SENTENCES` rows all hold.",
+                true
+            )]
         );
     }
 
@@ -2518,6 +2574,109 @@ mod tests {
         assert_eq!(walked_domains(seam), vec!["LIVE", "ALSO_LIVE"]);
     }
 
+    /// A walk spelled inside a string literal iterates nothing, so it may
+    /// license nothing. Minting a domain from a fixture's text lets prose cite
+    /// a table no code walks — the licence would be satisfied by a loop that
+    /// never runs.
+    #[test]
+    fn a_walk_inside_a_string_literal_licenses_no_prose() {
+        let seam = "for row in LIVE {\nlet fixture = \"\nfor row in FABRICATED {\n\";\nfor row in ALSO_LIVE {\n";
+        assert_eq!(walked_domains(seam), vec!["LIVE", "ALSO_LIVE"]);
+    }
+
+    /// A stray backtick ahead of a universal must not hide it. Taking only the
+    /// even pieces drops every byte after the last backtick, and the failure is
+    /// SILENT: the quantifier is never read, so nothing is reported and the
+    /// seam guard stays green.
+    ///
+    /// Paired with [`a_quantifier_with_no_backtick_ahead_of_it_is_read`], which
+    /// is the same sentence WITHOUT the backtick and holds either way — the
+    /// pair separates the parity defect from a general failure to detect.
+    #[test]
+    fn a_quantifier_after_an_odd_backtick_count_is_still_read() {
+        const DOMAINS: &[&str] = &["SPELLINGS"];
+        let stray = "The ` marks every row.";
+        assert_eq!(
+            unlicensed(&[stray.to_string()], DOMAINS),
+            vec![("every", stray)]
+        );
+    }
+
+    /// The CONTROL for [`a_quantifier_after_an_odd_backtick_count_is_still_read`]:
+    /// backtick-free, so no parity question arises and the refusal must fire
+    /// whatever the strip does with unpaired pieces.
+    #[test]
+    fn a_quantifier_with_no_backtick_ahead_of_it_is_read() {
+        const DOMAINS: &[&str] = &["SPELLINGS"];
+        let control = "The marks every row.";
+        assert_eq!(
+            unlicensed(&[control.to_string()], DOMAINS),
+            vec![("every", control)]
+        );
+    }
+
+    /// Each spelling the guard treats as universal is READ as one.
+    ///
+    /// Enumerated HERE rather than iterated off [`VOCABULARY`]: a loop over the
+    /// list under test cannot fail when the list SHRINKS, and the live-seam
+    /// scan reaches only the words the seam happens to write — `every` and
+    /// `all`. Dropping any other entry is invisible to both.
+    #[test]
+    fn each_universal_spelling_is_read_as_a_quantifier() {
+        const READ_AS_UNIVERSAL: &[&str] = &[
+            "every",
+            "all",
+            "any",
+            "always",
+            "none",
+            "never",
+            "specifies",
+            "specified",
+            "specification",
+        ];
+        for word in READ_AS_UNIVERSAL {
+            let sentence = format!("The rows {word} hold.");
+            assert_eq!(
+                quantifier_outside_backticks(&sentence),
+                Some(*word),
+                "`{word}` is not read as a quantifier out of {sentence:?}"
+            );
+        }
+    }
+
+    /// The walk spans ALL paragraphs. The live-seam call passes many, so a
+    /// walk narrowed to the first would report a seam whose later prose is
+    /// unlicensed as compliant.
+    #[test]
+    fn unlicensed_reads_past_the_first_paragraph() {
+        const DOMAINS: &[&str] = &["SPELLINGS"];
+        let paragraphs = vec![
+            "Rows of `SPELLINGS` all hold.".to_string(),
+            "Every row holds.".to_string(),
+        ];
+        assert_eq!(
+            unlicensed(&paragraphs, DOMAINS),
+            vec![("every", "Every row holds.")]
+        );
+    }
+
+    /// The scan takes lines OPENING `//`, joins a run into ONE paragraph, and
+    /// ends the run at the first line that is not one. The paragraph is the
+    /// unit a quantifier and its licence share, so a run cut or joined wrongly
+    /// decides licensing over the wrong bytes — and the one other call site
+    /// reads a COUNT, which a wrongly cut run still satisfies.
+    #[test]
+    fn doc_paragraphs_joins_a_comment_run_and_ends_it_at_code() {
+        let seam = "    /// Every row holds.\n    /// The rows are `SPELLINGS`.\n    for row in SPELLINGS {\n    // A second run.\n    let x = 1; // trailing, unread\n";
+        assert_eq!(
+            doc_paragraphs(seam),
+            vec![
+                " Every row holds. The rows are `SPELLINGS`.".to_string(),
+                " A second run.".to_string(),
+            ]
+        );
+    }
+
     /// A universal claim about the PREDICATE rots the moment the predicate
     /// moves, and an author sweeping their own prose catches some and misses
     /// some BY CONSTRUCTION — writing a universal is the default when
@@ -2542,7 +2701,9 @@ mod tests {
     /// so string literals — panic bodies inside the [`unusable_boundary!`]
     /// invocation, assertion messages — the interior of a block comment, and a
     /// comment trailing code go unread. Prose outside the seam markers is
-    /// ungoverned, this docstring included. And a sentence naming a walked table
+    /// ungoverned, this docstring included. A run closed by the seam's end
+    /// rather than by a line of code is never flushed, so prose written last is
+    /// unread. And a sentence naming a walked table
     /// for an unrelated reason licenses whatever else it quantifies over.
     #[test]
     fn the_seams_prose_quantifies_universally_only_over_a_domain_a_test_walks() {
@@ -2560,10 +2721,13 @@ mod tests {
             paragraphs.len()
         );
         // Quantifier-free seam prose is the end state this guard pushes
-        // toward, so it must be the GREEN case. Liveness of the decision is
-        // floored on fixtures by
-        // [`the_licence_decision_refuses_an_unlicensed_quantifier_and_admits_a_licensed_one`];
-        // floored here it would make compliance the failing case.
+        // toward, so it must be the GREEN case; floored here, compliance would
+        // be the failing case. WHAT THE FIXTURES FLOOR IS NARROWER THAN THIS
+        // CALL: they drive `unlicensed` on text they own, never this chain over
+        // real bytes. The asserts above floor `walked_domains` and
+        // `doc_paragraphs`; `sentences` and `quantifier_outside_backticks` are
+        // floored by NOTHING here, and either returning nothing leaves this
+        // green. Their fixtures are the only thing keeping the scan live.
         let refused = unlicensed(&paragraphs, &domains);
         assert!(
             refused.is_empty(),
