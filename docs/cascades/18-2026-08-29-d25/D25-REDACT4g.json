@@ -1,0 +1,44 @@
+{
+  "id": "D25-REDACT4g",
+  "cascade": "d25",
+  "parent": "D25-REDACT",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the cross-arg lock samples three of six ordered pairs",
+  "objective": "THE ORACLES-MUST-RANGE-NOT-ENUMERATE CLASS, RECURRING INSIDE THE DROPLET THAT FIXED IT. Round seven added a decoy authority argument so a cross-arg bind is discriminable, and it works for the pairs it covers. But the decoy is chosen as the FIRST other authority argument, so the ordered source-to-target pairs actually covered are artifact_id from branch, branch from artifact_id, and version_pin from artifact_id -- THREE OF SIX. version_pin is NEVER a decoy, so its pinned value is never presented on another argument. MEASURED, NOT ARGUED: the orchestrator changed the admission lookup to fall back to the version_pin entry when the exact argument misses, which is a genuine cross-arg bind with the SAME credential-to-disk consequence as the round-six finding, and the suite stayed GREEN at 207/207. Reverted, tree clean. Cross-arg discrimination currently exists in four of one hundred thirty-two assertion cells, all at the pinned-string shape and all against a single decoy value. Round six was answered by ADDING four discriminating cells rather than by making the existing one hundred twenty-eight discriminate. RANGE OVER THE ORDERED PAIRS: for every ordered pair of distinct authority arguments, a value pinned for the source must be REFUSED when presented on the target. That is six pairs, not three, and it is a loop rather than a sample. TWO DOCSTRING CORRECTIONS, GUARDS NOT ORACLES, both of the stops-the-search-it-claims-to-have-finished shape. First, the admission_case docstring claims a new variant fails to BUILD here rather than joining the exemption unobserved; the compiler forces an ARM but NOTHING forces a CANDIDATE, and the tag set is derived from candidates, so after the trivial fix the new arm is still never exercised. What actually bounds the exemption is the pinned-only destructure, not that list -- say so. Second, the tags docstring says the compiler error lands in the test target, which is wrong for carries_text: that function is PRODUCTION, so its error lands in the lib target. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ONE NAMED ORACLE: for EVERY ordered pair of distinct authority arguments, a value pinned for the source is REFUSED when presented on the target. Six pairs. Three are unlocked today and a version_pin fallback in the admission lookup is GREEN, which is the finding.",
+    "GUARD, may only say NO: the round-seven cross-arg assertion and both earlier falsifiers stay red. REFUTING OBSERVATION: any of them going green.",
+    "GUARD: no docstring claims a forcing the compiler does not perform, and no docstring names the wrong compilation target."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, UNFILTERED, baseline 207 reconciled BY NAME with cargo nextest list.",
+    "FALSIFIER ONE, MUST GO RED: make the admission lookup fall back to the version_pin entry when the exact argument misses. EXECUTED GREEN at 207/207 by the orchestrator today.",
+    "FALSIFIER TWO, MUST STAY RED: the cross-arg mutation requiring contains_key plus a value-set hit. Already red at gate.rs:1678 and must remain so.",
+    "CONTROL THE PREVIOUS ROUND OWED AND DID NOT RUN: apply falsifier TWO with the cross-arg assertion block DELETED. PREDICT GREEN -- this is what proves the red is attributable to that assertion rather than to the old collapsed-constant accident."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

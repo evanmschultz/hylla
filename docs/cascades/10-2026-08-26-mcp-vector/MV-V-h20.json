@@ -41,6 +41,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T10:20:48Z",
+      "author": "orchestrator",
+      "body": "ADDED TO SCOPE by the h19 proof twin, and it originates in my brief rather than the builder: lib.rs:2445-2447 narrates a PRIOR VERSION of the code -- \"a floor that did depend on it made quantifier-free seam prose, the end state the guard pushes toward, the failing case\". HYLLA section 8 bans describing a previous version of the code, with a narrow carve-out for a SINGLE line naming a past error to stop its re-introduction; this is borderline and sits inside a file Hylla ingests. The lens supplied a replacement that keeps the WHY and drops the history: \"A floor read off the seam would make quantifier-free prose -- the end state the guard pushes toward -- the failing case.\" Note the tense: conditional, not retrospective. Treat this as a GUARD in h20, not a second oracle."
+    },
+    {
+      "ts": "2026-09-03T10:23:47Z",
+      "author": "orchestrator",
+      "body": "h19 IS A SPLIT VERDICT -> failed, and its falsification twin found something that INVERTS MY OWN DIAGNOSIS. I called the checked>0 floor purely harmful. It was also providing INCIDENTAL COVERAGE. ORCHESTRATOR EXECUTED THE PREDICTION: deleting seven of the nine VOCABULARY entries -- any, always, none, never, specifies, specified, specification, keeping only every and all -- runs GREEN at 486/486. At h18 that same deletion was RED, because checked>0 was satisfied by the single specified sentence at lib.rs:2024. So h19 traded a false-RED for a REAL COVERAGE LOSS and no fixture replaced it. REMOVING A DEFECTIVE MECHANISM CAN REMOVE CORRECT COVERAGE IT WAS INCIDENTALLY PROVIDING; the fix was still right, but it owed a replacement it did not pay. ADD TO h20 SCOPE, all from the h19 falsification: (1) BLOCKING -- the comment at lib.rs:2562-2566 claims liveness of the decision is floored on fixtures, which is FALSE for the guard it annotates: the fixture floors unlicensed() on OWNED single-paragraph text and floors NOTHING about the live scan prose_seam -> doc_paragraphs -> sentences -> quantifier_outside_backticks over real bytes. h18 deleted the comment naming exactly that hazard; h19 deleted the floor AND the warning, then told the next reader it is handled. (2) VOCABULARY breadth has no fixture -- only every and all are exercised. (3) unlicensed() multi-paragraph aggregation is covered by nothing: both fixture call sites pass one-element vectors, so paragraphs.iter() narrowed to take(1) is predicted GREEN. (4) contains_word narrowing is locked by nothing, PRE-EXISTING not h19-introduced. (5) h19 new test asserts a universal its own input cannot support -- it enumerates ONE span position, span-ahead with an even backtick count, while span-after, span-containing, two-spans and odd-count are uncovered; the parity defect itself is already h20 scope and is NOT re-reported, the finding is the PROSE claim. Prioritise (1) and (2): (1) is a false guarantee that stops the next reader looking, and (2) is the coverage h19 lost."
+    }
+  ],
   "outcome": null
 }
