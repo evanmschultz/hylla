@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1g",
   "objective": "Grade MV-R1g: the nested inline dependencies shape is flagged (or declared and locked by name), the sweep test cannot pass vacuously, the comment names its test.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R1g"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS declared. Attachment ABSENT. Executed nextest -p xtask 85 passed exit 0; guard 29 exit 0; fn set +4/-0. REFUTED 0 BLOCKING 3 MAJOR 2 MINOR 3 INFO. MAJOR-1 false negative: nested.clear() at :461 makes the walked path the LAST features array on the line while dep_values pools elements from ALL arrays on it (:436) -- target.'cfg(unix)' = { dependencies = { b = { features = [test-doubles] } }, dev-dependencies = { a = { features = [serde] } } } resolves line_path to dev-dependencies and is SILENT; multi-line sibling same. MAJOR-2 false positive NEW with this diff (a guard may only say NO): the arms swapped flags a legitimate dev enable as [dependencies]; [dev-dependencies] header + a value-nested dependencies table prints a self-contradictory label (production_section :275 uses h.raw while kind_of matched a value component). MAJOR-3 unanchored universal added by the diff: :462-463 'The outermost brace repeats the key dotted_key already returns' is false on line 2 of flags_a_second_array_opened_on_the_line_that_closed_the_first (braces[0]=b while dotted_key returns garbage past the negative depth), benign there only because was_open makes nested unused. MINOR-1 the dev negative cannot fail for the property its docstring claims (walk reverted -> still empty). MINOR-2 a dependency NAMED dev-dependencies under dependencies is silent (last-match in kind_of :302-306). INFO: [dependencies] label coarse not false; !tracked.is_empty() closes the vacuous path; quoted braces, [{ }] arrays, double components survive."
+    ],
+    "ts": "2026-09-04T05:18:37Z"
+  }
 }

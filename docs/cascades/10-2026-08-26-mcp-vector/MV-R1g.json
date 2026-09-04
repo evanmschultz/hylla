@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:18:37Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (a line carrying features arrays under two dependency kinds is misattributed both ways -- one false negative, one NEW false positive; plus an unanchored universal the diff added). Work KEPT (21cbf399). Successor MV-R1h: resolve the section PER ARRAY."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

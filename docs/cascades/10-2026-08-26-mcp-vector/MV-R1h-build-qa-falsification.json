@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1h-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R1h",
+  "objective": "Grade MV-R1h: per-array section resolution flags dependencies-then-dev and is silent on dev-then-dependencies, the last-array mutant is red by name (derive), labels are consistent, no unanchored universal.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1h"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1h's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a two-kind line still misattributed either way, or a self-contradictory label."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
