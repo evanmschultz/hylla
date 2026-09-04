@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the refusal DL-232 ruled tells the operator nothing about what to do next",
   "objective": "DL-232 ruled that an ingest refusing over stranded GDD working rows must fail loud AND state the remedy -- commit or abandon the GDD session, then re-ingest. reject_working_clobber ships the refusal and the zero-mutation guarantee, both test-locked, and omits the remedy entirely. A build-QA lens found this as an UNDISCLOSED miss against a clause claiming the behaviour follows DL-232 EXACTLY. This is small but it is the difference between a fail-loud error and a USEFUL one: DL-234's auto-clean was repealed precisely so a human decides, and a human who is not told the two options cannot decide. Do not invent a third option or imply Hylla can clean up -- it deliberately cannot.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
