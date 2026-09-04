@@ -50,8 +50,7 @@ pub const SCHEMA_VERSION: i64 = 11;
 ///   depth inside `mcp_seed` by variable NAME (both `reject_env_values`, the
 ///   depth arm through the recursive `collect_declared_env_names`), plus
 ///   `api_key_env_var` by name SHAPE (`reject_non_name_key_var`, through
-///   `EnvVarName::parse`). A zero `timeout_ms` is refused ahead of both, for
-///   validity rather than secrecy. The declared command line is screened by
+///   `EnvVarName::parse`). The declared command line is screened by
 ///   neither kind: `args` here, `argv` from v11, stored exactly as declared
 ///   (HYLLA.md §12). `timeout_ms` `CHECK(> 0)`.
 /// - `prompt_templates`: per node-TYPE × ACTION template, composite PK, NO
@@ -518,10 +517,9 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
 ///
 /// [`migrate`]'s v10 arm calls this UNCONDITIONALLY, OUTSIDE the
 /// [`column_exists`] DROP guard, for FORWARD-SAFETY ONLY — **not** to close a
-/// crash window. The shipped mode is `journal_mode=delete` (measured; nothing
-/// in this crate issues `PRAGMA journal_mode`), where the pragma is a safe
-/// no-op: one row, `busy=0 log=-1 checkpointed=-1`, no error — hence no mode
-/// branch to rot. On that path the dropped secret is ALREADY gone BEFORE the
+/// crash window. The shipped mode is `journal_mode=delete`, where the pragma
+/// is a safe no-op: one row, `busy=0 log=-1 checkpointed=-1`. On that path the
+/// dropped secret is ALREADY gone BEFORE the
 /// checkpoint (`point=2 found=false`); `secure_delete=ON` is the
 /// load-bearing element, this call is not. It becomes load-bearing only if a
 /// future build enables WAL, where the WAL probe measured the secret still
@@ -610,14 +608,10 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 ///    `docs/evidence/D2B_V11_PROBE.txt` LEG E). So an absent `prefix` plus a
 ///    present `harness_profiles_v11` RESUMES the rename.
 ///
-/// BUSY POSTURE = FAIL LOUD, no retry (DECIDED, not defaulted). `settings.db`
-/// is multi-process, and `database is locked` at `CREATE TABLE` with ZERO
-/// mutation reproduces whenever another connection holds an UNDRAINED cursor
-/// (`docs/evidence/D2B_V11_PROBE.txt` LEG D). A schema rebuild is not the
-/// create-only-INSERT case: a rival connection that survives the swap holds a
-/// STALE schema — the same probe read `no such column: name` on it — so the
+/// BUSY POSTURE = FAIL LOUD, no retry (DECIDED, not defaulted). A schema
+/// rebuild is not the create-only-INSERT case, so the
 /// operator must quiesce, not have Hylla spin. A lock is not overwrite
-/// authority.
+/// authority. `docs/evidence/D2B_V11_PROBE.txt` LEG D.
 ///
 /// # Errors
 /// Driver failures (incl. BUSY), a divergent `headless_cmd`, a non-array

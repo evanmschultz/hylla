@@ -461,8 +461,8 @@ fn opt_text(v: Option<String>) -> Value {
 
 /// Reconstructs a [`HarnessProfile`] from a [`PROFILE_COLUMNS`]-shaped row.
 /// `env` is not among those columns and is reconstructed as an empty map;
-/// `mcp_seed` is returned as stored, so an `env` table inside a seed reaches
-/// the caller verbatim. Refusal of env VALUES lives on the WRITE path
+/// `mcp_seed` is re-parsed from the stored JSON and returned. Refusal of env
+/// VALUES lives on the WRITE path
 /// ([`reject_env_values`], walking a seed via [`collect_declared_env_names`]).
 fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
     let name: String = row.get(0)?;
@@ -538,9 +538,7 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // deliberately DOES constrain (RunDir cwd, pinned MCP, tool floor).
         // COST, stated plainly: what this seed isolates is the harness's own
         // configuration root (`config_dir`) plus a clean MCP seed
-        // (`mcp_seed: None`). It does not reach the
-        // settings/hooks/skills/plugin/`.mcp.json`/`CLAUDE.md`/`~/.claude`
-        // inheritance that `--bare` suppresses. An equivalent suppression is
+        // (`mcp_seed: None`). An equivalent suppression is
         // OWED and needs a real-binary canary.
         // NOT `--setting-sources`: its empty-string form is undocumented.
         HarnessProfile {
