@@ -126,14 +126,40 @@ where
     Ok(paths.into_iter().collect())
 }
 
-/// A `walked_root` naming no subtree, which every open path would sit under.
+/// Which of this artifact's open paths an eviction pass may retire.
+///
+/// One artifact id legitimately spans several subtrees, so the two cases are
+/// genuinely different questions and the caller is the only party that knows
+/// which it is asking. Making that a TYPE rather than a path spelling is what
+/// keeps artifact-wide retirement a decision instead of an accident.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvictionScope {
+    /// Every open path in the artifact is a candidate, with no prefix
+    /// restriction at all.
+    ///
+    /// The caller's EXPLICIT choice, never inferred. An ingest run under a
+    /// RELATIVE root stores names as walked, so those rows carry no root to
+    /// prefix and the artifact's rows ARE the walked tree — but no spelling can
+    /// tell that case from a caller that passed the wrong root, and the two
+    /// differ by the whole artifact. So the caller says which it means.
+    WholeArtifact,
+    /// Only the open paths sitting COMPONENT-WISE under this root.
+    ///
+    /// A sibling subtree merely sharing the root's string prefix is a different
+    /// subtree, and its live rows survive.
+    Subtree(Utf8PathBuf),
+}
+
+/// A [`EvictionScope::Subtree`] root that restricts nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EvictionRootError {
     /// Refused rather than answered: `Utf8Path::starts_with` admits every path
-    /// under a root carrying no normal component, so the restriction would
-    /// silently vanish and the returned list would retire the whole artifact.
+    /// under a root carrying no normal component, so the subtree restriction
+    /// would silently collapse into [`EvictionScope::WholeArtifact`] and the
+    /// returned list would retire the whole artifact under a caller that asked
+    /// for one subtree.
     #[error(
-        "walked root `{walked_root}` names no subtree; every open path in the artifact would be listed as vanished"
+        "eviction subtree `{walked_root}` names no subtree; use `EvictionScope::WholeArtifact` to retire artifact-wide deliberately"
     )]
     DegenerateRoot {
         /// The spelling as received, so a caller can see which of its own
@@ -142,47 +168,49 @@ pub enum EvictionRootError {
     },
 }
 
-/// The walked paths this artifact still holds OPEN under `walked_root` that
-/// this walk no longer saw — the eviction list.
+/// The walked paths this artifact still holds OPEN within `scope` that this
+/// walk no longer saw — the eviction list.
 ///
-/// The walked-root restriction must EXIST: one artifact id legitimately spans
-/// several subtrees, so an unrestricted difference retires every row a
-/// partial-subtree ingest never walked. WHERE it sits is free — intersection
-/// and difference commute — so only its presence is observable, and a
-/// degenerate root that restricts nothing is refused rather than answered.
-///
-/// A path sits under the root COMPONENT-WISE: a sibling subtree merely sharing
-/// the root's string prefix is a different subtree, and its live rows survive.
+/// The restriction [`EvictionScope::Subtree`] applies must EXIST for a
+/// partial-subtree ingest: one artifact id legitimately spans several subtrees,
+/// so an unrestricted difference there retires every row that ingest never
+/// walked. WHERE it sits is free — intersection and difference commute — so
+/// only its presence is observable, and a subtree root that restricts nothing
+/// is refused rather than silently answering the artifact-wide question.
 ///
 /// `still_seen` is this walk's built plus skipped paths PLUS the input path of
 /// every build surface. A skipped file is on disk, so retiring it is a false
-/// eviction; and the walk drops lockfiles ([`crate::skiplist`]) and, through
-/// [`crate::surfaces::classify`], BOTH `.github/workflows/*.yml` AND
-/// Dockerfiles at any depth, before either bucket exists, while
-/// [`located_file_paths`] carries all three — so a walker-only set evicts live
-/// build surfaces.
+/// eviction; and [`crate::walker::walk`] drops a file before either bucket
+/// exists whenever [`crate::skiplist::is_skipped`] or
+/// [`crate::surfaces::classify::is_surface_owned`] claims it, while
+/// [`located_file_paths`] carries those paths back through their producers'
+/// whole-file locators — so a walker-only set evicts live build surfaces.
+/// THOSE TWO PREDICATES ARE THE RULE. A caller composing `still_seen` from a
+/// list of spellings instead evicts the first live file whose extension or
+/// name the predicates accept and the list does not carry.
 ///
 /// Paths compare AS WALKED ([`crate::walker::WalkedFile::path`]): repo-relative
-/// under a relative root, absolute under an absolute one. `walked_root` must
+/// under a relative root, absolute under an absolute one. A `Subtree` root must
 /// carry the spelling this artifact was ingested under. A mismatched spelling
 /// prefixes nothing and yields an empty list — under-eviction, never the
 /// retirement of live rows.
 ///
 /// # Errors
-/// [`EvictionRootError::DegenerateRoot`] when `walked_root` carries no normal
-/// component.
+/// [`EvictionRootError::DegenerateRoot`] when a [`EvictionScope::Subtree`] root
+/// carries no normal component.
 pub fn vanished_paths(
     inventory: &FileRootInventory,
     located: &[Utf8PathBuf],
-    walked_root: &Utf8Path,
+    scope: &EvictionScope,
     still_seen: &[Utf8PathBuf],
 ) -> Result<Vec<Utf8PathBuf>, EvictionRootError> {
-    if !walked_root
-        .components()
-        .any(|component| matches!(component, Utf8Component::Normal(_)))
+    if let EvictionScope::Subtree(walked_root) = scope
+        && !walked_root
+            .components()
+            .any(|component| matches!(component, Utf8Component::Normal(_)))
     {
         return Err(EvictionRootError::DegenerateRoot {
-            walked_root: walked_root.to_owned(),
+            walked_root: walked_root.clone(),
         });
     }
     let under_root: BTreeSet<&Utf8Path> = inventory
@@ -191,7 +219,10 @@ pub fn vanished_paths(
         .flat_map(|entry| entry.paths.iter())
         .chain(located.iter())
         .map(Utf8PathBuf::as_path)
-        .filter(|path| path.starts_with(walked_root))
+        .filter(|path| match scope {
+            EvictionScope::WholeArtifact => true,
+            EvictionScope::Subtree(walked_root) => path.starts_with(walked_root),
+        })
         .collect();
     let seen: BTreeSet<&Utf8Path> = still_seen.iter().map(Utf8PathBuf::as_path).collect();
     // BTreeSet both dedupes the two arms and fixes the output order a caller
@@ -424,6 +455,8 @@ mod tests {
         inventory: FileRootInventory,
         located: Vec<Utf8PathBuf>,
         alpha: Utf8PathBuf,
+        alpha2: Utf8PathBuf,
+        beta: Utf8PathBuf,
         still_seen: Vec<Utf8PathBuf>,
         _db: TempDir,
         _blobs: TempDir,
@@ -435,12 +468,15 @@ mod tests {
     /// STRING prefix but no component prefix, which is what tells a
     /// component-wise restriction from a string one.
     ///
-    /// `alpha` carries all three build surfaces: a lockfile
-    /// [`crate::skiplist`] drops, and a root workflow plus a Dockerfile
-    /// [`crate::surfaces::classify`] drops. None reaches the walk's built or
-    /// skipped buckets, all three are on disk, and all three are carried by
-    /// the located arm — so the still-seen set adds them, exactly as a
-    /// production caller must.
+    /// `alpha` carries every build surface: a lockfile
+    /// [`crate::skiplist::is_skipped`] drops, and a `.yml` workflow, a `.yaml`
+    /// workflow and a Dockerfile
+    /// [`crate::surfaces::classify::is_surface_owned`] drops. The two workflow
+    /// spellings are both live, so a still-seen set composed from one spelling
+    /// rather than from the predicate returns the other as vanished. None
+    /// reaches the walk's built or skipped buckets, all are on disk, and all
+    /// are carried by the located arm — so the still-seen set adds them,
+    /// exactly as a production caller must.
     ///
     /// Two `alpha` files are deleted before the re-walk, so the expected list
     /// has two elements in a determinate order.
@@ -489,6 +525,11 @@ mod tests {
             "name: ci\non: push\n",
         )
         .expect("write workflow build surface");
+        std::fs::write(
+            alpha.join(".github/workflows/release.yaml"),
+            "name: release\non: tag\n",
+        )
+        .expect("write yaml-spelled workflow build surface");
         std::fs::write(alpha.join("Dockerfile"), "FROM scratch\n")
             .expect("write dockerfile build surface");
         std::fs::write(
@@ -530,6 +571,7 @@ mod tests {
             .collect();
         still_seen.push(alpha.join("Cargo.lock"));
         still_seen.push(alpha.join(".github/workflows/ci.yml"));
+        still_seen.push(alpha.join(".github/workflows/release.yaml"));
         still_seen.push(alpha.join("Dockerfile"));
 
         let scope = Scope::Artifact(artifact);
@@ -544,6 +586,8 @@ mod tests {
             inventory,
             located,
             alpha,
+            alpha2,
+            beta,
             still_seen,
             _db: db_dir,
             _blobs: blob_dir,
@@ -554,9 +598,10 @@ mod tests {
     /// One ordered equality over the whole composition.
     ///
     /// Red if `beta` or the string-prefix sibling `alpha2` leaks in, if the
-    /// still-present `a.rs` or `README.md` is retired, if any of the three
-    /// live build surfaces is retired, if a path both arms carry appears
-    /// twice, or if the output order moves.
+    /// still-present `a.rs` or `README.md` is retired, if any live build
+    /// surface — either workflow spelling, the lockfile, the Dockerfile — is
+    /// retired, if a path both arms carry appears twice, or if the output
+    /// order moves.
     #[tokio::test]
     async fn vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt()
     {
@@ -566,7 +611,7 @@ mod tests {
             vanished_paths(
                 &fixture.inventory,
                 &fixture.located,
-                &fixture.alpha,
+                &EvictionScope::Subtree(fixture.alpha.clone()),
                 &fixture.still_seen,
             )
             .expect("a real subtree root is accepted"),
@@ -577,39 +622,70 @@ mod tests {
         );
     }
 
-    /// Accept-vs-control on the SAME real inputs: a root naming a subtree
-    /// answers, a root naming none is refused with its spelling named.
+    /// The same inputs under the OTHER scope: no prefix restriction, so the
+    /// never-walked `beta` and the string-prefix sibling `alpha2` are in the
+    /// difference too.
     ///
-    /// Without the refusal `starts_with` admits every open path, so the
-    /// never-walked `beta` and `alpha2` rows come back as vanished and the
-    /// caller retires the whole artifact.
+    /// That is the documented meaning of the caller asking artifact-wide, not
+    /// a leak — which is why it can only be reached by naming
+    /// [`EvictionScope::WholeArtifact`] and never by a degenerate spelling.
     #[tokio::test]
-    async fn a_degenerate_walked_root_is_refused_rather_than_listing_the_whole_artifact() {
+    async fn whole_artifact_scope_returns_the_artifact_wide_difference() {
+        let fixture = vanished_fixture().await;
+
+        assert_eq!(
+            vanished_paths(
+                &fixture.inventory,
+                &fixture.located,
+                &EvictionScope::WholeArtifact,
+                &fixture.still_seen,
+            )
+            .expect("the whole-artifact scope has no root to refuse"),
+            vec![
+                fixture.alpha.join("gone.rs"),
+                fixture.alpha.join("vanished.rs"),
+                fixture.alpha2.join("live.rs"),
+                fixture.beta.join("b.rs"),
+            ]
+        );
+    }
+
+    /// Accept-vs-control on the SAME real inputs: a `Subtree` naming a subtree
+    /// answers, a `Subtree` naming none is refused with its spelling named.
+    ///
+    /// Every component kind that is not `Normal` is here — none, root, current
+    /// and parent — so a predicate recognising particular spellings rather
+    /// than ranging over the components fails this. Without the refusal
+    /// `starts_with` admits every open path, and a caller that asked for one
+    /// subtree silently retires the whole artifact.
+    #[tokio::test]
+    async fn a_degenerate_subtree_root_is_refused_rather_than_listing_the_whole_artifact() {
         let fixture = vanished_fixture().await;
 
         assert!(
             !vanished_paths(
                 &fixture.inventory,
                 &fixture.located,
-                &fixture.alpha,
+                &EvictionScope::Subtree(fixture.alpha.clone()),
                 &fixture.still_seen,
             )
             .expect("a real subtree root is accepted")
             .is_empty(),
-            "control: these inputs do produce a list under a real root"
+            "control: these inputs do produce a list under a real subtree root"
         );
 
-        for spelling in ["", "/"] {
+        for spelling in ["", "/", ".", ".."] {
             assert_eq!(
                 vanished_paths(
                     &fixture.inventory,
                     &fixture.located,
-                    Utf8Path::new(spelling),
+                    &EvictionScope::Subtree(Utf8PathBuf::from(spelling)),
                     &fixture.still_seen,
                 ),
                 Err(EvictionRootError::DegenerateRoot {
                     walked_root: Utf8PathBuf::from(spelling),
-                })
+                }),
+                "subtree root `{spelling}` restricts nothing and must be refused"
             );
         }
     }
