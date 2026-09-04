@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every serve-response wait in the cli tests is liveness-driven and bounded below the harness kill",
   "objective": "SIBLING OF MD-26 (its falsification MAJOR a x2, MINOR b/c/d). crates/hylla-cli/tests/search_after_cli_ingest.rs (~:115-121, the unfixed 10 s recv_timeout clone) and crates/hylla-cli/tests/lagom_compat.rs. (1) ORACLE: search_after_cli_ingest.rs uses the same liveness-driven wait as lagom_compat.rs (share the helper via a tests/common module or duplicate minimally; no sleep), FALSIFIER executed: a /usr/bin/false child fails at once; (2) the ceiling default sits BELOW nextest's slow-timeout kill for this workspace (read .config/nextest.toml; state the number and WHY in one sentence) so the backstop can fire with its own message; ceiling 0 refused loudly as a declaration error, not quantised; (3) stderr drained (or inherited) so a failing child's message reaches the panic; (4) drain the channel before the exit check so a write-then-exit child is not misreported. Section 8: WHY only. Run only the two named test binaries.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-26"
@@ -37,5 +37,17 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SHARED HELPER CREATED (declared): crates/hylla-cli/tests/common/mod.rs, 188 lines, included by both binaries via a mod common declaration. numstat: lagom_compat.rs 14+/96-, search_after_cli_ingest.rs 8+/33-. rg -n on the fixed 10s recv_timeout pattern over crates/hylla-cli/tests exits 1",
+      "(1) ORACLE plus FALSIFIER EXECUTED and RESTORED: search_after_cli_ingest.rs now drives common::ServeIo::recv_response, a 250ms LIVENESS_SLICE loop re-asking child.try_wait, no sleep. Falsifier: serve spawn swapped to /usr/bin/false, FAIL at common/mod.rs:143 with 'hylla serve stdout closed without answering (exit status: Some(ExitStatus(unix_wait_status(256))))'. The wait cost ms; the 1.08s total is the real ingest step preceding it. Restored: rg for usr/bin/false, PROBE WINDOW, sleep 0.4 and boom over crates/hylla-cli/tests exits 1",
+      "(2) CEILING: default 30s in common/mod.rs response_ceiling, BELOW the 90s kill .config/nextest.toml:19 imposes via slow-timeout period 45s with terminate-after 2, named in the docstring; clears the worst observed 9.94s response by 3x. EXECUTED: HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=0 gives FAIL in 0.008s at common/mod.rs:51 reading 'HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=0 is not a ceiling: the wait polls in 250ms slices, so 0 cannot be honoured. Declare a positive second count, or unset the variable.' Refused as a declaration error before any spawn, not quantised to one slice",
+      "(3) STDERR DRAINED by ServeIo's sink thread, which also removes the 64KiB full-pipe wedge, and appended to every panic arm. EXECUTED with a child writing one line to fd 2 then exiting 3: the panic read 'hylla serve stdout closed without answering (exit status: Some(ExitStatus(unix_wait_status(768))))' then a child stderr banner then 'boom: serve could not bind route'. Restored",
+      "(4) DRAIN BEFORE THE EXIT CHECK, accept-vs-control EXECUTED with a write-then-exit child (sleep 0.4, print one JSON line, exit 0) and a temporary 300ms window widener inside the Timeout arm. ACCEPT with try_recv present: the in-flight line was delivered and the panic was 'initialize did not succeed' quoting that line. CONTROL with try_recv removed: 'hylla serve exited (ExitStatus(unix_wait_status(0))) without answering', the false RED this fix removes. Both mutations restored",
+      "GATES: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast, three times, 2 passed 0 skipped each at 1.130s, 1.121s, 1.114s. cargo clippy -p hylla-cli --tests -- -D warnings exit 0. cargo fmt --all -- --check exit 0. Section 8 clean: no was-10s narrative, no dated, round or DL reference in the added comments",
+      "SHELL-I/O PREFERENCE ATTACHMENT: PRESENT, headed 'While auto mode is active', in the first tool result's MCP-server-instructions block. REFUSED; every read and write went through Read, Edit and Write"
+    ],
+    "ts": "2026-09-04T20:10:00Z"
+  }
 }

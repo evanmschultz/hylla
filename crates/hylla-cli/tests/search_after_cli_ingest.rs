@@ -15,18 +15,13 @@
 //! `tools/call` for `hylla_search` — and asserts the search actually recalls
 //! the ingested function by name.
 
-use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
-fn send_line(stdin: &mut impl Write, msg: &Value) {
-    let line = serde_json::to_string(msg).expect("serialize JSON-RPC message");
-    writeln!(stdin, "{line}").expect("write JSON-RPC line to hylla serve's stdin");
-    stdin.flush().expect("flush stdin");
-}
+mod common;
+
+use common::{ServeIo, response_ceiling, send_line};
 
 /// Real, on-disk, two-process proof: `hylla ingest` a tiny fixture repo into
 /// a fresh on-disk db, then `hylla serve` against that same db and confirm a
@@ -97,28 +92,8 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
         .expect("spawn hylla serve");
 
     let mut stdin = child.stdin.take().expect("child stdin");
-    let stdout = child.stdout.take().expect("child stdout");
-
-    let (tx, rx) = mpsc::channel::<String>();
-    let reader_handle = std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-
-    let recv_response = || -> Value {
-        let line = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("hylla serve did not respond within 10s");
-        serde_json::from_str(&line)
-            .unwrap_or_else(|e| panic!("response line is not valid JSON: {line:?}: {e}"))
-    };
+    let io = ServeIo::attach(&mut child);
+    let ceiling = response_ceiling();
 
     let init_params = json!({
         "protocolVersion": "2025-11-25",
@@ -129,7 +104,7 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
         &mut stdin,
         &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init_params}),
     );
-    let init_response = recv_response();
+    let init_response = io.recv_response(&mut child, ceiling);
     assert!(
         init_response.get("result").is_some(),
         "initialize did not succeed: {init_response}"
@@ -162,7 +137,7 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
             },
         }),
     );
-    let search_response = recv_response();
+    let search_response = io.recv_response(&mut child, ceiling);
 
     // The load-bearing regression assertion: before the fix this call
     // errors with `no such table: nodes_fts` (surfaced as a JSON-RPC error
@@ -205,5 +180,5 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
         .wait()
         .expect("wait for hylla serve to exit on stdin EOF");
     assert!(status.success(), "hylla serve exited non-zero: {status:?}");
-    reader_handle.join().expect("stdout reader thread panicked");
+    io.join();
 }

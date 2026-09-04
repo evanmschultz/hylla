@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-45",
   "objective": "Grade the shared liveness wait, the backstop below the harness kill, the loud zero, and the drained stderr.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-45"

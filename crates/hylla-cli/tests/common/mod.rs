@@ -1,0 +1,188 @@
+//! Shared driving surface for the integration tests that spawn the real
+//! `hylla serve` binary over stdio.
+//!
+//! Every wait here is decided by the CHILD'S LIVENESS, never by a fixed wall
+//! clock: these tests spawn a real binary under whatever load the rest of the
+//! suite happens to impose, so a wall-clock deadline is a coin flip that gets
+//! MORE unfair as the machine gets busier — it fails a healthy-but-slow start
+//! and it makes a dead child wait out the full deadline before saying so.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::Child;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// How long one `recv` waits before re-asking whether `hylla serve` is still
+/// alive. Short enough that a dead child is reported promptly, long enough
+/// that the poll costs nothing.
+const LIVENESS_SLICE: Duration = Duration::from_millis(250);
+
+/// Env var overriding [`response_ceiling`] on a machine slower than the one
+/// the default was measured against.
+pub const CEILING_ENV: &str = "HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS";
+
+/// Absolute ceiling on ONE response, guarding only against a child that is
+/// alive but permanently wedged — liveness is the real oracle, so this is a
+/// backstop rather than a threshold to tune.
+///
+/// WHY 30 s: `.config/nextest.toml:19` sets
+/// `slow-timeout = { period = "45s", terminate-after = 2 }`, so this project's
+/// own runner SIGKILLs the test at 90 s; a ceiling at or above that is a
+/// backstop that can never fire, since nextest would kill the process first
+/// and report an anonymous timeout instead of the named diagnosis below. 30 s
+/// clears the worst response observed on this probe (9.94 s under deliberate
+/// parallel cargo load) by 3×, and still leaves the earlier calls of a
+/// multi-call test room to finish inside the 90 s kill.
+pub fn response_ceiling() -> Duration {
+    let Ok(raw) = std::env::var(CEILING_ENV) else {
+        return Duration::from_secs(30);
+    };
+    let secs: u64 = raw
+        .parse()
+        .unwrap_or_else(|e| panic!("{CEILING_ENV}={raw:?} is not a second count: {e}"));
+    // A zero ceiling cannot express "no backstop": the wait is sliced, so it
+    // would silently round UP to one LIVENESS_SLICE and then report that slice
+    // as the ceiling. Refuse the declaration instead of honouring a value the
+    // mechanism cannot hold.
+    assert!(
+        secs > 0,
+        "{CEILING_ENV}=0 is not a ceiling: the wait polls in {LIVENESS_SLICE:?} slices, so 0 \
+         cannot be honoured. Declare a positive second count, or unset the variable."
+    );
+    Duration::from_secs(secs)
+}
+
+/// Writes one JSON-RPC message as a single newline-delimited line — the
+/// framing `rmcp`'s `transport-io` stdio transport uses (verified by
+/// `serve_stdout_purity.rs`'s own line-oriented stdout assertions).
+pub fn send_line(stdin: &mut impl Write, msg: &Value) {
+    let line = serde_json::to_string(msg).expect("serialize JSON-RPC message");
+    writeln!(stdin, "{line}").expect("write JSON-RPC line to hylla serve's stdin");
+    stdin.flush().expect("flush stdin");
+}
+
+/// Owns the two reader threads draining a spawned `hylla serve`'s stdout and
+/// stderr.
+///
+/// Both pipes are drained, not merely piped: an undrained stderr pipe fills at
+/// 64 KiB and BLOCKS the child, which then presents as "alive but silent" —
+/// the one failure mode with no useful diagnosis. Draining it also means a
+/// child that dies with a reason gets to say the reason, since the tail is
+/// attached to every panic below.
+pub struct ServeIo {
+    rx: Receiver<String>,
+    stderr: Arc<Mutex<String>>,
+    stdout_reader: JoinHandle<()>,
+    stderr_reader: JoinHandle<()>,
+}
+
+impl ServeIo {
+    /// Takes the child's stdout and stderr and starts draining both.
+    pub fn attach(child: &mut Child) -> Self {
+        let stdout = child.stdout.take().expect("child stdout");
+        let mut stderr = child.stderr.take().expect("child stderr");
+
+        let (tx, rx) = mpsc::channel::<String>();
+        let stdout_reader = std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let sink = Arc::new(Mutex::new(String::new()));
+        let sink_for_thread = Arc::clone(&sink);
+        let stderr_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            sink_for_thread
+                .lock()
+                .expect("stderr sink")
+                .push_str(&String::from_utf8_lossy(&buf));
+        });
+
+        Self {
+            rx,
+            stderr: sink,
+            stdout_reader,
+            stderr_reader,
+        }
+    }
+
+    /// Everything the child has written to stderr so far, rendered for a
+    /// panic message.
+    fn stderr_so_far(&self) -> String {
+        let seen = self.stderr.lock().expect("stderr sink");
+        if seen.trim().is_empty() {
+            "<empty>".to_string()
+        } else {
+            seen.trim_end().to_string()
+        }
+    }
+
+    /// Waits for one JSON-RPC response line, bounded by the CHILD'S OWN
+    /// LIVENESS: every slice that yields nothing re-asks whether `hylla serve`
+    /// is still running, so a binary that dies (or never binds, closing
+    /// stdout) fails in milliseconds instead of riding out a deadline, while a
+    /// slow-but-live startup is not punished for the machine being busy.
+    pub fn recv_response(&self, child: &mut Child, ceiling: Duration) -> Value {
+        let started = Instant::now();
+        let line = loop {
+            match self.rx.recv_timeout(LIVENESS_SLICE) {
+                Ok(line) => break line,
+                // Reader thread ended: the child closed stdout without answering.
+                Err(RecvTimeoutError::Disconnected) => panic!(
+                    "hylla serve's stdout closed without answering (exit status: {:?})\n\
+                     --- child stderr ---\n{}",
+                    child.try_wait().expect("poll hylla serve"),
+                    self.stderr_so_far()
+                ),
+                Err(RecvTimeoutError::Timeout) => {
+                    // Drain BEFORE judging the exit: a child that answered and
+                    // exited inside one slice leaves its line in flight while
+                    // `try_wait` already reports the exit, and reporting that
+                    // as "exited without answering" is a false RED naming the
+                    // wrong cause.
+                    if let Ok(line) = self.rx.try_recv() {
+                        break line;
+                    }
+                    if let Some(status) = child.try_wait().expect("poll hylla serve") {
+                        panic!(
+                            "hylla serve exited ({status:?}) without answering\n\
+                             --- child stderr ---\n{}",
+                            self.stderr_so_far()
+                        );
+                    }
+                    assert!(
+                        started.elapsed() < ceiling,
+                        "hylla serve stayed alive but produced no response within {ceiling:?} \
+                         (raise {CEILING_ENV} if this machine is genuinely slower)\n\
+                         --- child stderr ---\n{}",
+                        self.stderr_so_far()
+                    );
+                }
+            }
+        };
+        serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("response line is not valid JSON: {line:?}: {e}"))
+    }
+
+    /// Joins both reader threads, surfacing a panic in either.
+    pub fn join(self) {
+        self.stdout_reader
+            .join()
+            .expect("stdout reader thread panicked");
+        self.stderr_reader
+            .join()
+            .expect("stderr reader thread panicked");
+    }
+}

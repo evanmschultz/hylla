@@ -15,82 +15,13 @@
 //! immediate stdin close.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// How long one `recv` waits before re-checking that `hylla serve` is still
-/// alive. Short enough that a dead child is reported promptly, long enough
-/// that the poll costs nothing.
-const LIVENESS_SLICE: Duration = Duration::from_millis(250);
+mod common;
 
-/// Env var overriding [`response_ceiling`] on a machine slower than the one
-/// the default was measured against.
-const CEILING_ENV: &str = "HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS";
-
-/// Absolute ceiling on ONE response, guarding only against a child that is
-/// alive but permanently wedged — liveness is the real oracle, so this is a
-/// backstop rather than a threshold to tune.
-///
-/// WHY so far above the cost: the first response costs ~1.8-3.2 s under
-/// deliberate parallel cargo load, but a 9.94 s response has been observed
-/// on this same probe — so the cost is dominated by machine contention and
-/// is bounded by NO stable figure. That is why liveness, not the clock,
-/// decides; a backstop must clear the worst observation by an order of
-/// magnitude or it is the same coin flip with a bigger coin.
-fn response_ceiling() -> Duration {
-    match std::env::var(CEILING_ENV) {
-        Ok(raw) => Duration::from_secs(
-            raw.parse()
-                .unwrap_or_else(|e| panic!("{CEILING_ENV}={raw:?} is not a second count: {e}")),
-        ),
-        Err(_) => Duration::from_secs(120),
-    }
-}
-
-/// Writes one JSON-RPC message as a single newline-delimited line — the
-/// framing `rmcp`'s `transport-io` stdio transport uses (verified by
-/// `serve_stdout_purity.rs`'s own line-oriented stdout assertions).
-fn send_line(stdin: &mut impl Write, msg: &Value) {
-    let line = serde_json::to_string(msg).expect("serialize JSON-RPC message");
-    writeln!(stdin, "{line}").expect("write JSON-RPC line to hylla serve's stdin");
-    stdin.flush().expect("flush stdin");
-}
-
-/// Waits for one JSON-RPC response line, bounded by the CHILD'S OWN
-/// LIVENESS rather than by a fixed wall clock: every slice that yields
-/// nothing re-asks whether `hylla serve` is still running, so a binary that
-/// dies (or never binds, closing stdout) fails in milliseconds instead of
-/// riding out a deadline, and a slow-but-live startup is not punished for
-/// the machine being busy.
-fn recv_response(rx: &Receiver<String>, child: &mut Child, ceiling: Duration) -> Value {
-    let started = Instant::now();
-    let line = loop {
-        match rx.recv_timeout(LIVENESS_SLICE) {
-            Ok(line) => break line,
-            // Reader thread ended: the child closed stdout without answering.
-            Err(RecvTimeoutError::Disconnected) => panic!(
-                "hylla serve's stdout closed without answering (exit status: {:?})",
-                child.try_wait().expect("poll hylla serve")
-            ),
-            Err(RecvTimeoutError::Timeout) => {
-                if let Some(status) = child.try_wait().expect("poll hylla serve") {
-                    panic!("hylla serve exited ({status:?}) without answering");
-                }
-                assert!(
-                    started.elapsed() < ceiling,
-                    "hylla serve stayed alive but produced no response within {ceiling:?} \
-                     (raise {CEILING_ENV} if this machine is genuinely slower)"
-                );
-            }
-        }
-    };
-    serde_json::from_str(&line)
-        .unwrap_or_else(|e| panic!("response line is not valid JSON: {line:?}: {e}"))
-}
+use common::{ServeIo, response_ceiling, send_line};
 
 /// Extracts the sorted set of tool names from a `tools/list` JSON-RPC
 /// response, panicking with the full response on any unexpected shape —
@@ -147,25 +78,12 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
         .expect("spawn hylla serve");
 
     let mut stdin = child.stdin.take().expect("child stdin");
-    let stdout = child.stdout.take().expect("child stdout");
-
-    // Read stdout on a background thread into a channel so each `recv`
-    // below can bound its wait — a hang here (rather than a clean error)
-    // is exactly the failure mode a broken double-initialize handshake
-    // would produce, and a test that could hang forever on that failure
-    // would be worse than useless in CI.
-    let (tx, rx) = mpsc::channel::<String>();
-    let reader_handle = std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    // Read both pipes on background threads so each `recv` below can bound
+    // its wait — a hang here (rather than a clean error) is exactly the
+    // failure mode a broken double-initialize handshake would produce, and a
+    // test that could hang forever on that failure would be worse than
+    // useless in CI.
+    let io = ServeIo::attach(&mut child);
 
     let ceiling = response_ceiling();
 
@@ -183,7 +101,7 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
         &mut stdin,
         &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init_params}),
     );
-    let first_init = recv_response(&rx, &mut child, ceiling);
+    let first_init = io.recv_response(&mut child, ceiling);
     assert!(
         first_init.get("result").is_some(),
         "first initialize did not succeed: {first_init}"
@@ -198,7 +116,7 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
         &mut stdin,
         &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
     );
-    let first_tools = tool_names(&recv_response(&rx, &mut child, ceiling));
+    let first_tools = tool_names(&io.recv_response(&mut child, ceiling));
     assert!(
         !first_tools.is_empty(),
         "expected a non-empty tool set from the first tools/list"
@@ -211,7 +129,7 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
         &mut stdin,
         &json!({"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": init_params}),
     );
-    let second_init = recv_response(&rx, &mut child, ceiling);
+    let second_init = io.recv_response(&mut child, ceiling);
     assert!(
         second_init.get("result").is_some(),
         "second (lagom-forwarded) initialize errored the session instead of \
@@ -227,7 +145,7 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
         &mut stdin,
         &json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}),
     );
-    let second_tools = tool_names(&recv_response(&rx, &mut child, ceiling));
+    let second_tools = tool_names(&io.recv_response(&mut child, ceiling));
     assert_eq!(
         first_tools, second_tools,
         "tool set changed across the double-initialize — session state corrupted"
@@ -245,5 +163,5 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
         "hylla serve exited non-zero after the double-initialize probe: {status:?}"
     );
 
-    reader_handle.join().expect("stdout reader thread panicked");
+    io.join();
 }

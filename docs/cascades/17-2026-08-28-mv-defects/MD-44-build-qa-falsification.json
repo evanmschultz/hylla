@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-44",
   "objective": "Grade the row-reading control, the executed no-op-embedder mutant, and the rustdoc's agreement with the pipeline guard.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-44"
