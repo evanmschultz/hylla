@@ -183,10 +183,16 @@ pub struct GodNodesResult {
 ///   answers with what exists at the pin;
 /// - a CROSS-SCOPE endpoint is not a candidate for a scoped query, because a
 ///   scoped question is answered inside the scope it names. Its edge still
-///   counts toward the in-scope survivor's degree, and a caller who wants it
-///   ranked asks with the wider scope. This is the shape production mints:
-///   `hylla_concept`'s submit handler writes an artifact-scoped `expresses`
-///   edge onto a corpus-scoped concept sense node.
+///   counts toward the in-scope survivor's degree, so a scoped rank can show
+///   a degree higher than its own visible neighbourhood. This is the shape
+///   production mints: `hylla_concept`'s submit handler writes an
+///   artifact-scoped `expresses` edge onto a corpus-scoped concept sense node.
+///   Ranking that sense needs `scope: None` — NOT [`Scope::Corpus`], which is
+///   a disjoint sibling of [`Scope::Artifact`] and matches none of an
+///   artifact's edges. `scope: None` is the library-level corpus-wide read,
+///   and it has no production wire route today: `hylla_god_nodes`'s params
+///   make `artifact_id` and `branch` mandatory, so the MCP surface is always
+///   artifact-scoped.
 ///
 /// Both are locked by
 /// `god_nodes_scoped_rank_drops_a_cross_scope_endpoint_but_still_counts_its_edge`
