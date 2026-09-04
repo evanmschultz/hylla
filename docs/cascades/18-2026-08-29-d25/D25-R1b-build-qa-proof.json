@@ -1,0 +1,33 @@
+{
+  "id": "D25-R1b-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for D25-R1b",
+  "objective": "Verify the migration lock helper takes the write lock at BEGIN with a two-connection witness.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
