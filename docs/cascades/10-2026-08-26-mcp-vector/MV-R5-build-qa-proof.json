@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R5",
   "objective": "Grade MV-R5: the three sentences are gone or scoped with their site in-sentence; sweep the whole block for any new universal.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R5"
@@ -31,5 +31,11 @@
   "target_id": "MV-R5",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 2 MINOR. Attachment ABSENT. ORACLE exit 1 (block read whole :261-278). GUARD comment-only 10/5 one file; MV-R4 lines byte-identical at :270-271; DL rg empty over :255-280. Claims verified: serve.rs:144-146 identical fn and args, both cascades from build_cascade (common.rs:252 vs :351); content_runtime.rs:305-353 six checks at :309/:314-316/:317-324/:325-334/:336-343/:344; common.rs :285/:288/:296-305/:321 called at ingest.rs:245-246 before the resolve at :281; OpenAiCompat::bounded (openai_compat.rs:88-106) builds a reqwest client only, so request-time failure holds. Universals anchored. Executed nextest -p hylla-cli -E test(ingest) 31 passed 112 skipped exit 0. MINOR-1 the six-item list omits RuntimeInvalid from ContentEmbeddingRuntime::new at :345-352 (understates). MINOR-2 'the corpus file and its schema already exist' is false for PathProvenance::Memory (common.rs:277-280), scoped in practice by the in-sentence :285-321 anchor. Sizing telemetry 10/5 vs planned 6."
+    ],
+    "ts": "2026-09-04T05:06:59Z"
+  }
 }
