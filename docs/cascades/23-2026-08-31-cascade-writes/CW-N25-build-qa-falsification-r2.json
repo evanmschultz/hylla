@@ -29,8 +29,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/node_test.py",
-    "Every mutation MUST be restored; git status --porcelain -- .claude must be empty at the end."
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering this target. Report the count YOU observe and never carry a prior figure forward.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - report problems and advisories.",
+    "THERE IS NO FALSIFIER FOR A COMMENT REPAIR AND INVENTING ONE WOULD BE THEATRE. Grade by running the recogniser the target names, by reading the surviving passages for the measurement they must keep, and by a diff showing only comment lines changed. A mutation that reddened a case would prove the target changed behaviour it was forbidden to change.",
+    "MUTATE ONLY COPIES under a uniquely-named subdirectory of /private/tmp/hylla-gate. NEVER mutate the repository. Never create a file under .claude/skills/cascade/ - the second-writer guard globs that directory on the real tree."
   ],
   "unknowns": [],
   "seams": [],

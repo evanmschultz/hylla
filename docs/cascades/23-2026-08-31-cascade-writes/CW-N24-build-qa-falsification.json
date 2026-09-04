@@ -23,7 +23,12 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering this target. Report the count YOU observe and never carry a prior figure forward.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - report problems and advisories.",
+    "RE-RUN THE THREE REDS THE TARGET CLAIMS, each in a private copy: a hop cap above the fixture size must redden the generated deeper cycle case, a write-before-refusal must redden a cycle case on byte identity, and a read-mode open must stay unflagged while a write-mode open on the same path is flagged. A claim you did not reproduce is marked NOT INDEPENDENTLY REPRODUCED rather than laundered.",
+    "MUTATE ONLY COPIES under a uniquely-named subdirectory of /private/tmp/hylla-gate. NEVER mutate the repository. Never create a file under .claude/skills/cascade/ - the second-writer guard globs that directory on the real tree."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

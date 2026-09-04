@@ -1,0 +1,45 @@
+{
+  "id": "D25-A2h",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Spawn-lineage prose names no discrimination HEAD cannot perform and no SPEC section that does not exist",
+  "objective": "SUCCESSOR TO D25-A2g (split; see its last orchestrator comment and D25-A2g-build-qa-falsification's evidence). PROSE ONLY, re-derive every line. (1) crates/hylla-workflow/src/engine.rs:543-544 MissingSpawnLineage docstring: delete 'client-invented' -- nothing accepts a caller-supplied SpawnLineage and admit() never compares a presented lineage to a stored one; the variant reports ABSENCE only (fields run_id+definition_id, Display 'reached admission with no spawn lineage'). Keep the WHY (an unlineaged run treated as a fresh root is the containment hole). (2) crates/hylla-workflow/src/lineage.rs:72-73 'this type clamps, rejects and truncates nothing': scope it -- depth is u32, so the carrier applies no bound BELOW the representation; say that. (3) Dangling SPEC citations: lineage.rs:1,11,18; crates/hylla-audit/src/migrate.rs:123,138; crates/hylla-audit/src/lib.rs:782 -- SPEC.md is ~776 lines with lettered sections and contains no SpawnLineage or 14.2.x; delete each citation or replace it with the record that actually holds the ruling (docs/MVP_DECISIONS_LOG.md DL-171) -- never a line number. (4) 'DECLARED budget' at migrate.rs:125 and lib.rs:856-857: no budget is declarable (WorkflowDefinition def.rs:40-51 deny_unknown_fields, four fields); say what lineage on disk actually makes checkable (chain membership/ancestry) or delete. Section 8: no history, no dates, no round/DL narrative in touched lines. Report the attachment PRESENT/ABSENT. Never print a credential.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-workflow/src/lineage.rs",
+    "crates/hylla-workflow/src/engine.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-workflow",
+    "hylla-audit"
+  ],
+  "acceptance": [
+    "ORACLE: rg -n 'SPEC\\.md:[0-9]|SPEC .?14\\.2|client-invented|DECLARED budget|declared budget' over the four paths exits 1. REFUTING OBSERVATION: exit 0.",
+    "GUARD, may only say NO: every sentence in a touched hunk attributing behaviour to a named function, type or variant is true of its bytes, and every universal is scoped to the axis it is true on (a u32 field bounds by representation). REFUTING OBSERVATION: one such sentence.",
+    "GUARD, may only say NO: prose-only diff, suite counts unchanged. REFUTING OBSERVATION: a code line or a count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 10,
+    "test_loc": 2,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast (full count incl. skipped); cargo clippy -p hylla-workflow -p hylla-audit --all-targets --all-features -- -D warnings; cargo fmt -- --check; exit codes on their own lines. SERIALIZER: mutates hylla-workflow and hylla-audit; no agent runs the harness/runtime/mcp/cli suites while in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

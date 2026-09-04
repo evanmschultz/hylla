@@ -29,7 +29,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "READ-ONLY. Write NO cascade records: acceptance requires reconciling this report against real bytes, and a self-landed verdict DELETES that step. That is the reason, not merely the rule."
+    "python3 -B .claude/hooks/subagent_gate_test.py - the narrowest command covering this target. Report the count YOU observe and never carry a prior figure forward.",
+    "QUIESCED TREE, MANDATORY SERIALIZER: every delegated agent EXECUTES this hook on every tool call, so nothing else may be in flight while it is read under mutation.",
+    "MUTATE ONLY COPIES under a uniquely-named subdirectory of /private/tmp/hylla-gate. NEVER mutate the repository copy of the hook.",
+    "A SUITE THAT ONLY TESTS THE SHAPE THE IMPLEMENTATION ALREADY HANDLES MEASURES THE IMPLEMENTATION AGAINST ITSELF - this suite was green while two real bypasses were live. Attack the WORD GRAMMAR, not the list of example spellings."
   ],
   "unknowns": [],
   "seams": [],

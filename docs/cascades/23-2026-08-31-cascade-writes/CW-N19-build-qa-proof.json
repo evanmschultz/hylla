@@ -23,7 +23,11 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - the narrowest command covering this target. Report the count YOU observe and never carry a prior figure forward.",
+    "QUIESCED TREE, MANDATORY SERIALIZER: every delegated agent EXECUTES this hook on every tool call, so nothing else may be in flight while it is read under mutation.",
+    "READ-ONLY. Re-derive every cited path, symbol and line against real bytes. A capability-absence claim about the gate needs an executed accept-vs-control plus a second lens before it may be stated - a zero-hit search is not even half of that bar."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

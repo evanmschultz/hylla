@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "D25-REDACT4k build-QA falsification",
   "objective": "Grade D25-REDACT4k against its record and outcome. RISKY: Sol is usage-limited, the falsification twin runs on the Opus fallback and MUST declare it in line one. Proof re-runs the harness suite by name and the guard rg; falsification attacks the three rewritten docstrings for any consequence claim without a fixture, and re-executes the additive EVERY_KEY falsifier from docs/evidence to confirm it reddens at the negative leg.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-REDACT4k"
@@ -33,5 +33,13 @@
   "target_id": "D25-REDACT4k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK on a RISKY unit, declared: independent cross-family lens NOT obtained (Sol usage-limited until 2026-09-06). Attachment ABSENT. Landed by the orchestrator from the lens report. nextest -p hylla-harness 211 passed 6 skipped exit 0; zero crates/ modifications.",
+      "All five attacks failed: every clause of the three rewritten docstrings traced to an assertion (ordered-pair loop :1842-1846; default-equal-to-pin refused :1992-2000; decoy pinned to a different string :1635-1641 with FAKE_DECOY_PIN :1519; FREE_TEXT_ARG free by bytes :2289 + control :1959-1962); the structural observation is TRUE and disclosed at :1751-1753 (version_pin negative rests on absence); OVERWRITE capture panics at the positive assert :1800-1804 (collateral, byte-accurate); :388 survivor true by construction (:398-399 rename/description destructured away, :408 Pattern false, persist_mint :516 after the refusal :514) and correctly out of a zero-production droplet; no section-8 history in the hunks.",
+      "MINOR routed, pre-existing (237907b1 / 0857027a, not 4k's diff): gate.rs:1749-1750 CONTROLS counterfactual 'a tool-blind harvest would still pass' is refuted by the retained EVERY_KEY capture -- with the different-value control collapsed, version_pin is still absent from the Pair shape so :1809 still fires; the sentence asserts a consequence no assertion establishes. -> D25-REDACT4b (premise re-read) or D25-S8-GATE."
+    ],
+    "ts": "2026-09-04T01:10:49Z"
+  }
 }

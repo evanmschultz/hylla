@@ -1,0 +1,40 @@
+{
+  "id": "D25-A2h-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "D25-A2h build-QA proof",
+  "objective": "Grade D25-A2h against its record; falsification ranges over the WHOLE of the four files for any sentence naming a discrimination, bound, budget, declaration channel or SPEC section HEAD lacks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2h"
+  ],
+  "paths": [
+    "crates/hylla-workflow/src/lineage.rs",
+    "crates/hylla-workflow/src/engine.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the record's oracle rg; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

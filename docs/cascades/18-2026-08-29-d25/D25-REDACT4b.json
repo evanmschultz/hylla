@@ -48,6 +48,11 @@
       "ts": "2026-09-04T00:08:34Z",
       "author": "orchestrator",
       "body": "ORDERING REPAIRED: this node was blocked on D25-REDACT4e and D25-REDACT4f, both FAILED and terminal (work kept, superseded by 4g/4h/4i). A repair chain blocks on the live successor's TWINS, never on a failed record. Re-pointed onto D25-REDACT4i's twins; 4c follows this node and S8-GATE follows 4c, so the gate.rs chain is 4i -> 4i twins -> 4b -> 4c -> S8-GATE. The 4c -> 4i edge the record-repair pass added was inverted against the live dispatch (4i was already in flight) and is removed. BEFORE DISPATCH re-read this node's premise against gate.rs at that time - four rounds have landed since it was minted."
+    },
+    {
+      "ts": "2026-09-04T01:10:49Z",
+      "author": "orchestrator",
+      "body": "ROUTED FROM D25-REDACT4k's falsification: gate.rs:1749-1750 (re-derive) CONTROLS counterfactual 'without that last one ... a tool-blind harvest would still pass' is refuted by docs/evidence/D25_REDACT4K_FALSIFIER_EVERY_KEY.txt (version_pin absent from the Pair shape fires :1809 regardless of the different-value control) and contradicted by :1751-1753. Fold into this droplet's premise re-read: delete the counterfactual or state what the control actually bounds (a tool-BLIND flat-map harvest on a SHARED arg)."
     }
   ],
   "outcome": null

@@ -37,7 +37,11 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering this target. Report the count YOU observe and never carry a prior figure forward.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - report problems and advisories.",
+    "MUTATE ONLY COPIES under a uniquely-named subdirectory of /private/tmp/hylla-gate. NEVER mutate the repository. Never create a file under .claude/skills/cascade/ - the second-writer guard globs that directory on the real tree."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

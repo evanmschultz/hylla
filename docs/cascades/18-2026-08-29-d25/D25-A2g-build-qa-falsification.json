@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "D25-A2g build-QA falsification",
   "objective": "Grade D25-A2g against its record. Falsification ranges over the WHOLE of the four files for any sentence attributing a bound, ledger, refusal or declaration channel HEAD lacks; proof re-runs the oracle rg and both suites with full counts.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-A2g"
@@ -36,5 +36,13 @@
   "target_id": "D25-A2g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK declared (Sol usage-limited until 2026-09-06; node not RISKY). Attachment ABSENT. Landed by the orchestrator from the lens report. nextest 251 passed 1 skipped exit 0; both oracle rg commands exit 1 (oracle survives).",
+      "MAJOR (acceptance[1], site 3, inside the rewritten hunk): engine.rs:543-544 'missing, omitted, or client-invented' -- no surface accepts a caller-supplied SpawnLineage (12 hits, none a parse boundary) and admit() (hylla-runtime/src/admission.rs:225-277) never compares a presented lineage against the stored one, so 'client-invented' names a discrimination HEAD neither performs nor can perform; inconsistent with the variant's own bytes (fields run_id+definition_id only :556-561, Display 'reached admission with no spawn lineage' :552-555, and the docstring's own closing 'Reports ABSENT lineage'). Carried verbatim from the pre-rewrite text. MINOR: lineage.rs:72-73 'clamps, rejects and truncates nothing' is false as a universal -- depth: u32 (:38) is a representational ceiling, a serialized depth above u32::MAX is rejected by Deserialize (suspected, not probed). MINOR: lineage.rs:27-28 'every admission row of one chain' is true but vacuous (only root rows are written, admission.rs:70; no CHECK). ROUTE-ADDITIONS outside the five sentences: lineage.rs:11 still cites SPEC.md:3030-3037 (SPEC.md is 776 lines); migrate.rs:125 'DECLARED budget' (same class as lib.rs:856-857).",
+      "SURVIVED: site 4 both ceilings verified (MAX_NESTING = 3 validate.rs:20/:174-178; max_iterations def.rs:167, validate.rs:270-282, engine.rs:978-990); site 5 'only' gone, admission_cells lib.rs:923 no longer contradicted, depth INTEGER NOT NULL no DEFAULT migrate.rs:198; site 1 'equal to this run's own id at the root' true (admission.rs:70, migrate.rs:135); no section-8 history; prose-only +20/-22."
+    ],
+    "ts": "2026-09-04T01:11:38Z"
+  }
 }

@@ -44,6 +44,11 @@
       "ts": "2026-09-04T01:10:27Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (211 passed 6 skipped exit 0; oracle PASS by name; captures verified; 2 MINOR; attachment ABSENT), self-landed and checked against its report. Falsification (Opus fallback on RISKY, declared) in flight."
+    },
+    {
+      "ts": "2026-09-04T01:10:49Z",
+      "author": "orchestrator",
+      "body": "RATIFIED both lenses SUPPORTED (falsification on the Opus fallback, RISKY, independent lens NOT obtained -- recorded). One pre-existing MINOR routed to D25-REDACT4b."
     }
   ],
   "outcome": {

@@ -45,6 +45,11 @@
       "ts": "2026-09-04T01:09:22Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (ORACLE_A_EXIT=1, ORACLE_B_EXIT=1; nextest 251 passed 1 skipped exit 0; 5 MINOR routed to untouched bytes / successor scope; attachment ABSENT), self-landed by the proof persona and checked against its report. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:11:38Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED (engine.rs:543-544 'client-invented' names a discrimination HEAD cannot perform, carried verbatim through the rewrite; lineage.rs:72-73 universal ignores the u32 representational ceiling). Node terminal complete; work KEPT. Successor D25-A2h owns those two plus the routed residue (SPEC citations lineage.rs:1,11,18 migrate.rs:123,138 lib.rs:782; 'DECLARED budget' migrate.rs:125 lib.rs:856-857)."
     }
   ],
   "outcome": {

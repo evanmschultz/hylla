@@ -32,8 +32,10 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "python3 -B .claude/hooks/subagent_gate_test.py. The builder measured 609/609; report what you get.",
-    "DRIVE THE REAL HOOK with constructed PreToolUse payloads on stdin and paste the verdicts verbatim. Confirm a known-DENY case first to prove the harness works."
+    "python3 -B .claude/hooks/subagent_gate_test.py - the narrowest command covering this target. Report the count YOU observe and never carry a prior figure forward.",
+    "QUIESCED TREE, MANDATORY SERIALIZER: every delegated agent EXECUTES this hook on every tool call, so nothing else may be in flight while it is read under mutation. Do not run this lens beside any other agent.",
+    "MUTATE ONLY COPIES under a uniquely-named subdirectory of /private/tmp/hylla-gate. NEVER mutate the repository copy of the hook - a mutated hook denies or allows every other agent tool call while it is in place.",
+    "AN EXECUTED ACCEPT-VS-CONTROL against the live hook is what settles a gate claim; a unit suite alone is not evidence for it. Where the persona cannot execute one, say NOT INDEPENDENTLY REPRODUCED rather than laundering the claim."
   ],
   "unknowns": [],
   "seams": [],
