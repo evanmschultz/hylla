@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { collectBrowserErrors } from "./console-collectors";
+
 /**
  * FE0e smoke suite — proves the e2e harness talks to a REAL backend, never a
  * fixture/mock stand-in (HYLLA.md §9: FE QA ≠ pass without a live-backend
@@ -90,11 +92,7 @@ test.describe("app shell", () => {
       w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
     });
 
-    const consoleErrors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-    page.on("pageerror", (err) => consoleErrors.push(err.message));
+    const consoleErrors = collectBrowserErrors(page);
 
     await page.goto("/");
     // Settle past the goto load event before snapshotting console state —

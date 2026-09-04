@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
+  collectBrowserErrors,
+  collectConsoleErrors,
+  collectPageErrors,
+} from "./console-collectors";
+import {
   awaitHoverPick,
   grantSweepBudget,
   sweepForNode,
@@ -140,11 +145,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
   test("fills the viewport with zero console errors", async ({
     page,
   }, testInfo) => {
-    const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(GRAPH_URL);
     const root = page.getByTestId("graph-canvas-root");
@@ -183,12 +184,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       testInfo.project.name !== "desktop-1280x800",
       "nav is viewport-agnostic — runs once",
     );
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
       timeout: 30_000,
@@ -345,12 +342,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       testInfo.project.name !== "desktop-1280x800",
       "camera check runs once",
     );
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
       timeout: 30_000,
@@ -408,12 +401,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       testInfo.project.name !== "desktop-1280x800",
       "fold check runs once",
     );
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
       timeout: 30_000,
@@ -516,12 +505,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     // measurement. The real 65,275-node cold load remains explicit telemetry.
     test.setTimeout(90_000);
 
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
 
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
@@ -629,12 +614,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     );
     // Console MUST stay clean across load + select + fold re-renders — the FC1
     // `no program for node type "circle"` crash would surface here (acceptance 3).
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
       timeout: 30_000,
@@ -700,12 +681,8 @@ test.describe("graph canvas render + nav (live devserver)", () => {
       testInfo.project.name !== "desktop-1280x800",
       "md+ overlay scroll path only",
     );
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
       timeout: 30_000,

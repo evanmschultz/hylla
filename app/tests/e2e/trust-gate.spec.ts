@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
+import { collectBrowserErrors } from "./console-collectors";
+
 /**
  * T4b — trust dialog + FE pre-gate, vs the LIVE devserver D2 routes
  * (`/trust_check`, `/trust_set`, `/trust_list`, `/ingest`) at 127.0.0.1:4952
@@ -91,11 +93,7 @@ test.describe("trust pre-gate (live devserver)", () => {
     page,
   }, testInfo) => {
     await allowCors(page);
-    const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    const consoleErrors = collectBrowserErrors(page);
     // Acceptance (2): deny must issue ZERO /ingest POSTs.
     let ingestCalls = 0;
     page.on("request", (r) => {

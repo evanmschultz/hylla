@@ -2,6 +2,8 @@ import path from "node:path";
 
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
+import { collectBrowserErrors } from "./console-collectors";
+
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
  * build; HYLLA.md §9). Exercises `useArtifacts` + `ArtifactPane` through the
@@ -111,11 +113,7 @@ test.describe("artifact pane (live devserver)", () => {
 
   test("lists every ingested artifact + switches scope", async ({ page, request }, testInfo) => {
     await allowCors(page);
-    const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    const consoleErrors = collectBrowserErrors(page);
 
     // Provision the second row, then PIN the starting scope to it: the URL
     // override beats the largest-artifact default, so the ACTIVE row is known
