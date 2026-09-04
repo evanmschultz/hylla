@@ -11481,3 +11481,122 @@ effectively as four.) A parallel `seed_default_agent_routes` inserting a compile
 every user a tool set they never declared, leave a fail-loud NULL guard as DEAD CODE because
 production rows would never be NULL, and satisfy every oracle written so far. **A seed is how a
 hardcode enters looking declared.**
+
+## DL-287 · CASCADE 18 BUILDS NOTWITHSTANDING ITS UNMET SEAL — DL-265's exit applied to cascade 18 (dev-ruled 2026-09-03)
+
+**THE STATE THIS RESOLVES.** Plan-QA on cascade 18 (`docs/cascades/18-2026-08-29-d25/`) reached
+**round SEVEN** on `D25`, `D25-R` and `D25-S` against DL-237's cap of TWO. `D25-plan-qa-falsification-r7`
+is `failed`/`refuted`; `D25-R-plan-qa-falsification-r7`, `D25-S-plan-qa-falsification-r7` and
+`D25-R3P-plan-qa-falsification-r2` never ran. `D25-SEAL` is `blocked_by` all fifteen plan-QA twins
+and cannot start. The orchestrator recorded the DL-237 exit on the `D25` root on 2026-09-02 (build the
+A lane, re-plan R and S) and did NOT mint a round eight.
+
+**WHAT HAPPENED BETWEEN ROUND SEVEN AND THIS RULING, measured on the records.** Round seven's
+BLOCKING findings were repaired IN THE GRADED FIELDS — acceptance and validation_plan, not prose —
+on all three roots (`D25` comment 2026-09-01 "ROUND-7 ROOT FINDINGS REPAIRED"; `D25-R` comment
+2026-09-01 "R7 BLOCKING FINDINGS FOR THIS LANE, BOTH REPAIRED"; `D25-S` comment 2026-09-01 "R7 REPAIRS
+LANDED IN THE GRADED FIELDS"). A planner re-derivation of round seven's four "unowned seams" found
+**two were already repaired before round seven ran** — the round graded a stale tree. The mechanical
+half of the seal (`check_nodes.py`) reports `RESULT: RED` at `efe7d255` — **367–370 problems** across
+runs minutes apart (records were being written concurrently) — measured by class in ONE atomic run by
+the doc-QA lens: **177** `both write` rows (a build-QA twin's re-run RED beside a sibling owning the
+same file) plus **52** `both build` droplet pairs, **32** build droplets not transitively behind the
+seal, **17** SPLIT VERDICTS (the refuted rounds this entry is about), **15** children under ONE droplet
+parent (`D25-REDACT`), **7** nodes blocked on a FAILED record, **6** missing plan-QA twins (`D25-ASM`,
+`SRC-6`, `SRC-7` never had round one), and single-digit citation and unrun-twin defects. No cycle,
+duplicate id or dangling blocker. *(This entry first published 53 / 31 / ~30 for the first three
+classes; those were an orchestrator miscount and are corrected here.)* **None of that is waived by this
+ruling.** The same-file class is the DL-212 serializer itself and the orchestrator MUST apply it by
+hand at every dispatch until the edges are recorded; a planner that never received its round ONE is
+still owed rounds one and two under DL-237 — point 3 below forbids rounds BEYOND the cap, never the cap
+itself. This entry ratifies the orchestrator's DL-273 exit ruling on the same cascade.
+
+**RULED — the developer's answer to "authorize the seal on the re-plan, or re-plan from the top":
+AUTHORIZE. DL-265's ruling applies to cascade 18 in substance, with cascade 18 in place of cascade 28:**
+1. **Builders dispatch on cascade 18 — every lane, not only A — NOTWITHSTANDING the unmet `D25-SEAL`**,
+   subject to their own `blocked_by` edges other than the seal. The override is AUTHORITY, not
+   topology: `D25-SEAL` keeps every edge, the refuted twin keeps its verdict, and the cascade stays
+   `RESULT: RED` per DL-280 as the honest signal that builders ran past an unmet seal.
+2. The repair inventories already on `D25`, `D25-R` and `D25-S` are the build's verification burden;
+   every droplet's DL-213 build-QA twins are where those repairs get their real test.
+3. **NO FURTHER PLAN-QA ROUNDS ON CASCADE 18.** A `rerun` of any `plan-qa-*` twin here is the
+   forbidden round wearing a different name.
+4. This does not bless rounds three through seven, does not claim the repairs are verified, and does
+   not repeal DL-237.
+
+*Falsifiable: a plan-QA round dispatched on cascade 18 after this ruling; a `D25-SEAL` edge removed or
+a refuted twin relabelled; a cascade-18 builder dispatched whose non-seal blockers are unmet.*
+
+## DL-288 · `CW-N26` (interior-paren gate bypass) is QUEUED AS A DOGFOOD EXHIBIT beside the `${var@P}` sibling; `subagent_gate.py` is BEST-EFFORT and the orchestrator's audit is the boundary (dev-ruled 2026-09-03)
+
+**THE FINDING, MEASURED.** `.claude/hooks/subagent_gate.py` denies `git apply --check /dev/null` and
+ALLOWS `case x in x)git apply --check /dev/null;; esac` — git executes. Only the missing space
+differs: `_word_break` strips leading/trailing parens of a shlex token, but `)` breaks a word anywhere
+in the shell, so `x)git` survives as one token, `case` clears command position, and
+`command_word_indices` yields nothing. Recorded in full on
+`docs/cascades/23-2026-08-31-cascade-writes/CW-N26.json`.
+
+**WHO RAN IT, from the audit stream, because the developer asked.** Exactly one agent:
+`.claude/agent-audits/agent-abab35efddb35010e.toon`, the `CW-N20` build-QA FALSIFICATION lens, whose
+job was to attack the hook. It ran two denied controls (`git stash show`, `git apply --check
+/dev/null`) and TWO bypass spellings of the same `--check /dev/null`, which applies nothing: idx 23
+`case x in x)git …;; esac` and idx 24 `if true;then(git …);fi`. **No subagent has mutated git, through
+this or any spelling.** The effect-level compare HYLLA.md §6 now defines is the check that would catch
+one; no retained artifact records its past runs, so that sentence is a statement about the procedure,
+not evidence.
+**THE MECHANICAL AUDIT SHARES THE HOOK'S BLIND SPOT, measured by the doc-QA lens on this entry:**
+`.claude/hooks/agent_audit.py` `git_mutates` splits the command on whitespace and requires a token
+equal to `git`, so NEITHER bypass row carries the `git_mut` flag — the digest's `git_mutations` table
+for that stream lists only the two spaced controls. The digest also truncates command values at 77
+characters, so a bypass past that offset is invisible to any digest sweep. What covers this is the
+verbatim `calls[]` rows read by the orchestrator, and the effect-level compare. Widening the
+tokenizer to break on shell metacharacters is `CW-N29` (cascade 23), a hook fix worth making because
+the AUDIT is a boundary and the gate is not.
+
+**RULED: queued, not fixed.** The developer's reasoning, recorded as given: in the Hylla-orchestrated
+cascade this hook does not exist — a spawned agent holds only its lagom-pinned MCP surface, no shell,
+and `audit.db` is the ground truth — so the hook is a dev-time convenience of the CONSUMER harness, the
+exact class of finding the `${var@P}` ruling already queued for Hylla to surface itself. Patching one
+more spelling of a shell metacharacter is whack-a-mole against a grammar; the honest move is to stop
+claiming the property. **Consequently HYLLA.md §6 no longer says `subagent_gate.py` "fails closed":
+it is best-effort by the same construction as `commit_fmt_guard.py`, and the orchestrator's complete
+tool-call audit (§5) plus the effect-level git compare are the boundary.** `CW-N26` stays `pending`
+and is dispatchable only as a dogfood exhibit once Hylla runs the cascade.
+
+*Falsifiable: a subagent git mutation reaching the tree — that reopens this as a defect, not an
+exhibit; HYLLA.md §6 re-acquiring a fail-closed claim without a mechanism that ranges over shell
+grammar rather than spellings.*
+
+## DL-289 · `argv` IS STORED AS DECLARED — the DL-164 refusal is an ENV-MAP rule, never a whole-record rule (dev-ruled 2026-09-03, option (a))
+
+**THE GAP, BYTE-VERIFIED.** `crates/hylla-settings/src/harness.rs` `reject_env_values` (`:344`)
+destructures `HarnessProfile` exhaustively and skips `argv: _` (`:347`) on purpose; `argv` is
+serialized verbatim at `:165` and `:266` and is a `PROFILE_COLUMNS` column (`:300`). So a key typed
+into the `env` map is REFUSED naming the variable, while the identical key typed into `argv` as
+`--api-key=…` is written to `settings.db` in plaintext. The module doc at `:5-10` says "no column,
+field, or code path persists a key value", which the code does not enforce. Found independently by
+`HS-4`'s cross-family lens, which stated the right frame: *"a documentation guarantee that the code
+does not enforce, not a vulnerability finding."* The user typed the value into their own declaration
+in their own local database.
+
+**THE THREE OPTIONS, with costs.** (a) Narrow the docstrings to what the code does and LOCK the
+boundary where it is drawn — zero behaviour change. (b) Scan `argv` for secret-shaped values and
+refuse — a compiled heuristic over the user's own declaration; `argv` legitimately carries model
+names, paths, flags and placeholders, and the env-var-name paste-shape refusal has no honest
+analogue here. (c) Leave both and record — the false guarantee keeps standing.
+
+**RULED: (a).** HYLLA.md §1's first rule decides it: a compiled guess about what a secret looks like,
+applied to a user's own `argv`, is the paternalism HARDCODES-NOTHING exists to prevent. The env
+refusal is different in KIND, not degree: an env VALUE has a designated other home — the environment
+at spawn time — so refusing it costs the user nothing; an `argv` value has no other home, so refusing
+it breaks the declaration. **Consequences, owned by `D25-ARGV` (re-scoped from recommend-only to an
+implementing droplet):** narrow `harness.rs:5-10` and the `reject_env_values` docstring; add a NEW
+on-disk lock asserting a synthetic sentinel placed in `argv` round-trips verbatim and IS present in
+the raw `settings.db` bytes — so a future "helpful" argv scanner reddens a test and finds this entry;
+leave `crates/hylla-settings/tests/secret_on_disk.rs` byte-unchanged; HYLLA.md §1's secrets bullet
+gains one sentence. **What this does NOT do:** it does not recommend pasting a credential into `argv`;
+the honest statement is that Hylla stores what you declare and refuses only what has somewhere better
+to live.
+
+*Falsifiable: a shape-based refusal over `argv` landing without a superseding ruling; a docstring in
+`hylla-settings` claiming no code path persists a key value; the new argv lock `#[ignore]`d.*

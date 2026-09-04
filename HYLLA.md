@@ -227,7 +227,9 @@ Decided, load-bearing every wave:
   is NOT confinement on its own. Declaration = `argv[]` (user-written placeholders) + env · cwd ·
   config-seed · output-mode · timeout · api, persisted in settings.db.
   **SECRETS: a declared env VALUE MUST be REFUSED, never stored.** Key NAMES persist in settings.db;
-  values are supplied at spawn time from the environment. Every write path MUST reject before
+  values are supplied at spawn time from the environment. **This is an ENV-MAP rule: `argv` is stored
+  AS DECLARED and never content-screened, because an env value has somewhere better to live and an
+  `argv` value does not (DL-289).** Every write path MUST reject before
   serialization, naming the offending VARIABLES only, and the refusal MUST carry a permanent
   never-`#[ignore]`d on-disk CI lock. **Deserializers remain an exfiltration surface and parse
   boundaries outside `hylla-settings` are UNAUDITED (DL-169).** Provenance: DL-164. Erase scope,
@@ -707,8 +709,8 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
-`.claude/hooks/subagent_gate.py`, persona allowlists, spawn clauses, and the orchestrator's
-complete tool-call stream audit.
+`.claude/hooks/subagent_gate.py` (best-effort — DL-288, below), persona allowlists, spawn clauses,
+the orchestrator's complete tool-call stream audit, and the effect-level compare defined below.
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
 §2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
@@ -721,9 +723,18 @@ lands next to its cause instead of surfacing at the wave gate attributed to whic
 under review. **It denies ONLY on parsed rustfmt diffs**; every other cargo failure — no manifest,
 missing component, broken toolchain — ALLOWS and prints the real error, because denying on an
 unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
-not the real one. It is a convenience, NOT a capability boundary: `subagent_gate.py` is the boundary
-and fails closed. **Best-effort by construction** — it reads a command string, so a shell alias or
-function wrapping git is invisible to it; §2.1's `step fmt` remains the authority.
+not the real one. It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py`
+(DL-288): both read a command string, so a shell alias, a function wrapping git, or a glued
+metacharacter (`case x in x)git …`, executed) is invisible to them.** The boundary is two things, both
+the orchestrator's. **(1) §5's complete tool-call audit read from the verbatim `calls[]` rows** — NOT
+the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses (DL-288;
+widening it is `CW-N29`). **(2) THE EFFECT-LEVEL COMPARE:** before a dispatch the orchestrator holds
+`git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
+reconciles each change against that dispatch's declared write scope. An unexplained change to tracked
+state, to the index, or to `HEAD` is a forbidden successful call — immediate stop and a security
+finding (§5) — whatever the command string looked like. The two known bypasses are queued as dogfood
+exhibits (`CW-N26`, the `${var@P}` sibling), not patched — a grammar is not closed one spelling at a
+time. §2.1's `step fmt` remains the authority for formatting.
 **The bare orchestration root's `settings.json` lives ABOVE the worktree and is NOT version
 controlled**, so a clone gets this hook wired for `main/` only and the bare-root half must be
 re-added by hand. That divergence is invisible to every check in this repo.
@@ -1054,7 +1065,8 @@ Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
   facts.**
 - Never run commands outside the project worktree root. Push is standing-authorized behind a
   passing §2.1 gate (dev-ruled 2026-08-27); every other outward or destructive action asks.
-- Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env.
+- Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env. That is
+  an env-map rule: `argv` is stored as declared and never content-screened (DL-289).
 - Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =
   parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
   (fetch/pull/merge/rebase/push/remove/branch -d) = consent-gated. rust-analyzer targets active
