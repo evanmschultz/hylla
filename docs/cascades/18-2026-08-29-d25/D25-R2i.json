@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the on-disk route env-name scan states its true bound and reaches an overflow page",
   "objective": "SUCCESSOR TO D25-R2h (proof MAJOR-1, falsification MAJOR-2, MAJOR-3). crates/hylla-settings/tests/routes_env_on_disk.rs ONLY. (1) ORACLE, RED-FIRST: the refused placeholder at position 1 becomes an OVERFLOW-LENGTH element, mirroring secret_on_disk.rs overflow_value (a unique sentinel between two 50000-byte fillers), so the scan covers overflow pages; the refusal still names column and position 1 and no sentinel byte lands in settings.db, -wal, -shm or -journal. MUTANT (executed, restored): remove the reject_non_name_env_names call in routes_set -> that test RED by name because the sentinel reaches the file. (2) GUARDS, prose: the module docstring (~:5-9) states the TRUE bound: SettingsDb's connection arms PRAGMA secure_delete=ON (migrate.rs enable_secure_delete, read-back-proven), so a freed cell is zeroed and this scan bounds never-written-OR-securely-erased on that connection; a screen after the insert with a compensating delete is invisible to it and is DECLARED, not claimed closed. The journal_mode docstrings (~:119-120, ~:216-218) say the mode is read on a FRESH connection and is per-connection for every mode but WAL, so the guard bounds the file header only. Section 8: no history, no DL narrative. Settings suite: same count, none removed; clippy --tests; fmt.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1m"
@@ -36,5 +36,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified: routes_env_on_disk.rs:119-125 overflow_element wraps the 68-byte sentinel in two 50000-byte fillers (shape of secret_on_disk.rs overflow_value, not imported: separate test binaries); the refusal test passes it at position 1 and scans all four files for the sentinel while the positive control is found. The byte assertion now runs BEFORE the refusal-shape assertion on a held result, so the mutant fails on the byte claim rather than dying at an expect_err precondition. MUTANT executed by the builder and restored byte-for-byte (routes.rs absent from git status): reject_non_name_env_names call removed -> RED at :198 with settings.db size 196608 (three pages, the sentinel in overflow) and placeholder=true; GREEN restored. Orchestrator: settings 171/171 (count unchanged, none removed), clippy --tests exit 0, fmt exit 0.",
+      "GUARDS MET: rg -F freelist, overflow pages or journal exits 1; rg -F secure_delete hits :10. Module docstring :5-15 states the true bound: SettingsDb's connection arms PRAGMA secure_delete=ON (migrate.rs enable_secure_delete, read-back-proven, called from the migration), so freed cells and overflow pages are zeroed and absence bounds never-written-or-securely-erased on that connection; the insert-then-compensating-delete screen is declared invisible. journal_mode docstrings (:127-130, :224-228) say the mode is read on a fresh connection and only WAL persists in the header. numstat 61/40 on the one file. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-05T01:00:00Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2i",
   "objective": "Grade the overflow-length fixture, the executed mutant, and whether the docstring's stated bound is what the code and pragma actually give.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2i"
