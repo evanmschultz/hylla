@@ -30,6 +30,47 @@ d = pathlib.Path(sys.argv[1])
 # a FAIL would red most directories at once and stop being read.
 nodes, problems, advisories = {}, [], []
 
+
+def guarded(rule, nid, n, sink=None):
+    """Run one per-record rule over one record, reporting ANY exception and CARRYING ON.
+
+    Every rule below reads fields a record is free to misspell, and each reads them its own
+    way, so the shapes that raise are open-ended and cannot be enumerated. An escaping
+    exception kills the process AFTER every other record has been diagnosed and BEFORE any of
+    it is printed: no problems= line, no RESULT: token, and a non-zero exit that reads as a
+    red suite while reporting nothing at all. The failure is charged to the record and the
+    rule that could not read it, so the run keeps speaking for every other record and the
+    verdict still prints.
+    """
+    try:
+        rule(nid, n)
+    except Exception as e:
+        (problems if sink is None else sink).append(
+            f"{nid}: {rule.__name__} raised {type(e).__name__}: {e}")
+
+
+def sweep(rule, sort=False, sink=None):
+    """Apply <rule> to every record under `guarded`, in that rule's own iteration order.
+
+    `sort` is not cosmetic: a rule whose report order a test pins must keep the order it
+    had, so the choice belongs to the rule rather than to this driver.
+    """
+    for nid, n in (sorted(nodes.items()) if sort else list(nodes.items())):
+        guarded(rule, nid, n, sink)
+
+
+def rule_intake_qa_binding(nid, n):
+    if n.get("kind","").startswith("qa"):
+        if not n.get("target_id"):
+            problems.append(f"{nid}: QA node without target_id")
+        if n.get("qa_phase") not in ("plan","build"):
+            problems.append(f"{nid}: QA node qa_phase must be 'plan' or 'build', got {n.get('qa_phase')!r}")
+    for cb in n.get("context_blocks") or []:
+        st = cb.get("anchor_state")
+        if st not in ("existing","new"):
+            problems.append(f"{nid}: context_block ref={cb.get('ref')!r} anchor_state must be 'existing' or 'new', got {st!r}")
+
+
 for f in sorted(d.glob("*.json")):
     try:
         n = json.loads(f.read_text())
@@ -47,6 +88,12 @@ for f in sorted(d.glob("*.json")):
     nid = n.get("id")
     if not nid:
         problems.append(f"{f.name}: no id"); continue
+    if not isinstance(nid, str):
+        problems.append(
+            f"{f.name}: id is {type(nid).__name__}, not a string — the id is this record's key "
+            f"in every lookup, set and ordering below, so a non-string is unorderable against "
+            f"the ids that are strings and unhashable when it is a list")
+        continue
     stem = f.stem
     if stem != nid and stem != "cascade":
         problems.append(f"{f.name}: filename/id mismatch (id={nid})")
@@ -66,8 +113,9 @@ for f in sorted(d.glob("*.json")):
     # 0 all collapse to an empty list, so each rule keyed on the field is SKIPPED over a record
     # that validated — fail-open in the direction that looks fine. A str is worse than skipped:
     # it iterates CHARACTERS, and a blocked_by holding one id reports a dangling blocker per
-    # letter. Some shapes kill the run outright, and a crash prints NO verdict while still
-    # exiting non-zero, so it reads as a red suite while reporting nothing at all.
+    # letter. A shape that RAISES is caught by the per-record guard and named as an exception,
+    # which reports the symptom a rule tripped over rather than the field that is wrong; this
+    # rule names the field, so the author reads what to write instead of where it broke.
     #
     # Quarantined to [] after reporting, never before: the problem is on the record, and the
     # remaining rules keep speaking for every OTHER record in the run.
@@ -91,15 +139,25 @@ for f in sorted(d.glob("*.json")):
                     f"anchor rule reads it as a mapping of ref/anchor_state. Write the block, or "
                     f"drop the entry")
         n["context_blocks"] = [cb for cb in _cbs if isinstance(cb, dict)]
-    if n.get("kind","").startswith("qa"):
-        if not n.get("target_id"):
-            problems.append(f"{nid}: QA node without target_id")
-        if n.get("qa_phase") not in ("plan","build"):
-            problems.append(f"{nid}: QA node qa_phase must be 'plan' or 'build', got {n.get('qa_phase')!r}")
-    for cb in n.get("context_blocks") or []:
-        st = cb.get("anchor_state")
-        if st not in ("existing","new"):
-            problems.append(f"{nid}: context_block ref={cb.get('ref')!r} anchor_state must be 'existing' or 'new', got {st!r}")
+    # AN ID FIELD NAMES A RECORD, and the graph rules build sets, sorts and dict lookups keyed
+    # by these. A non-string there is unorderable against the ids that ARE strings and
+    # unhashable when it is a list, and both failures land in the AGGREGATE passes — the
+    # topological drain, the file-ownership map — which no per-record guard covers, because
+    # they belong to no record. Reported and dropped, so every other rule still grades this one.
+    for _k in ("parent", "target_id"):
+        if n.get(_k) is not None and not isinstance(n[_k], str):
+            problems.append(
+                f"{nid}: '{_k}' is {type(n[_k]).__name__}, not a string — an id field names a "
+                f"record, and every lookup and ordering keyed by it is then unorderable or "
+                f"unhashable. Write the id, or null")
+            n[_k] = None
+    if any(not isinstance(_b, str) for _b in n.get("blocked_by") or []):
+        problems.append(
+            f"{nid}: 'blocked_by' holds a non-string entry — a blocker is an id, and the "
+            f"reachability walk keys its frontier by one, so an unhashable entry aborts the "
+            f"ordering pass for the whole cascade")
+        n["blocked_by"] = [_b for _b in n["blocked_by"] if isinstance(_b, str)]
+    guarded(rule_intake_qa_binding, nid, n)
 
 # A path holding no records is not a cascade missing a seal — it is not a cascade. Every rule below
 # relates records to each other, so with none present there is nothing for any of them to be about.
@@ -111,24 +169,26 @@ if not nodes:
     sys.exit(1 if problems else 0)
 
 # blocked_by resolution
-for nid, n in nodes.items():
+def rule_blocked_by_resolves(nid, n):
     for b in n.get("blocked_by") or []:
         if b not in nodes:
             problems.append(f"{nid}: DANGLING blocked_by -> {b}")
+sweep(rule_blocked_by_resolves)
 
 # A QA RECORD'S target_id IS ITS ONLY BINDING TO THE THING IT GRADES. Presence was all this
 # file asked for, so a fully conforming lens aimed at a node that does not exist counted as
 # coverage: the seal blocks on it, every structural rule passes, and the tree reads GREEN while
 # the record grades nothing. Measured: an additional plan-QA record targeting NO-SUCH-NODE,
 # problems=0. A missing target_id is reported above — reported once, by whichever rule owns it.
-for nid, n in sorted(nodes.items()):
+def rule_target_id_resolves(nid, n):
     tgt = n.get("target_id")
     if not str(n.get("kind", "")).startswith("qa") or not tgt:
-        continue
+        return
     if tgt not in nodes:
         problems.append(f"{nid}: target_id {tgt!r} RESOLVES TO NO RECORD in this cascade — the "
                         f"lens is bound to nothing, so it grades nothing while the seal and the "
                         f"coverage rules count it as a lens that ran")
+sweep(rule_target_id_resolves, sort=True)
 
 # cycles (Kahn). Blockers collapse to a SET: blocked_by is hand- and script-edited, so the same
 # id arriving twice is the likeliest slip, and an in-degree counting per OCCURRENCE against a
@@ -136,8 +196,14 @@ for nid, n in sorted(nodes.items()):
 # as a CYCLE that is not there. That diagnosis names the graph's SHAPE, sending the reader after
 # a loop that does not exist. Parallel edges change no reachability, so collapsing them cannot
 # hide a real cycle; a self-blocking id survives as an in-degree that still never drains.
-blockers = {nid: {b for b in (n.get("blocked_by") or []) if b in nodes}
-            for nid, n in nodes.items()}
+def rule_collect_blockers(nid, n):
+    blockers[nid] = {b for b in (n.get("blocked_by") or []) if b in nodes}
+# Seeded EMPTY for every record before the rule fills it, so a record the guard has to skip
+# enters the drain with in-degree zero. A missing key would leave it out of the ordering
+# entirely and report a CYCLE that is not there — a diagnosis about the graph's SHAPE, sending
+# the reader after a loop while the real defect is one unreadable field.
+blockers = {nid: set() for nid in nodes}
+sweep(rule_collect_blockers)
 indeg = {nid: len(bs) for nid, bs in blockers.items()}
 q = [k for k, v in indeg.items() if v == 0]; seen = 0
 while q:
@@ -233,21 +299,23 @@ def require_twins(nid, phase, why):
 # The seal must block on every plan-QA twin, so a twin blocking on its own target closes a
 # 2-CYCLE the moment the seal's pair is wired — which is exactly how a whole cascade became
 # unorderable. Suffixed rerun twins are covered because this sweeps records, not derived ids.
-for nid, n in sorted(nodes.items()):
+def rule_plan_twin_has_no_blockers(nid, n):
     if n.get("qa_phase") != "plan" or not str(n.get("kind", "")).startswith("qa"):
-        continue
+        return
     blockers = n.get("blocked_by") or []
     if blockers:
         problems.append(
             f"{nid}: plan-QA twin must carry NO blocked_by, got {blockers!r} — the seal blocks "
             f"on every plan-QA twin, so a twin blocking on its own target makes the seal's pair "
             f"a 2-cycle and the cascade unorderable (DL-236)")
+sweep(rule_plan_twin_has_no_blockers, sort=True)
 
 # PLAN-QA: required on every planner node the moment it exists (§5.3). It gates descent, so it
 # cannot be deferred — a plan with no plan-QA may not spawn children at all.
-for nid, n in nodes.items():
+def rule_plan_qa_twins(nid, n):
     if n.get("kind") == "plan":
         require_twins(nid, "plan", "METHODOLOGY §5.3")
+sweep(rule_plan_qa_twins)
 
 # BUILD-QA: required on planner nodes (§5.2) and on every BUILD droplet (§5.4, DL-213 — the
 # RISKY-only tier is repealed). These appear LATER in the node's life than plan-QA, so the
@@ -257,12 +325,13 @@ for nid, n in nodes.items():
 # Deliberately EXEMPT: qa-*, probe, audit, human-verify, research. Those kinds ARE verification
 # or evidence dispatches; requiring twins on them recurses without bottom.
 BUILD_QA_KINDS = {"plan", "build"}
-for nid, n in nodes.items():
+def rule_build_qa_twins(nid, n):
     if n.get("kind") not in BUILD_QA_KINDS:
-        continue
+        return
     if n.get("status") != "complete":
-        continue
+        return
     require_twins(nid, "build", "DL-213 — a node cannot be complete without build-QA")
+sweep(rule_build_qa_twins)
 
 def twin_defect(want, target):
     """-> why <want> is not a conforming build-QA twin of <target> | None.
@@ -286,9 +355,9 @@ def twin_defect(want, target):
 # the builds it happens to NAME still races the QA of every build it does not name. Naming the build
 # itself as well stays legal — this ADDS to the direct edge, never replaces it. Keyed on kind
 # 'closeout' alone; `audit` is a distinct kind and reaching it needs its own ruling.
-for nid, n in sorted(nodes.items()):
+def rule_closeout_covers_every_build_twin(nid, n):
     if n.get("kind") != "closeout":
-        continue
+        return
     blockers = set(n.get("blocked_by") or [])
     for bid, b in sorted(nodes.items()):
         if b.get("kind") != "build" or b.get("structural_type") != "droplet":
@@ -316,6 +385,7 @@ for nid, n in sorted(nodes.items()):
             why = twin_defect(want, bid)
             if why:
                 problems.append(f"{nid}: build-QA twin {want!r} is not conforming — {why}")
+sweep(rule_closeout_covers_every_build_twin, sort=True)
 
 # CORRESPONDENCE IS ASSERTED ON EVERY RECORD THAT NAMES A LENS, not only where some other node
 # happens to point at one. `require_twins` reaches a twin through a `kind: plan` target or a
@@ -323,36 +393,38 @@ for nid, n in sorted(nodes.items()):
 # droplet's twins are reached by neither and a proof record wearing the falsification twin's name
 # certifies GREEN. Measured on a real directory. A shape an enforcement surface cannot decide is
 # a failure, never a pass, and the id is decidable on its own.
-for nid, n in sorted(nodes.items()):
+def rule_lens_id_matches_kind(nid, n):
     if not _TWIN_LENS.search(nid) or nid in _lens_kind_reported:
-        continue
+        return
     defect = lens_kind_defect(nid, n.get("kind"))
     if defect:
         problems.append(f"{nid}: {defect}")
+sweep(rule_lens_id_matches_kind, sort=True)
 
 # A qa-* node's parent is its target's SIBLING, so a parent that is also a blocker collapses
 # the tree edge and the ordering edge into one — a cycle no twin can escape.
-for nid, n in nodes.items():
+def rule_twin_parent_is_not_a_blocker(nid, n):
     if not n.get("kind", "").startswith("qa"):
-        continue
+        return
     p = n.get("parent")
     if p and p in (n.get("blocked_by") or []):
         problems.append(f"{nid}: parent {p!r} also appears in its own blocked_by — "
                         f"`parent` is tree shape ONLY, never ordering (FORMAT.md)")
+sweep(rule_twin_parent_is_not_a_blocker)
 
 # A refuting lens marked `complete` unblocks every dependent naming it in blocked_by — seal gone,
 # checker green. A refutation is an intermediate round: it belongs in `comments[]` with status
 # `pending`, so a later round can close it. `failed` is TERMINAL — a refuting round routed there
 # seals the cascade permanently shut, so it is reserved for a genuinely dead node.
 SEALING_VERDICTS = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
-for nid, n in nodes.items():
+def rule_complete_qa_verdict_seals(nid, n):
     if not n.get("kind", "").startswith("qa") or n.get("status") != "complete":
-        continue
+        return
     oc = n.get("outcome")
     if not isinstance(oc, dict) or not oc.get("verdict"):
         problems.append(f"{nid}: QA node is 'complete' with no outcome.verdict — a QA node "
                         f"cannot be complete without a recorded verdict (DL-212)")
-        continue
+        return
     v = str(oc["verdict"]).strip().lower()
     if v not in SEALING_VERDICTS:
         problems.append(f"{nid}: QA node is 'complete' but its verdict {oc['verdict']!r} does not "
@@ -361,6 +433,7 @@ for nid, n in nodes.items():
                         f"its dependents, and 'failed' is TERMINAL, for a genuinely dead node "
                         f"only (DL-212). "
                         f"Sealing verdicts: {sorted(SEALING_VERDICTS)}")
+sweep(rule_complete_qa_verdict_seals)
 
 # The seal is DL-212's planning->building barrier expressed as an ordering edge instead of prose.
 # Recognized by SHAPE, never by id — a name constrains nothing. `kind` is load-bearing alongside
@@ -380,9 +453,11 @@ plan_twins |= {k for k, n in nodes.items()
                if n.get("kind") in ("qa-proof", "qa-falsification")
                and n.get("qa_phase") == "plan"}
 seals = []
-for nid, n in nodes.items():
+
+
+def rule_seal_blocks_every_plan_twin(nid, n):
     if n.get("structural_type") != "confluence" or n.get("kind") != "seal":
-        continue
+        return
     # Counted HERE, before any edge check can `continue` past it. Counting at the bottom meant a
     # seal with a missing-twin problem was ALSO reported as not existing — one cause, two errors,
     # and the second one flatly false. A node's identity as the barrier does not depend on whether
@@ -412,7 +487,7 @@ for nid, n in nodes.items():
         problems.append(f"{nid}: seal must be blocked_by EVERY plan-QA twin in its cascade — "
                         f"missing {sorted(missing)}. A partial seal opens while a lens is still "
                         f"running")
-        continue
+        return
     # A CLOSED SEAL OVER OPEN LENSES. Sealing then minting a new sub-plan adds plan-QA twins BEHIND
     # a barrier already marked complete, so the wiring check passes and every builder downstream is
     # released over lenses that never ran. Measured: six such twins under a `complete` seal.
@@ -423,6 +498,7 @@ for nid, n in nodes.items():
             problems.append(
                 f"{nid}: seal is COMPLETE while {len(still_open)} blocker(s) are not — "
                 f"{still_open[:6]}. Reopen it; a lifted seal releases every builder behind it")
+sweep(rule_seal_blocks_every_plan_twin)
 if len(seals) != 1:
     problems.append(f"cascade has {len(seals)} seal nodes, exactly one required: a "
                     f"structural_type 'confluence' of kind 'seal' blocked_by every plan-QA twin. "
@@ -466,9 +542,9 @@ def downstream_of(root):
 # read alone looks fine. Measured: two droplets sat `complete` on a `pending` blocker whose own
 # acceptance was still unmet, so the ordering the seal relies on had silently not happened.
 _STARTED = ("in_progress", "complete")
-for nid, n in nodes.items():
+def rule_complete_never_precedes_its_blocker(nid, n):
     if n.get("status") not in ("complete",):
-        continue
+        return
     for dep in n.get("blocked_by", []):
         # NOT `d`: that name holds the cascade DIRECTORY, and any rule below that reports where it
         # looked reads it, so rebinding here makes one of them name a record instead of a path.
@@ -480,35 +556,39 @@ for nid, n in nodes.items():
                 f"{_dep.get('status')!r} and {ran} — the edge did not order anything. On a SEAL "
                 f"blocker this is the DL-212 barrier: no builder may complete before the seal "
                 f"passes")
+sweep(rule_complete_never_precedes_its_blocker)
 
-for nid, n in nodes.items():
+
+def rule_blocker_is_not_terminal(nid, n):
     # A node that is ITSELF terminal was never going to start, so a dead blocker under it strands
     # nothing. Firing here demands a replacement rerun for work that was correctly abandoned.
     if n.get("status") == "failed":
-        continue
+        return
     for dep in n.get("blocked_by", []):
         if dep in nodes and nodes[dep].get("status") == "failed":
             problems.append(
                 f"{nid}: blocked_by {dep!r}, which is FAILED and therefore terminal — this node "
                 f"can never start. Block on the replacement rerun, not the failed record")
+sweep(rule_blocker_is_not_terminal)
 
 # A CHILD BLOCKED ON ITS OWN `require_children_complete` PARENT IS A DEADLOCK, and it is invisible
 # to the cycle check because the two edges live in DIFFERENT relations: `blocked_by` child->parent,
 # completion parent->child. Neither array alone holds a loop. The wedge is total, not local — every
 # node downstream of the parent segment is unreachable too, so one such edge can strand a whole
 # cascade while every other check reports GREEN.
-for nid, n in nodes.items():
+def rule_child_not_blocked_on_joining_parent(nid, n):
     par = n.get("parent")
     if not par or par not in nodes:
-        continue
+        return
     if par not in (n.get("blocked_by") or []):
-        continue
+        return
     if not nodes[par].get("require_children_complete"):
-        continue
+        return
     problems.append(
         f"{nid}: blocked_by its OWN parent {par!r}, which has require_children_complete — "
         f"DEADLOCK. The parent waits for this child to complete; this child waits for the "
         f"parent to complete. Order against the parent's BLOCKERS, never the parent itself")
+sweep(rule_child_not_blocked_on_joining_parent)
 
 # A DROPLET IS ATOMIC AND HAS ZERO CHILDREN (§4.1). Parenting one droplet under another reads as
 # decomposition the tree does not have, and ordering already has its own primitive — `blocked_by`.
@@ -519,39 +599,42 @@ for nid, n in nodes.items():
 # what it cannot resolve, so a node naming a parent that does not exist drops out of the shape checks
 # entirely and the run still reports GREEN. Measured: ten records named the cascade DIRECTORY where
 # the root NODE id was wanted.
-for nid, n in nodes.items():
+def rule_parent_resolves(nid, n):
     parent = n.get("parent")
     if parent and parent not in nodes:
         problems.append(
             f"{nid}: parent {parent!r} resolves to NO node — an unresolved parent is silently "
             f"skipped by every tree check below, so the node vanishes from the shape it should be "
             f"graded against. Name the real parent id, or null when the target is a cascade root")
+sweep(rule_parent_resolves)
 
 # A qa twin hangs off its TARGET'S parent, making it the target's SIBLING (FORMAT.md:133-135) —
 # null when the target is a cascade root. Parenting the twin ONTO its target instead reads as
 # decomposition, and nothing else in this file can see the difference.
-for nid, n in nodes.items():
+def rule_twin_is_its_targets_sibling(nid, n):
     if not n.get("kind", "").startswith("qa"):
-        continue
+        return
     tgt = n.get("target_id")
     if not tgt or tgt not in nodes:
-        continue
+        return
     want = nodes[tgt].get("parent")
     if n.get("parent") != want:
         problems.append(
             f"{nid}: parent is {n.get('parent')!r} but its target {tgt!r} has parent {want!r} — a "
             f"qa twin is its target's SIBLING, never its child (FORMAT.md:133-135)")
+sweep(rule_twin_is_its_targets_sibling)
 
-for nid, n in nodes.items():
+def rule_droplet_has_no_children(nid, n):
     parent = n.get("parent")
     if not parent or parent not in nodes:
-        continue
+        return
     if n.get("kind", "").startswith("qa"):
-        continue
+        return
     if nodes[parent].get("structural_type") == "droplet":
         problems.append(
             f"{nid}: parent {parent!r} is a droplet — a droplet is atomic and MUST have zero "
             f"children (§4.1). Ordering belongs in blocked_by, never in parent")
+sweep(rule_droplet_has_no_children)
 
 # A DISPATCHABLE NODE THAT DELEGATES ITS OWN DESIGN. A build droplet whose text still asks someone
 # to decide, or leaves an availability question open, hands a planner's job to a builder — who will
@@ -562,9 +645,9 @@ _DELEGATION = (
     "the builder decides", "builder decides", "must not settle alone", "left to a builder",
     "decides the shape", "if nextest cannot", "is an unknown", "to be decided", "tbd",
 )
-for _nid, _n in nodes.items():
+def rule_no_delegated_decision(_nid, _n):
     if _n.get("kind") != "build":
-        continue
+        return
     _text = " ".join([_n.get("objective") or ""] + list(_n.get("acceptance") or [])).lower()
     for _phrase in _DELEGATION:
         # A record that says a question is NOT left to a builder is settling it, not delegating it.
@@ -577,6 +660,7 @@ for _nid, _n in nodes.items():
                 f"builder answering it will diverge from the validation plan that grades them; "
                 f"settle it in the plan or make the node a sub-plan")
             break
+sweep(rule_no_delegated_decision)
 
 # A `paths` ENTRY THAT IS NOT ONE FILE BLINDS THE OVERLAP CHECK BELOW, which compares entries as
 # EXACT STRINGS. Two shapes do it, and both were measured on the real corpus:
@@ -589,7 +673,7 @@ for _nid, _n in nodes.items():
 #   DIRECTORY — matches no sibling's FILE entry, so every file beneath it is unguarded. Flagged
 #   only where it claims WRITE scope: a QA record naming a docs directory is declaring what it
 #   READS, and a build droplet naming `app/src` is declaring a tree it may rewrite.
-for _nid, _n in sorted(nodes.items()):
+def rule_paths_entry_is_one_file(_nid, _n):
     _isqa = str(_n.get("kind", "")).startswith("qa")
     for _p in _n.get("paths") or []:
         if not isinstance(_p, str):
@@ -606,6 +690,13 @@ for _nid, _n in sorted(nodes.items()):
                 f"{_nid}: paths entry {_p!r} is a DIRECTORY claiming write scope — it matches no "
                 f"sibling's file entry, so every file beneath it is invisible to the overlap check. "
                 f"Name the files this node actually writes")
+    # Quarantined AFTER reporting, and here rather than at intake so the diagnosis above stays
+    # the one an author reads. A path is the KEY of the ownership map below, which is built
+    # across records and belongs to none of them, so a non-string entry survives the per-record
+    # guard and takes the whole ordering pass with it.
+    if isinstance(_n.get("paths"), list):
+        _n["paths"] = [_p for _p in _n["paths"] if isinstance(_p, str)]
+sweep(rule_paths_entry_is_one_file, sort=True)
 
 # TWO BUILDERS, ONE FILE, NO ORDER. Sibling droplets sharing a `paths` entry with no blocker
 # between them may dispatch CONCURRENTLY onto the same bytes: one overwrites the other, or each
@@ -637,18 +728,19 @@ def _kin(a, b):
     return b in _ancestors(a) or a in _ancestors(b)
 
 
-for _nid, _n in nodes.items():
+def rule_collect_file_owners(_nid, _n):
     if _n.get("kind") not in _WRITER_KINDS:
-        continue
+        return
     if _n.get("structural_type") == "cascade":
-        continue
+        return
     # A `failed` droplet is TERMINAL and will never dispatch, so it cannot contend for a file. It
     # also cannot be ordered against: blocking a live node on a failed one is separately refused as
     # unstartable, and the two rules together make a superseded droplet's file scope unsatisfiable.
     if _n.get("status") == "failed":
-        continue
+        return
     for _path in (_n.get("paths") or []):
         _shares.setdefault(_path, []).append(_nid)
+sweep(rule_collect_file_owners)
 for _path, _owners in sorted(_shares.items()):
     if len(_owners) < 2:
         continue
@@ -668,17 +760,18 @@ for _path, _owners in sorted(_shares.items()):
 # check above cannot see it: that one maps `kind == "build"` only, so twins never enter the
 # ownership map. Plan-QA twins are excluded here — they are read-only and mutate nothing.
 _twin_writers = {}
-for _nid, _n in nodes.items():
+def rule_collect_twin_writers(_nid, _n):
     if not _n.get("kind", "").startswith("qa") or _n.get("qa_phase") != "build":
-        continue
+        return
     if _n.get("status") == "failed":
-        continue
+        return
     _tgt = _n.get("target_id")
     _t = nodes.get(_tgt)
     if _t is None or _t.get("status") == "failed":
-        continue
+        return
     for _path in (_t.get("paths") or []):
         _twin_writers.setdefault(_path, []).append((_nid, _tgt))
+sweep(rule_collect_twin_writers)
 for _path, _twins in sorted(_twin_writers.items()):
     for _writer in sorted(_shares.get(_path, [])):
         for _twin, _tgt in sorted(_twins):
@@ -725,13 +818,15 @@ for _path, _twins in sorted(_twin_writers.items()):
 # any chain of blockers — so only REACHABILITY binds, never a direct edge.
 if len(seals) == 1:
     sealed = downstream_of(seals[0])
-    for nid, n in nodes.items():
+
+    def rule_build_is_behind_the_seal(nid, n):
         if n.get("kind") != "build" or n.get("structural_type") != "droplet":
-            continue
+            return
         if nid not in sealed:
             problems.append(f"{nid}: build droplet is not transitively blocked_by the seal "
                             f"{seals[0]!r} — follow its blocked_by chain and the barrier is "
                             f"never reached, so it may dispatch before planning closes (DL-236)")
+    sweep(rule_build_is_behind_the_seal)
 
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
@@ -749,15 +844,17 @@ KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
 # point: `[]` is a planner SAYING there are none, absence is a planner never having been asked. The
 # loops below iterate `or []`, so absence reads exactly like the empty case and the seam-deferral
 # hunt goes undefined while the run reports GREEN.
-for nid, n in nodes.items():
+def rule_seams_and_unknowns_present(nid, n):
     for k in ("seams", "unknowns"):
         if k not in n:
             problems.append(
                 f"{nid}: {k!r} KEY IS ABSENT — an empty array is legal and means 'none'; absence "
                 f"means the question was never asked, and every check reads the two the same way "
                 f"(FORMAT.md:126,:129)")
+sweep(rule_seams_and_unknowns_present)
 
-for nid, n in nodes.items():
+
+def rule_seam_carries_three_refs(nid, n):
     for s in n.get("seams") or []:
         if not isinstance(s, dict):
             problems.append(
@@ -768,10 +865,14 @@ for nid, n in nodes.items():
             if not s.get(k):
                 problems.append(f"{nid}: seam missing '{k}' — all three refs "
                                 f"are required (got {sorted(s)})")
-for nid, n in nodes.items():
+sweep(rule_seam_carries_three_refs)
+
+
+def rule_no_unknown_keys(nid, n):
     for k in n:
         if k not in KNOWN:
             problems.append(f"{nid}: UNKNOWN key '{k}' — not in the FORMAT.md schema")
+sweep(rule_no_unknown_keys)
 
 # objective + acceptance BIND EXECUTION, so their file:line refs get the same bar as
 # context_blocks[].ref. comments[] EXEMPT: append-only audit trail, records withdrawn claims —
@@ -863,7 +964,7 @@ def _token_head(text: str, i: int) -> bool:
     return i == 0 or text[i - 1] in " \t\r\n'\"`("
 
 
-for nid, n in nodes.items():
+def rule_prose_refs_resolve(nid, n):
     prose = [("objective", n.get("objective") or "")]
     prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
     for field, text in prose:
@@ -885,6 +986,7 @@ for nid, n in nodes.items():
             elif isinstance(info, int) and int(line) > info:
                 problems.append(f"{nid}: {field} cites '{ref}:{line}' but that file has only "
                                 f"{info} lines — stale prose anchor")
+sweep(rule_prose_refs_resolve)
 
 # context_blocks[].ref with anchor_state 'existing' MUST resolve. The block above always claimed
 # these got "the same bar" as prose; nothing enforced it, so a ref could point PAST EOF and the gate
@@ -932,7 +1034,7 @@ def _anchor_text_unusable(nid: str, ref: str, cb: dict) -> str | None:
     return None
 
 
-for nid, n in nodes.items():
+def rule_existing_anchor_resolves(nid, n):
     for cb in n.get("context_blocks") or []:
         if cb.get("anchor_state") != "existing":
             continue
@@ -987,6 +1089,7 @@ for nid, n in nodes.items():
                                 f"{cb['anchor_text']!r}, but those lines say {got!r} — the ref "
                                 f"resolves and is in range while pointing at code it does not "
                                 f"describe. RE-DERIVE the line, or correct the anchor_text")
+sweep(rule_existing_anchor_resolves)
 
 # A CONTEXT BLOCK IS A POINTER. With no usable `ref` there is no location to resolve, so every
 # check above skips it and the block reaches the end of validation with NOTHING reported — not even
@@ -997,7 +1100,7 @@ for nid, n in nodes.items():
 # anchor_state 'new' names bytes the node will CREATE, so an anchor_text on it can never be
 # compared against anything. The pair is contradictory rather than merely unused, and the same
 # probe found it silent too.
-for nid, n in nodes.items():
+def rule_context_block_has_a_ref(nid, n):
     for cb in n.get("context_blocks") or []:
         ref = cb.get("ref")
         if not isinstance(ref, str) or not ref.strip():
@@ -1010,6 +1113,7 @@ for nid, n in nodes.items():
                 f"{nid}: context_block ref={ref!r} is anchor_state 'new' yet carries anchor_text — "
                 f"a not-yet-written symbol has no bytes to match, so the field is never compared. "
                 f"Drop anchor_text, or set anchor_state 'existing' if those lines already exist")
+sweep(rule_context_block_has_a_ref)
 
 # A CITATION NOTHING ANCHORS IS A POINTER NOBODY RE-DERIVES. Every rule above validates
 # anchor_state INSIDE context_blocks, so a record whose blocks are EMPTY has nothing to validate
@@ -1047,11 +1151,14 @@ def _cite_key(name: str) -> str:
 
 
 _backlog, _cites = [], 0
-for nid, n in sorted(nodes.items()):
+
+
+def rule_collect_unanchored_citations(nid, n):
+    global _cites
     # `plan` and `build` are the kinds whose text BINDS execution. A failed droplet is terminal
     # and can never be re-anchored, so the duty is unpayable there.
     if n.get("kind") not in ("build", "plan") or n.get("status") == "failed":
-        continue
+        return
     anchored = {_cite_key(CB_REF.match(cb["ref"].strip()).group(1))
                 for cb in n.get("context_blocks") or []
                 if isinstance(cb.get("ref"), str) and cb["ref"].strip()}
@@ -1069,6 +1176,7 @@ for nid, n in sorted(nodes.items()):
     if loose:
         _backlog.append((nid, sorted(loose)))
         _cites += len(loose)
+sweep(rule_collect_unanchored_citations, sort=True)
 
 if _backlog:
     # ONE ENTRY PER DIRECTORY, so the backlog is a number a reader acts on. Per-node lines put
@@ -1094,18 +1202,26 @@ SEALING_VERDICTS = {"supported", "sealed", "sealed-pre-fork", "supported-pre-for
                     "hypothesis-supported", "hypothesis-refuted"}
 
 
-def check_split_verdicts(nodes):
+# Takes no record set: the guard sweeps the module's, so a parameter of the same name would
+# shadow it and read as a subset this reports on while the sweep reports on everything.
+def check_split_verdicts():
     problems = []
     by_target = {}
-    for nid, n in nodes.items():
+
+    def collect(nid, n):
         if not str(n.get("kind", "")).startswith("qa"):
-            continue
+            return
         verdict = str(((n.get("outcome") or {}).get("verdict") or "")).strip().lower()
         if not verdict:
-            continue
+            return
         by_target.setdefault((n.get("target_id"), n.get("qa_phase")), []).append(
             (nid, verdict, n.get("status")))
-    for (tgt, phase), lenses in sorted(by_target.items()):
+    sweep(collect, sink=problems)
+    # Keyed on the STRINGIFIED pair, because a phase or target the schema leaves null is
+    # unorderable against the ones that are strings — and this sort runs over the whole
+    # cascade, so one such record would abort a verdict every other record has already earned.
+    for (tgt, phase), lenses in sorted(by_target.items(),
+                                       key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
         # A refutation is DISCHARGED when a later rerun of the SAME lens seals: the corrected
         # contract was re-graded by a fresh instrument. Without this, every historical refutation
         # would pin its target red forever and the rule would punish doing the work.
@@ -1149,19 +1265,19 @@ def _crate_deps(crate: str) -> frozenset:
     return frozenset(deps)
 
 
-for nid, n in nodes.items():
+def rule_declared_crates_are_reachable(nid, n):
     if n.get("kind") != "build" or n.get("structural_type") != "droplet":
-        continue
+        return
     # A `failed` droplet is terminal and will never be built, so where its acceptance COULD have
     # been written is moot. Flagging it pressures deletion of a record the method requires stay
     # visible in position — and `paths`/`crates` are create-only, so the flag cannot be cleared
     # any other way. Same reasoning the closeout coverage rule already applies.
     if n.get("status") == "failed":
-        continue
+        return
     owned = {p.split("/")[1] for p in n.get("paths") or []
              if p.startswith("crates/") and len(p.split("/")) > 1}
     if not owned:
-        continue
+        return
     reach = set()
     for c in owned:
         reach |= _crate_deps(c)
@@ -1171,21 +1287,29 @@ for nid, n in nodes.items():
                 f"{nid}: declares crate {c!r} but no crate it OWNS a path in "
                 f"({', '.join(sorted(owned))}) depends on it — its acceptance cannot be written "
                 f"there. Add the manifest to paths, or restate against a reachable surface")
+sweep(rule_declared_crates_are_reachable)
 
-qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
+qa = []
+
+
+def rule_count_qa_nodes(nid, n):
+    if n.get("kind","").startswith("qa"):
+        qa.append(nid)
+sweep(rule_count_qa_nodes)
 # A PIPE BETWEEN TWO CARGO COMMANDS IS A FALSE-GREEN MACHINE: the shell keeps only the LAST
 # exit status, so a red earlier suite reports green. HYLLA §2.1 warns never to read a gate
 # through a pipeline; measured, six droplets carried one anyway. A pipe INTO rg/jq/grep is an
 # ordinary filter and is left alone.
-for nid, n in nodes.items():
+def rule_no_piped_cargo_commands(nid, n):
     for cmd in n.get("validation_plan") or []:
         if "|" in cmd and cmd.count("cargo") > 1:
             problems.append(
                 f"{nid}: validation_plan pipes two cargo commands — the shell keeps only the "
                 f"last exit status, so an earlier red suite reports GREEN. Split into separate "
                 f"validation_plan entries: {cmd[:90]}")
+sweep(rule_no_piped_cargo_commands)
 
-problems.extend(check_split_verdicts(nodes))
+problems.extend(check_split_verdicts())
 
 # IT MUST BE ABLE TO FAIL. The checkable proxy for that rule is that the validation plan NAMES a
 # falsifier required to be RUN and to go RED — a mutation that reintroduces the defect and shows
@@ -1197,33 +1321,27 @@ problems.extend(check_split_verdicts(nodes))
 # through the writer's `set` subcommand — the field can only be authored at create time.
 _FALSIFIER = re.compile(r"\bfalsifier", re.I)
 _GOES_RED = re.compile(r"\bred\b|\bmust fail\b|\bfails?\b", re.I)
-for nid, n in sorted(nodes.items()):
+def rule_plan_names_a_falsifier(nid, n):
     if n.get("kind") != "build" or n.get("structural_type") != "droplet":
-        continue
+        return
     if n.get("status") in ("complete", "failed"):
-        continue
+        return
     # BOTH fields, because both placements are correct. A falsifier bound to the one clause it
     # grades belongs beside that clause; a falsifier for the droplet as a whole belongs in the
     # plan. Reading only the plan reports a record that carries two falsifiers as carrying none.
     #
-    # Both fields are LISTS by schema and both are hand-editable, so both arrive as bare strings.
-    # Coerced rather than indexed blind: this scan runs last, and dying here would discard every
-    # verdict the run already computed for a defect in one record's shape.
+    # Both fields reach here as LISTS: this rule selects exactly the droplets whose scope the
+    # type quarantine covers, so a bare string is already reported and emptied at intake.
     parts = []
     for field in ("validation_plan", "acceptance"):
-        v = n.get(field) or []
-        parts.extend([v] if isinstance(v, str) else [str(c) for c in v])
-        if isinstance(v, str):
-            advisories.append(
-                f"{nid}: {field} is a bare string, not a list — every consumer that counts or "
-                f"iterates entries reads one opaque blob, and a QA twin minted from it stops "
-                f"being a copy of the contract it grades")
+        parts.extend(str(c) for c in n.get(field) or [])
     plan = " ".join(parts)
     if not (_FALSIFIER.search(plan) and _GOES_RED.search(plan)):
         advisories.append(
             f"{nid}: validation_plan names no falsifier that must be RUN and go RED — a green "
             f"suite is also what an INERT change produces, so nothing here shows the droplet can "
             f"fail. Name the mutation that reintroduces the defect and the test it must break")
+sweep(rule_plan_names_a_falsifier, sort=True)
 
 # A CLAUSE NAMING A DUTY CANNOT FAIL. "X is in scope", "must be named in the record", "decide
 # explicitly" all describe work to perform or provenance to record; none of them is an outcome any
@@ -1250,7 +1368,7 @@ _OBSERVABLE = re.compile(
     r"|\breturns?\b|\bmust fail\b", re.I)
 # A clause SETTLING a question reads like one delegating it; the negation is the whole difference.
 _NEGATED = re.compile(r"\b(?:not|never|nor)\s+$", re.I)
-for nid, n in sorted(nodes.items()):
+def rule_acceptance_clause_is_not_duty_shaped(nid, n):
     for clause in n.get("acceptance") or []:
         if not isinstance(clause, str) or _OBSERVABLE.search(clause):
             continue
@@ -1263,6 +1381,7 @@ for nid, n in sorted(nodes.items()):
                 f"contradict it, so it cannot serve as the droplet's oracle. Restate it as an "
                 f"outcome something observes: {clause[:90]!r}")
             break
+sweep(rule_acceptance_clause_is_not_duty_shaped, sort=True)
 
 # A SHREDDED ACCEPTANCE ARRAY. Splitting a prose field on an unescaped separator explodes one
 # clause into bare fragments that read as clauses and assert nothing, in a record that stays valid
@@ -1271,7 +1390,7 @@ for nid, n in sorted(nodes.items()):
 #
 # A RUN is the fingerprint, never a single short clause: "Cycle-safe." and "cargo xtask ci green."
 # are legitimate, and three fragments in a row are not something an author writes.
-for nid, n in sorted(nodes.items()):
+def rule_acceptance_is_not_shredded(nid, n):
     run_len = 0
     for clause in (n.get("acceptance") or []) + [None]:
         if isinstance(clause, str) and len(clause.strip()) < 25:
@@ -1283,6 +1402,7 @@ for nid, n in sorted(nodes.items()):
                 f"fingerprint of ONE clause split on an unescaped separator. Bare fragments read "
                 f"as obligations and assert nothing; rejoin them into the clause the author wrote")
         run_len = 0
+sweep(rule_acceptance_is_not_shredded, sort=True)
 
 # `paths`, `crates`, `blocked_by`, `seams` and `unknowns` have NO node.py writer, so a planner that
 # needs one records it as an OWED edit in a comment and the orchestrator applies it by hand. Nothing
@@ -1290,7 +1410,7 @@ for nid, n in sorted(nodes.items()):
 # otherwise validated clean, because a comment is inert to every other check here.
 # Striking one appends APPLIED BY ORCHESTRATOR rather than deleting the text, so the record keeps
 # both what was owed and what was done — the advisory clears on that marker, never on a rerun.
-for nid, n in nodes.items():
+def rule_owed_field_edits_are_drained(nid, n):
     owed = sum(1 for c in (n.get("comments") or [])
                if "OWED" in c.get("body", "") and "FIELD EDIT" in c.get("body", "")
                and "APPLIED BY ORCHESTRATOR" not in c.get("body", ""))
@@ -1299,6 +1419,7 @@ for nid, n in nodes.items():
             f"{nid}: {owed} comment(s) record an OWED non-writable FIELD EDIT. These name a field "
             f"node.py cannot write, so only the orchestrator can apply them and nothing else here "
             f"will notice if it does not. Apply and strike the comment, or say why it is dropped")
+sweep(rule_owed_field_edits_are_drained)
 
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}  "
       f"advisories={len(advisories)}")

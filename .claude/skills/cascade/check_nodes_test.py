@@ -365,9 +365,50 @@ def block(name, **fields):
     return lambda d: edit(d, name, lambda n: n["context_blocks"].append(cb))
 
 
+def generated_field_shapes():
+    """Every field of one record, replaced in turn by null, a scalar, a list and a dict.
+
+    RANGES over the class instead of sampling it. Each rule reads the record its own way, so
+    the shapes that make one RAISE are open-ended, and a case list naming the shapes already
+    traced can only ever lock the ones already fixed — the enumeration passes on exactly the
+    day a new shape appears. The assertion is the VERDICT LINE rather than any diagnosis:
+    what a malformed record must never cost is the run's ability to speak for every OTHER
+    record, and a crash exits non-zero, which reads as a red suite that reported nothing.
+    """
+    shapes = {"null": None, "scalar": 7, "list": [["x"]], "dict": {"k": "v"}}
+    bad, fields = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp) / "c"
+        build_fixture(base)
+        # Two builders own one file and the twins inherit it, so the mutated record reaches
+        # the ownership map, the reachability walk and the twin-against-twin pass. Those are
+        # AGGREGATE loops: they belong to no single record, so no per-record guard covers
+        # them, and a key that is unorderable or unhashable takes the whole run down there.
+        for _name in ("PC-B1.json", "PC-B2.json"):
+            edit(base, _name,
+                 lambda n: n.__setitem__("paths", ["crates/hylla-model/src/ids.rs"]))
+        fields = sorted(json.loads((base / "PC-B1.json").read_text()))
+        for field in fields:
+            for label, value in shapes.items():
+                dst = pathlib.Path(tmp) / f"v-{field}-{label}"
+                shutil.copytree(base, dst)
+                edit(dst, "PC-B1.json", lambda n: n.__setitem__(field, value))
+                _got, out = run(dst)
+                if "RESULT:" not in out or "problems=" not in out:
+                    bad.append(f"{field}={label}")
+    ok = not bad
+    print(f"{'ok  ' if ok else 'FAIL'}  [RED  ] [SE-B31] every field replaced by "
+          f"null/scalar/list/dict still prints a verdict "
+          f"({len(fields) * len(shapes)} variants)")
+    if bad:
+        print("        no verdict for: " + ", ".join(bad))
+    return ok
+
+
 # Class tags: RB/GA = RED before this rule set, GREEN after. GG = GREEN/GREEN
 # control, unaffected by it. Untagged cases below are GG controls.
 RESULTS = [
+    generated_field_shapes(),
     # --- the reference must be GREEN, or every RED below is meaningless ---
     case("[RB/GA] reference cascade with unblocked plan-QA twins is GREEN",
          "GREEN", lambda _d: None),
@@ -980,6 +1021,43 @@ RESULTS = [
     case("[SE-B19] acceptance as a bare string is reported, and the sweep still ends", "RED",
          lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("acceptance", "one clause")),
          needle=["'acceptance' is str", "RESULT: RED"]),
+
+    # --- THE SHAPES THE FOUR ABOVE COULD NOT REACH. Each was traced to a DIFFERENT rule's
+    # first unguarded read, which is what makes an enumeration the wrong instrument and the
+    # generated case above the oracle. They are pinned here so a later rewrite that drops the
+    # guard reds by NAME as well as by count. The guard's report is asserted in the shape it
+    # promises — record, rule, exception type — because "RED" alone is also what a crash
+    # produces. ---
+    case("[SE-B31] a non-object comments entry is reported, and the sweep still ends", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("comments", ["a note"])),
+         needle=["PC-B1: rule_owed_field_edits_are_drained raised AttributeError",
+                 "RESULT: RED"]),
+    case("[SE-B31] a non-object outcome on a build twin is reported, sweep still ends", "RED",
+         lambda d: (build_twins("PC-B1", True)(d),
+                    edit(d, "PC-B1-build-qa-proof.json",
+                         lambda n: n.__setitem__("outcome", ["supported"]))),
+         needle=["raised AttributeError", "RESULT: RED"]),
+    case("[SE-B31] a non-string paths entry is reported and dropped, sweep still ends", "RED",
+         lambda d: (edit(d, "PC-B1.json", lambda n: n.__setitem__("paths", [None])),
+                    edit(d, "PC-B2.json", lambda n: n.__setitem__("paths", ["a/b.rs"]))),
+         needle=["PC-B1: paths entry is NoneType, not a string", "RESULT: RED"]),
+    # UNHASHABLE, not merely mistyped: the ownership map keys on the entry, so this one dies
+    # in an aggregate the per-record guard cannot see — the quarantine is what answers it.
+    case("[SE-B31] an unhashable paths entry is reported and dropped, sweep still ends", "RED",
+         lambda d: (edit(d, "PC-B1.json", lambda n: n.__setitem__("paths", [["a/b.rs"]])),
+                    edit(d, "PC-B2.json", lambda n: n.__setitem__("paths", ["a/b.rs"]))),
+         needle=["PC-B1: paths entry is list, not a string", "RESULT: RED"]),
+    case("[SE-B31] a non-string acceptance entry is reported, and the sweep still ends", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("acceptance", [None])),
+         needle=["PC-B1: rule_no_delegated_decision raised TypeError", "RESULT: RED"]),
+    # An id is the key every lookup, set and ORDERING below is built on, so a non-string one
+    # is unorderable against the ids that are strings — again in an aggregate.
+    case("[SE-B31] a non-string id is reported, and the sweep still ends", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("id", 7)),
+         needle=["PC-B1.json: id is int, not a string", "RESULT: RED"]),
+    case("[SE-B31] an unhashable blocked_by entry is reported, and the sweep still ends", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("blocked_by", [["PC-SEAL"]])),
+         needle=["PC-B1: 'blocked_by' holds a non-string entry", "RESULT: RED"]),
 
     # --- A CITATION NOTHING ANCHORS. Every anchor rule above reads context_blocks, so an EMPTY
     # array had nothing to validate and the record passed however many lines it cited. The
