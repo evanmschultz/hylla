@@ -1,0 +1,42 @@
+{
+  "id": "CW-N42",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the count recogniser's own limits are true and its instrument is case-blind",
+  "objective": "SUCCESSOR TO CW-N28 (falsification BLOCKING, MAJOR x2, MINOR x6). Paths: .claude/skills/cascade/node_test.py, .claude/skills/cascade/check_nodes_test.py, .claude/skills/cascade/check_nodes.py (comments only in the last two; do NOT touch node.py). (1) node_test.py ~:1612 reviewer rg gains -i and the docstring ~:1613 declares BOTH failure directions (false positives are noise; sentence-initial and intervening-word spellings such as 'the last two' are misses); (2) check_nodes_test.py ~:897 'All three needles below' -> count-free (four cases sit below it); ~:781 'these three' and ~:953 'the last two' likewise; (3) node_test.py ~:722-723 'not over three names someone listed' -> count-free; ~:398 'FOUR ranged axes' and ~:1495 'The first two were TRIED' -> count-free or derived; (4) ~:1600-1601: the wrap claim qualified to LINE-ADJACENT comment runs (a blank line between halves is a declared miss); (5) declare the BinOp concatenation hole beside the JoinedStr one (~:1596); (6) check_nodes.py ~:82 'four later loops' -> count-free; (7) section 8: delete 'no longer' at ~:1600 and reduce ~:1606-1609 to at most one load-bearing line. Re-derive every line (SE-B15 lands in the checker files first). Baselines node_test.py 129/129 and check_nodes_test.py at HEAD; both unchanged after. Report the attachment PRESENT/ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N28"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_test.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    ".claude/skills/cascade/check_nodes.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -n -i '(all|these|those|the|first|last) (one|two|three|four|five|six)' .claude/skills/cascade, read by the twins hit by hit: every surviving hit is a static enumeration of the described code or a fixture count, never a case count a ranged generator mints. REFUTING OBSERVATION: a surviving hit whose referent is minted by a loop.",
+    "GUARDS, may only say NO: the reviewer command in node_test.py carries -i and its docstring names both failure directions; rg -n -F 'no longer among these' exits 1; node_test.py and check_nodes_test.py totals unchanged; comment-only diff in check_nodes.py and check_nodes_test.py. REFUTING OBSERVATION: a case-sensitive instrument, a surviving was/now phrase, or a changed total."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 10,
+    "test_loc": 10,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py; python3 -B .claude/skills/cascade/check_nodes_test.py; the oracle rg; non-comment filter on the two checker files. SERIALIZER: check_nodes_test.py is SE-B15's file -- after SE-B15 lands; node.py untouched."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

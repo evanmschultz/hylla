@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a ten-second deadline with sixty milliseconds of margin is a coin flip",
   "objective": "hylla_serve_tolerates_lagoms_double_initialize_probe waits ten seconds for a spawned serve binary to respond and MEASURES 9.939 seconds when the machine is quiet. Sixty milliseconds of margin is not a deadline, it is a coin flip, and under the parallel cargo load this project runs constantly it reddens. Two independent agents hit it this session and a third diagnosed it precisely by re-running it in isolation; it was green at the wave gate, which is exactly what a load-sensitive threshold looks like. DO NOT SIMPLY RAISE THE NUMBER unless you first establish that the wait is inherent. A ten-second sleep-and-hope is a poll in disguise: prefer making the probe EVENT-DRIVEN, waiting on the condition that actually signals readiness rather than on a clock. If the startup genuinely takes nine-plus seconds, that is itself worth reporting -- it would mean the binary is slow to serve, not that the test is impatient.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -53,5 +53,15 @@
       "body": "ORDERED BEHIND MD-SEAL, along with MD-27 and MD-28. All three were minted pending with an EMPTY blocked_by, which made them dispatchable immediately with no barrier at all -- the same DL-236 violation I committed in two other cascades this session, reproduced by hand while creating nodes rather than inherited from an old tree. The eleven other remediation nodes ordered in the same pass are already complete, so for those the edge is retroactive hygiene; for these three it is a live barrier that was genuinely missing."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "crates/hylla-cli/tests/lagom_compat.rs: fixed 10s recv_timeout replaced by liveness-driven wait; recv_response(rx,child,ceiling) polls 250ms slices and re-asks child.try_wait() each slice, so a dead/never-binding child fails immediately (Disconnected or exit arm) instead of riding out a clock",
+      "Backstop ceiling 120s, NOT a threshold: WHY names the measurement (1.8-3.2s under parallel cargo load, 9.94s worst observed) and is overridable via HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS, fail-loud on unparseable value",
+      "FALSIFIER RUN, both arms RED. Arm A /usr/bin/false (never binds): FAIL 0.012s 'hylla serve stdout closed without answering (exit status: Some(ExitStatus(unix_wait_status(256))))'. Arm B /bin/sleep 600 (alive, silent) with ceiling override 3: FAIL 3.09s 'stayed alive but produced no response within 3s'. Mutation reverted, diff verified clean of it",
+      "AGGREGATE under deliberate parallel cargo load (concurrent cargo check in /private/tmp/hylla-gate-tauri): 8/8 PASS, 1.755s-3.146s; plus final quiet run PASS 1.161s. cmd: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat",
+      "No sleep added. numstat 69+/14- one file"
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }

@@ -44,6 +44,11 @@
       "ts": "2026-09-04T15:45:18Z",
       "author": "orchestrator",
       "body": "SPLIT: proof SUPPORTED, falsification REFUTED (BLOCKING: the case-sensitive reviewer rg misses check_nodes_test.py:897 'All three needles' over four cases, false today). Work kept at e5ec788f. Successor CW-N30. validation_plan baseline corrected 119 -> 129."
+    },
+    {
+      "ts": "2026-09-04T15:46:03Z",
+      "author": "orchestrator",
+      "body": "CORRECTION: the successor is CW-N42, not CW-N30 (that id was already taken by the dead-blocker exemption droplet; the twins minted under CW-N30 were re-pointed to that node's own subject)."
     }
   ],
   "outcome": {

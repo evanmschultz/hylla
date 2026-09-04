@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build proof for CW-N30",
-  "objective": "Read every hit of the case-blind count rg over .claude/skills/cascade and classify its referent.",
+  "objective": "Grade CW-N30 (the dead-blocker rule exempts nodes that already ran) against bytes and an executed run of the checker suite.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,7 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "CW-N30's acceptance is met. REFUTING OBSERVATION: a surviving loop-minted count, or an instrument limit the docstring does not declare."
+    "CW-N30's acceptance is met. REFUTING OBSERVATION: a node that already ran still reported as dead-blocked, or an exemption that also silences a genuinely dead blocker."
   ],
   "context_blocks": [],
   "sizing": {

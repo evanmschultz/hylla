@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the delete docstrings say only what the code beside them decides",
   "objective": "SUCCESSOR TO D25-R1j (falsification MAJOR-1, MAJOR-2, MINOR-1..3). crates/hylla-settings/src/harness.rs and crates/hylla-fe-api/src/bin/devserver.rs, comments only. (1) DeleteOutcome::Raced doc (~:426-432): DELETE the narrative about the creation case ('removes the rival's fresh row and answers Ok(true) -- linearizable ... unless ...'); say only: Raced = present, unreferenced, not removed, reached by a rival retiring the last route or creating the profile between the DELETE and the SELECT; the retry re-runs the DELETE and classifies again, and whatever that pass measures is the answer. No consequence claims. (2) harness.rs ~:265-268: what delete_with_race_retry absorbs is the DELETE-to-SELECT window open to writers on ANY connection plus the same-connection mid-SELECT write; keep 'holds against writers on other connections and only those' for the single UNION ALL statement, it is true. (3) devserver.rs ~:728-729: replace 'the smallest integer Retry-After permits' and 'no measurement backs a larger wait' with: the smallest NONZERO delay-seconds; zero would tell the client to retry immediately into the same contention. Section 8: no history. Both suites unchanged (168, 65); fmt; clippy.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1j"
