@@ -678,8 +678,11 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 /// shared budget rather than being refused outright, because a refused
 /// BEGIN opens nothing and so replays no partial work. Exhaustion is the typed
 /// [`SettingsError::LockRetryExhausted`], never `Backend`: a contended startup
-/// must stay distinguishable from a corrupt file. Nothing INSIDE the returned
-/// transaction is budgeted — a lock is never overwrite authority.
+/// must stay distinguishable from a corrupt file. That `BEGIN` is a step's ONLY
+/// contended acquisition: statements inside run under the write lock this call
+/// already holds, so a rival writer cannot make them busy and a budgeted
+/// executor one of them carries buys nothing here. A lock is never overwrite
+/// authority.
 ///
 /// # Errors
 /// Driver failures, or [`SettingsError::LockRetryExhausted`] when another

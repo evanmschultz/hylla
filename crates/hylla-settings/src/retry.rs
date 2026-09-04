@@ -141,9 +141,12 @@ where
 /// as [`SettingsError::Backend`] — the variant reserved for server faults.
 ///
 /// Re-running is safe in a way a multi-statement caller is not: a refused BEGIN
-/// opens nothing, so a retry replays no partial work. Nothing INSIDE the
-/// returned transaction is budgeted — the caller owns those statements, and the
-/// executor cannot replay a transaction whole.
+/// opens nothing, so a retry replays no partial work. Statements inside the
+/// returned transaction stay the caller's — this executor cannot replay a
+/// transaction whole. Under `IMMEDIATE` the write lock is held from here on, so
+/// no rival writer can make those statements busy and a budget one of them
+/// carries is inert; a `DEFERRED` begin leaves the first write contending and
+/// owing its own.
 pub(crate) async fn begin_with_lock_retry<OnRetry, RetryFuture>(
     conn: &Connection,
     behavior: TransactionBehavior,
