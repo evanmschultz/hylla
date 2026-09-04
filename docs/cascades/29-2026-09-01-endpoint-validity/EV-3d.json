@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the skill tool's node_exists_at skips the working band by the pin's band",
   "objective": "RE-RULED BY EV-3c's falsification and WIDENED by EV-3e's proof: DELETE every Rust-side band test in the MCP tools; storage decides. Sites at HEAD (re-derive): crates/hylla-mcp/src/tools/skill.rs ~:109 (edge filter drops working rows unconditionally), ~:124-131 node_exists_at (skip_working = at.is_some()), ~:161 and ~:171 (node/edge keep filters), and crates/hylla-mcp/src/tools/search.rs ~:195 (unconditional working-row skip, docstring ~:176). Each duplicates or contradicts the SQL rule: push_exclude_working_band (reads.rs ~:740-744) already excludes every scaled working row at a committed pin and deliberately KEEPS legacy band-0 raw rows (version_start below SCALE) that is_working() would drop; at a working pin the read resolves the overlay and the Rust skip hides it; at HEAD the read returns open windows and the Rust skip hides in-flight rows the storage contract says are present. THE FIX: remove the Rust-side band tests so each check answers exactly what the storage read yields for its pin, and rewrite each docstring to say storage owns the band rule. If any site's unconditional skip is DELIBERATE product behaviour (a test or docstring stating a session-less tool must never see working rows), STOP on that site and report BLOCKED naming the test - do not delete a ruled behaviour. Serial after EV-3e. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3c-build-qa-proof",
