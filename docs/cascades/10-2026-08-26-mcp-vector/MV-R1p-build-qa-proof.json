@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1p",
   "objective": "Grade the multi-line-string carry against bytes and the executed Cargo acceptance; attack the tokenizer through the grammar (escapes inside basic strings, a triple quote inside a literal string, unterminated openers).",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1p"
@@ -30,6 +30,22 @@
   "require_children_complete": false,
   "target_id": "MV-R1p",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T07:04:59Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification (the orchestrator re-ran 102 and the guard at 8fb3e0ad). The MINOR-1 docstring parenthetical is held for the falsification twin's verdict and lands with any successor; sizing 2/76/22/1 telemetry."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING 0 MAJOR 1 MINOR 3 INFO. Opus proof lens. auto-mode shell-I/O attachment ABSENT (only the context7 MCP-instructions envelope arrived on the first tool result); nothing to refuse. Diff read directly at commit 8fb3e0ad: +98/-13, ONE file xtask/src/test_doubles_guard.rs, matches paths.",
+      "ORACLE VERIFIED. New test flags_a_multi_line_basic_string_inside_an_inline_dependency_table, fn at :1330, doc :1323-1328; loops q over the basic triple-double-quote and the literal triple-single-quote so BOTH arms run; plants exactly the escape MV-R1o falsification recorded as executed under cargo 1.98 (header [dependencies], then a = { path = <q>, newline, ../a<q>, features = [test-doubles] }) and asserts per arm len==1 (:1339), line==3 (:1340), section==[dependencies] (:1341). TRACE through post-fix bytes: line 2 hits triple_at (:604), sets multiline=Some(quote) (:605) with ml_start=line.len() (:606), carried out at :690; line 3 re-enters the multiline branch (:583) and closes at :590 yielding content ../a; the rest of the line is then read normally, so :642-650 opens depth=1 with nested=[a] built from the brace pushed at :658, the element is pushed at :617, the closing bracket emits the array at :629-633, the trailing brace pops at :676-678. TRACE through pre-fix bytes (RED-first cross-check): the :603 quote branch paired the opening triple as empty-plus-empty and left NO carry, so on line 3 the second quote swallowed the comma-features-bracket run as string content, depth never rose and ZERO violations were emitted -- exactly the builder-reported left 0 right 1. MUTANT (drop the carry): line 3 would open a fresh multiline at its own triple with ml_start past it and never close, so the array is again unread and that test alone goes RED; rg confirms no other test in the file contains a triple quote. Builder RED-first and mutant claims are CONSISTENT with the bytes; both inferred here, not re-executed (this persona holds no Edit).",
+      "GUARD EXECUTED, output pasted. (1) CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast -- Summary [0.177s] 102 tests run: 102 passed, 0 skipped -- EXIT=0. Count 101 (MV-R1o-build-qa-falsification evidence) to 102, plus one, and the diff removes no fn. (2) CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard -- test-doubles-guard: no production dependency edge enables test-doubles (29 manifests swept) -- EXIT=0. (3) rg -n TOML on the file: the ONLY strictness claim is the module doc :18-24, one sentence carrying executed, cargo metadata, cargo 1.98 AND TOML-1.0-strict; the OpenValue doc :531-535 carries executed plus cargo 1.98; :459 is dotted TOML key and :1437/:1471/:1503/:1505 are dependency spec, none a spec claim. (4) symlink lock named cfg(unix) at BOTH naming sites, :79-81 and :166-169; rg finds no third naming site, so the objective ':20' is stale coordinates. (5) OpenValue.braces doc :540-546 matches the code: push at equals-brace (:658), pop on any brace reached at depth 0 (:676-678, unreachable while depth>0 since :623 continues), underflow DECLARED. (6) rg for corrected, round N, DL-N, a year-dash, formerly, previously, used to -- exit 1, zero hits, no history words. clippy and fmt deliberately NOT run here: orchestrator cargo xtask ci row, METHODOLOGY 5.1.",
+      "MINOR-1 :542-544 the OpenValue.braces docstring states a FALSE mechanism for a true limit: it says such a brace is never pushed since the scan is inside that array depth. depth (:539) is raised ONLY for a features array (:646); a non-features array leaves depth 0 because the equals branch falls through at :663-664 and the open bracket is not is_key_char (:705-707). The real reason is that push happens only where the brace is the first non-space after an equals (:655-658). Push and pop themselves are described correctly so the guard clause holds; only the parenthetical rationale is wrong. OWED NON-WRITABLE FIELD EDIT (orchestrator, xtask/src/test_doubles_guard.rs:542-544): replace the parenthetical with -- never pushed: push happens only where the brace is the first non-space after an equals --.",
+      "INFO-1 SIZING DRIFT re-derived from the real diff, REPORT ONLY (DL-241: a count alone is never a finding). Planner 0/30/40/1. Actual prod_symbols 2 (fn triple_at :699, field OpenValue.multiline :551); prod additions 76 lines with 13 removed, of which about 26 added lines are doc or comment, so roughly 40 executable prod LOC; test additions 22 in one fn with two arms; prod_files 1 CORRECT. NOT written to MV-R1p by this lens (own-node-only rule) -- OWED to the orchestrator if the record is to carry it. INFO-2 the literal triple-single-quote arm cargo-1.98 acceptance is INFERRED, not executed: MV-R1o-build-qa-falsification records the orchestrator executing cargo metadata on the basic spelling only, while :1323-1328 and :18-24 read as covering both. Harmless -- the guard may over-read a shape Cargo would refuse, and a guard may only say NO -- but the executed scope is narrower than the sentence. INFO-3 worktree dirty only at app/tests/e2e (console-collectors.ts, console-errors.spec.ts, ecr47-fallback-probe.spec.ts): sibling WIP outside xtask, no effect on either executed gate, not a BLOCKED-by-sibling condition."
+    ],
+    "ts": "2026-09-04T07:22:00Z"
+  }
 }
