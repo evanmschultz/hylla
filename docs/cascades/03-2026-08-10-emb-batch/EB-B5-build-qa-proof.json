@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B5",
   "objective": "Grade EB-B5 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. Every marker or code added is quoted from the EB-P1 capture. The comment at crates/hylla-llm/src/guard.rs:228 says extend only against real captured bodies, never guess, and that constraint holds. Failing case: a marker string with no captured body behind it.\n  2. The exclusion documented at crates/hylla-llm/src/guard.rs:231-235 survives: an OUTPUT length or max_tokens rejection still does NOT classify as input length. A test asserts the negative case with a real captured output-length body.\n  3. An aggregate rejection does NOT become a per-item TooLong for an under-cap input. State the mechanism that prevents it. Failing case: after this change, a node whose own input is well under max_input_tokens is persisted with a rejection flag.\n  4. With EB-B4 landed the aggregate rejection should be UNREACHABLE on a correctly declared budget. This node exists as the backstop for a stale or wrong declaration, and its tests must exercise it directly rather than relying on it being reachable through the planner.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5"
