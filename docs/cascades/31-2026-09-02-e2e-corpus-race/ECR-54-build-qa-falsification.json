@@ -1,0 +1,35 @@
+{
+  "id": "ECR-54-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for ECR-54",
+  "objective": "Grade the two exact substitutions: five channel-firing controls named as such; the WHY scoped to silence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-54"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-54's acceptance is met. REFUTING OBSERVATION: a changed line outside the two sentences, or a surviving universal over all seven tests or all break modes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-54",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:52:53Z",
+      "author": "orchestrator",
+      "body": "SPLIT: falsification REFUTED on two sentences the builder widened beyond the brief ('the controls' after deleting 'The five'; 'working from broken' generalised from two silence modes). Proof in flight on the Playwright slot. Work kept at d0f01c50. Successor ECR-54 applies the lens's two exact sentences verbatim and changes nothing else."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
