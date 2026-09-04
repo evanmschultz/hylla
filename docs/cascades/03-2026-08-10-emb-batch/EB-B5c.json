@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the aggregate-cap classifier reaches the typed code in every captured envelope shape",
   "objective": "SUCCESSOR TO EB-B5b (kept work), from its falsification (2 MAJOR). crates/hylla-llm/src/guard.rs: (1) ProviderErrorBody (~:300-306) deserializes code and message only - NO type field - so the OpenAI-canonical shape (code null, discriminant in type = max_tokens_per_request) takes code None, message Some, falls into the message arm and classifies None; (2) the message arm (~:388-390) RETURNS UNCONDITIONALLY, so the raw-scan aggregate fallback (~:395) is unreachable for any body that parses as an envelope and carries a message - a relay identical to the EB_P1 capture but with a STRING outer code (which parses) classifies None despite carrying the typed code twice. FIX, one seam: read type alongside code (typed discriminant = code OR type); and make the message arm fall through to the aggregate scan rather than returning, so a nested typed code is found whether the outer envelope parses or not. Re-derive every line number. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
