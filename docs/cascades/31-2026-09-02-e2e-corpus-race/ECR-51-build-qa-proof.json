@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-51",
   "objective": "Grade the deletions against bytes; every surviving sentence in the passage must carry a lock or be a bounded measurement.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-51"

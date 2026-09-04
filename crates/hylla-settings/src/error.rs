@@ -258,9 +258,11 @@ pub enum SettingsError {
     /// `harness_delete` re-ran its whole attempt the capped number of times and
     /// every run came back racing: the profile was still present, still
     /// unreferenced, and still not removed by the delete. Each individual race
-    /// is a rival retiring the last route in the delete/classify window, which
-    /// a re-run settles; only a rival re-declaring and retiring a route without
-    /// pause sustains it. Reported fail-loud with the budget actually spent
+    /// is a rival writing the profile or one of its routes inside the
+    /// delete/classify window, which a re-run settles; sustaining it takes such
+    /// a rival writing without pause for the whole budget. Contention, not a
+    /// state the caller can repair — a later retry is what settles it.
+    /// Reported fail-loud with the budget actually spent
     /// rather than collapsed into `Ok(false)`, which would tell the caller a
     /// profile it can still read does not exist.
     #[error("harness profile {name:?} delete raced {attempts} times without settling")]

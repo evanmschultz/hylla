@@ -260,8 +260,12 @@ impl SettingsDb {
     ///
     /// The read is a single statement ([`PROFILE_DELETE_CLASSIFY_SQL`]) covering
     /// both the profile row and the referencing keys, so the presence half and
-    /// the route half are decided against one snapshot and cannot contradict
-    /// each other.
+    /// the route half are decided against one snapshot, which holds against
+    /// writers on other connections and only those. This `Arc`-shared
+    /// connection is the exception: SQLite defines no isolation for a
+    /// same-connection write landing mid-`SELECT`, and that window is what
+    /// [`delete_with_race_retry`] absorbs rather than what this statement
+    /// prevents.
     async fn harness_delete_attempt(&self, name: &str) -> Result<DeleteOutcome, SettingsError> {
         let affected = execute_with_lock_retry(
             || {
@@ -271,6 +275,12 @@ impl SettingsDb {
             |_| std::future::ready(()),
         )
         .await?;
+        // A removed row needs no classification: PROFILE_DELETE_SQL's NOT
+        // EXISTS arm already decided presence and references atomically, so the
+        // read could only re-observe a row this call just deleted.
+        if affected > 0 {
+            return Ok(DeleteOutcome::Removed);
+        }
         let mut rows = self
             .conn()
             .query(PROFILE_DELETE_CLASSIFY_SQL, [Value::Text(name.to_string())])
@@ -379,8 +389,11 @@ const PROFILE_UPSERT_SQL: &str = "INSERT INTO harness_profiles (
 const PROFILE_DELETE_SQL: &str = "DELETE FROM harness_profiles WHERE name = ?1
      AND NOT EXISTS (SELECT 1 FROM agent_routes WHERE profile_name = ?1)";
 
-/// Presence and referencing keys from ONE statement, so no rival write can land
-/// between the two halves and make the classification disagree with itself.
+/// Presence and referencing keys from ONE statement, so both halves are decided
+/// against one snapshot, which holds against writers on other connections and
+/// only those. A write on the connection running this `SELECT` is outside
+/// SQLite's isolation guarantee; [`delete_with_race_retry`], not this statement,
+/// is what covers it.
 ///
 /// `is_route` is the discriminator: `0` marks the at-most-one profile row (its
 /// `agent_type` is a filler the reader ignores), `1` marks a referencing key.
@@ -410,8 +423,11 @@ enum DeleteOutcome {
     Absent,
     /// Routes name the profile; keys ascending.
     InUse(Vec<String>),
-    /// Present, unreferenced, and not removed — a rival retired the last route
-    /// inside the delete/classify window.
+    /// Present, unreferenced, and not removed. TWO rivals reach this shape
+    /// inside the delete/classify window: one that retired the last route, and
+    /// one that CREATED the profile. The retry re-runs the DELETE, so the
+    /// creation case removes the rival's fresh row and answers `Ok(true)` —
+    /// linearizable, since the create is ordered before this delete.
     Raced,
 }
 
@@ -422,6 +438,10 @@ enum DeleteOutcome {
 /// releases the write lock, so it lands wholly before or wholly after — while
 /// its inputs are trivially constructible. Every arm is therefore testable
 /// exactly, which is what the caller's whole-domain oracle rests on.
+///
+/// Total over all eight input shapes, including the `affected > 0` ones the
+/// caller now short-circuits: branch ORDER is the property under test, and an
+/// arm removed for being unreachable stops witnessing it.
 fn classify_delete(affected: u64, profile_present: bool, route_keys: Vec<String>) -> DeleteOutcome {
     if affected > 0 {
         DeleteOutcome::Removed
@@ -456,7 +476,11 @@ where
                     agent_types,
                 });
             }
-            DeleteOutcome::Raced => continue,
+            // Yield: the rival that caused the race needs the executor before
+            // this loop can observe anything new, and on a single-threaded
+            // runtime a tight retry spends the whole budget re-reading state
+            // the rival has had no chance to finish writing.
+            DeleteOutcome::Raced => tokio::task::yield_now().await,
         }
     }
     Err(SettingsError::DeleteRaceExhausted {
@@ -1361,20 +1385,53 @@ mod tests {
         }
     }
 
-    /// The whole domain of the classification, decided with no race at all.
-    /// The `Raced` arm is the one that mattered: a zero-row delete over a
-    /// PRESENT unreferenced profile means a rival retired the last route
-    /// between the delete and the classify, and reporting that as `Absent`
-    /// tells the caller a live profile does not exist.
+    /// All EIGHT shapes of (affected, present, keys), so no reordering of the
+    /// branches survives. The `Raced` arm is the one that mattered: a zero-row
+    /// delete over a PRESENT unreferenced profile means a rival wrote inside
+    /// the delete/classify window, and reporting that as `Absent` tells the
+    /// caller a live profile does not exist. The two shapes carrying keys over
+    /// an absent profile row are FK-IMPOSSIBLE — `agent_routes.profile_name`
+    /// cannot name a row that is gone — and are pinned anyway so the function
+    /// stays total and the branch order stays observable.
     #[test]
-    fn classify_delete_never_calls_a_present_unreferenced_profile_absent() {
-        assert_eq!(classify_delete(0, true, vec![]), DeleteOutcome::Raced);
+    fn classify_delete_decides_every_shape_of_its_domain() {
+        // Deleted: the DELETE's own NOT EXISTS arm already proved no route
+        // named it, so presence and keys cannot outvote it.
         assert_eq!(classify_delete(1, false, vec![]), DeleteOutcome::Removed);
-        assert_eq!(classify_delete(0, false, vec![]), DeleteOutcome::Absent);
+        assert_eq!(classify_delete(1, true, vec![]), DeleteOutcome::Removed);
+        assert_eq!(
+            classify_delete(1, true, vec!["enricher".to_owned()]),
+            DeleteOutcome::Removed
+        );
+        // FK-impossible: keys over a deleted profile row.
+        assert_eq!(
+            classify_delete(1, false, vec!["enricher".to_owned()]),
+            DeleteOutcome::Removed
+        );
+
+        // Not deleted: keys refuse, presence alone races, neither is absence.
         assert_eq!(
             classify_delete(0, true, vec!["enricher".to_owned()]),
             DeleteOutcome::InUse(vec!["enricher".to_owned()])
         );
+        assert_eq!(classify_delete(0, true, vec![]), DeleteOutcome::Raced);
+        assert_eq!(classify_delete(0, false, vec![]), DeleteOutcome::Absent);
+        // FK-impossible: keys over an absent profile row.
+        assert_eq!(
+            classify_delete(0, false, vec!["enricher".to_owned()]),
+            DeleteOutcome::InUse(vec!["enricher".to_owned()])
+        );
+    }
+
+    /// A rival CREATING the profile inside the delete/classify window presents
+    /// the SAME measurement as a rival retiring the last route: nothing
+    /// deleted, the row present, no keys. Both must be `Raced`, so the retry
+    /// re-runs the DELETE and removes the fresh row
+    /// (`delete_race_retry_returns_the_first_settled_verdict` locks that
+    /// `Ok(true)`) instead of reporting a profile the caller can read as gone.
+    #[test]
+    fn classify_delete_calls_a_rival_creation_raced_not_absent() {
+        assert_eq!(classify_delete(0, true, vec![]), DeleteOutcome::Raced);
     }
 
     /// The retry bound is the cap and nothing looser: a permanently racing

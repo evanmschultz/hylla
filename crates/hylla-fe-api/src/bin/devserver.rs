@@ -696,14 +696,6 @@ impl IntoResponse for SettingsHttpError {
                     // Storage could not enforce referential integrity — same
                     // class: a backend condition no request can cause or fix.
                     | SettingsError::ForeignKeysUnavailable { .. }
-                    // The delete kept racing until its budget ran out. This is
-                    // NOT the 409 group: no resource state refuses the request —
-                    // the server could not observe a settled one, and the
-                    // retrying a 409 would invite is exactly what already failed,
-                    // so the caller has nothing to resolve. Same class as the
-                    // members above: a backend condition the request cannot cause
-                    // or correct.
-                    | SettingsError::DeleteRaceExhausted { .. }
                     // A migration refused a pre-existing on-disk row. No live
                     // request supplied it, so a 4xx would blame the wrong actor
                     // and the operator — not the client — must repair the row.
@@ -713,11 +705,30 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::StoredApiKeyEnvVarInvalid { .. } => {
                         StatusCode::INTERNAL_SERVER_ERROR
                     }
+                    // The delete spent its whole contention budget without
+                    // observing a settled state. The request is well-formed and
+                    // no resource state refuses it, so neither 4xx group fits;
+                    // what refused it is transient load from a rival writer,
+                    // which is 503's criterion (RFC 9110 15.6.4). A 500 would
+                    // tell the client not to retry when a retry is exactly what
+                    // settles this, so it answers 503 and `Retry-After` below
+                    // says when.
+                    SettingsError::DeleteRaceExhausted { .. } => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
                 };
                 (status, e.to_string())
             }
         };
-        (status, Json(serde_json::json!({ "error": msg }))).into_response()
+        let mut response = (status, Json(serde_json::json!({ "error": msg }))).into_response();
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            // Without this the client must guess whether to retry at all; the
+            // contention behind a 503 here clears in well under a second.
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
+        response
     }
 }
 
@@ -1387,6 +1398,30 @@ mod tests {
                 "bad".into()
             ))),
             StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    /// An exhausted delete-race budget answers 503 with `Retry-After`, not 500:
+    /// the request is well-formed and what refused it is transient contention a
+    /// later attempt settles, so the client must be told to retry. A 500 states
+    /// the opposite and is what this locks against. Driven through the real
+    /// `IntoResponse` — the mapping the FE actually sees — because a
+    /// `SettingsError`-level check passes whatever the transport does.
+    #[test]
+    fn delete_race_exhaustion_is_a_retryable_503() {
+        let response = SettingsHttpError::Settings(SettingsError::DeleteRaceExhausted {
+            name: "claude".into(),
+            attempts: 8,
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(|v| v.to_str().expect("Retry-After is ASCII")),
+            Some("1"),
+            "a 503 without Retry-After leaves the client guessing"
         );
     }
 
