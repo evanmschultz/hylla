@@ -12,7 +12,8 @@
   "blocked_by": [
     "EB-B4",
     "EB-P1",
-    "EB-B4c"
+    "EB-B4c",
+    "EB-B4d-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-llm/src/guard.rs"
