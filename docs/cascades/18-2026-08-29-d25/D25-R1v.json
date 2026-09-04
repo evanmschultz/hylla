@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a migration step's COMMIT contends through the shared lock budget, not as a Backend error",
   "objective": "SUCCESSOR TO D25-R1u (proof MAJOR 1). Shipped journal mode is delete (migrate.rs ~:595, test asserting journal_mode == delete). Under the rollback journal a writer holds RESERVED during the transaction and upgrades to EXCLUSIVE at COMMIT; EXCLUSIVE is refused while any other connection holds SHARED, so a concurrent READER makes migrate_with_stamp's tx.commit() (~:973) return the busy family, which surfaces as SettingsError::Backend - unbudgeted, and exactly the class retry.rs's contract says a contended startup must never produce. THE SEAM: the step's commit acquires through the shared lock budget and exhausts as the typed LockRetryExhausted. libsql's Transaction::commit consumes the transaction and a dropped Transaction rolls back, so the builder chooses the mechanism and states why: e.g. issue COMMIT as a statement on the transaction's connection through execute_with_lock_retry and then release the Transaction handle without its Drop rollback (check libsql 0.9.30 local/transaction.rs for a commit that can be retried, or a way to forget the handle after a successful COMMIT statement), or a documented alternative that keeps ONE retry policy. If no mechanism exists without a second policy or an unsafe forget, STOP and report BLOCKED with the executed evidence. Then correct migrate.rs's begin_migration_tx paragraph: a step has TWO contended acquisitions, BEGIN and COMMIT, both budgeted; statements between run under the held lock. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1u"
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. EXECUTED REPRODUCTION first (RED before any production change): on a real v11 settings.db with connection B holding SHARED through a stepped undrained SELECT, migrate()'s step commit returned Backend(SqliteFailure 5). MECHANISM: commit_migration_tx (migrate.rs ~:730, called at ~:1013) issues COMMIT as a statement on the transaction's own connection through execute_with_lock_retry - the same core, no retry.rs change - because libsql 0.9.30's Transaction::commit consumes the handle and LibsqlTx::commit takes the inner transaction, so no retryable commit exists; no forget and no unsafe: local/transaction.rs's Drop returns early once the connection is back in autocommit, which a successful COMMIT restores, and on the failing path the handle drops with the transaction open and rolls back exactly as a refused commit would; SQLite leaves the transaction ACTIVE on a busy COMMIT so each attempt replays no partial work, which the oracle observes (all eight attempts in the busy family). Docstring (~:683-693) now states TWO budgeted acquisitions, BEGIN (refused by a rival writer) and COMMIT (refused by any SHARED holder under the shipped delete journal), with statements between running under the held lock; migrate's Errors section and migrate_with_stamp's cost model corrected (per acquisition, ~24 x 63 ms worst case). Test a_step_commit_exhausts_the_shared_budget_under_a_held_reader (~:3018): exhaustion arm asserts LockRetryExhausted { attempts: LOCK_RETRY_MAX_ATTEMPTS, primary_code: 5|6 }; control drains B inside the budget via tokio::join! ordered by the budget, then a reopened connection sees user_version == SCHEMA_VERSION and agent_routes. GREEN 187/187; FALSIFIER (tx.commit() restored): the same test RED with Backend; restored. Opener guard green unmodified. Orchestrator: settings 187/187 (186 -> 187), clippy 0, fmt 0, workspace check 0, numstat 149/13 migrate.rs only (the remaining tx.commit() at ~:2649 is the test helper advance_to_v11), no forget, no history narrative. Attachment PRESENT, REFUSED; one denied rg pattern the write gate misread, re-issued plainly."
+    ],
+    "ts": "2026-09-06T12:40:00Z"
+  }
 }

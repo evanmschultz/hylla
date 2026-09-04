@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for D25-R1v",
   "objective": "Verify a step's commit contends through the shared budget under a held reader.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1v"

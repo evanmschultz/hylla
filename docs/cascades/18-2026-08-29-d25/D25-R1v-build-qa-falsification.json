@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for D25-R1v",
   "objective": "Attack the commit mechanism for a rollback-on-drop hazard or a second retry policy.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1v",
