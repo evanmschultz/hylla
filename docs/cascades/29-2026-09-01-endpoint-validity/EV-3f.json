@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the import-edge reads carry no Rust-side band test; storage decides",
   "objective": "SIBLING OF EV-3e (found by its build proof). crates/hylla-search/src/imports.rs applies a Rust-side working-band test to pinned reads (docstring ~:129, code near ~:149; re-derive by rg is_working). Same ruling as EV-3e: the SQL rule already excludes scaled working rows at a committed pin, keeps legacy band-0 raw rows, and resolves the overlay at a working pin, so the Rust test is redundant where right and wrong where live. Delete it; the docstring says storage owns the band rule. If the read there is issued with a predicate the storage layer does NOT band-filter (check push_snapshot_predicate for the exact variant used), STOP and report BLOCKED with the variant named. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3e-build-qa-proof",
