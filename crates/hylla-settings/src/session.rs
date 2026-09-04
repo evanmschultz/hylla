@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsql::Value;
 
+use crate::retry::execute_with_lock_retry;
 use crate::util;
 use crate::{SettingsDb, SettingsError};
 
@@ -119,24 +120,30 @@ impl SettingsDb {
         let now = util::now_rfc3339()?;
         let generation = next_generation();
         let opt = |v: Option<&str>| v.map_or(Value::Null, |s| Value::Text(s.to_string()));
-        let affected = self
-            .conn()
-            .execute(
-                "INSERT INTO gdd_sessions
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let bind_params = vec![
+            Value::Text(artifact_id.to_string()),
+            Value::Text(branch.to_string()),
+            Value::Integer(band),
+            opt(session_id),
+            opt(shadow_id),
+            Value::Text(now.clone()),
+            Value::Integer(generation),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO gdd_sessions
                      (artifact_id, branch, band, session_id, shadow_id, bound_at, generation)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(artifact_id, branch, band) DO NOTHING",
-                [
-                    Value::Text(artifact_id.to_string()),
-                    Value::Text(branch.to_string()),
-                    Value::Integer(band),
-                    opt(session_id),
-                    opt(shadow_id),
-                    Value::Text(now.clone()),
-                    Value::Integer(generation),
-                ],
-            )
-            .await?;
+                    bind_params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         if affected == 1 {
             return Ok(SessionBind::Bound { generation });
         }
@@ -213,18 +220,24 @@ impl SettingsDb {
         branch: &str,
         band: i64,
     ) -> Result<bool, SettingsError> {
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM gdd_sessions
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(artifact_id.to_string()),
+            Value::Text(branch.to_string()),
+            Value::Integer(band),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "DELETE FROM gdd_sessions
                  WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3",
-                [
-                    Value::Text(artifact_id.to_string()),
-                    Value::Text(branch.to_string()),
-                    Value::Integer(band),
-                ],
-            )
-            .await?;
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 
@@ -246,20 +259,26 @@ impl SettingsDb {
         band: i64,
         generation: i64,
     ) -> Result<bool, SettingsError> {
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM gdd_sessions
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(artifact_id.to_string()),
+            Value::Text(branch.to_string()),
+            Value::Integer(band),
+            Value::Integer(generation),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "DELETE FROM gdd_sessions
                  WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
                    AND generation = ?4",
-                [
-                    Value::Text(artifact_id.to_string()),
-                    Value::Text(branch.to_string()),
-                    Value::Integer(band),
-                    Value::Integer(generation),
-                ],
-            )
-            .await?;
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 }

@@ -7,10 +7,10 @@
 //! than none, so the bound, the classifier, the backoff and the executor are
 //! defined exactly once and imported by the write modules that use them.
 //!
-//! Nothing here can make a module import it. The covered set is the DECLARED
-//! table in `budgeted_writes` below, driven against a lock held for the whole
-//! budget; a write fn missing from that table is unbudgeted and invisible to
-//! it.
+//! Nothing here can make a module import it. The table in `budgeted_writes`
+//! below is the set this test DRIVES, not the set the executor covers — a
+//! budgeted fn may be absent from it, and a bare-execute fn is invisible to it,
+//! so a missing row is a reviewer's job, never a failing one.
 
 use std::{future::Future, time::Duration};
 
@@ -277,15 +277,13 @@ mod tests {
     type ContendedWrite =
         fn(SettingsDb) -> Pin<Box<dyn Future<Output = Result<(), SettingsError>> + Send>>;
 
-    /// The write fns [`super::execute_with_lock_retry`] covers, DECLARED here.
+    /// The write fns this test drives, DECLARED here.
     ///
     /// This list is written down, NOT derived from the source: the table cannot
     /// discover a write fn that skipped the budget, so a bare-`execute` path is
-    /// a MISSING ROW a reviewer must spot, never a failing one. Two budgeted
-    /// paths are deliberately absent because each needs a fixture parent rather
-    /// than a lock — `harness_upsert` a valid profile, `route_upsert` an
-    /// existing profile row; both reach the executor at `harness.rs`'s and
-    /// `routes.rs`'s single call site.
+    /// a MISSING ROW a reviewer must spot, never a failing one. A budgeted fn
+    /// may be absent from the table — absence says nothing about whether it
+    /// reaches [`super::execute_with_lock_retry`].
     fn budgeted_writes() -> Vec<(&'static str, ContendedWrite)> {
         vec![
             ("setting_set", |db| {
@@ -350,6 +348,23 @@ mod tests {
             }),
             ("harness_delete", |db| {
                 Box::pin(async move { db.harness_delete("claude").await.map(|_| ()) })
+            }),
+            ("gdd_session_bind_or_check", |db| {
+                Box::pin(async move {
+                    db.gdd_session_bind_or_check("art", "main", 1, Some("sess"), None)
+                        .await
+                        .map(|_| ())
+                })
+            }),
+            ("gdd_session_clear", |db| {
+                Box::pin(async move { db.gdd_session_clear("art", "main", 1).await.map(|_| ()) })
+            }),
+            ("gdd_session_clear_generation", |db| {
+                Box::pin(async move {
+                    db.gdd_session_clear_generation("art", "main", 1, 0)
+                        .await
+                        .map(|_| ())
+                })
             }),
         ]
     }
