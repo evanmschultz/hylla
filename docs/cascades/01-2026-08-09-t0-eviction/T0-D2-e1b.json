@@ -13,7 +13,9 @@
     "T0-D2-e1r",
     "T0-D2-a-build-qa-proof",
     "T0-D2-a-build-qa-proof-r2",
-    "T0-D2-a-build-qa-falsification-r2"
+    "T0-D2-a-build-qa-falsification-r2",
+    "T0-D2-e1r-build-qa-proof",
+    "T0-D2-e1r-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-ingest/tests/evict_inventory_doc_route.rs",
@@ -225,6 +227,11 @@
       "ts": "2026-09-04T20:18:00Z",
       "author": "planner",
       "body": "ROUND 2 OF 2 REPAIR (DL-237 cap) against T0-D2-e1b-plan-qa-falsification (REFUTED) and -plan-qa-proof (SUPPORTED). Coordinates re-derived at HEAD: loader.rs:16-20 three layers, :68-73 DocLoadError::Gate, :87-100 LoadedDoc, :111-122 the port, :155 bind_at, :164 the only non-erroring impl, :185 screen_then_parse; docload.rs:146-148 doc_id from file_segment, :155 doc node push, :157 page loop, :163 page_node push, :198-213 doc_node with kind :203 name :204 locator :205, :223-229 page_node with the page-INDEX label at :229; builder_doc.rs:249-292 minimal_pdf_bytes with the %PDF-1.4 header at :254 and the ignore attribute at :304-306; config/ingest.rs:20 and :36-40; pipeline.rs:524 and :1125-1129; testing.rs:85; Cargo.toml:50; rg DocLoader over crates/hylla-test-support/src returns ZERO, so the unlocked-port finding is confirmed. FINDING TO CLAUSE. MAJOR 1 (falsifier targets outside paths blind the collision checker) - paths now list crates/hylla-config/src/ingest.rs and crates/hylla-ingest/src/builder/docload.rs alongside the new test, crates gains hylla-config, and acceptance[5] states the mutations are transient and restored byte-identical; check_nodes immediately surfaced the consequence and e1b is now blocked_by T0-D2-a-build-qa-proof, -proof-r2 and -falsification-r2, which was previously invisible. MAJOR 2 (oracle passes on a degenerate zero-page double) - the compared value is now ONE literal PAIR, the kind-read value paired with the count of doc.Page rows open at HEAD which must be 1, so a zero-page double goes RED; falsifier 3 mutates production at docload.rs:163 to prove that half fires, and if it does not go red the double never returned a page. MAJOR 3 (double unfaithful on accept/reject and locked by no contract suite) - acceptance[1] states the contract on three axes and no others: header accept/reject mirroring DocLoadError::Gate, real FsBlobStore Layer0 BlobRefs, at least one page with non-empty Layer2 text; the fixture switches from arbitrary bytes to hand-built minimal PDF bytes; acceptance[3] disqualifies a double returning Ok for headerless bytes; and the residual is stated - no shared contract suite locks DocLoader, Layer1 and pdfium extraction are out of scope, and RM22 moving the gate into ingest would leave this oracle green while real ingest changes. MINOR 4 (embedding precondition) - declared in acceptance[1] with the exact setup call. MINOR 5 (inherited visibility contract) - closed on e1r as its acceptance[8]. SIZING re-derived: 0/0/215/0. All three falsifiers are production mutations with a named observing assertion and a stated reason each reaches the assertion rather than dying at setup. No auto-mode / bypass-permissions / bare shell-I/O attachment appeared: ABSENT."
+    },
+    {
+      "ts": "2026-09-06T01:31:00Z",
+      "author": "orchestrator",
+      "body": "BINDING CORRECTIONS after round 2 of 2 (DL-237 cap; Sol pass owed since RISKY). (1) EMBEDDING PRECONDITION as on T0-D2-e1r: configure_embedding_dim(testing::dimension()) and ensure_schema before ingest, else the pipeline rejects with EmbeddingCapabilityUnavailable before any write. (2) Ordering: now blocked_by T0-D2-e1r's build twins (this file's oracle consumes e1r's pub arm). (3) MINORs in the r2 falsification record are carried."
     }
   ],
   "outcome": null,

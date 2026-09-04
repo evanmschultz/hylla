@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the open-node helper skips the working band by the pin's BAND, not its presence",
   "objective": "PRECEDES EV-4, which returned BLOCKED on an executed probe. crates/hylla-search/src/analytics/endpoint.rs computes skip_working = at.is_some() (re-derive, ~:45), conflating a supplied pin with a COMMITTED pin. At a working pin the storage read (crates/hylla-storage-libsql/src/reads.rs ~:685-690) resolves the in-flight overlay as a plain half-open window, so edges see the working band while open_node_ids drops the node half. PROBE RESULT at At(working(1,1)) with a committed edge a->w and w opened via production advance_working_set: edge_targets_has_w=true node_stream_has_w=true open_node_ids_has_w=false. The pin is reachable over the live wire: hylla-mcp authority.rs parses snapshot:N with no band check and analytics.rs passes it straight to shortest_path. THE FIX: skip the working band only when the At predicate's snapshot is committed (is_committed on the Snapshot), mirroring get_node; inequality predicates already exclude the working band in SQL (reads.rs ~:715-721) so only the At arm discriminates. Correct the helper docstring that claims to mirror get_node while inferring from is_some(). WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
