@@ -9,17 +9,19 @@ import {
 } from "./console-collectors";
 
 /**
- * POSITIVE CONTROL plus RANGING LOCK for `console-collectors.ts`.
+ * POSITIVE CONTROLS plus RANGING LOCK for `console-collectors.ts`.
  *
- * Consumer assertions are all `toHaveLength(0)`, so a listener wired to the
- * wrong event or a filter matching nothing passes every one of them at once: the
- * shared module is otherwise unfalsifiable. The controls here fire both channels
- * for real against the live app and assert the capture, one per exported
- * collector, so a break in any of the three goes RED.
+ * Consumers assert emptiness, so a listener wired to the wrong event or a filter
+ * matching nothing passes such an assertion: the shared module is otherwise
+ * unfalsifiable. Two controls here fire both channels for real against the live
+ * app and assert the capture — `collectConsoleErrors` with `collectPageErrors`
+ * in the first, `collectBrowserErrors` in the second — so a dropped attach or a
+ * narrowed filter on those paths goes RED. A WIDENED filter is monotone under
+ * their `toContain` and is caught by the consumer specs instead.
  *
- * A spec defining its own listeners is outside every control's reach, so
- * `only console-collectors.ts registers browser error listeners` reads the whole
- * directory off disk and names any file that does.
+ * A spec defining its own listeners is outside both controls' reach, so
+ * `only console-collectors.ts registers browser error listeners` reads the `*.ts`
+ * files under this directory off disk and names the sites it finds.
  */
 
 /** Unique literals, so a capture can be matched exactly rather than by substring. */
@@ -30,18 +32,26 @@ const MERGED_PAGE_MARKER = "HYLLA_POSCTL_MERGED_PAGE_9f21";
 
 const SPEC_DIR = import.meta.dirname;
 
-/** The one module allowed to register a browser error listener. */
+/** Excluded from the ranging lock below; the sibling `*.ts` files are scanned. */
 const COLLECTOR_MODULE = "console-collectors.ts";
 
 /**
- * Any Node event-emitter registration for either channel, on any receiver, so a
- * copy hiding behind `context`, `addListener` or `once` is still caught. Written
- * so the pattern does not match its own source, which would name this file.
+ * Textual guard over the SPELLED literal: a receiver, a dot, an event-emitter
+ * method, then a quoted `console` or `pageerror`. `\s*` spans newlines, so a
+ * formatter-wrapped call is matched too, and a copy hiding behind `context`,
+ * `addListener` or `once` is matched by the method alternation.
+ *
+ * DECLARED LIMITS, each of them a MISS this guard does not catch: computed event
+ * names, bracket access (`page["on"]`), `.call` and `Reflect.apply`, channel
+ * strings built by concatenation or a template, and `page.waitForEvent`.
+ *
+ * Written so the pattern does not match its own source, which would name this
+ * file.
  */
 const LISTENER_REGISTRATION =
   /\.(?:on|once|addListener|prependListener|prependOnceListener)\(\s*["'`](?:console|pageerror)["'`]/g;
 
-/** Every `*.ts` under `dir`, POSIX-relative, recursively. */
+/** `*.ts` files under `dir`, POSIX-relative, recursively. */
 function typescriptFilesUnder(dir: string, prefix = ""): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -55,16 +65,23 @@ function typescriptFilesUnder(dir: string, prefix = ""): string[] {
   return out.sort();
 }
 
-/** `file:line` for each registration outside the collector module. */
+/**
+ * `file:line` per match outside the collector module. Scanned as whole file
+ * text, not line by line, so a wrapped call is seen; the reported line is that
+ * of the opening call. Exclusion is exact POSIX-relative path
+ * equality, so a `console-collectors2.ts` does not slip through it.
+ */
 function registrationsOutsideCollectors(): string[] {
   const out: string[] = [];
   for (const file of typescriptFilesUnder(SPEC_DIR)) {
     if (file === COLLECTOR_MODULE) continue;
-    const lines = readFileSync(path.join(SPEC_DIR, file), "utf8").split("\n");
-    lines.forEach((line, index) => {
-      LISTENER_REGISTRATION.lastIndex = 0;
-      if (LISTENER_REGISTRATION.test(line)) out.push(`${file}:${index + 1}`);
-    });
+    const text = readFileSync(path.join(SPEC_DIR, file), "utf8");
+    LISTENER_REGISTRATION.lastIndex = 0;
+    let match = LISTENER_REGISTRATION.exec(text);
+    while (match !== null) {
+      out.push(`${file}:${text.slice(0, match.index).split("\n").length}`);
+      match = LISTENER_REGISTRATION.exec(text);
+    }
   }
   return out;
 }
@@ -81,7 +98,7 @@ test.describe("console + pageerror collector control", () => {
     const pageErrors = collectPageErrors(page);
 
     // The real app over the live backend, not `about:blank`: the collectors
-    // under control are only ever attached to this page.
+    // under control are attached to this page just above.
     await page.goto("/");
     await expect(page.locator("#root")).toBeAttached();
 
@@ -113,8 +130,8 @@ test.describe("console + pageerror collector control", () => {
       "collector wiring is viewport-agnostic; runs once",
     );
     // `collectBrowserErrors` has its own sink and its own registration order, so
-    // the single-channel control above cannot say NO about it, and no consumer
-    // can either: they all assert emptiness.
+    // the single-channel control above cannot say NO about it, and a consumer's
+    // `toHaveLength(0)` cannot either.
     const merged = collectBrowserErrors(page);
 
     await page.goto("/");
@@ -130,7 +147,8 @@ test.describe("console + pageerror collector control", () => {
       }, 0);
     }, MERGED_PAGE_MARKER);
 
-    // ONE array holds both, so a dropped attach on either side goes RED here.
+    // A single array holds both, so a dropped attach on either side goes RED at
+    // the two assertions below.
     await expect.poll(() => merged).toContain(MERGED_CONSOLE_MARKER);
     await expect.poll(() => merged).toContain(MERGED_PAGE_MARKER);
   });
