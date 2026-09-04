@@ -1,0 +1,47 @@
+{
+  "id": "MV-R2r",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "clause 3 judges a hunk by its whole range against column-0 spans",
+  "objective": "SUCCESSOR TO MV-R2q (split). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via recut_e2_r.py. (1) MV-B4-e2 acceptance[2] instrument sentence: every hunk's new-side RANGE (start through start+length-1) is what is judged, never the start alone, with the pure-insertion form named as the reason. (2) Both refuting disjuncts (committed and working-tree) read 'ANY line OUTSIDE every COLUMN-0 cfg(test)-gated span'. (3) The bounding rule: a column-0 attribute gates exactly the item that follows it (import to its semicolon, mod block to its closing brace); a hunk wholly inside such an item is not the observable, a hunk with any line outside is. (4) MV-R2n acceptance[0]: the counts are the indentation-FILTERED index as clause 2 defines it, unfiltered figures given beside them. DECLARED (MINOR-3): the presence index for an appended SHA is built over that blob (git show SHA:path piped to the same rg), not the working tree -- clause 2's wording 'over the path' is read as over the blob being graded.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2q"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-R2n.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the R2q falsification's pure-insertion route -- N lines inserted after pipeline.rs:26, header -26,0 +27,N -- is REFUTED under the new text because lines 28..27+N-1 lie outside every column-0 span; and a hunk wholly inside :27 (or wholly inside 1779..2815) is still not the observable. REFUTING OBSERVATION: any wording under which that insertion's hunk is inside a span, or a hunk confined to :27 that fires.",
+    "GUARD, may only say NO: rg -F 'never by the start alone' MV-B4-e2.json 1 hit; rg -F 'ANY line OUTSIDE every COLUMN-0' 2 hits; rg -F 'exactly the item that follows it' 1 hit; rg -F 'indentation-FILTERED index' MV-R2n.json 1 hit; the landing hunks inside the acceptance arrays; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing phrase, a hunk outside the array, or a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "git diff / git show on the landing; rg -F phrases; execute the clause commands. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2_r.py: four anchors in MV-B4-e2 acceptance[2] and one in MV-R2n acceptance[0], each unique. Lenses grade."
+    ],
+    "ts": "2026-09-04T07:04:07Z"
+  }
+}

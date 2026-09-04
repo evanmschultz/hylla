@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2r-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2r",
+  "objective": "Grade range-based span membership, the column-0 bounding rule and the filtered-index note; construct hunk shapes (pure insertion, pure deletion, replacement straddling a span edge) and judge each under the text as worded.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2r"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2r's acceptance is met. REFUTING OBSERVATION: a hunk shape with a production line that the wording places inside a span."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

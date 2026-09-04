@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2q",
   "objective": "Grade the anchored re-derive command, the non-durable-compare declaration, the scheduling residual and the R2n telemetry/guard repairs; execute every clause command.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2q"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2q",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 1 BLOCKING 2 MEDIUM 3 MINOR, all (c). BLOCKING-1 (ROUTE) clause 3 judges span membership by hunk START and the :26 span is one line: a pure insertion after old line 26 renders as @@ -26,0 +27,N @@ (the form measured in this diff at -2124,0 +2125 and -2608,0 +2610,15), start 27 inside the span, items 2..N production; clause 2 silent too (no deleted line; src/pipeline.rs already carries a numstat row). The committed disjunct says 'line range' while the primary working-tree disjunct says 'start' -- close: judge by RANGE in both. MEDIUM-1 the committed refuter drops COLUMN-0 and read alone puts :1310 inside the :1309-gated if. MEDIUM-2 (process) the R2q guard at 95e02c85 was self-refuting (0 hits on the raw JSON) and was rewritten at 397a023c AFTER R2q's outcome with no comment on the node. MINOR-1 no bounding rule for a future column-0 gate over a non-import item (a cfg(test) mod helpers block) -- false-red direction only. MINOR-2 R2n's index counts are the FILTERED index; the unfiltered command yields 56/10/14/31/39/13. MINOR-3 the presence index is built over the working tree while presence is checked in a blob. SURVIVED, executed: anchored command 26/1775/1778, unanchored 8; :1310 outside every column-0 span as worded; 'routed by name' is not a route and the two arms compose (uncommitted refutes until committed AND enumerated; an unappended commit is unaccounted and refutes); the non-durable compare declaration true as scoped; CE-4 executable by arithmetic over the column-0 fn index (206..259 excludes 301); nextest list 345 with whole-line ids; numstat three rows both forms; 16 and 30 hunks as enumerated; census 74; three ignores; every guard phrase and both landing hunks inside the arrays."
+    ],
+    "ts": "2026-09-04T07:04:07Z"
+  }
 }

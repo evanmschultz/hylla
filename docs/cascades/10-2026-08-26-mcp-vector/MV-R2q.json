@@ -36,7 +36,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:04:07Z",
+      "author": "orchestrator",
+      "body": "PROCESS NOTE (falsification MEDIUM-2): this node's GUARD as first landed at 95e02c85 read rg -F \"rg -n '^#\\[cfg\\(test\\)\\]'\" MV-B4-e2.json 1 hit -- unexecutable by construction, because the raw JSON stores each backslash doubled, so the phrase can never match the file. The orchestrator noticed before either twin ran, rewrote the guard at 397a023c to phrase checks that survive the encoding plus an instruction to EXECUTE the command from the decoded text, and failed to record that here. Post-outcome edit of a guard; substance strictly stronger; recorded now so the change is durable."
+    },
+    {
+      "ts": "2026-09-04T07:04:07Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on a fresh clause-3 route (start-based span membership). Successor MV-R2r (recut_e2_r.py): membership by whole hunk RANGE in the instrument sentence and both disjuncts; COLUMN-0 in the committed refuter; a column-0 gate bounds to exactly the item it gates; MV-R2n's counts named as the filtered index. MINOR-3 (working-tree index vs blob offsets) is declared: the presence check reads the blob's own index."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
