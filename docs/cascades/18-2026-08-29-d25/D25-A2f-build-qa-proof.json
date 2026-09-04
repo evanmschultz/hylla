@@ -1,0 +1,53 @@
+{
+  "id": "D25-A2f-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin for D25-A2f",
+  "objective": "Grade D25-A2f per its record: five doc-comment hunks across hylla-audit (model.rs, migrate.rs, lib.rs) and hylla-workflow (lineage.rs, engine.rs); every named function does what the sentence says (the class that failed D25-A2e); rg 'SpawnBudget' over crates/ app/ xtask/ exits 1; no executable or DDL line changed; suites 37/37 and 214/214 by name; universal sweep survivors each backed. ALSO GRADE the builder's two out-of-scope observations in lineage.rs (:27 'the key the durable spawn ledger counts max_total_spawns under' - no such ledger or symbol; :71-73 test doc 'a user declaring max_depth = 64 must get exactly that' - no declaration channel): are they the same seam left unranged (the record said RANGE over the whole crate for synonyms), and if so is the droplet's ranging clause refuted? ",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2f"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Verdict first line; findings file:line + DL-139 severity."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; cargo commands allowed: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-audit --no-fail-fast and -p hylla-workflow --no-fail-fast only. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "HUNKS VERIFIED comment-only: git diff -U0 -- crates/hylla-audit crates/hylla-workflow | rg -v comment => EMPTY (rg exit 1); 42 +/- lines = 10 file headers + 32 comment lines. DDL_V3 byte-unchanged (migrate.rs:154-165, changes end at :143).",
+      "ATTRIBUTION ALL FOUR VERIFIED: mint_root_admission sets depth:0 at crates/hylla-runtime/src/admission.rs:73 (fn :56-83); admit (:225-277) compares artifact_id/branch/snapshot/definition_ancestry only, rg -n depth admission.rs shows no depth in its body; WorkflowDefinition = 4 fields id/name/schema_version/graph crates/hylla-workflow/src/def.rs:42-51, no budget field; MAX_NESTING is graph shape, crates/hylla-workflow/src/validate.rs:20,174.",
+      "rg -n SpawnBudget crates/ app/ xtask/ EXIT=1 (zero hits).",
+      "SUITES RE-RUN CARGO_TARGET_DIR=/private/tmp/hylla-gate: cargo nextest run -p hylla-audit --no-fail-fast => 37 tests run: 37 passed, 0 skipped, EXIT=0; -p hylla-workflow --no-fail-fast => 214 tests run: 214 passed, 1 skipped, EXIT=0. The 1 skip = crates/hylla-workflow/src/fusion/naive.rs:637 #[ignore] LLM opt-in tier, pre-existing, reported SKIP not silent pass; builder's 214/214 omitted it.",
+      "MAJOR crates/hylla-workflow/src/lineage.rs:27-28 - untouched sentence in a TOUCHED file asserts present-tense 'the durable spawn ledger counts max_total_spawns under, so accounting survives process death'. rg -n max_total_spawns crates/ returns ONLY lineage.rs:28 itself; no ledger, no column, no counter exists. Exactly the D25-A2e defect class (attributing behaviour to a mechanism with zero bytes) surviving the seam this droplet exists to close.",
+      "MINOR crates/hylla-workflow/src/lineage.rs:71-73 - test docstring 'A user declaring max_depth = 64 (or 6400) must get exactly that' presupposes a declaration channel; WorkflowDefinition (def.rs:42-51) has no field to carry one and rg max_depth crates/hylla-workflow returns only this comment. Normative 'must' softens it below :28.",
+      "RULING on the range clause: NOT SATISFIED. acceptance[0] is a PHRASE ENUMERATION, not a range over the property, so it cannot see the two survivors above. Objective's universal ('every sentence in the tree that says a spawn-lineage depth ceiling exists, is declared, or is enforced') is unmet in a file the droplet's own paths[] names.",
+      "MINOR clause defect, not code: acceptance[0] demands rg -n 'enforced at admission|is checked against|...' crates/ exit 1; it EXITS 0 with four survivors, all unrelated to spawn depth and each verified by Read - hylla-mcp/src/lib.rs:2866 (doc-header oracle), tools/resolve.rs:29 (temporal scheme), tools/enrich.rs:1775 (SCC authority), tools/gdd.rs:4563 (abandon pre-state). 'is checked against' is generic English; the clause over-ranges.",
+      "SEC.8 CLEAN on the five touched hunks: no date, round, DL number as narrative, no prior-wording description; 'at HEAD' read as present-tense state.",
+      "SIZING re-derived vs planner (0/0/0/1): prod_symbols 0 OK, prod_loc 0 OK, test_loc 0 OK, prod_files 5 vs 1 stated - telemetry drift only, reported not a finding (DL-241).",
+      "Shell-I/O attachment preferring cat/sed/heredoc: ABSENT this session. Two shell writes were refused by the gate (scratch redirect, rtk proxy); no file mutated, read-only honoured."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
+}

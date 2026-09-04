@@ -211,10 +211,11 @@ pub struct AdmissionRecord {
     pub parent_agent_run_id: Option<String>,
     /// Lineage depth as STORED DATA. No bound/default is compiled in here
     /// (HYLLA §1 hardcodes-nothing): a ceiling belongs to the per-definition
-    /// DECLARATION. UNENFORCED AT HEAD — `hylla-runtime`'s `admit` mints depth
-    /// 0 and compares this value against nothing, and `SpawnBudget` is a name
-    /// in prose with no type behind it, so a persisted row is NOT evidence a
-    /// budget was checked. Cite an enforcement site here once its bytes exist:
+    /// DECLARATION. UNENFORCED AT HEAD — the only site that mints one,
+    /// `hylla-runtime`'s `mint_root_admission`, sets depth 0, and that crate's
+    /// `admit` compares this value against nothing; no declaration carries a
+    /// ceiling, so a persisted row is NOT evidence a budget was checked against
+    /// anything. Cite an enforcement site here once its bytes exist:
     /// naming one that does not check stops the search for the check.
     pub depth: i64,
     /// JSON array of definition ids, stored VERBATIM (never parsed here); the

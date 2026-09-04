@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B5g"
+    "MV-B5g",
+    "MV-B5g-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-ingest/src/testing.rs"

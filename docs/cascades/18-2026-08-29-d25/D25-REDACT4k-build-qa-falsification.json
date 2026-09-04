@@ -1,0 +1,37 @@
+{
+  "id": "D25-REDACT4k-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-REDACT4k build-QA falsification",
+  "objective": "Grade D25-REDACT4k against its record and outcome. RISKY: Sol is usage-limited, the falsification twin runs on the Opus fallback and MUST declare it in line one. Proof re-runs the harness suite by name and the guard rg; falsification attacks the three rewritten docstrings for any consequence claim without a fixture, and re-executes the additive EVERY_KEY falsifier from docs/evidence to confirm it reddens at the negative leg.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT4k"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --no-fail-fast (full count with skipped); rg -n 'mint\\.json.? verbatim|reaches .mint\\.json|admitted for a tool|written .* verbatim' crates/hylla-harness/src/gate.rs (expect exit 0 with the single :388 production survivor)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4k",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,7 +1,7 @@
 {
   "id": "ECR-25-build-qa-proof",
   "cascade": "ecr",
-  "parent": null,
+  "parent": "ECR",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MV-B5a-3",
-    "MV-D-b3c"
+    "MV-D-b3c",
+    "MV-D-b3c-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-test-support/src/fixtures.rs"

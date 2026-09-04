@@ -9,7 +9,8 @@
 //!
 //! NOT a policy type. It compiles in NO depth bound and NO reentry rule
 //! (SPEC.md:3030-3037, HYLLA.md §1 HARDCODES-NOTHING) — `depth` is a plain
-//! observation the DECLARED `SpawnBudget` is checked against. Unrelated to
+//! observation, and nothing at HEAD reads it as a limit: a ceiling would belong
+//! to the per-definition declaration, and none is declared. Unrelated to
 //! [`crate::MAX_NESTING`], which bounds ONE definition's structural shape.
 
 use serde::{Deserialize, Serialize};
@@ -31,8 +32,9 @@ pub struct SpawnLineage {
     /// The parent AGENT audit run that invoked us — distinct from the workflow
     /// run, and the id a child capability binds to server-side.
     pub parent_agent_run_id: String,
-    /// Observed chain length. NO bound is applied here; the declared
-    /// `SpawnBudget.max_depth` is the only limit and lives in the definition.
+    /// Observed chain length. NO bound is applied here, and none is applied
+    /// anywhere at HEAD: a ceiling would be declared per definition, and
+    /// `WorkflowDefinition` has no field to carry one.
     pub depth: u32,
     /// Definition ids entered, root-first. Appended EXACTLY ONCE per workflow
     /// ADMISSION — never on ordinary agent spawn — because reentry is a property

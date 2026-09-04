@@ -9,7 +9,12 @@
   "objective": "A REAL BYPASS OF OUR OWN WRITE BOUNDARY, found by a triage pass over a refuted twin and BYTE-CONFIRMED AT HEAD BY THE ORCHESTRATOR. .claude/hooks/subagent_gate.py generates command-word indices, and it reopens command position ONLY on punctuation -- a frozen set holding just the parentheses. The opening brace is in the shell-keyword set but is NOT punctuation, so after a function NAME is yielded as the command word, command position never reopens and THE FUNCTION BODY IS NEVER EXAMINED. THE PAREN FORM IS SAFE FOR AN ACCIDENTAL REASON: a name followed by parens is DENIED because the word-splitter breaks the paren suffix and that hits the punctuation set. THE KEYWORD FORM HAS NO PARENS AND IS NOT COVERED -- a function declared with the function keyword, whose body performs a shell write into a repository path, then invoked. Searching the test file for the keyword form and for coproc finds only paren forms. The most recent commit on this file added a keyword SKIP but did not make a keyword REOPEN command position. HYLLA.md section 6 names this hook THE BOUNDARY that fails closed, distinguishing it from the fmt guard which is a convenience -- so this is the one place where a gap is a capability question rather than an ergonomics one. RANGE OVER THE KEYWORD SET; DO NOT ENUMERATE TWO SPELLINGS. The dominant defect class in this project is a check that samples where it claims to range, and patching function and coproc while leaving do, then, else and brace-groups open would BE that defect, committed inside the fix for it.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-SEAL",
+    "CW-N20",
+    "CW-N20-build-qa-proof",
+    "CW-N18-build-qa-proof"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
     ".claude/hooks/subagent_gate_test.py"

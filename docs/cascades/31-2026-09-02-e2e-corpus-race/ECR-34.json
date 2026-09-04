@@ -7,9 +7,11 @@
   "lens": null,
   "title": "settings-harness upsert intermittently 500s under fullyParallel",
   "objective": "FOUND BY THE ECR-33 BUILDER, NOT ITS OWN. app/tests/e2e/settings-harness.spec.ts near :213, the upsert-persists-across-reload-and-delete-removes case, FAILED on desktop-1280x800 in two of three full runs with two symptoms: run 1 the harness-row testid never became visible (docs/evidence/ECR33_BUILD.txt near :256-263); run 3 a backend 500 caught by the console-error assertion near :283 (docs/evidence/ECR33_M2_WIDE_WINDOW_GREEN.txt near :256-262); run 2 passed. Attribution against the dirty tree at the time: the harness.rs diff was doc-comment only, and gate.rs and mcp lib.rs are outside fe-api's dependency closure, so nothing in flight reached the devserver. EXECUTED PROBE, read-only on source: reproduce with repeated runs of that spec alone and under the full parallel suite; capture the devserver stderr for the 500, the request that failed and the error text it returned; determine whether the 500 is a settings.db BUSY or LOCKED under concurrent writers (HYLLA.md section 9 says the storage boundary retries a bounded family then fails loud) or something else. Report the failing request, the server error text, the rate over N runs, and the narrowest reproduction. Do NOT fix anything; the fix is a separate droplet once the cause is named. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-13"
+  ],
   "paths": [
     "app/tests/e2e/settings-harness.spec.ts",
     "crates/hylla-fe-api/src/bin/devserver.rs"
@@ -35,5 +37,15 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROBE EXECUTED (audited: zero repo writes, git status clean on probe paths; attachment PRESENT and REFUSED). Spec alone 0/5 failed; full suite 1/5 failed at settings-harness.spec.ts:213 desktop; a narrow four-spec run also hit settings-prompts.spec.ts:311 with two GET /prompt 500s of identical body - both ECR-33 symptoms share one cause",
+      "FAILING REQUEST verbatim: GET http://127.0.0.1:4952/harness -> 500, body {\"error\":\"settings.db backend error: SQLite failure: database is locked\"}; devserver stderr empty (the body IS the server error)",
+      "DETERMINISTIC INJECTION on an own devserver: 400/400 GET /harness = 200 with no holder; with an independent sqlite3 process holding BEGIN EXCLUSIVE, GET /harness and POST /harness = 500 with the same body, 200/204 after release",
+      "CLASSIFICATION: BUSY/LOCKED on a READ path with NO retry - harness_list (harness.rs:243-254) -> util::list_drained (util.rs:55-71) bare conn.query; execute_with_lock_retry (retry.rs:44, 8 attempts) reached only from write paths (harness.rs:194 upsert, :225 delete); SettingsError::Backend -> 500 at devserver.rs:663-678; journal_mode delete, no busy_timeout (migrate.rs:514-515). Writer indicated not proven: kanban.spec.ts:75/:185 runs cargo run --example kanban_demo against the served settings.db on desktop only, matching the failure's viewport specificity",
+      "evidence promoted: docs/evidence/ECR34_{FULL_5,CONTROL_CODES,TREAT_CODES,HOLDER,WRITER,DEVSERVER_STDERR}.txt. UNKNOWNS: lock holder identity at 00:34:10; whether /prompt /trust /models reads share the unretried shape; fix locus (read retry vs busy_timeout vs no external writer in the suite)"
+    ],
+    "ts": "2026-09-04T00:43:50Z"
+  }
 }

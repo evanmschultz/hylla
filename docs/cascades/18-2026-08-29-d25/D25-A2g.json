@@ -1,0 +1,45 @@
+{
+  "id": "D25-A2g",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Spawn-lineage prose names no ledger, no declaration channel and no refusal that HEAD does not have",
+  "objective": "PROSE ONLY, ZERO behaviour change, FIVE sites, every claim RANGED not enumerated. HEAD truth (verified by two lenses): SpawnLineage.depth is minted 0 by mint_root_admission and read by nothing; admit() compares artifact_id/branch/snapshot/ancestry only; WorkflowDefinition is deny_unknown_fields with four fields, so no per-definition depth or spawn ceiling can be DECLARED; no spawn ledger exists; EngineError::MissingSpawnLineage has no production raise site. (1) crates/hylla-workflow/src/lineage.rs:27-28 (root_id docstring) names a durable spawn ledger counting max_total_spawns -- no such ledger; say what root_id IS (the shared key every admission row of one chain carries) and nothing about accounting. (2) lineage.rs:71-73 (test docstring) presupposes a max_depth declaration -- none can be declared; say what the test asserts (depth is carried verbatim at any value, no bound applied). (3) crates/hylla-workflow/src/engine.rs:543-550 reads as an operative admission refusal for a variant nothing in production raises: EITHER delete the variant and its only constructor at :1392 (cfg(test)) if that test asserts nothing else, OR rewrite the docstring so it does not describe a refusal HEAD performs; a docstring claiming an absence is NOT the fix (absence claims go stale). (4) crates/hylla-audit/src/migrate.rs:140-142 'no ceiling is declared or enforced anywhere at HEAD' -- scope the sentence to DEPTH/RECURSION, because Node::Loop.max_iterations IS a declared, validated and engine-enforced ceiling (validate.rs:270-280, engine.rs:980-990). (5) crates/hylla-audit/src/lib.rs:787 'read back only via admission_by_capability_hash' -- AuditDb::admission_cells (lib.rs:924-948) is a second pub reader; drop the universal or name both. Re-derive every line number. HYLLA.md section 8: no history, no dates, no round or DL narrative in any touched line. Report the shell-I/O attachment refused or ABSENT. Never print a credential.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-workflow/src/lineage.rs",
+    "crates/hylla-workflow/src/engine.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-workflow",
+    "hylla-audit"
+  ],
+  "acceptance": [
+    "ORACLE: rg -n --no-ignore 'max_total_spawns|max_depth' crates app/src-tauri xtask exits 1 (these name declaration channels that do not exist; every survivor is a false claim). REFUTING OBSERVATION: exit 0.",
+    "GUARD, may only say NO: every sentence in a touched hunk that attributes behaviour to a named function, type or variant is true of that item's bytes, and no touched sentence describes a refusal, bound, ledger or declaration that HEAD does not perform or accept; the falsification lens ranges over the WHOLE of the four files, not the diff. REFUTING OBSERVATION: one such sentence.",
+    "GUARD, may only say NO: every universal (only/every/never/no/all/anywhere) in a touched hunk is scoped to the axis it is true on. REFUTING OBSERVATION: a universal with a counterexample in the workspace."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 4,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast with FULL counts including skipped; cargo clippy -p hylla-workflow -p hylla-audit --all-targets --all-features -- -D warnings; cargo fmt -- --check; exit codes on their own lines. If the MissingSpawnLineage variant is deleted, ALSO run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. SERIALIZER: mutates hylla-workflow and hylla-audit; no agent runs the harness/runtime/mcp/cli suites while in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

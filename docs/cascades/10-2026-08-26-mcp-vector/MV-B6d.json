@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "MV-B6c"
+    "MV-B6c",
+    "MV-B6c-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/ingest_checkpoint.rs"

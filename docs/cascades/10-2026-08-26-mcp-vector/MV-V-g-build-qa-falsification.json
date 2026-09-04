@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-V-g"
+    "MV-V-g",
+    "MV-V-g-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"

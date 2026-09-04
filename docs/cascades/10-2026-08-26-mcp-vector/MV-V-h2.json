@@ -9,7 +9,10 @@
   "objective": "RE-CUT OF MV-V-h, REFUTED BY BOTH LENSES ON TWO INDEPENDENT GROUNDS. FIRST DEFECT, MINE: all five acceptance clauses permitted PROSE ESCAPE -- they asked the builder to say, to state, to rule on. An INERT change satisfies that array, which is the DL-242 condition a builder is required to STOP and report BLOCKED on. Acceptance that cannot fail is not acceptance, and five such clauses do not add up to one oracle. SECOND DEFECT, AND THE SUBSTANTIVE ONE: THE ORACLE SCANS THE WRONG FILES. It reads lib.rs and a set of headers, NOT the registry and error spans this work actually targets, so it would stay green no matter what the dotted-form wire names did. A check whose SCOPE is narrower than its CLAIM can never see what it skipped -- the verifier sharing the finder's blind spot. THE TWO COMPOUND: unfalsifiable clauses graded over the wrong file set means NOTHING about the original node was ever graded. Treat it as UNGRADED rather than as passed-then-doubted; do not assume any part of it holds. THE UNDERLYING CONCERN IS REAL AND STILL OPEN: a wire name written in a dotted or globbed form is invisible to a filter that matches only the underscored spelling, so a name like a dotted shadow-delete would slip past an oracle that believes it covers every tool. RE-DERIVE every coordinate; MD-VEC has since moved lines in this crate.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-V-e",
+    "MV-V-h"
+  ],
   "paths": [
     "crates/hylla-mcp/src/registry.rs",
     "crates/hylla-mcp/src/lib.rs"
@@ -42,7 +45,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T00:53:47Z",
+      "author": "orchestrator",
+      "body": "LATE LENS: falsification REFUTED (Opus fallback, same family as the builder, declared) after this node had already closed complete on the builder's evidence and the proof. The record is terminal, so the split is carried here: the oracle every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry exists and runs (lib.rs:2799, 493/493 after cargo clean -p hylla-mcp), but its declared scope (lib.rs:2794-2797) omits backtick delimiting while registry.rs:399 carries a live unbackticked wire name in the surface class it claims. Routed to successor MV-V-h4 (to mint) since MV-V-h3 is itself failed."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

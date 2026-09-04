@@ -17,7 +17,8 @@
     "MV-B1d",
     "MV-B6b",
     "MV-B1b",
-    "MV-B1c"
+    "MV-B1c",
+    "MV-B6b-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

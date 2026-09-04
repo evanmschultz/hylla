@@ -9,7 +9,9 @@
   "objective": "Cross-family falsification of MV-B4-e4c's shipped bytes.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-B4-e4c-build-qa-proof-r2"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

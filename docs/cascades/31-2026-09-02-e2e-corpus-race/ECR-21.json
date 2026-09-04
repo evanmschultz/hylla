@@ -10,7 +10,9 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "ECR-20-build-qa-proof"
+    "ECR-20-build-qa-proof",
+    "ECR-14-build-qa-proof",
+    "ECR-4"
   ],
   "paths": [
     "app/tests/e2e/graph.spec.ts",

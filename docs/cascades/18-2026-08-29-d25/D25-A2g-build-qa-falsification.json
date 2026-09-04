@@ -1,0 +1,40 @@
+{
+  "id": "D25-A2g-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-A2g build-QA falsification",
+  "objective": "Grade D25-A2g against its record. Falsification ranges over the WHOLE of the four files for any sentence attributing a bound, ledger, refusal or declaration channel HEAD lacks; proof re-runs the oracle rg and both suites with full counts.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2g"
+  ],
+  "paths": [
+    "crates/hylla-workflow/src/lineage.rs",
+    "crates/hylla-workflow/src/engine.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg -n --no-ignore 'max_total_spawns|max_depth' crates app/src-tauri xtask (expect exit 1); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

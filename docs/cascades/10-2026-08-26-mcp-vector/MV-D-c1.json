@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-D-c"
+    "MV-D-c",
+    "MV-D-c-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/serve.rs",

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B5f"
+    "MV-B5f",
+    "MV-B5f-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-fe-api/src/dto.rs"

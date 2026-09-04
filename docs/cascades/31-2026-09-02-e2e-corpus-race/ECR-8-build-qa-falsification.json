@@ -9,7 +9,9 @@
   "objective": "ATTACK ECR-8. It claims a failing reseed subprocess now surfaces its own diagnostic into the test failure, and that the success path stays quiet. NOTE THE ENVIRONMENT CONSTRAINT: a cross-family Sol lens runs under a sandbox that DENIES LOOPBACK BIND, so it CANNOT start the Playwright webServer stack and its arm is necessarily STATIC. That is a real limit on this twin, not a defect in it -- say so explicitly rather than implying an executed run.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-8"
+  ],
   "paths": [
     "app/tests/e2e/kanban.spec.ts"
   ],

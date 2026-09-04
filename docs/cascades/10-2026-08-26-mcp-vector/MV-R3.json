@@ -22,12 +22,12 @@
     "MV-POSCTL-SPANS",
     "MV-V-e",
     "MV-V-e-build-qa-proof-r2",
-    "MV-V-h15",
     "MV-V-h15-build-qa-proof",
-    "MV-V-h15-build-qa-falsification",
     "MV-V-h2",
     "MV-V-h2-build-qa-proof",
-    "MV-V-h2-build-qa-falsification"
+    "MV-V-h2-build-qa-falsification",
+    "MV-V-h23-build-qa-proof",
+    "MV-V-h23-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"

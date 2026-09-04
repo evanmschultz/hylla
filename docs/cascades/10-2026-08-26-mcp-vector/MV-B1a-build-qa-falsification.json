@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B1a"
+    "MV-B1a",
+    "MV-B1a-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

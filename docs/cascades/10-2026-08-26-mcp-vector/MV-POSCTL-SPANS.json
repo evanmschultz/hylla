@@ -9,7 +9,9 @@
   "objective": "FOUND BY THE h11 PROOF LENS, and it is the same class a repo-wide survey catalogued elsewhere the same day: a detector with NO POSITIVE CONTROL ON ITSELF. backticked_spans is the scanner every wire-name assertion in this module ultimately feeds - it extracts backticked identifiers from comment-opening lines - and it has NO DIRECT UNIT TEST ANYWHERE IN THE CRATE. It is referenced from only two places, both of which consume its output rather than testing it. Widening it to also read comments TRAILING code, or narrowing it to miss a form it should catch, would leave the suite GREEN. Eight rounds of this chain have been repairing the prose and the boundary logic ABOVE a scanner that nothing proves works. THE FIX IS ONE TEST, not a refactor: feed it input exercising each form it is specified to accept and each it is specified to reject, and assert the exact extracted set. Do not change its behaviour - if the test reveals a behaviour disagreement, REPORT it rather than silently adjusting the scanner to match the test, because the two consumers depend on today's behaviour. RE-DERIVE the coordinates and the current behaviour from bytes before writing the expectations; do not encode what the docstring claims, encode what the code does, and report any gap between them as a finding.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-V-h19"
+  ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"
   ],

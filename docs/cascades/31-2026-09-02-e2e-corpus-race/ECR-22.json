@@ -10,7 +10,8 @@
   "status": "in_progress",
   "risky": false,
   "blocked_by": [
-    "ECR-21"
+    "ECR-21",
+    "ECR-21-build-qa-falsification"
   ],
   "paths": [
     "app/tests/e2e/graph-scale.spec.ts"

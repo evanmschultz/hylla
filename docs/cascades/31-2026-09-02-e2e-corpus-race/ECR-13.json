@@ -9,7 +9,9 @@
   "objective": "AN UNOWNED FLAKE THAT HAS NOW APPEARED IN THREE INDEPENDENT RUNS, AND ITS SHAPE IS THE INTERESTING PART. app/tests/e2e/settings-harness.spec.ts fails intermittently -- measured 2 of 16 in one sweep -- and it fails in OPPOSITE DIRECTIONS: sometimes a row is MISSING after a write, sometimes a row SURVIVES a delete. Both are non-durability under load, which is why the two directions are one hypothesis rather than two. It reproduced again today under a full-suite run and PASSED 9 of 9 when the spec was re-run alone, so it is load-sensitive rather than deterministic. DO NOT FIX ANYTHING. This is a PROBE: run a real experiment against the running system and report what actually happened. THE PRIOR IN THIS PROJECT IS THAT MY FLAKE HYPOTHESES ARE WRONG -- the graph.spec.ts flake was diagnosed by me as a shared-corpus race and REFUTED by an accept-vs-control probe, turning out to be a plain timeout in the spec own hover sweep with no assertion failing at all. Assume nothing about the cause. CANDIDATE MECHANISMS, TO BE DISCRIMINATED RATHER THAN ASSUMED: a settings.db write not durably committed before the assertion reads it; SQLite BUSY or LOCKED under concurrent writers, which HYLLA.md section 9 records as a real condition the storage boundary retries within a bounded budget; a UI poll interval racing the write; the shared mutable corpus, since several specs POST to ingest; or simple timeout under six workers, which is what the LAST flake in this suite turned out to be.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "FE-4"
+  ],
   "paths": [
     "app/tests/e2e/settings-harness.spec.ts"
   ],

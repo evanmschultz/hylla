@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N23"
+    "CW-N23",
+    "CW-N24"
   ],
   "paths": [],
   "crates": [],

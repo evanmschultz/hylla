@@ -10,7 +10,8 @@
   "status": "blocked",
   "risky": false,
   "blocked_by": [
-    "MV-B5b"
+    "MV-B5b",
+    "MV-B5i"
   ],
   "paths": [],
   "crates": [],

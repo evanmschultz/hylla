@@ -83,6 +83,11 @@
       "ts": "2026-09-03T23:52:30Z",
       "author": "orchestrator",
       "body": "DL-287 (dev-ruled 2026-09-03) APPLIES DL-265's EXIT TO THIS CASCADE. Builders dispatch on cascade 18 on EVERY lane notwithstanding this unmet seal, subject to their other blocked_by edges. THIS NODE KEEPS EVERY EDGE AND STAYS pending BY DESIGN: the override is authority, not topology, and the RED it leaves is the honest signal that builders ran past an unmet seal (DL-280). NO plan-QA rerun is authorized on any twin listed here. The mechanical half of the seal was run at HEAD efe7d255: check_nodes.py reports 370 problems, all record-hygiene (planners lacking their first plan-QA twins: D25-ASM, SRC-6, SRC-7; QA twins not blocked_by their targets; build-QA twins unrun against complete targets), none structural; those debts are owed per node and are not waived. Repair inventories from round seven live on D25, D25-R and D25-S and are the build's verification burden."
+    },
+    {
+      "ts": "2026-09-04T00:39:20Z",
+      "author": "orchestrator",
+      "body": "PLAN-QA CAP REACHED on D25-ASM, SRC-6, SRC-7 (rounds one and two run today). Round-two falsifications refuted D25-ASM and SRC-7; SRC-6's round-two falsification is still out. Per DL-237 part 1 and DL-287: the round-two findings are REPAIRED in the graded fields by plan-repair agents WITHOUT a further QA round, and each becomes the build's verification burden - the droplets' build-QA twins grade the repaired clauses against real code. NO ROUND THREE. The seal keeps its edges to the failed twins; the cascade stays RED (DL-280)."
     }
   ],
   "outcome": null

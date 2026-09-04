@@ -7,10 +7,11 @@
   "lens": null,
   "title": "qa-proof lens on CW-N2-FIX2 (retrospective DL-213 backfill)",
   "objective": "PROOF LENS on CW-N2-FIX2, minted RETROSPECTIVELY \u2014 the droplet was completed without its DL-213 twin, which is an orchestrator process defect, not a builder one. Grade it honestly and expect that a retrospective grade may be unable to attribute the droplet's contribution, because later droplets in this cascade rewrote the same files: the suite moved 92 -> 97 -> 98 -> 103 -> 107 across CW-N21, CW-N22 and CW-N23.\n\n'REFUTED-AT-HEAD, no repair owed' and 'HOLDS-BUT-NOT-THIS-DROPLET' are HONEST verdicts here and are STRONGLY PREFERRED to laundering an unattributable grade into a pass. Do not manufacture a pass and do not manufacture a finding.\n\nRead CW-N2-FIX2.json IN FULL, then re-derive every citation in it against CURRENT bytes \u2014 coordinates in this cascade have drifted repeatedly and several records already carry unresolvable anchors. Run the node's oracle, python3 -B .claude/skills/cascade/node_test.py, and REPORT THE COUNT YOU OBSERVE; never carry a count forward from any record.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
-    "CW-N2-FIX2"
+    "CW-N2-FIX2",
+    "CW-N24"
   ],
   "paths": [],
   "crates": [],
@@ -29,5 +30,18 @@
   "target_id": "CW-N2-FIX2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE EXECUTED: python3 -B .claude/skills/cascade/node_test.py = 119/119 passed, exit 0 (record said 97; count re-derived, never carried forward). The named case 'both --context-block help strings advertise every accepted key' is registered at node_test.py:1983 and printed ok in the run.",
+      "ACCEPTANCE CLAUSE 1 (direction) SUPPORTED BY BYTES: node_test.py:1033-1049 reads node.py, requires the CB_KEYS assignment to be UNIQUELY locatable (node.py:126 is the sole line starting CB_KEYS), splices a probe key into a TEMP COPY after that line, and requires both create/anchor --help to advertise it. CB_HELP at node.py:133-135 is computed from CB_KEYS minus CB_GRAMMAR and is defined AFTER :126, so the splice reaches it. A correct hand-written six-key literal cannot carry the probe key, so the case goes RED - deterministic from the bytes.",
+      "LIMITATION, STATED NOT LAUNDERED: I did NOT re-execute the settling mutation. This persona holds Read+Bash only - no Edit, no Write - and HYLLA section 12 forbids shell-mediated file mutation, so no private-copy mutant could be materialised. Clause 1 is VERIFIED-BY-READING plus the builder's recorded execution (96/97 red, restored 97/97); it is NOT re-executed by this twin.",
+      "ACCEPTANCE CLAUSE 2 (GUARD) SUPPORTED: node_test.py:1013-1019 docstring states EXPECT_CB_HELP IS a second copy of the list and that a literal cannot distinguish derivation - both TRUE against node_test.py:1006-1007 and :1028-1029. node.py:121-125, the other half of the repair, claims a narrower key set REFUSES by name; verified at node.py:155-157 (die naming sorted(unknown)); and 'a whole-list rewrite is unperformable rather than lossy' verified by _parse_blocks reaching the replace path at node.py:362 alongside create :220 and anchor :237.",
+      "MINOR record fix landed: CW-N2.json objective now reads that no CB_KEYS constant existed and the accepted set was an inline literal - CW-N2.json:9. No owed edit.",
+      "ATTRIBUTION: the droplet's bytes ship in commit 5a5d367c (omnibus; git log -S CB_PROBE_KEY names it). Re-derived sizing for THIS droplet's hunks: prod_files 1, prod_symbols 0, prod_loc 3 changed in node.py (comment only), test_loc approx +21 in node_test.py. Planner sizing was 0/0/0/0 - drift REPORTED, not a finding (DL-241).",
+      "FINDING, MINOR, PRE-EXISTING NOT THIS DROPLET: node.py:120 begins with a dangling fragment carrying no subject, and node.py:117-119 is decision history which HYLLA section 8 bans in comments. git show 5a5d367c shows both lines as UNCHANGED CONTEXT, so they are CW-N2's bytes, not CW-N2-FIX2's. Owed as a separate sweep.",
+      "PROCESS: no shell-I/O 'auto mode' directive was received this session - ABSENT. All file reads went through Read; Bash used only to run node_test.py, node.py --help, git (read-only) and grep. No cargo. No source edits."
+    ],
+    "ts": "2026-09-03"
+  }
 }

@@ -1,7 +1,7 @@
 {
   "id": "FE-3-build-qa-proof-r2",
   "cascade": "ECR",
-  "parent": "FE-3",
+  "parent": "ECR",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "DL-213 droplet QA. Grade FE-3 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. AND CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it, and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "FE-3"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

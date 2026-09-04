@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "CW-N18",
-    "CW-SEAL"
+    "CW-SEAL",
+    "CW-N18-build-qa-proof"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",

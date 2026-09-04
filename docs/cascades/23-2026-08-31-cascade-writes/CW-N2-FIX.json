@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "CW-N2",
-    "CW-N11"
+    "CW-N11",
+    "CW-N1-FIX2"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",
@@ -46,6 +47,11 @@
       "ts": "2026-08-31",
       "author": "builder",
       "body": "COORDINATE CORRECTION to my own outcome evidence, re-derived from real bytes after the final revert. Derivation: comment node.py:114-117, CB_GRAMMAR node.py:118, CB_HELP node.py:119-121 (NOT 113-121). Sanctioned flags: create node.py:659, anchor node.py:666-667 (NOT 650/657-658). Accepted set CB_KEYS node.py:112; _parse_blocks node.py:124-150. Test: EXPECT_CB_HELP node_test.py:360-361, help_advertises_every_accepted_context_block_key node_test.py:364-390 (NOT 357-386); ANCHOR_REF node_test.py:193; replaced comment node_test.py:189-192, and 'cannot drift out of its own range' now returns ZERO hits in node_test.py."
+    },
+    {
+      "ts": "2026-09-04T00:53:15Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (node_test.py 119/119 exit 0, attachment ABSENT), record self-landed by the proof persona and checked against its report. The falsification twin had already REFUTED and its findings live in CW-N2-FIX2/FIX3; this node stays complete as the KEPT round."
     }
   ],
   "outcome": {

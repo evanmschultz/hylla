@@ -10,7 +10,9 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B5a-2"
+    "MV-B5a-2",
+    "MV-B5a-build-qa-falsification",
+    "MV-B5a-2-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs"

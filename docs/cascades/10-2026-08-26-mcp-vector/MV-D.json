@@ -10,7 +10,12 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "MV-V-h7"
+    "MV-B1b2-build-qa-falsification-r2",
+    "MV-B1b-build-qa-proof-r2",
+    "MV-V-e-build-qa-proof-r2",
+    "MV-V-h19-build-qa-proof",
+    "MV-V-h23-build-qa-falsification",
+    "MV-V-h23-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs",

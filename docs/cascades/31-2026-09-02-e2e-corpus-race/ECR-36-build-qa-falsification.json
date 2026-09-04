@@ -1,0 +1,39 @@
+{
+  "id": "ECR-36-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ECR-36 build-QA falsification",
+  "objective": "Grade ECR-36 (settings.db read paths routed through execute_with_lock_retry) against its record. Falsification: find a read on the settings connection outside the helper; confirm the lock-holder test cannot pass with the retry removed (re-execute the builder's falsifier capture from docs/evidence); confirm no new PRAGMA and no unrelated error family retried. RISKY: declare the Opus fallback in line one if Sol is unavailable.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "ECR-36"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/util.rs",
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; rg -n 'conn\\.(query|prepare|execute)\\(' crates/hylla-settings/src (every hit inside execute_with_lock_retry or enumerated in the report)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-36",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

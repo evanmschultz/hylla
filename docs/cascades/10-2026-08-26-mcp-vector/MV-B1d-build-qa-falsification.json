@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B1d"
+    "MV-B1d",
+    "MV-B1d-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

@@ -9,7 +9,9 @@
   "objective": "ECR-8 changed the kanban spec so a failing reseed subprocess no longer has its stderr discarded by stdio ignore. The builder reported observing BOTH arms against a real cargo failure at exit 101 rather than a stubbed throw. Verify that the claim is supported by re-deriving it, not by reading the report.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-8"
+  ],
   "paths": [
     "app/tests/e2e/kanban.spec.ts"
   ],

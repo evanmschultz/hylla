@@ -9,7 +9,9 @@
   "objective": "SPLIT OUT OF FE-2, WHICH WAS FORBIDDEN FROM WIDENING SCOPE. FOUND BY THE BUILDER AND RE-DERIVED AT THE BYTES BY THE ORCHESTRATOR. The harness UPSERT arm of the e2e Tauri mock throws an Error OBJECT on a non-ok response. The IPC boundary cannot carry that: transport.ts keeps a STRING cause VERBATIM and replaces EVERY OTHER SHAPE with a generic message, and the real command is Result<bool, String>, so an Err can only ever cross as a string. The consequence is NOT blindness -- the arm does reject, so a failed upsert is still surfaced -- but the surfaced message is GENERIC rather than the real cause. So a spec failing on the upsert leg reports that invoke failed and NOT why, which is the difference between a diagnosable failure and a hunt. THIS IS THE SAME DEFECT CLASS FE-2 JUST CLOSED ON THE DELETE ARM, one line above it, and it is why that repair had to be corrected mid-flight: mirroring this arm literally is what produced the wrong shape. A mock whose rejection shape production cannot produce is unfaithful even when it rejects. RE-DERIVE the coordinates.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "FE-2"
+  ],
   "paths": [
     "app/tests/e2e/settings-harness.spec.ts"
   ],

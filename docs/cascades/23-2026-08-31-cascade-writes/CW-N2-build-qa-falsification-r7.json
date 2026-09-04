@@ -21,7 +21,8 @@
     "CW-N3",
     "CW-N11-build-qa-proof",
     "CW-N10-build-qa-proof",
-    "CW-N1-build-qa-falsification-r7"
+    "CW-N1-build-qa-falsification-r7",
+    "CW-N24"
   ],
   "paths": [],
   "crates": [],

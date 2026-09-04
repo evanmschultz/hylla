@@ -786,8 +786,9 @@ impl AuditDb {
     /// persisted column, so no stored content can surface through its errors;
     /// lineage is read back only via [`AuditDb::admission_by_capability_hash`].
     ///
-    /// No depth ceiling is applied: `depth` is stored data and the budget is
-    /// DECLARED per definition (HYLLA §1).
+    /// No depth ceiling is applied: `depth` is stored data, and a ceiling would
+    /// belong to the per-definition declaration (HYLLA §1) — none is declared or
+    /// enforced at HEAD, here or elsewhere.
     ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;

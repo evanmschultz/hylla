@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-20"
+    "ECR-20",
+    "ECR-2"
   ],
   "paths": [
     "app/tests/e2e/graph-data.spec.ts",

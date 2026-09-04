@@ -9,7 +9,9 @@
   "objective": "Cross-family falsification of MV-V-b's shipped bytes.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-V-b-build-qa-proof-r2"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

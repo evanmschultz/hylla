@@ -13,7 +13,8 @@
     "MV-B4-e1",
     "MV-B4-b",
     "MV-B4-P0",
-    "MV-B4-e1a"
+    "MV-B4-e1a",
+    "MV-B4-e1a-build-qa-proof-r2"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs",

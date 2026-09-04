@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-D-b3a"
+    "MV-D-b3a",
+    "MV-D-b3a-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-test-support/src/fixtures.rs"

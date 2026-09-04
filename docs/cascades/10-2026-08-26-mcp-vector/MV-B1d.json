@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B1c"
+    "MV-B1c",
+    "MV-B1c-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-V-b"
+    "MV-V-b",
+    "MV-V-b-build-qa-falsification-r2"
   ],
   "paths": [
     "crates/hylla-mcp/src/registry.rs",

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "MV-V-a2"
+    "MV-V-a2",
+    "MV-V-a2-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/search.rs"

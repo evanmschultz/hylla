@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA round TWO (proof): SRC-6 after the round-one repair",
   "objective": "ROUND TWO OF TWO under DL-237 - the last plan-QA round; open items after this are fixed during build. Grade SRC-6 as repaired by its plan-repair comments. Every round-one finding (SRC-6-plan-qa-proof.json and SRC-6-plan-qa-falsification.json outcomes) must be dispositioned CLOSED in the graded field (quote the clause) or OPEN. Byte-verify the repair's new coordinates and claims with commands and exit codes. ",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,12 @@
   "target_id": "SRC-6",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "13/13 round-one findings CLOSED in graded fields, each quoted; coordinates re-derived at bd8b3dca: lib.rs variants :357/:365/:375, re-export :50, TOML class empty (rg exit 1), content_runtime.rs :472/:493, api.rs:1884, fixtures.rs :265/:305/:312, hylla.rs:551 auth_mode none, providers.rs:355 sole provider parse, :793 render lock, layers.rs:180-191 scalars only, cascade.rs:39/:55, ingest.rs:37-39/:113, secrets.rs absent, SRC-7 blocked_by SRC-6",
+      "MINOR-1 acceptance[3] 'single production parse site' is true only scoped to the provider field - harness-side callers at hylla-settings harness.rs:443, migrate.rs:577, hylla-runtime lib.rs:75 share EnvVarName::parse; the chain change must not alter its single-name signature. MINOR-2 acceptance[4] should say the scanner ADDS the chain key and keeps the key_env_var literal (harness ApiConfig field of that name is live). MINOR-3 acceptance[0]'s seam list does not name the new typed legacy refusal (no unknown-key rejection exists in the resolver) - absorb into the resolver seam explicitly. Sizing 0/0/0/0 correct by construction (no children yet)"
+    ],
+    "ts": "2026-09-04T00:35:42Z"
+  }
 }

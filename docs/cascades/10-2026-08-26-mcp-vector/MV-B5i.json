@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MV-B5f",
-    "MV-B5d"
+    "MV-B5d",
+    "MV-B5f-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs",

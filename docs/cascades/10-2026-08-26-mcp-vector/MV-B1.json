@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MV-D-d",
-    "MV-SEAL"
+    "MV-SEAL",
+    "MV-D-d-build-qa-falsification-r2"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N21"
+    "CW-N21",
+    "CW-N24"
   ],
   "paths": [],
   "crates": [],
@@ -22,7 +23,9 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py (full count, exit code on its own line); python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes"
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

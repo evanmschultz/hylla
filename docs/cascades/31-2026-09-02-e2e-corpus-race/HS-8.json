@@ -1,7 +1,7 @@
 {
   "id": "HS-8",
   "cascade": "HS",
-  "parent": "HS",
+  "parent": "ECR",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N19"
+    "CW-N19",
+    "CW-GATE-LOCK"
   ],
   "paths": [],
   "crates": [],

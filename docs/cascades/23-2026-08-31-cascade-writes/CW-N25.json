@@ -10,7 +10,21 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N24-build-qa-proof"
+    "CW-N24-build-qa-proof",
+    "CW-N2-build-qa-falsification-r7",
+    "CW-N3-build-qa-falsification-r5",
+    "CW-N10-build-qa-falsification-r3",
+    "CW-N11-build-qa-falsification-r6",
+    "CW-N12-build-qa-falsification-r6",
+    "CW-N1-FIX-build-qa-proof",
+    "CW-N1-FIX2-build-qa-proof",
+    "CW-N2-FIX-build-qa-proof",
+    "CW-N2-FIX2-build-qa-proof",
+    "CW-N2-FIX3-build-qa-proof",
+    "CW-N21-build-qa-proof",
+    "CW-N22-build-qa-proof",
+    "CW-N23-build-qa-falsification-r2",
+    "CW-N24-build-qa-falsification"
   ],
   "paths": [
     ".claude/skills/cascade/node_test.py"

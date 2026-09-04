@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "ECR-9"
+    "ECR-9",
+    "ECR-8-build-qa-proof"
   ],
   "paths": [
     "app/tests/e2e/kanban.spec.ts",

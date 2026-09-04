@@ -9,7 +9,9 @@
   "objective": "AN OVER-PERMISSIVE HOLE ON THE CAPABILITY BOUNDARY, FOUND BY A CROSS-FAMILY SOL LENS AND CONFIRMED BY RUNTIME PROBES. THIS IS THE DIRECTION THAT MATTERS: a gated command can be WRONGLY PERMITTED, and HYLLA.md section 6 says this boundary must fail CLOSED. The defect is in bytes I landed as CW-GATE-DATA. The shell supports two coproc forms: the UNNAMED coproc command, where the next word IS the command, and the NAMED coproc NAME compound-command, where that word is DATA. subagent_gate.py:1670-1671 recognises the named form ONLY when the body opens with a token in COMPOUND_OPENERS, and COMPOUND_OPENERS at :1547 is exactly the two-element set of open-paren and open-brace. BUT BASH ALSO ACCEPTS KEYWORD-LED COMPOUND BODIES -- if, while, for, case, until, select. In those named forms the walker yields the COPROCESS NAME as a command and CLOSES command position, so a gated command sitting in the initial clause of the keyword-led body is no longer seen in command position and escapes the check. THE SAME INCOMPLETE OPENER RULE AFFECTS CORRECTLY GROUPED function, which shares the KEYWORDS_NAME_THEN_COMMAND branch at :1534. What SURVIVED the lens and must not be re-litigated: the four-partition union is intact and disjoint at 9+2+5+5 = 21 words, its independent literal and equality checks are real, and time is deliberately handled as a wrapper elsewhere. RE-DERIVE every coordinate.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-GATE-ARM"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
     ".claude/hooks/subagent_gate_test.py"

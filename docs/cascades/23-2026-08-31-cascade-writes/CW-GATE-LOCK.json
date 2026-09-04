@@ -9,7 +9,10 @@
   "objective": "FOUND BY THE CW-GATE BUILD-QA PROOF LENS AND CONFIRMED BY THE ORCHESTRATOR. The write gate's SHELL_KEYWORDS is now DERIVED from four named classes. The property that matters is that the union still equals the original 21 reserved words -- a word dropped from all four classes would stop being treated as a keyword and would instead be YIELDED AS A COMMAND WORD, silently changing classification on the security boundary. THAT PROPERTY IS LOCKED BY NOTHING. The existing partition test compares the classes against the DERIVED union, which is TAUTOLOGICAL: drop a word from every class and it vanishes from the union too, so the assertion still passes. Only its disjointness half has teeth. The property has been verified BY HAND twice -- by the lens and by the orchestrator, both against git show of the pre-change literal -- and by no test. A hand check does not survive the next edit. RE-DERIVE the coordinates.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-GATE-DATA",
+    "CW-GATE-DATA-build-qa-proof"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate_test.py"
   ],

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B4-e4b"
+    "MV-B4-e4b",
+    "MV-B4-e4b-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

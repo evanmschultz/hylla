@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-B5k"
+    "MV-B5k",
+    "MV-B5k-build-qa-proof"
   ],
   "paths": [
     "xtask/src/main.rs"

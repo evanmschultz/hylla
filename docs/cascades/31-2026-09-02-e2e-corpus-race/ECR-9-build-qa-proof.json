@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-11"
+    "ECR-11",
+    "ECR-9",
+    "ECR-12"
   ],
   "paths": [
     "app/tests/global-setup.ts"

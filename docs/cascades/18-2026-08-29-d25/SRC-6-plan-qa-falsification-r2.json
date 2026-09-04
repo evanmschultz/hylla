@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA round TWO (falsification): SRC-6 after the round-one repair",
   "objective": "ROUND TWO OF TWO under DL-237 - the last plan-QA round; open items after this are fixed during build. Grade SRC-6 as repaired by its plan-repair comments. Every round-one finding (SRC-6-plan-qa-proof.json and SRC-6-plan-qa-falsification.json outcomes) must be dispositioned CLOSED in the graded field (quote the clause) or OPEN. Byte-verify the repair's new coordinates and claims with commands and exit codes. Declare the Opus fallback first. Attack the REPAIR: a new clause that is unfalsifiable or whose falsifier mutates a test; a guard that is a second oracle (DL-242); an inventory still missing a consumer (rg with exit codes over crates/ and app/); a blocked_by edge added that orders nothing; an escalation option list that is still mis-framed.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": true,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,13 @@
   "target_id": "SRC-6",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK on a RISKY plan node; cross-family lens NOT obtained",
+      "N1 BLOCKING: a second scanner keyed on the old literal - providers.rs:938-944 DECLARATION_MARKERS carries key_env_var and drives every_declared_name_the_source_scan_finds_still_parses (:1016-1033); after the rename it matches nothing and stays green (per-root assertion satisfied by the other markers); the scan takes the first quoted string so it cannot range over an array. N2 BLOCKING: content_runtime.rs:328-332 map_err(|_| ApiKeyEnvVarUnset{var}) discards the resolver's typed refusal (SRC-2's every-source-miss listing) and :60 still names the old field in operator-facing text; no clause covers the production consumer's refusal shape",
+      "N3 MAJOR acceptance[3] samples position 2 rather than ranging over every index; N4 MAJOR acceptance[5] names the wrong arm (ProviderKeyEnvForbidden fires only for auth_mode none) and leaves the both-fields-present case unspecified; N5 MAJOR acceptance[4] reddens a correct defence-in-depth fix that keeps both names and pins :305; N6 MAJOR the harness-side field is spelled identically (hylla-harness/src/profile.rs:81 pub key_env_var) - a textual rename crosses lanes silently; N7/N8/N9 MINOR. Round-one: 8/10 closed, BLOCKING-2/3 partly"
+    ],
+    "ts": "2026-09-04T00:40:34Z"
+  }
 }

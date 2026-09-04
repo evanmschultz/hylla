@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "CW-N23"
+    "CW-N23",
+    "CW-N23-build-qa-proof"
   ],
   "paths": [
     ".claude/skills/cascade/node_test.py"

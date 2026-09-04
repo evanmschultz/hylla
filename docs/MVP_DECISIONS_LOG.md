@@ -11600,3 +11600,36 @@ to live.
 
 *Falsifiable: a shape-based refusal over `argv` landing without a superseding ruling; a docstring in
 `hylla-settings` claiming no code path persists a key value; the new argv lock `#[ignore]`d.*
+
+## DL-290 · A COMMAND secret source is STORED AS DECLARED and WARNED AT THE POINT OF DECLARATION — never content-screened, never refused by kind (dev-ruled 2026-09-03, option 2)
+
+**THE ESCALATION.** `D25-SRC` (`docs/cascades/18-2026-08-29-d25/D25-SRC.json:9`) declares secret
+resolution as an ORDERED LIST of user-declared source KINDS — `env` by name; `command`, an argv that
+prints the secret to stdout (1Password, `pass`, Bitwarden, Vault, …). A command source's argv is USER
+CONTENT PERSISTED VERBATIM in `settings.db`, so `["echo", "<the key>"]` is a credential on disk by the
+same route DL-289 already ruled on for ordinary harness `argv`. `SRC-7` raised it as a question rather
+than a recommendation, with the guard it tensions quoted: `D25-SRC.json:32` *"Hylla chooses no order
+and no default source beyond a shipped DEFINITION the user can edit"*.
+
+**THE THREE OPTIONS, with costs.** (1) Shape-scan the command argv and refuse — FORECLOSED by DL-289
+unless superseded: a compiled guess at what a secret looks like over the user's own declaration.
+(2) Store as declared; put the warning where the declaration is TYPED — the settings-layer docstring,
+the FE harness section, the shipped default definition — and add no mechanism. (3) Refuse the
+`command` KIND at the settings layer so it is config-file-only — value-free, but Hylla then chooses
+WHICH KINDS are available on WHICH SURFACE, a compiled restriction of the same family as choosing an
+order; `:32`'s own refuter ("a source kind a declaration cannot disable") does not literally catch it,
+its operative sentence does.
+
+**RULED: (2).** Consistent with DL-289 and with §1's first rule: the env refusal exists because an env
+VALUE has a designated other home; a command's argv has none, and a user who writes a literal into it
+has declared exactly that. **Consequences, owned by `SRC-7`:** the command-source guard becomes a
+DOCUMENTATION guard — every surface where a command source is declared carries the sentence *"stored
+as declared; a literal typed here is persisted in plaintext"* (settings-layer rustdoc on the source
+type, the FE declaration field, the shipped definition comment), and NO scanner, NO kind refusal.
+The SRC-7 on-disk lock stays scoped to the `env` kind. **What this does NOT do:** it does not make any
+"no route persists a key" claim true — ordinary `argv` (DL-289) and command argv are equivalent open
+routes, and every docstring must say so rather than the reverse.
+
+*Falsifiable: a compiled refusal of the `command` kind on any surface; a shape-based screen over a
+command argv; a declaration surface for a command source with no plaintext warning at the point of
+entry; a `hylla-settings` docstring claiming the secret-source route is value-free.*

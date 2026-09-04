@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "CW-SEAL"
+    "CW-SEAL",
+    "CW-N1-FIX"
   ],
   "paths": [
     ".claude/skills/cascade/node_test.py"

@@ -9,7 +9,9 @@
   "objective": "ECR-11 unified the two seed sites into one runSeeder, set an explicit per-stream capture limit, and made truncation announce itself. The builder derived the Node default BY EXECUTION (1048576 bytes per stream, child SIGTERMed at overflow so the exit code is lost too), showed the final compiler error vanishing with no notice on the old shape, and showed it present plus an explicit truncation notice on the new one at 12 MiB. Verify by re-deriving, not by reading the report.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-11"
+  ],
   "paths": [
     "app/tests/global-setup.ts",
     "app/tests/e2e/kanban.spec.ts"

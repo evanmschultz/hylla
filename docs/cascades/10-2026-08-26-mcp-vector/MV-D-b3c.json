@@ -12,7 +12,9 @@
   "blocked_by": [
     "MV-D-b3b",
     "MV-B4-e4",
-    "MV-B4-e4d"
+    "MV-B4-e4d",
+    "MV-B4-e4d-build-qa-falsification",
+    "MV-D-b3b-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-test-support/src/fixtures.rs",

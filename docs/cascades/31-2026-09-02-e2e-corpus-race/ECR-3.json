@@ -9,7 +9,9 @@
   "objective": "THE ACCEPTANCE CLAUSE CANNOT FAIL FOR THE REASON IT STATES. artifacts.spec.ts claims the seeded fixture AND the spec's own provisioned artifact BOTH list, and a comment restates that the picker must show every tracked artifact and NOT A SUBSET. No assertion checks either identity. The only oracles are a not-zero-rows check and toBeGreaterThanOrEqual(2). CONCRETE COUNTEREXAMPLE IN THE REAL CORPUS STATE, which now holds three artifacts: a picker that renders graph-e2e-growth and artifacts-e2e-scope while OMITTING the seeded fixture yields rowCount 2 and the spec passes GREEN while both the acceptance clause and the not-a-subset claim are FALSE. This is the count-versus-identity defect, a sibling of the substring-match and enumerate-instead-of-range failures already recorded against this project: the check samples a PROPERTY OF THE SET while claiming a property of its MEMBERS. THE FIX IS ONE CALL AWAY AND ECR-1 ITSELF PUT IT IN REACH by adding the request fixture to this test, and app/tests/e2e/corpus-scope.ts ALREADY DEMONSTRATES THE PATTERN of comparing rendered identities against the backend. This is inherited weakness, but ECR-1 rewrote the comment and minted the clause, so HYLLA section 8's new-and-touched-material-conforms-NOW rule makes it owed.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-1-build-qa-proof"
+  ],
   "paths": [
     "app/tests/e2e/artifacts.spec.ts"
   ],

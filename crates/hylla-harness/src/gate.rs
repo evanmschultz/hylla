@@ -1822,10 +1822,9 @@ mod tests {
     /// Ordered because [`AuthorityAdmission::admits`] looks the TARGET up: "source's
     /// value on target" and "target's value on source" are different lookups, and a
     /// fixture that only ever makes one arg the source leaves that arg's value
-    /// never presented elsewhere. Such a value reaches `mint.json` verbatim under
-    /// another arg's name, which is the credential consequence the exemption exists
-    /// to bound. [`FREE_TEXT_ARG`] joins the target axis because it is pinned by
-    /// NOTHING, so any admission there is a value the overlay never fixed.
+    /// never presented elsewhere. [`FREE_TEXT_ARG`] joins the target axis because
+    /// it is pinned by NOTHING, so any admission there is a value the overlay
+    /// never fixed.
     ///
     /// The pinned SET comes from [`producer_overlays`]: the Pair shape is where a
     /// target arg is genuinely ABSENT, and a fallback lookup is invisible to every
@@ -1932,8 +1931,7 @@ mod tests {
     ///
     /// The arg conjunct needs the negative side or it is untested: an
     /// authority-only axis never presents a site that must be refused, and
-    /// [`authority_upstream`] declares [`FREE_TEXT_ARG`] free, so a pin there
-    /// would carry caller payload into `mint.json` verbatim.
+    /// [`authority_upstream`] declares [`FREE_TEXT_ARG`] free.
     ///
     /// Three independent narrowings, so none can be dropped silently. DECLARED:
     /// the overlay declares the shape itself, so a non-string pin never becomes
@@ -1942,7 +1940,7 @@ mod tests {
     /// pin is still refused. CROSS-ARG: [`overlay_with`]'s decoy pins a SECOND
     /// authority arg to a DIFFERENT string, and presenting that string on this
     /// arg must be refused — a lookup keyed by the tool's value SET rather than
-    /// by `(arg, value)` admits it, and the value reaches `mint.json` verbatim.
+    /// by `(arg, value)` admits it.
     #[test]
     fn exemption_admits_only_a_string_valued_pinned_authority_arg() {
         let candidates = admission_candidates();

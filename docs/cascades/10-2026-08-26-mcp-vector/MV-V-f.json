@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-V-d"
+    "MV-V-d",
+    "MV-V-d-build-qa-falsification"
   ],
   "paths": [
     "packaging/lagom/enrichment.toml"

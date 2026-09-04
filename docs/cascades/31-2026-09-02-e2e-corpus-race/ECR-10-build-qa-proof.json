@@ -1,7 +1,7 @@
 {
   "id": "ECR-10-build-qa-proof",
   "cascade": "ECR",
-  "parent": "ECR-10",
+  "parent": "ECR",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "DL-213 droplet QA. Grade ECR-10 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. Read the target node record first, then the bytes.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-10"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

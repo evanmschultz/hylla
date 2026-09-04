@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the audit schema docstring stops claiming a depth ceiling is enforced at admission",
   "objective": "ONE SEAM, FIVE SITES: every sentence in the tree that says a spawn-lineage depth ceiling exists, is declared, or is enforced, when at HEAD no SpawnBudget type exists (rg 'SpawnBudget' over the whole tree returns comment-only hits: hylla-audit/src/migrate.rs:141, hylla-workflow/src/engine.rs:548, hylla-workflow/src/lineage.rs:12 and :35), WorkflowDefinition carries no budget field (hylla-workflow/src/def.rs, four fields id/name/schema_version/graph), and admit compares record.depth against nothing (RE-DERIVE all coordinates). SITE 1, the D25-A2e successor clause: crates/hylla-audit/src/model.rs AdmissionRecord.depth docstring currently says hylla-runtime's admit mints depth 0 - admit is READ-ONLY (its own doc says opens no run) and the only writer is mint_root_admission (depth: 0 at its construction site); replace the clause with: the only writer, mint_root_admission, sets depth 0, and hylla-runtime's admit compares this value against nothing. SITE 2: crates/hylla-audit/src/migrate.rs near :139-142, the clause that the ceiling is DECLARED per definition (SpawnBudget) and enforced at admission, never by this schema. SITE 3: crates/hylla-audit/src/lib.rs near :789-790, 'the budget is DECLARED per definition' - asserts a declaration channel that does not exist. SITE 4: crates/hylla-workflow/src/lineage.rs :12 ('the DECLARED SpawnBudget is checked against') and :35 ('SpawnBudget.max_depth is the only limit and lives in the definition'). SITE 5: crates/hylla-workflow/src/engine.rs :548 ('makes the DECLARED SpawnBudget unenforceable' - presupposes it exists). Make each TRUE in the terms model.rs now uses: a ceiling belongs to the per-definition declaration; none is declared or enforced today; cite an enforcement site only once its bytes exist. Doc-comment lines only; zero executable change; no compiled bound; no history in comments (no date, round, DL number as narrative, prior wording). The repair class that failed A2e - naming a function that does not do the thing - is the thing to avoid: every function you name must be shown by rg to do exactly what the sentence says. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-A2e-build-qa-proof",
@@ -54,6 +54,16 @@
       "ts": "2026-09-04T00:01:55Z",
       "author": "orchestrator",
       "body": "WIDENED from one site to five after D25-A2e's twins: the falsification lens refuted A2e on the admit-mints-depth attribution (MAJOR; the proof lens graded the same fact MINOR - one lens refuting IS the verdict) and both lenses surfaced further sites carrying the same nonexistent-budget framing (audit lib.rs near :789, workflow lineage.rs :12/:35, engine.rs :548). Still one seam: the claim that a spawn-depth ceiling is declared or enforced. Two crates named because the sentence lives in both; suites run per crate."
+    },
+    {
+      "ts": "2026-09-04T00:38:00Z",
+      "author": "orchestrator",
+      "body": "BUILDER RETURNED (audited: Edits only on the five named files, cargo only -p hylla-audit and -p hylla-workflow, git read-only, one denied scratch redirect). +19/-13 comment lines only (orchestrator filter: zero non-comment changed lines). SpawnBudget absent from crates/ app/ xtask/ (rg exit 1, orchestrator re-run). Attribution: mint_root_admission sets depth 0 at admission.rs:73 and is the only mint (AdmissionRecord literal sites: :68 mint, lib.rs:883 hydrate, two cfg(test)); admit :225-277 reads no depth; WorkflowDefinition def.rs:42-51 four fields. Suites 37/37 and 214/214 before and after. clippy 0 fmt 0. Reading-falsifier stated with two re-run commands. Attachment PRESENT and REFUSED. OUT-OF-SCOPE OBSERVATIONS routed to the twins: lineage.rs:27 (max_total_spawns ledger that does not exist) and :71-73 (max_depth = 64 declaration channel). Twins dispatched."
+    },
+    {
+      "ts": "2026-09-04T00:51:35Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: both lenses REFUTED (proof: lineage.rs:27-28 unranged; falsification: the same two lineage.rs sites plus engine.rs:543-550 unenforced-refusal framing, migrate.rs:140-142 overbroad universal, lib.rs:787 false 'only'). One lens refuting IS the verdict. WORK KEPT: the five doc hunks are correct as far as they reach (SpawnBudget gone from every production tree, rg exit 1; admit() never reads depth, verified). Successor D25-A2g owns the five residual sites. Both suites green, attachment refused/absent."
     }
   ],
   "outcome": null

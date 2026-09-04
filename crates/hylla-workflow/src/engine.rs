@@ -545,7 +545,8 @@ pub enum EngineError {
     /// alternative is treating it as a new top-level run at depth 0, which is
     /// exactly the containment hole: a Hylla-spawned agent shelling
     /// `hylla workflow run` gets a fresh process, and silently restarting the
-    /// chain makes the DECLARED `SpawnBudget` unenforceable. NOT a depth limit —
+    /// chain would defeat any per-definition ceiling a declaration adds, and
+    /// none is declared or enforced at HEAD. NOT a depth limit —
     /// no bound is compiled in (HYLLA.md §1); this reports ABSENT lineage.
     ///
     /// [`SpawnLineage`]: crate::lineage::SpawnLineage

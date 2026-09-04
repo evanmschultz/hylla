@@ -9,7 +9,9 @@
   "objective": "THE FLOOR I PRESCRIBED INVERTS THE GUARD. checked > 0 makes the test green only if the seam CONTAINS a vocabulary word, so an author who complies perfectly and writes seam prose with NO universal quantifiers -- the end state this guard exists to produce -- turns it RED. SUCCESS CONDITION EQUALS FAILURE CONDITION. MEASURED, NOT ARGUED: changing one word at lib.rs:2024 from \"is specified by the rows\" to \"is fixed by the rows\", an information-preserving and still-true edit, turns the guard RED with \"no sentence in the seam carries a quantifier, so the licence assertion never ran and this guard checked nothing\". Reverted, tree clean. Worse, the single sentence propping the floor up uses `specified` as a PASSIVE VERB rather than a quantifier, and is licensed by CO-OCCURRENCE for an unrelated reason -- it backticks the tables because it is POINTING AT THEM, which is verbatim the seam own declared residual. So the floor rests entirely on the residual it was supposed to shore up. AND THE POSITIVE CONTROL IS HALF A CONTROL. Its input carries ZERO BACKTICKS, so it exercises the strip only where every non-empty implementation agrees. MEASURED: replacing the strip body with a TRUNCATING implementation that keeps only text before the FIRST backtick passes ALL 484 TESTS. A control that survives that is not a control. THE SHAPE OF THE FIX, and the builder should weigh it rather than take it as prescription: LIVENESS BELONGS ON FIXTURES, NOT ON THE LIVE SEAM TEXT. A dedicated fixture can prove the licence machinery still decides, deterministically and without depending on what the seam happens to say this week; the live seam then only needs its INPUT floored, which paragraphs.len() already does. Whatever is chosen, the two observables in the acceptance array must both hold.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-D"
+  ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"
   ],

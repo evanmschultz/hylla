@@ -137,9 +137,10 @@ COMMIT;
 ///   are DISTINCT domains — the parent workflow run vs the parent AGENT audit run
 ///   that reached the trigger surface (§14.2.1 Primitive 1).
 /// - `depth` = STORED lineage data. **No bound, maximum, or default is compiled
-///   in** — HYLLA §1 hardcodes-nothing; the ceiling is DECLARED per definition
-///   (`SpawnBudget`) and enforced at admission, never by this schema. `MAX_NESTING`
-///   in the DAG-shape validator constrains ONE definition's graph, not recursion.
+///   in** — HYLLA §1 hardcodes-nothing; a ceiling would belong to the
+///   per-definition declaration, and no definition field carries one, so no
+///   ceiling is declared or enforced anywhere at HEAD. `MAX_NESTING` in the
+///   DAG-shape validator constrains ONE definition's graph, not recursion.
 /// - `definition_ancestry` = JSON array of definition ids, appended EXACTLY ONCE
 ///   per workflow admission. `json_valid` CHECK rejects malformed text at the
 ///   storage layer so a reader never has to trust the column's shape.

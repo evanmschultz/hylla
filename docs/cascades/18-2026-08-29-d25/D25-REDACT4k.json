@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no gate.rs test docstring states an unfixtured consequence, and the negative leg has a mutation proof",
   "objective": "SUCCESSOR TO D25-REDACT4j (complete). Both 4j lenses left the same out-of-region class standing in crates/hylla-harness/src/gate.rs test module: three docstrings (near :1825-1827, :1936, :1945 - RE-DERIVE) state in the INDICATIVE that a value admitted under another arg's name reaches mint.json verbatim. At HEAD it does not: admits is an exact (tool,arg) lookup, so the value is a free-form site and reject_free_form_values refuses before File::create. The only on-disk fixture (authority_arg_name_alone_admits_nothing_to_disk) covers the cross-TOOL and wrong-VALUE shapes, not cross-ARG. RULE, same as 4j: delete each consequence sentence or back it with a fixture; if you add the cross-ARG on-disk fixture, it is the one new assertion and it must be RED under a production mutation that admits by (arg,value) ignoring the tool. SECOND ITEM, a validation gap not a code change: the cross-tool NEGATIVE leg of each_tools_pins_are_harvested_under_its_own_tool (a pin refused on every other tool) has no mutation proof - add a falsifier that files every pin under every tool key (production from_overlay) and observe RED at that leg's message. THIRD: the guard rg must match the backticked spelling (mint.json inside backticks) - use a pattern with an optional backtick. FOURTH: the \u00a78 history at :2642-2643 (before WFAUTH-3 ...) is D25-S8-GATE's; leave it, but do not add any. Zero production bytes. NEVER print a credential. Captures taken after the last edit, opening with git diff -U0 and ending with numstat. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-REDACT4j-build-qa-proof",
@@ -40,5 +40,13 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result, audited against bytes: +5 -7 in crates/hylla-harness/src/gate.rs, every hunk past mod tests (:1175), zero production bytes, no new test (the cross-arg on-disk fixture was NOT added because HEAD contradicts the deleted claim: admits() :361-369 is an exact (tool,arg) lookup so a cross-arg value is a free-form site refused before File::create). Attachment PRESENT and REFUSED (MCP-instructions envelope of the first tool result).",
+      "NEGATIVE-LEG FALSIFIER, two variants, both preserved: docs/evidence/D25_REDACT4K_FALSIFIER_EVERY_KEY_OVERWRITE.txt reddens at the POSITIVE leg (gate.rs:1802, hylla_graph_edit pin on artifact_id dropped) -- collateral, not the leg under test; docs/evidence/D25_REDACT4K_FALSIFIER_EVERY_KEY.txt (additive or_insert leak) reddens at the NEGATIVE leg only (gate.rs:1815 mutated numbering, :1809 at HEAD: hylla_search pin on version_pin admitted for hylla_graph_edit which never pinned it), 210 passed 1 failed NEXTEST_EXIT=100. Structural observation carried in the report, no docstring added: a cross-tool leak on a SHARED arg is invisible per-tool-map; only the absent arg fires.",
+      "docs/evidence/D25_REDACT4K_BASELINE.txt: 211 passed 6 skipped NEXTEST_EXIT=0 on the final bytes, numstat 5 7 equals the tree; oracle each_tools_pins_are_harvested_under_its_own_tool PASS by name; CLIPPY_EXIT=0 FMT_EXIT=0. GUARD rg exit 0 with ONE survivor gate.rs:388, PRODUCTION (free_form_text_sites stated limit: rename/description/Constraint::Pattern are uninspected and remain a way text reaches mint.json) -- true by construction (:398 rename: _, :408), unfixtured, OUT OF THIS DROPLET'S ZERO-PRODUCTION SCOPE; routed to D25-S8-GATE/D25-REDACT4b's premise re-read. Section 8 history at :2639-2640 untouched (D25-S8-GATE)."
+    ],
+    "ts": "2026-09-04T00:53:15Z"
+  }
 }
