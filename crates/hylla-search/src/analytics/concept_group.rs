@@ -72,7 +72,7 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 }
 
 /// Lists every corpus concept as a [`ConceptGroup`] whose membership is FILTERED
-/// to the nodes reachable at a pinned authority (G14-B4b).
+/// to the nodes reachable at a pinned authority.
 ///
 /// Concept METADATA stays global — a `concept.Concept` node is corpus-scoped
 /// (ONE per slug, SPEC §1.1.18) and is listed regardless of `member_scope`, so

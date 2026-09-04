@@ -40,11 +40,16 @@ const IMPORT_HIT_SCORE: f32 = 1.0;
 /// OF that same pin ([`hydrate_endpoint`]), never at HEAD: the import-name match
 /// and the returned hit both read the row whose window straddles the pin, so a
 /// rename / eviction / in-flight GDD working edit at a later band can never leak
-/// its HEAD name into a pinned read. Both halves are locked by
+/// its HEAD name into a pinned read. The import-name half is locked by
 /// `imports_find_at_a_pin_reads_the_band_one_name_and_not_a_band_two_edge`, whose
 /// endpoint-node and edge windows move INDEPENDENTLY — either pin dropped alone
-/// turns it red, so neither can shadow the other. With `snapshot == None` the
-/// facet stays HEAD-resolved via `Storage::get_node`.
+/// turns it red, so neither can shadow the other. The RETURNED-HIT half owes a
+/// SEPARATE lock, because a path-derived id is shared across versions of one
+/// logical node and so survives a rename unchanged, leaving an id-only assertion
+/// blind to a HEAD-hydrated importer:
+/// `imports_find_at_a_pin_returns_the_hit_under_its_band_one_name_and_kind`
+/// renames the IMPORTER and asserts the hit's own `name`/`kind`. With
+/// `snapshot == None` the facet stays HEAD-resolved via `Storage::get_node`.
 ///
 /// For each matching edge this reads both endpoint nodes to confirm the
 /// target's display name and to build the returned [`SearchHit`] from the
@@ -547,6 +552,89 @@ mod tests {
                 .await
                 .is_empty(),
             "the band-2 name did not exist at band 1"
+        );
+    }
+
+    /// The pin governs what the returned HIT CARRIES, not merely which importers
+    /// come back. A path-derived [`NodeId`] is SHARED across versions of one
+    /// logical node, so an id-only assertion cannot distinguish the pinned row
+    /// from its HEAD successor: the importer here is renamed AND re-kinded at
+    /// band 2, making the hit's own `name`/`kind` the observable that separates
+    /// a pin-honoring importer hydration from a HEAD one.
+    #[tokio::test]
+    async fn imports_find_at_a_pin_returns_the_hit_under_its_band_one_name_and_kind() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let opened_at = |n: Node, s: Snapshot| Node {
+            version: SnapshotWindow::open(s),
+            ..n
+        };
+
+        let importer = opened_at(node(&artifact, "early.rs", "code.File", "early.rs"), c1);
+        let package = opened_at(node(&artifact, "pkg-glamour", "code.Import", "glamour"), c1);
+        let mut edge = imports_edge(scope.clone(), &importer, &package);
+        edge.version = SnapshotWindow::open(c1);
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), package],
+                edges: vec![edge],
+            })
+            .await
+            .expect("band 1 apply");
+
+        let renamed_importer = Node {
+            core: NodeCore {
+                name: "early2.rs".into(),
+                kind: "code.Module".into(),
+                ..importer.core.clone()
+            },
+            version: SnapshotWindow::open(c2),
+            enrichment: None,
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![renamed_importer],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("band 2 apply");
+
+        let head = imports_find(&storage, Some(&scope), "glamour", None)
+            .await
+            .expect("imports_find HEAD");
+        assert_eq!(head.items.len(), 1, "the band-1 edge is still open at HEAD");
+        assert_eq!(
+            (head.items[0].name.as_str(), head.items[0].kind.as_str()),
+            ("early2.rs", "code.Module"),
+            "control: the rename landed, so a HEAD-hydrated hit is distinguishable"
+        );
+
+        let pinned = imports_find(
+            &storage,
+            Some(&scope),
+            "glamour",
+            Some(SnapshotPredicate::at(c1)),
+        )
+        .await
+        .expect("imports_find pinned");
+        assert_eq!(pinned.items.len(), 1);
+        assert_eq!(
+            pinned.items[0].id, importer.core.id,
+            "one logical node, one path id across both bands"
+        );
+        assert_eq!(
+            (pinned.items[0].name.as_str(), pinned.items[0].kind.as_str()),
+            ("early.rs", "code.File"),
+            "the hit carries the row whose window straddles the pin, never the HEAD row"
         );
     }
 
