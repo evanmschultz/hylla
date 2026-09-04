@@ -1,0 +1,41 @@
+{
+  "id": "HS-11",
+  "cascade": "HS",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the harness_delete contention test asserts an observed retry",
+  "objective": "SUCCESSOR TO HS-8 (kept work), its declared residual. retry::tests::harness_delete_survives_a_real_second_connection_lock (crates/hylla-settings/src/retry.rs, on race_a_real_second_connection_lock) still asserts only that the row landed, so it passes at zero contention and against unwrapped code. Its write path is harness_delete in crates/hylla-settings/src/harness.rs, which HS-8's guard froze. Adopt the existing harness.rs _with_retry_observer pattern (harness_upsert_with_retry_observer ~:157) for harness_delete: private observer fn + no-op-defaulted public wrapper, move the test beside the others using the shared cfg(test) contention rig, release from inside on_retry on attempt 1, assert retries == 1. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE: harness_delete_retries_a_real_second_connection_lock asserts an observed retry count of 1 through the observer, an assertion that cannot pass without SQLITE_BUSY. FALSIFIER, RUN AND OBSERVE RED, mutating production: replace execute_with_lock_retry in harness_delete_with_retry_observer with a bare execute; the test reddens with the locked error. Restore.",
+    "GUARDS: no new pub item and no changed pub signature (the wrapper keeps harness_delete's signature); the HS-4 contract locks and DL-164 secret-name tests in harness.rs are untouched (their bytes identical in the diff); the old row-landed-only test is removed or converted, never left beside the new one; settings suite count unchanged or +0 stated; clippy --all-features, fmt clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 15,
+    "test_loc": 30,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (187 before; report after); cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. FALSIFIER above. SERIALIZER: hylla-settings mutated; after HS-8's twins; no agent may run settings, runtime, mcp, fe-api or cli suites meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
