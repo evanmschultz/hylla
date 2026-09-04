@@ -7,7 +7,7 @@
   "lens": null,
   "title": "CW-N25 build-QA falsification: can a count rot back in unseen",
   "objective": "CAN CW-N25 BE REFUTED? It removed three rotting count literals. The interesting question is not whether they are gone today but whether the CLASS is closed - a comment count rots the moment a case is added and nothing checks it, which is why these three were wrong in the first place.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N25-build-qa-proof"
