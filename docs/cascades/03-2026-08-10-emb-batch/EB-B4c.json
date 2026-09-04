@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the partition must be reported before the first request leaves the machine",
   "objective": "SPLIT OUT OF EB-B4, which carried three positive oracles where DL-241 allows one. THE SEAM: batch count and per-batch token totals are emitted BEFORE the first request is sent, not after the fact. Reporting after the fact is useless for the case that matters -- a run that never returns -- and NO SILENT CAPS requires the partition be observable at the moment it is decided. Ordering is the whole content of this oracle: a report emitted late satisfies a naive reading and defeats the purpose. Production bytes exist in EB-B4's changeset.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4",
