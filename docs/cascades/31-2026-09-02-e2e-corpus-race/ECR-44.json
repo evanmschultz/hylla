@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:10:05Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (mutants re-derived, 8/4/0 executed), falsification REFUTED (the table samples \\s* at 3 chars -- a bounded-repetition narrowing passes everything; 'cannot drift silently' is an unbounded guarantee; context receiver claimed with no row; g flag unguarded). Work KEPT (6d6cccc6). Successor ECR-46, serial after ECR-45 on the same file: a deep-indent row, a context-receiver row, a g-flag guard (the lock must terminate and report under a planted violation without g -- or assert the flag), the drift sentence bounded to the fixtures, the first-failure limit declared."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

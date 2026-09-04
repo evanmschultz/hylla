@@ -1,0 +1,40 @@
+{
+  "id": "ECR-46",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The pattern table ranges the whitespace gap, covers a non-page receiver, and guards the g flag",
+  "objective": "SUCCESSOR TO ECR-44 (split; falsification MAJOR-1/2, MINOR-1/2). app/tests/e2e/console-errors.spec.ts ONLY. (1) Add CAUGHT rows: a deeply indented wrap (newline + at least six spaces before the channel, the indent of a registration inside test.describe/test) and a non-page receiver (context.on(channel, handler)); (2) MINOR-2: guard the g flag -- assert LISTENER_REGISTRATION.global is true in the table test with a docstring saying why (without g the exec loop in registrationsOutsideCollectors never advances lastIndex and hangs on the first real violation); (3) bound the drift sentence (~:52-54): 'a claim or a miss that diverges from the pattern ON THOSE FIXTURES goes red' -- no unbounded guarantee; (4) declare in the table test's docstring that the expect loop names the FIRST failing row only; (5) delete 'context' from :43-44's caught list or keep it now that a row exists. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-45"
+  ],
+  "paths": [
+    "app/tests/e2e/console-errors.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: MUTANT (builder-executed, restored byte-identical): \\s* -> \\s{0,3} in LISTENER_REGISTRATION -> the table RED naming the deep-indent row; a second mutant dropping the g flag -> RED naming the flag assertion (the lock itself is not exercised under that mutant -- state why). REFUTING OBSERVATION: either mutant leaving the table green.",
+    "GUARD, may only say NO: rg -n 'cannot drift from the pattern silently' exits 1; env -C app pnpm check-types exit 0; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts exit 0 with the count unchanged in tests (rows grow, tests do not) unless a new test is added and named; every universal in the touched docstrings is bounded to the fixtures or a control in-sentence. REFUTING OBSERVATION: the sentence surviving, a type error, or an unbounded universal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts (three projects; both mutants then restore). SERIALIZER: Playwright slot; after ECR-45 (same file)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

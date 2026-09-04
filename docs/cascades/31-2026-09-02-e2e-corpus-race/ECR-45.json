@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The withSource option has a positive control that reddens when the console branch is skipped",
   "objective": "SUCCESSOR TO ECR-43 (split; falsification MAJOR-1). app/tests/e2e/console-errors.spec.ts (and console-collectors.ts docstrings only if a sentence must be scoped). Add a control: collect with withSource true (collectConsoleErrors or collectBrowserErrors with { withSource: true }), provoke a page-evaluated console.error(marker), and assert the captured entry carries a source prefix ending in ': ' before the marker (the location url or '<console>'). Then scope console-collectors.ts ~:15-17 and the ConsoleCollectorOptions docstring (~:24-28) so the controls' coverage of the option axis is stated by name. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-44"
