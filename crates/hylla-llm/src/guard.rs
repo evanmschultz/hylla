@@ -406,10 +406,14 @@ mod tests {
         fn event(&self, event: &Event<'_>) {
             let mut fields = FieldText::default();
             event.record(&mut fields);
-            self.timeline
-                .lock()
-                .expect("timeline")
-                .push(format!("event {}", fields.0.trim_end()));
+            // Level is part of the contract, not decoration: a detection
+            // downgraded below WARN is invisible at operator log settings, which
+            // is the same silence the NO SILENT CAPS invariant forbids.
+            self.timeline.lock().expect("timeline").push(format!(
+                "event level={} {}",
+                event.metadata().level(),
+                fields.0.trim_end()
+            ));
         }
         fn enter(&self, _span: &span::Id) {}
         fn exit(&self, _span: &span::Id) {}
@@ -421,6 +425,8 @@ mod tests {
         timeline: Timeline,
         calls: AtomicUsize,
         fail_on: Option<usize>,
+        length_offender: Option<&'static str>,
+        fatal_text: Option<&'static str>,
     }
 
     impl RecordingEmbedder {
@@ -429,7 +435,18 @@ mod tests {
                 timeline,
                 calls: AtomicUsize::new(0),
                 fail_on,
+                length_offender: None,
+                fatal_text: None,
             }
+        }
+
+        /// Faults keyed by CONTENT, not call ordinal: the bisect re-issues the
+        /// same text under a halved batch, so only a content key rejects that
+        /// text on every re-issue and drives the recursion to its singleton arm.
+        fn rejecting(mut self, length_offender: &'static str, fatal_text: &'static str) -> Self {
+            self.length_offender = Some(length_offender);
+            self.fatal_text = Some(fatal_text);
+            self
         }
     }
 
@@ -443,6 +460,20 @@ mod tests {
                 .push(format!("request[{n}] {inputs:?}"));
             if self.fail_on == Some(n) {
                 return Err(LlmError::Transport("sub-batch transport fault".into()));
+            }
+            if self.length_offender.is_some_and(|t| inputs.contains(&t)) {
+                // Real captured OpenAI 400 body, so classification runs through
+                // the production `is_length_error` rather than a hand-shaped one.
+                return Err(LlmError::Status {
+                    status: 400,
+                    body: include_str!("../tests/fixtures/openai_input_too_long_400.json")
+                        .to_string(),
+                });
+            }
+            if self.fatal_text.is_some_and(|t| inputs.contains(&t)) {
+                return Err(LlmError::Transport(
+                    "later sub-batch transport fault".into(),
+                ));
             }
             // Vector value = input length, so a reordered or dropped slot is
             // detectable from the returned outcomes alone.
@@ -921,6 +952,54 @@ mod tests {
                 r#"request[2] ["cccc"]"#.to_string(),
             ],
             "the fault must land on the THIRD sub-batch: {entries:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_isolated_detection_in_an_earlier_sub_batch_survives_a_later_fault() {
+        // The failure-independent contract for the one detection raised INSIDE a
+        // sub-batch: the bisect's singleton arm. Pre-flight sees nothing over the
+        // per-item cap, so the provider is the sole arbiter; the offender is
+        // isolated in sub-batch one and a LATER sub-batch then fails fatally.
+        // Emitting that warn at the moment of detection is what keeps it on the
+        // record after the dropped slot vector takes the outcome with it.
+        let timeline: Timeline = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(Recorder {
+            timeline: Arc::clone(&timeline),
+        });
+        let embedder =
+            RecordingEmbedder::new(Arc::clone(&timeline), None).rejecting("bbbb", "zzzz");
+        let cfg = GuardConfig {
+            max_input_tokens: 1_000,
+            margin: 0,
+            batch: limits(8, None),
+        };
+        let inputs = ["aaaa", "bbbb", "zzzz"];
+
+        let err = guard_embed(&embedder, &inputs, &cfg, |s| s.chars().count())
+            .await
+            .expect_err("a later sub-batch's transport fault is batch-fatal");
+        assert!(matches!(err, LlmError::Transport(_)));
+
+        let entries = timeline.lock().expect("timeline").clone();
+        let isolated = entries
+            .iter()
+            .position(|e| {
+                e.starts_with("event ")
+                    && e.contains("level=WARN")
+                    && e.contains(r#"basis="provider_isolated""#)
+                    && e.contains("index=1")
+            })
+            .unwrap_or_else(|| {
+                panic!("provider_isolated WARN for the earlier item is missing: {entries:?}")
+            });
+        let fatal = entries
+            .iter()
+            .position(|e| e == r#"request[3] ["zzzz"]"#)
+            .unwrap_or_else(|| panic!("the fatal sub-batch never issued: {entries:?}"));
+        assert!(
+            isolated < fatal,
+            "detection must be recorded before the later fault: {entries:?}"
         );
     }
 }
