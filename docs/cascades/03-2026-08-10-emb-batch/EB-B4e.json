@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the operator hosts' default log filter admits the NO-SILENT-CAPS warnings",
   "objective": "SUCCESSOR TO EB-B4c (falsification MAJOR F2). The embeddings guard reports partitions and over-cap detections as tracing::warn (crates/hylla-llm/src/guard.rs ~:141, ~:200, ~:254). A warn nobody subscribes to is a silent cap. Re-derive the three hosts: hylla-cli main.rs installs an EnvFilter defaulting to info (correct); crates/hylla-fe-api/src/bin/devserver.rs installs tracing_subscriber::fmt::init() whose env-filter default admits ERROR only; app/src-tauri installs no subscriber. THE SEAM: one function in hylla-fe-api (pub, e.g. default_log_filter() -> EnvFilter honouring RUST_LOG and defaulting to a level that admits WARN) that every host that is not the CLI installs; devserver and the Tauri shell call it at startup. Do not change the CLI. Section 8: no history in comments. app/src-tauri is workspace-EXCLUDED: check it with cargo check --manifest-path app/src-tauri/Cargo.toml under CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [

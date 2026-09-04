@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for MD-27g",
   "objective": "Verify the working-band refusal's remedy reaches its operator on this surface.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27g"

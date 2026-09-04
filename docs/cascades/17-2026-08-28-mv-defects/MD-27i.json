@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the concept-submit MCP surface carries the storage refusal detail instead of a fixed literal",
   "objective": "SUCCESSOR from MD-27e's falsification BLOCKING-1 (surface drop, the MD-27f class on a second surface). crates/hylla-mcp/src/tools/concepts.rs ~:235-240: the SubmitConceptsError::Storage arm of submit_error_data renders rmcp ErrorData::internal_error with the FIXED literal 'concept submission failed' and data None; the message binding at ~:202 is dropped on that arm, so an agent receives the constant and nothing of the storage refusal (remedy text, CAS drift detail, lock exhaustion) - a silent cap on the operator surface (HYLLA.md section 1). ~:1456-1465 test-locks the discard. THE SEAM: that arm carries the rendered StorageError in the wire message (or a structured data field naming it) so 'To proceed:' and the refusal detail reach the agent; the existing test is rewritten to assert the detail is present, never to assert the literal. Re-derive every line number. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
