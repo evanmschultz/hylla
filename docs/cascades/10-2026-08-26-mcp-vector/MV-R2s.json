@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:18:37Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on four (c) closes, one declared residual and the orchestrator's guard spelling (third occurrence of the same defect: the landing commit also carries the split comment quoting the guard phrase). Successor MV-R2t: rule precedence, attached attributes and comments inside the span, the committed disjunct's span index read from the HEAD blob, the appended-SHA escape for clause 3, the whitespace residual declared, and guards counted in the DECODED acceptance field with verdict-landing comment hunks named as not the recut's."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

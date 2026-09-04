@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2s",
   "objective": "Grade the five geometry rules by constructing hunk shapes at the three boundary lines and judging each under the wording; execute every clause command.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2s"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2s",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 4 MEDIUM 2 MINOR; oracle SURVIVES (all three routes judged correctly; deleted lines measured 10), guard literally red. MEDIUM-1 (c) rules 1 and 2 conflict on a single-line column-0 '#[cfg(test)] mod t {} pub fn leaked() {}' with no precedence; whole-contract closure is clause 2's uncommitted-by-construction and appended-SHA attribution arms (a column-0 hunk attributes to no member), not the deleted-line arm -- close: where both apply, rule 1 governs. MEDIUM-2 (c) rule 2 admits only the cfg line and an inter-gated-item blank; a stacked attribute or comment attached to a gated item (#[allow] between #[cfg(test)] and mod) is outside every span -- false red; close: every attribute line and comment attached to a column-0 gated item is inside the span it opens. MEDIUM-3 (c) rule 3 names the side but the clause's span-index command still reads the working tree; respell for the committed disjunct as git show HEAD:<path> piped to rg. MEDIUM-4 (c, records-decay) clause 3 has no appended-SHA escape, so any future production fix outside the spans refutes e2 permanently; close: append clause 2's appended-SHA sentence to clause 3. MINOR-1 (a) blank or comment hunks outside every span fire (:28 blank after the gated import; :1774 blank before the :1775 attribute; a trailing comment after :2815's brace) -- safe direction, declare. MINOR-2 (c) MV-R2s's own guard: rg -F 'rg -F -o' MV-R2r.json measures 2 (acceptance[1] plus the orchestrator's split comment) and the landing commit carries a comments hunk -- the guard's own refuter names both. EXECUTED at ec465bd9: 30 committed hunks inside 1779..2815; 11 working-tree hunks inside; 16 six-path hunks; numstat three rows both forms; 10 deleted lines; index 45; nextest list 345; rule 5 confirmed against +2125, +2666, +2744, +2758."
+    ],
+    "ts": "2026-09-04T07:18:37Z"
+  }
 }

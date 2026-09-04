@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2t-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2t",
+  "objective": "Grade the four closes and the declared residual; a refutation requires a laundering route through clause 2 AND clause 3 together, everything else is telemetry.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2t"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2t's acceptance is met. REFUTING OBSERVATION: a present production hunk inside a clause-3 span that no clause-2 arm catches."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,46 @@
+{
+  "id": "MV-R2t",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "clause 3 gains rule precedence, attached lines, a HEAD-blob index and a migration lock",
+  "objective": "SUCCESSOR TO MV-R2s (split). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via recut_e2_t.py, the MV-R2s falsification's closes pasted into MV-B4-e2 acceptance[2]: (1) every attribute line and comment attached to a column-0 gated item is inside its span; where rule 1 and rule 2 both apply to one line, rule 1 governs; (2) the committed disjunct's span index is read from git show HEAD:<path> piped to rg, the working-tree disjunct's from the path; (3) DECLARED RESIDUAL: blank-or-comment hunks outside every span fire in the safe direction; (4) MIGRATION LOCK as in clause 2: a legitimate later production edit outside the spans is recorded by appending its SHA and hunk ranges, what refutes is an unaccounted hunk. GUARD SPELLING RULE FOR THIS AND EVERY LATER RECORDS NODE: phrase counts are taken in the DECODED acceptance field of the named record (Read the file and count within that element), never over the raw file, because the orchestrator's split comment in the same landing commit quotes the same phrase; and 'the landing hunks inside the acceptance arrays' names the RECUT's hunks -- the verdict-landing comment hunks in the same commit are not the recut's.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2s"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: under the text as worded, (i) the single-line column-0 '#[cfg(test)] mod t {} pub fn leaked() {}' is OUTSIDE (rule 1 governs) and fires; (ii) a stacked #[allow] between #[cfg(test)] and mod tests is INSIDE and does not fire; (iii) a future production fix to pipeline.rs:29 appended to the clause with its SHA and hunk range is accounted and does not fire, while the same hunk unappended does. REFUTING OBSERVATION -- ONLY A LAUNDERING ROUTE THROUGH THE WHOLE CONTRACT REFUTES THIS NODE: a present production hunk in pipeline.rs that clause 3 as worded places inside a span AND that clause 2's arms (uncommitted-by-construction, appended-SHA attribution to a member, deleted-line, numstat) do not catch; every other finding is recorded as telemetry on the twin, never a refutation.",
+    "GUARD, may only say NO: in MV-B4-e2's DECODED acceptance[2]: 'the previous one governs' 1; 'attached to that item' 1; 'git show HEAD:crates/hylla-ingest/src/pipeline.rs' 1; 'DECLARED RESIDUAL, ACCEPTED: a hunk whose every added line' 1; 'MIGRATION LOCK, AS IN CLAUSE 2' 1; the recut's hunk in MV-B4-e2.json is inside the acceptance array; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing phrase in the decoded field, the recut's hunk outside the array, or a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "Read MV-B4-e2.json, decode acceptance[2], count phrases; git show -U0 on the landing commit, the hunk at the acceptance line; execute the clause commands. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2_t.py: three anchors in MV-B4-e2 acceptance[2], each unique; the close sentences are the lens's pasted. Lenses grade."
+    ],
+    "ts": "2026-09-04T07:19:14Z"
+  }
+}
