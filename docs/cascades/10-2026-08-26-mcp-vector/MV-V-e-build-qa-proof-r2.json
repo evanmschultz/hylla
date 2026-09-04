@@ -11,8 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MV-V-e",
-    "MV-V-h2-build-qa-falsification",
-    "MV-V-h23"
+    "MV-V-h23",
+    "MV-V-h24"
   ],
   "paths": [],
   "crates": [],
@@ -49,6 +49,11 @@
       "ts": "2026-08-30T04:39:36Z",
       "author": "orchestrator",
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
+    },
+    {
+      "ts": "2026-09-04T02:08:15Z",
+      "author": "orchestrator",
+      "body": "DEAD EDGE REPOINTED: was blocked on MV-V-h2-build-qa-falsification, which is failed (refuted) and terminal; the verdict it waited for exists and its work continues as MV-V-h24, so the edge now points there."
     }
   ],
   "outcome": {

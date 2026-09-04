@@ -9,7 +9,9 @@
   "objective": "A PER-SPEC MITIGATION MISSED THE SPECS IT WAS NOT APPLIED TO, AND THE HELPER IS DUPLICATED THREE TIMES SO IT WILL MISS THEM AGAIN. MD-42 diagnosed this exact mechanism and SHIPPED: the grid sweep costs roughly 12 seconds serially and inflates to about 29 seconds under six parallel workers, against a 30-second budget. It mitigated graph-canvas.spec.ts with test.setTimeout(90_000) plus serial mode. RE-DERIVED AT THE BYTES, THE MITIGATION IS PARTIAL IN TWO SEPARATE WAYS. First, scanForNode is DEFINED THREE TIMES -- graph.spec.ts:104, graph-canvas.spec.ts:109 and graph-scale.spec.ts:1148 -- so a fix applied to one copy leaves the others sweeping against Playwright's DEFAULT 30 seconds, and playwright.config.ts sets no top-level timeout. Second, even within the mitigated spec the bump is per-TEST at :491 and :550 while a further sweep call sits at :753, past both. graph.spec.ts received serial mode at :141 and NO timeout bump at all, and it is the spec whose node-detail test an accept-versus-control probe caught timing out. THE FAILURE MODE IS SILENT AND MISLEADING: the budget expires mid-sweep, NO ASSERTION FAILS, and the reported line is merely wherever the clock ran out -- which is why two observed reds blamed two different lines for one cause, and why this was misdiagnosed as a corpus race before the error text was finally captured. THE DEFECT IS THE DUPLICATION, NOT THE MISSING NUMBER. Bumping graph.spec.ts alone repeats the same per-site fix that already failed to generalize.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "ECR-SEAL"
+  ],
   "paths": [
     "app/tests/e2e"
   ],

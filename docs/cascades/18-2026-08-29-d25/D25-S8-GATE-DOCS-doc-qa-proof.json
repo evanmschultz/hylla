@@ -1,0 +1,34 @@
+{
+  "id": "D25-S8-GATE-DOCS-doc-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "doc-QA proof of the HYLLA.md test-doubles-guard hunks in b3860bc5",
+  "objective": "Read-only byte verification of the HYLLA.md hunks of commit b3860bc5: the section 2 ci order line, the valid-tasks list, and the section 2.1 recipe step. Node self-minted because the dispatch named no node id; target-id points at the nearest gate-doc sibling, not at a graded build.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the audited hunks is true of bytes at HEAD. REFUTING OBSERVATION: a task name, file path, order, or recipe shape that the bytes contradict.",
+    "No other HYLLA.md sentence enumerating the ci order or the valid task list contradicts the edited hunks. REFUTING OBSERVATION: a surviving enumeration that omits test-doubles-guard."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-S8-GATE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
