@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for D25-R1s",
   "objective": "Verify each migration step's DDL and stamp commit atomically inside the helper's transaction.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1s"

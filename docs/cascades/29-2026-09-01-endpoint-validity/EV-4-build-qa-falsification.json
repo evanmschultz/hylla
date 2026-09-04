@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-4",
   "objective": "Attack the funnel's completeness, the working-pin semantics of the helper, and the loudness of budget and depth errors.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-4",

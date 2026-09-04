@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EV-4",
   "objective": "Verify shortest_path admits ids only through one funnel over the open-node set and refuses endpoints closed at the pin.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-4"

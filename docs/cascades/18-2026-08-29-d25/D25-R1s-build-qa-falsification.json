@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for D25-R1s",
   "objective": "Attack the fault seam and whether any step still runs DDL in autocommit.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1s",

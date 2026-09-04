@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every migration step runs inside the immediate-lock helper's transaction",
   "objective": "SUCCESSOR TO D25-R1b (declared residual). crates/hylla-settings/src/migrate.rs: migrate() (~:822-940, re-derive) runs each step's DDL through conn.execute_batch in autocommit, including the v12 agent_routes step and the per-step PRAGMA user_version stamp, so D25-R1b's helper governs transaction OPENERS and no migration step actually holds the lock from BEGIN or commits its DDL and its version stamp atomically. THE SEAM: each step's DDL and its user_version stamp execute inside one transaction opened through begin_migration_tx, so a crash between DDL and stamp cannot leave a migrated schema at the old version (or the reverse), and a concurrent writer cannot interleave. Keep collapse_profiles_to_argv's own transaction. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1b-build-qa-proof",
@@ -52,5 +52,11 @@
       "body": "UNBLOCKED: D25-R1t landed (begin_with_lock_retry; begin_migration_tx acquires through the shared budget). CARRIED from R1t's falsification MINOR 2, binding: state in the step runner's docstring that a transiently contended open retries the BEGIN per step, so with twelve steps the worst case on SettingsDb::open is about 12 x 63 ms (each budget's capped backoff sums to 63 ms) and a fully held lock aborts at the first step with the typed exhaustion - the figures are derived from LOCK_RETRY_MAX_ATTEMPTS and cooperative_lock_backoff, cite those, not a number alone."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. migrate.rs: migrate delegates to migrate_with_stamp(conn, stamp) (~:940, private, production passes stamp_sql ~:826 - the injectable seam is a fn argument, not a flag); each step is ONE transaction: begin_migration_tx -> apply_step(&tx, v) (~:835, the whole version match; column_exists guards reach the Connection by deref) -> tx.execute_batch(stamp(v+1)) -> commit; error paths drop the tx (libsql local rollback-on-drop); checkpoint_truncate after the commit on the v10 step only. DDL_V6_DURABLE lost its literal BEGIN/COMMIT; collapse_profiles_to_argv takes &Transaction and opens nothing. Docstring states the worst case derived from LOCK_RETRY_MAX_ATTEMPTS and cooperative_lock_backoff (1+2+4+8+16+16+16 = 63 ms per exhausted budget, paid per remaining step under transient contention, ~12 x 63 ms from a fresh file; a lock held throughout aborts at step one with LockRetryExhausted). GUARD every_transaction_opener_in_this_file_is_inside_the_helper extended: the three method needles plus a case-insensitive whole-word begin token scan over lines above the first cfg(test) with // lines skipped, the exclusion asserted by an exact-line positive control on the test module's own execute_batch(BEGIN); needles split across concat!. ORACLE a_failing_stamp_leaves_neither_the_step_ddl_nor_the_new_version: a poisoned stamp issues PRAGMA user_version then fails inside the step; dropped and reopened connection shows the old version and no new object; control has both. FALSIFIER 1 (DDL_V12 through execute_batch in autocommit before the begin): RED at the intended assertion; FALSIFIER 2 (BEGIN back into DDL_V6_DURABLE): guard RED naming line 254; both restored. Orchestrator: settings 186/186 (185 -> 186), clippy 0, fmt 0, cargo check --workspace --all-targets --all-features 0, numstat 312/128 migrate.rs only; the 'older non-transactional build' phrases describe the replay state the migration must still handle, not history. D25-R1b and D25-R1t tests unmodified and green. Attachment PRESENT, REFUSED; no denied calls."
+    ],
+    "ts": "2026-09-06T07:00:00Z"
+  }
 }
