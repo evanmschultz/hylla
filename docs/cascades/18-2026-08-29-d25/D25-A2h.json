@@ -40,7 +40,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:28:34Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (oracle exit 1; SPEC rg exit 1; prose-only; 251 passed 1 skipped; attachment ABSENT), self-landed and checked. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:31:31Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED -- lineage.rs:11-12 'compiles in NO depth bound and NO reentry rule' is the site-2 defect verbatim in a hunk the builder edited (u32 is a compiled bound); and the plan's paths could not reach crates/hylla-audit/src/model.rs:198-200 ('(SPEC 14.2.1)' + 'a DECLARED budget could never be checked') on AdmissionRecord, nor crates/hylla-workflow/src/lib.rs:32 -- 25 surviving hits of the same regex repo-wide, two in this subsystem. MINOR: DL-171 defers the durable ledger so citing it for the table is partial; 'chain membership and definition ancestry checkable' vs admit() comparing artifact/branch/snapshot by equality (suspected). Terminal complete; work KEPT. Successor D25-A2i with paths widened to the subsystem."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "CW-N34 build-QA falsification",
   "objective": "Grade CW-N34: bare invocation refuses with zero writes (positive control writes); success line names the dir; suffix-compare still refreshes conforming twins.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N34"
@@ -34,5 +34,15 @@
   "target_id": "CW-N34",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (node not RISKY; Sol unavailable) - declared. EXECUTED python3 -B .claude/skills/cascade/node_test.py -> 121/121 passed, NODE_TEST_EXIT=0 (unredirected). Clause 1 ORACLE HOLDS: node_test.py:1557/:1561-1564 hashes EVERY fixture record with sha256 (digest, :89-91) before and after the bare run and diffs symmetric-difference PLUS content mismatch, so the zero-bytes arm is a byte oracle, not an exit check; :1564 also requires non-zero rc and 'cascade directory' in output. Discrimination against a still-writing version is real: :1558 runs with cwd=the tempdir root and :1526-1528 plants the fixture at the OLD default docs/cascades/14-2026-08-28-temporal-proof, so a restored repo-relative default resolves INTO the fixture and drifts. Clause 2 success line HOLDS: regen_twins.py:93 f-string leads with {D} and is reached on the zero-unrun-twin path too.",
+      "MAJOR (unlocked hardening, follow-up not refutation): the SUFFIX half of clause 2's guard has NO oracle. Mutate regen_twins.py:74 endswith(t['objective']) -> == t['objective'] and BOTH new cases still pass: node_test.py:30-39 gives every _rec the same default objective 'A synthesized node for the writer's own suite.', and FIXTURE:45-46/:56-58 give target PC and the conforming twin PC-plan-qa-falsification that identical string, so equality holds where suffix was needed. The refreshed twin's real shape (PROOF + ' TARGET OBJECTIVE: ' + target objective) is only ever produced for PC-plan-qa-proof, and :1591 re-asserts endswith on it rather than re-running regen. No case runs regen TWICE, so idempotency - the property the :30-32 why-comment turns on - is also unobserved. Fix: give the fixture target a distinct objective, and add a second regen run asserting 'refreshed 0'.",
+      "MINOR fail-loud gap (adjacent, not in scope of the shipped clause): regen_twins.py:28 D = pathlib.Path(sys.argv[1]) with NO existence/is_dir check. A typo'd dir globs nothing at :61, recs is empty, and :93 prints 'docs/cascades/99-typo: refreshed 0 unrun twins; 0 already-run twins left untouched' with exit 0 - byte-indistinguishable from a fully-conforming corpus, which is the same fail-soft class CW-N32 routed here. Not executed: python3 is off this persona's allowlist (only node.py/check_nodes.py/their suites), so this is derived from bytes, not a run.",
+      "MINOR bare-empty-string route: len(sys.argv) is 2 for '' so the :25 guard passes, and pathlib.Path('') is PurePosixPath('.') - argv[1]='' silently targets the CURRENT directory and :93 prints '.: refreshed N ...', a success line that names no identifiable corpus. Run from inside a cascade dir it bulk-rewrites that dir while reporting '.'. MINOR abort path: write() at :57 prints 'REFUSED <nid> (<verb>)' and exits WITHOUT naming D, so the half-refreshed corpus its own :49-53 docstring warns about is the one exit path that does not say which corpus it is.",
+      "MINOR docstring-vs-mechanism: regen_twins.py:30-32 'Compared by SUFFIX below' misnames the mechanism - the PROOF/FALS body is never compared at all; :74 compares only the TARGET-OBJECTIVE tail and therefore ignores the base. The stated consequence (an edited body never reaches an already-conforming twin) is correct; the mechanism sentence is not. Section 8 otherwise CLEAN on every added line: no date, DL number, round reference or was-X-now-Y in regen_twins.py:23-24/:30-32/:92 or node_test.py:1526-1528/:1533-1535/:1548-1551/:1574-1577/:1587. Record hygiene: CW-N34.json:43 outcome cites :23-27, :73, :91; re-derived they are :25-27, :74, :93. Shell-I/O system-reminder: ABSENT this session; none received, none obeyed. Git read-only (status/diff/log only); no mutation, no cargo."
+    ],
+    "ts": "2026-09-04T01:35:53Z"
+  }
 }

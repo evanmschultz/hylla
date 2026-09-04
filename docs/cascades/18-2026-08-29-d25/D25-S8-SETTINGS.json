@@ -7,22 +7,25 @@
   "lens": null,
   "title": "harness.rs carries no decision history in its remaining comments",
   "objective": "SECTION-8 SWEEP OF ONE FILE, found by the D25-ARGV proof lens after D25-ARGV deleted the module-doc history clauses and left the file internally inconsistent. crates/hylla-settings/src/harness.rs still carries decision history at two sites (RE-DERIVE; numbers are hints): the PROFILE_COLUMNS docstring near :302-305 ('schema v10 dropped it ... The read side moved first (d3.6, while v9 still carried legacy plaintext values)') and a test comment near :1118-1121 ('D2-alpha d3.12, sol S9 ... this test was vacuous'). HYLLA.md section 8 bans dated provenance, round names, DL or unit ids as narrative and prior-version descriptions in any comment, because Hylla ingests this repo and a history-laden comment poisons the summary it feeds. Rewrite each to state only the present WHY, or delete it where the code already carries the justification. Range the whole file, not just the two cited sites: the oracle is a scan, so a third site the lens did not cite is in scope. Zero executable change. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-ARGV2-build-qa-proof",
     "D25-ARGV3"
   ],
   "paths": [
-    "crates/hylla-settings/src/harness.rs"
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-settings/src/migrate.rs"
   ],
   "crates": [
     "hylla-settings"
   ],
   "acceptance": [
-    "THE ORACLE, a reading-falsifier: rg -n -i 'DL-[0-9]|20[0-9]{2}-[0-9]{2}|\\bround [0-9]|D2-|d3\\.[0-9]|schema v[0-9]|formerly|previously|no longer|was vacuous|stopgap|sol S[0-9]' crates/hylla-settings/src/harness.rs exits 1 after the change (report the exit code); before the change it exits 0 at the two cited sites at minimum. REFUTING OBSERVATION: exit 0 on any surviving hit that is narrative rather than a present-tense why.",
+    "THE ORACLE, a reading-falsifier: rg -n -i 'DL-[0-9]|20[0-9]{2}-[0-9]{2}|\\bround [0-9]|D2-|d3\\.[0-9]|schema v[0-9]|formerly|previously|no longer|was vacuous|stopgap|sol S[0-9]' crates/hylla-settings/src/harness.rs crates/hylla-settings/src/lib.rs crates/hylla-settings/src/migrate.rs exits 1 after the change (report the exit code); before the change it exits 0 at the cited sites at minimum. REFUTING OBSERVATION: exit 0 on any surviving hit that is narrative rather than a present-tense why.",
     "GUARD, may only say NO: every hunk is a comment line; git diff -U0 filtered to non-comment changed lines is empty; the suite count is unchanged.",
-    "GUARD, may only say NO: no rewritten sentence introduces a new factual universal about the code without a fixture or destructure behind it (the class D25-ARGV's lenses swept); sweep reported even if empty."
+    "GUARD, may only say NO: no rewritten sentence introduces a new factual universal about the code without a fixture or destructure behind it; sweep reported even if empty.",
+    "GUARD, may only say NO: every sentence describing what a settings write path refuses names exactly the refusals the bytes perform -- the env map by NAME (reject_env_values), env tables inside mcp_seed at any depth (collect_declared_env_names), api_key_env_var by SHAPE (reject_non_name_key_var / EnvVarName::parse) -- and states that argv is stored verbatim; the version count in migrate.rs matches SCHEMA_VERSION. REFUTING OBSERVATION: a sentence naming fewer or more refusals than the code performs, or a count that disagrees with the constant."
   ],
   "context_blocks": [],
   "sizing": {
@@ -46,6 +49,11 @@
       "ts": "2026-09-04T01:08:46Z",
       "author": "orchestrator",
       "body": "ROUTED FROM D25-ARGV2 AND ITS PROOF TWIN: three section-8 sites in hylla-settings outside ARGV2's scope -- harness.rs:1121-1124 edit narrative (D2-alpha d3.12, sol S9, 'this test was vacuous'); harness.rs:1 module doc '10-field harness tuple' vs TWELVE fields destructured at :1092-1105; migrate.rs:45-47 (second instance named by the proof twin). Re-derive every line; add to this droplet's sweep."
+    },
+    {
+      "ts": "2026-09-04T01:29:25Z",
+      "author": "orchestrator",
+      "body": "ABSORBED FROM D25-ARGV3's falsification (byte-verified, re-derive lines): (1) migrate.rs:49-51 must state the FOUR cases -- env map refused by name (reject_env_values :330-354), mcp_seed env tables refused at any depth (collect_declared_env_names :396-423, test :999-1050), api_key_env_var shape-refused (reject_non_name_key_var :440-452 via EnvVarName::parse), argv stored verbatim and never content-screened (DL-289) -- never 'the env map ONLY'. (2) lib.rs:19-23 same four cases. (3) migrate.rs:10 'Ten versions today' vs SCHEMA_VERSION = 11 at :34. Plus the earlier routes: harness.rs:1121-1129, :614-619, :663-669 edit narrative; harness.rs:1 (done) ; a new GUARD for this droplet: every scope claim written about a write path is true of reject_env_values and its two sibling refusals' bytes -- REFUTING OBSERVATION: a sentence naming fewer or more refusals than the code performs."
     }
   ],
   "outcome": null

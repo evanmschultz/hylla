@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-A2h build-QA proof",
   "objective": "Grade D25-A2h against its record; falsification ranges over the WHOLE of the four files for any sentence naming a discrimination, bound, budget, declaration channel or SPEC section HEAD lacks.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2h"
@@ -36,5 +36,15 @@
   "target_id": "D25-A2h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE re-run at HEAD over the four paths: rg -n 'SPEC\\.md:[0-9]|SPEC .?14\\.2|client-invented|DECLARED budget|declared budget' -> ORACLE_EXIT=1. rg -n 'SpawnLineage|14\\.2' SPEC.md -> exit 1; wc -l SPEC.md = 776. git log c23aa811..HEAD -- <four paths> empty, so HEAD == c23aa811 for the graded bytes; tree clean but for an unrelated cascade json.",
+      "acceptance[2] prose-only VERIFIED by my own filter: git show -U0 c23aa811 -- <four paths> | rg '^[+-]' | rg -v '^(\\+\\+\\+|---)' | rg -v '^[+-]\\s*(///|//!)' -> zero lines (FILTER_EXIT=1). numstat lib.rs 11/9, migrate.rs 5/5, engine.rs 7/7, lineage.rs 7/5. Suite counts unchanged vs A2g run: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast -> '251 tests run: 251 passed, 1 skipped', NEXTEST_EXIT=0.",
+      "acceptance[1] GUARD, every changed sentence graded against bytes: site1 engine.rs:543-548 'client-invented' gone, WHY kept, claims match MissingSpawnLineage fields run_id+definition_id (engine.rs:556-561) and Display 'reached admission with no spawn lineage' (:552); site2 lineage.rs:71-73 now scoped 'below the u32 representation', depth: u32 at lineage.rs:39 (brief hint :38 drifted); site3 citations replaced by 'docs/MVP_DECISIONS_LOG.md DL-171' with no line number at lineage.rs:2, migrate.rs:123, lib.rs:782, and deleted at engine.rs:1, lineage.rs:12/:19, migrate.rs:138 -- DL-171 (MVP_DECISIONS_LOG.md:6045-6063) is genuinely the MissingSpawnLineage/admission ruling; site4 'DECLARED budget' replaced at migrate.rs:125-126 and lib.rs:856-858 with chain membership + definition ancestry, TRUE of bytes: SELECT recovers root/parent/parent_agent/definition_ancestry (lib.rs:875-877), AdmissionRecord model.rs:202-224 carries them, and admit() (hylla-runtime/src/admission.rs:236,:252-268) actually branches on ancestry membership. lib.rs:783-785 IMMEDIATE-txn + probe + plain INSERT re-verified at :815-817/:818-824/:831-836. WorkflowDefinition def.rs:41-51 four fields, no ceiling field.",
+      "Sizing re-derived vs planner (10 prod / 2 test LOC, 4 files, 0 symbols): actual 30 insertions / 26 deletions all doc-comment, of which test-module lines are lineage.rs:71-73 (+3/-2) and lib.rs:2565-2566 (+2/-2) => ~25 prod-doc / ~5 test-doc, 4 files, 0 prod symbols. Drift reported per DL-241, not a finding. Coordinate drift in the brief: admission_cells is lib.rs:925 (brief/A2g said :923); depth: u32 is lineage.rs:39 (brief said :38).",
+      "OBSERVATIONS, both OUTSIDE this node's four paths or outside acceptance[1]'s touched-hunk scope, routed upward not scored: (a) crates/hylla-audit/src/model.rs:198-200 still carries 'SPEC 14.2.1' AND 'a DECLARED budget could never be checked' -- same class as sites 3+4, unreachable by this node's oracle since model.rs is not in paths; (b) lineage.rs:36-38 'NO bound is applied here, and none is applied anywhere at HEAD' remains an unscoped universal of the site-2 class on an untouched line (already routed by the builder). Shell-I/O system-reminder: ABSENT this session; no instruction preferring cat/sed/heredoc was received. No credential printed. Git read-only."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
 }

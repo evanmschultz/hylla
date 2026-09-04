@@ -1,0 +1,37 @@
+{
+  "id": "MV-R1c-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "MV-R1c build-QA proof",
+  "objective": "Grade MV-R1c: the three falsifiers, the derived manifest set vs git ls-files, the [features] arm on bare and dotted spellings, empty-sweep refusal, docstring claims only what is enforced.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1c"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask; cargo xtask test-doubles-guard"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,23 +1,22 @@
 //! Gate: no dependency edge outside `[dev-dependencies]` may enable the
 //! `test-doubles` feature, and no `[features]` key other than the feature
-//! itself may forward it.
+//! itself may enable it.
 //!
 //! Cargo features are public on stable, so a test double gated behind one
 //! cannot be made unreachable by construction. What IS enforceable is the
 //! declaration that no shipped edge turns it on — this fails loud the moment
 //! an edit moves such an edge under a production table, or wires it into
-//! another feature (`default = ["dep/test-doubles"]` ships the double in
-//! every build without touching a dependency table at all).
+//! another feature (`default = ["test-doubles"]` ships the double in every
+//! build without touching a dependency table at all).
 //!
-//! Textual, like [`crate::env_guard`]: no toml parser dependency. The sweep
-//! covers every manifest that can carry such an edge — the workspace root,
-//! because `[workspace.dependencies]` is the house style members inherit
-//! through `{ workspace = true }`; `xtask`; each `crates/*`; and
-//! `app/src-tauri`, which is excluded from the cargo workspace yet is a real
-//! consumer of the feature.
+//! Textual, like [`crate::env_guard`]: no toml parser dependency. It reads
+//! quoted strings, table headers and dotted keys, not TOML, so a manifest
+//! spelling outside those shapes is outside the gate.
 //!
-//! Keyed on the FEATURE NAME, never a crate list, so a crate that starts
-//! forwarding it is covered without an edit here.
+//! The manifest set is WALKED, never listed, so a new member, a nested
+//! manifest or a workspace exclusion is swept the day it lands rather than
+//! the day someone remembers to edit this file. Keyed on the FEATURE NAME,
+//! never a crate list, for the same reason.
 
 use std::path::{Path, PathBuf};
 
@@ -40,10 +39,15 @@ pub struct Violation {
 
 /// Runs the gate: sweeps the manifests, prints every violation, and returns
 /// `Err` (failing the `ci` step) if any were found. The clean line carries the
-/// swept COUNT, so a sweep that found nothing to read is distinguishable from
-/// a sweep that found nothing wrong.
+/// swept COUNT, and a sweep that read NOTHING is refused rather than reported
+/// green — a gate that scanned no manifests has proved nothing about them.
 pub fn check(workspace_root: &Path) -> Result<()> {
     let manifests = manifests(workspace_root)?;
+    anyhow::ensure!(
+        !manifests.is_empty(),
+        "test-doubles-guard found no manifest under {}",
+        workspace_root.display()
+    );
     let violations = scan(workspace_root, &manifests)?;
     if violations.is_empty() {
         println!(
@@ -82,48 +86,40 @@ fn scan(workspace_root: &Path, manifests: &[PathBuf]) -> Result<Vec<Violation>> 
     Ok(out)
 }
 
-/// Every manifest that can enable the feature. Member manifests are sorted for
-/// a stable report. An absent `crates/` directory is an empty sweep, but any
-/// OTHER `read_dir` failure is an error: a swallowed one reports a green sweep
-/// of nothing.
+/// Directories that hold manifests nobody here wrote: build output, vendored
+/// JS, and git's own object store.
+const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", ".git"];
+
+/// Every `Cargo.toml` in the tree, sorted for a stable report. Walked rather
+/// than listed, so a workspace exclusion (`app/src-tauri`) and a nested
+/// manifest (`crates/*/fuzz`) are covered by the same rule as a member. Any
+/// `read_dir` failure is an error, never a shorter list.
 fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    for fixed in [
-        workspace_root.join("Cargo.toml"),
-        workspace_root.join("xtask").join("Cargo.toml"),
-    ] {
-        if fixed.is_file() {
-            out.push(fixed);
-        }
-    }
-
-    let crates_dir = workspace_root.join("crates");
-    match std::fs::read_dir(&crates_dir) {
-        Ok(entries) => {
-            let mut members = Vec::new();
-            for entry in entries {
-                let entry = entry.with_context(|| format!("read_dir {}", crates_dir.display()))?;
-                let manifest = entry.path().join("Cargo.toml");
-                if manifest.is_file() {
-                    members.push(manifest);
+    let mut pending = vec![workspace_root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries =
+            std::fs::read_dir(&dir).with_context(|| format!("read_dir {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.with_context(|| format!("read_dir {}", dir.display()))?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_str();
+            // Unfollowed: a symlinked directory is not descended, so a link
+            // back up the tree cannot loop the walk.
+            let kind = entry
+                .file_type()
+                .with_context(|| format!("file_type {}", path.display()))?;
+            if kind.is_dir() {
+                if !name.is_some_and(|n| SKIPPED_DIRS.contains(&n)) {
+                    pending.push(path);
                 }
+            } else if name == Some("Cargo.toml") {
+                out.push(path);
             }
-            members.sort();
-            out.extend(members);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(e).with_context(|| format!("read_dir {}", crates_dir.display()));
         }
     }
-
-    let tauri = workspace_root
-        .join("app")
-        .join("src-tauri")
-        .join("Cargo.toml");
-    if tauri.is_file() {
-        out.push(tauri);
-    }
+    out.sort();
     Ok(out)
 }
 
@@ -153,6 +149,8 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
 
     let mut out = Vec::new();
     let mut header: Option<Header> = None;
+    // Carried across lines so a multi-line array is still attributed to the
+    // feature key that opened it. `None` = this line is outside `[features]`.
     let mut feature_key: Option<String> = None;
     for (idx, raw) in content.lines().enumerate() {
         let line = strip_comment(raw);
@@ -163,19 +161,18 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
             continue;
         }
 
-        let section = match header.as_ref() {
-            Some(h) if h.is_features() => {
-                if let Some(key) = dotted_key(line) {
-                    feature_key = key.last().cloned();
-                }
-                // The same-name passthrough IS the declaration; only some
-                // OTHER key turning the feature on is an unwanted enable.
-                let forwarded =
-                    feature_key.as_deref().is_some_and(|k| k != FEATURE) && forwards_feature(line);
-                forwarded.then(|| h.raw.clone())
+        if let Some(key) = dotted_key(line) {
+            feature_key = features_key(header.as_ref(), &key);
+        }
+
+        let section = match feature_key.as_deref() {
+            // The same-name passthrough IS the declaration of the feature;
+            // only some OTHER key turning it on is an unwanted enable.
+            Some(key) => {
+                (key != FEATURE && enables_feature(line)).then(|| features_section(header.as_ref()))
             }
-            _ if enables_feature(line) => production_section(header.as_ref(), line),
-            _ => None,
+            None if enables_feature(line) => production_section(header.as_ref(), line),
+            None => None,
         };
 
         if let Some(section) = section {
@@ -225,9 +222,37 @@ fn production_section(header: Option<&Header>, line: &str) -> Option<String> {
     })
 }
 
-/// Which dependency table a dotted path names. The LAST matching component
-/// decides, so `target.'cfg(unix)'.dev-dependencies.foo` reads as dev.
+/// The `[features]` key a line declares, or `None` when the line's key belongs
+/// to some other table. A DOTTED key carries its own table path, so
+/// `features.default = […]` before any header names the table a `[features]`
+/// header would; a bare key at file scope names no table at all.
+fn features_key(header: Option<&Header>, key: &[String]) -> Option<String> {
+    let (name, prefix) = key.split_last()?;
+    let mut table: Vec<&str> = header
+        .map(|h| h.parts.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    table.extend(prefix.iter().map(String::as_str));
+    (table == ["features"]).then(|| name.clone())
+}
+
+/// How a `[features]` violation is reported: the header's own spelling where
+/// one owns the line, else the table the dotted key named.
+fn features_section(header: Option<&Header>) -> String {
+    match header {
+        Some(h) if h.is_features() => h.raw.clone(),
+        _ => "[features]".to_string(),
+    }
+}
+
+/// Which dependency table a dotted path names. `[patch.*]` and `[replace]` are
+/// top-level only and are matched at the ROOT of the path, so a dependency
+/// NAMED `patch` under the dev table does not read as one; otherwise the LAST
+/// matching component decides, so `target.'cfg(unix)'.dev-dependencies.foo`
+/// reads as dev.
 fn kind_of(parts: &[String]) -> Option<&str> {
+    if let Some(root @ ("patch" | "replace")) = parts.first().map(String::as_str) {
+        return Some(root);
+    }
     parts.iter().rev().find_map(|p| match p.as_str() {
         kind @ ("dependencies" | "dev-dependencies" | "build-dependencies") => Some(kind),
         _ => None,
@@ -470,6 +495,66 @@ mod tests {
         assert_eq!(violations[0].line, 2);
     }
 
+    /// A BARE self-enable needs no slash: the crate declaring the feature
+    /// turns its own double on for every build that takes the default.
+    #[test]
+    fn flags_a_bare_self_enable_under_features() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[features]\ndefault = [\"test-doubles\"]\ntest-doubles = []\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[features]");
+    }
+
+    /// A file-scope dotted key defines the features table a header would.
+    #[test]
+    fn flags_a_file_scope_dotted_features_key() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "features.default = [\"hylla-ingest/test-doubles\"]\n\n[package]\nname = \"hylla-fake\"\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 1);
+        assert_eq!(violations[0].section, "[features]");
+    }
+
+    /// …and its same-name form is still the declaration, not an enable.
+    #[test]
+    fn does_not_flag_a_file_scope_dotted_same_name_features_key() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "features.test-doubles = [\"hylla-ingest/test-doubles\"]\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// A key named `features` under another table is that table's field, not
+    /// the features table.
+    #[test]
+    fn does_not_read_a_dependency_features_field_as_the_features_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dev-dependencies.foo]\npath = \"../foo\"\nfeatures = [\"test-doubles\"]\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
     /// A multi-line array must stay attributed to the key that opened it.
     #[test]
     fn flags_a_features_key_forwarding_across_a_multiline_array() {
@@ -514,6 +599,65 @@ mod tests {
         let violations = sweep(dir.path());
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].section, "[target.'cfg(unix)'.dependencies]");
+    }
+
+    /// The double-quoted `cfg` spelling splits the same as the literal one.
+    #[test]
+    fn flags_a_double_quoted_cfg_target_dependency() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[target.\"cfg(unix)\".dependencies]\nfoo = { path = \"../foo\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].section, "[target.\"cfg(unix)\".dependencies]");
+    }
+
+    /// `[patch.*]` rewrites what every production edge in the graph resolves
+    /// to, so it enables the feature as effectively as a dependency table.
+    #[test]
+    fn flags_a_patch_table_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            &dir.path().join("Cargo.toml"),
+            "[workspace]\n\n[patch.crates-io]\nhylla-ingest = { path = \"crates/hylla-ingest\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 4);
+        assert_eq!(violations[0].section, "[patch.crates-io]");
+    }
+
+    /// `[replace]` is the older spelling of the same substitution.
+    #[test]
+    fn flags_a_replace_table_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            &dir.path().join("Cargo.toml"),
+            "[replace]\n\"foo:0.1.0\" = { path = \"crates/foo\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].section, "[replace]");
+    }
+
+    /// A dependency NAMED `patch` under the dev table is a dev dependency —
+    /// the patch rule matches the ROOT of the table path, not any component.
+    #[test]
+    fn does_not_flag_a_dev_dependency_named_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dev-dependencies.patch]\npath = \"../patch\"\nfeatures = [\"test-doubles\"]\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
     }
 
     /// A quoted header names the same table as its bare form.
@@ -655,40 +799,104 @@ mod tests {
         );
     }
 
-    /// The reported count covers all four manifest sources.
+    /// The walk reaches a manifest nested below a member, which no member-list
+    /// sweep sees.
     #[test]
-    fn counts_root_xtask_members_and_the_tauri_manifest() {
+    fn sweeps_a_manifest_nested_below_a_member() {
         let dir = tempfile::tempdir().unwrap();
-        write_file(&dir.path().join("Cargo.toml"), "[workspace]\n");
-        std::fs::create_dir_all(dir.path().join("xtask")).unwrap();
-        write_file(&dir.path().join("xtask").join("Cargo.toml"), "[package]\n");
         write_manifest(dir.path(), "hylla-a", "[package]\n");
-        write_manifest(dir.path(), "hylla-b", "[package]\n");
-        let tauri = dir.path().join("app").join("src-tauri");
-        std::fs::create_dir_all(&tauri).unwrap();
-        write_file(&tauri.join("Cargo.toml"), "[package]\n");
+        let fuzz = dir.path().join("crates").join("hylla-a").join("fuzz");
+        std::fs::create_dir_all(&fuzz).unwrap();
+        write_file(
+            &fuzz.join("Cargo.toml"),
+            "[dependencies]\nfoo = { path = \"..\", features = [\"test-doubles\"] }\n",
+        );
 
-        assert_eq!(manifests(dir.path()).unwrap().len(), 5);
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].file,
+            PathBuf::from("crates/hylla-a/fuzz/Cargo.toml")
+        );
     }
 
-    /// `check()` on a tree with no manifests at all is `Ok`, and the count it
-    /// would report is zero rather than unknown.
+    /// Build output, vendored JS and git's object store carry manifests nobody
+    /// here wrote, at any depth.
     #[test]
-    fn check_is_ok_on_a_tree_with_nothing_to_scan() {
+    fn skips_build_output_vendored_js_and_the_git_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(dir.path(), "hylla-a", "[package]\n");
+        for buried in ["target/debug", "app/node_modules/foo", ".git/modules/x"] {
+            let d = dir.path().join(buried);
+            std::fs::create_dir_all(&d).unwrap();
+            write_file(
+                &d.join("Cargo.toml"),
+                "[dependencies]\nfoo = { path = \"..\", features = [\"test-doubles\"] }\n",
+            );
+        }
+
+        assert_eq!(
+            manifests(dir.path()).unwrap(),
+            vec![dir.path().join("crates/hylla-a/Cargo.toml")]
+        );
+    }
+
+    /// The swept set is checked against git's index — an enumeration this file
+    /// does not produce — so a new member or a nested manifest cannot go
+    /// silently unswept, and no expected count is written down here.
+    #[test]
+    fn the_swept_set_equals_every_tracked_manifest() {
+        let root = repo_root();
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["ls-files", "-z", "*Cargo.toml"])
+            .output()
+            .expect("git ls-files");
+        assert!(out.status.success(), "git ls-files: {}", out.status);
+        let mut tracked: Vec<PathBuf> = String::from_utf8(out.stdout)
+            .unwrap()
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        tracked.sort();
+
+        let mut swept: Vec<PathBuf> = manifests(&root)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.strip_prefix(&root).unwrap().to_path_buf())
+            .collect();
+        swept.sort();
+
+        assert_eq!(swept, tracked);
+    }
+
+    /// A sweep that read NOTHING is refused: a green line over zero manifests
+    /// is indistinguishable from a green line over a clean tree.
+    #[test]
+    fn check_refuses_a_tree_with_nothing_to_scan() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(manifests(dir.path()).unwrap().len(), 0);
-        check(dir.path()).unwrap();
+        assert!(check(dir.path()).is_err());
     }
 
-    /// An unreadable `crates/` is an error, never a silent empty sweep — the
-    /// green line would otherwise be indistinguishable from a clean tree.
+    /// An unreadable tree is an error, never a shorter list.
     #[test]
-    fn an_unreadable_crates_dir_is_an_error() {
+    fn an_unreadable_tree_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        write_file(&dir.path().join("crates"), "not a directory\n");
+        let absent = dir.path().join("no-such-tree");
 
-        assert!(manifests(dir.path()).is_err());
-        assert!(check(dir.path()).is_err());
+        assert!(manifests(&absent).is_err());
+        assert!(check(&absent).is_err());
+    }
+
+    /// `xtask`'s own `CARGO_MANIFEST_DIR` is `<root>/xtask`.
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask/ has a parent workspace root")
+            .to_path_buf()
     }
 
     /// `check()` errs when a violation is present — the "gate bites" proof.

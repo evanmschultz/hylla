@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ECR-39 build-QA falsification",
   "objective": "Grade ECR-39's single LEDGER row: correct disposition for console-errors.spec.ts per the spec's own rules; ledger test green by name. Proof runs the spec (one Playwright agent at a time); falsification reads.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-39"
@@ -33,5 +33,11 @@
   "target_id": "ECR-39",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK declared (node not RISKY). Attachment ABSENT. Landed by the orchestrator from the lens report. not-readiness is the UNIQUELY green disposition and the strictest non-claimant one (omission :536-539, fixture :552-556, claimant(0) :547-549, claimant(1) :576-579 all red); the raw-byte tripwire :559-562 covers comments; LEDGER totality 21 vs 21 exact set equality; future-spec mechanism holds both directions; +1/-0 bare data row, no prose. check-types exit 0; lint exit 0 (pre-existing kanban warning). 2 MINOR pre-existing out of scope: the ~105-line header narrative (section 8 verbose-narrative class) and entriesUnder filtering nothing (fails loud on a stray artifact)."
+    ],
+    "ts": "2026-09-04T01:30:11Z"
+  }
 }

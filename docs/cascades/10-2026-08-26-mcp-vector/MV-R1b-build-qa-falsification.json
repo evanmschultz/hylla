@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "MV-R1b build-QA falsification",
   "objective": "Grade MV-R1b against its record; falsification constructs further manifest shapes (see MV-R1-build-qa-falsification's evidence for the seven already tried) and confirms the ci.yml step form.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R1b"
@@ -35,5 +35,12 @@
   "target_id": "MV-R1b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK declared (node not RISKY). Attachment ABSENT. Landed by the orchestrator from the lens report. nextest -p xtask 59 passed exit 0. Acceptance clauses 1-3 HOLD (three falsifiers, six edges silent, ci.yml:93-94 bare run: with no status-swallowing). REFUTED on objective clause (2) and the module docstring's invariant: BLOCKING F1 a file-scope dotted key 'features.default = [\"hylla-ingest/test-doubles\"]' before any header evades the whole [features] leg (scan_manifest :157-179, header None, kind_of :230-235 knows only the three dependency tables); BLOCKING F2 a bare self-enable 'default = [\"test-doubles\"]' under [features] is a LIVE production route (hylla-ingest/src/lib.rs:33 cfg(feature) gates pub mod testing; hylla-cli and hylla-mcp are prod deps on hylla-ingest) and is missed because the features arm uses forwards_feature (:313-318, needs a slash) so enables_feature's bare branch is dead there; docstring :7-8 and :172-173 assert a property the code does not enforce. MAJOR F3 the manifest set is a hardcoded path list (root + xtask + crates/* one level + app/src-tauri) untied to the members glob: git ls-files '*Cargo.toml' = 29, swept 28, crates/hylla-findings/fuzz/Cargo.toml unswept; docstring :12-13 'covers every manifest that can carry such an edge' false. MINOR F4 swept count is telemetry, empty crates/ still exits 0 (locked :677-681). MINOR F5 [patch.crates-io]/[replace] invisible (suspected-inert). MINOR F6 double-quoted cfg target caught but untested.",
+      "SURVIVED: workspace=true + features in a member; build-dependencies; multi-line inline; profile interleaving; dotted dependency keys; quoted feature-key exemption; no section-8 history in the 405 added lines. HYLLA.md section 2 ci-order line was already updated at b3860bc5 (the lens read a stale copy)."
+    ],
+    "ts": "2026-09-04T01:28:34Z"
+  }
 }

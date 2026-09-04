@@ -48,6 +48,11 @@
       "ts": "2026-09-04T01:26:10Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (3/3; 28 manifests swept TASK_EXIT=0; 59 passed exit 0; attachment ABSENT), self-landed and checked against its report. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:28:34Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED (dotted features.* keys evade; bare self-enable under [features] is a live production route the arm cannot see; the manifest set is a path list that misses a tracked manifest). Terminal complete; work KEPT. Successor MV-R1c."
     }
   ],
   "outcome": {

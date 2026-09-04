@@ -35,7 +35,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:29:57Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (ledger test green by name on three projects; attachment ABSENT), self-landed and checked. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:30:11Z",
+      "author": "orchestrator",
+      "body": "RATIFIED both lenses SUPPORTED. Two pre-existing MINORs noted (header narrative length; entriesUnder strictness), neither actioned."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

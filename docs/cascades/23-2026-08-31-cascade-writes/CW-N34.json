@@ -7,7 +7,7 @@
   "lens": null,
   "title": "regen_twins refuses a bare invocation instead of silently rewriting a stale default cascade",
   "objective": "FROM CW-N32's falsification (byte-verified): .claude/skills/cascade/regen_twins.py:23-24 (RE-DERIVE) defaults the cascade dir to docs/cascades/14-2026-08-28-temporal-proof, and a bare 'python3 -B regen_twins.py' WRITES there (node.py replace/set at :81-82) while the success line :85 names no directory, so a wrong-target run is indistinguishable from the intended one. Make argv[1] REQUIRED: a missing argument aborts with a message naming what is missing, exit non-zero, zero writes; print the directory in the success line. Also drop the unmaintained numeral in the PROOF string :29-30 ('three false findings' -> 'false findings') ONLY IF the :67 suffix-compare still refreshes every already-conforming twin afterwards -- read :56-67 first; if the change would strand conforming twins, leave the numeral and say why. Add node_test.py cases: bare invocation refuses with zero writes (positive control: the same call with the dir argument writes); success line carries the dir. Section 8 prose. Report the attachment PRESENT/ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N32"
@@ -36,6 +36,23 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T01:35:21Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (121/121 exit 0; both new cases pass by name; attachment ABSENT), self-landed and checked. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:36:51Z",
+      "author": "orchestrator",
+      "body": "RATIFIED both lenses SUPPORTED. Falsification's MAJOR follow-up (unlocked hardening): the SUFFIX half of the refresh predicate (regen_twins.py:74 endswith) has no oracle -- the fixture gives target and twin identical objectives so an == mutant stays green. Minted CW-N35."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited: regen_twins.py 11/3, node_test.py 78/0. argv[1] required (:23-27): bare invocation prints 'regen_twins.py: missing the cascade directory to regenerate / usage: python3 -B regen_twins.py <cascade-dir>' rc 1 with zero record bytes; success line carries the directory (:91). PROOF numeral LEFT with a why-comment: :73 endswith compares only the target-objective suffix, so a PROOF edit strands every conforming twin. node_test.py 119/119 -> 121/121 exit 0. Discrimination proven by a mutant probe restoring the old default: exits 0 and drifts PC-plan-qa-proof.json, so the refusal case fires on both arms against pre-fix code; the positive control grades the conforming twin byte-identical. Attachment PRESENT (headed) and REFUSED."
+    ],
+    "ts": "2026-09-04T01:31:31Z"
+  }
 }

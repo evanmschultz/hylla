@@ -1,0 +1,46 @@
+{
+  "id": "D25-A2i",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Spawn-lineage prose across the whole subsystem scopes every bound to its representation and cites no missing SPEC section",
+  "objective": "SUCCESSOR TO D25-A2h (split; see its last orchestrator comment and D25-A2h-build-qa-falsification's evidence). PROSE ONLY. Paths widened to every file the lens's repo sweep found in this subsystem. (1) crates/hylla-workflow/src/lineage.rs:11-12 'compiles in NO depth bound and NO reentry rule' -> scope: below the u32 representation the carrier applies no bound; and :36-37 'none is applied anywhere at HEAD' -> same scoping, no 'anywhere at HEAD' absence claim. (2) crates/hylla-audit/src/model.rs:198-200 AdmissionRecord docstring: drop '(SPEC 14.2.1)' and 'a DECLARED budget could never be checked across process boundaries' (no budget is declarable: WorkflowDefinition def.rs:40-51 deny_unknown_fields); say what the row makes checkable. (3) crates/hylla-workflow/src/lib.rs:32 'D2.5 adds the spawn-containment substrate ...' -- unit-id narrative, section 8; state what the module IS. (4) Re-run the lens's regex repo-wide -- rg -n 'SPEC\\.md:[0-9]|SPEC .?14\\.2|client-invented|DECLARED budget|declared budget|NO depth bound|no depth bound' crates app/src-tauri/src xtask -- and for each surviving hit OUTSIDE your paths, name it in the report with its owner (do not edit). (5) migrate.rs:125-126 and lib.rs:856-858 'chain membership and definition ancestry checkable across a fresh child PROCESS': admit() (hylla-runtime/src/admission.rs:242-250) compares artifact_id/branch/snapshot by equality and definition_ancestry -- say exactly that. Where DL-171 is cited for the durable table, cite it for what it rules (fail-closed typed error; the ledger is deferred there) or drop the cite. Section 8. Report attachment PRESENT/ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-workflow/src/lineage.rs",
+    "crates/hylla-workflow/src/lib.rs",
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-workflow",
+    "hylla-audit"
+  ],
+  "acceptance": [
+    "ORACLE: rg -n 'SPEC\\.md:[0-9]|SPEC .?14\\.2|client-invented|DECLARED budget|declared budget|NO depth bound|no depth bound|D2\\.5' over the five paths exits 1. REFUTING OBSERVATION: exit 0.",
+    "GUARD, may only say NO: every universal in the five files about bounds, budgets, reentry or ledgers is scoped to the representation or the code path it is true on, and every sentence attributing a comparison to admit() names what admit() compares. REFUTING OBSERVATION: one unscoped universal or one misattributed comparison anywhere in the five files (the lens ranges over whole files).",
+    "GUARD, may only say NO: prose-only diff; counts unchanged. REFUTING OBSERVATION: a code line or a count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 4,
+    "prod_files": 5
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast (full count incl. skipped); cargo clippy -p hylla-workflow -p hylla-audit --all-targets --all-features -- -D warnings; cargo fmt -- --check. SERIALIZER: no harness/runtime/mcp/cli suite while in flight; serial with any hylla-settings mutator (the workflow suite compiles it)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

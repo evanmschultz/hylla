@@ -1,0 +1,41 @@
+{
+  "id": "D25-A2i-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "D25-A2i build-QA proof",
+  "objective": "Grade D25-A2i over the WHOLE of its five files: unscoped universals about bounds/budgets/reentry/ledgers; misattributed admit() comparisons; dangling SPEC or unit-id narrative.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2i"
+  ],
+  "paths": [
+    "crates/hylla-workflow/src/lineage.rs",
+    "crates/hylla-workflow/src/lib.rs",
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the record's oracle rg; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

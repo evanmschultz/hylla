@@ -44,6 +44,11 @@
       "ts": "2026-09-04T01:27:15Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (1 MINOR, record prose; attachment ABSENT), self-landed and checked against its report. Falsification (Opus fallback on RISKY, declared) in flight."
+    },
+    {
+      "ts": "2026-09-04T01:29:25Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED (Opus fallback on RISKY, independent lens not obtained). The MAJOR is a NEW false claim this node wrote at migrate.rs:49-51 -- 'the refusal is the env map ONLY, every other column never content-screened' -- refuted by harness.rs:374-376 (mcp_seed env tables are screened by collect_declared_env_names :396-423, locked by upsert_rejects_env_values_declared_in_the_mcp_seed :999-1024) and :440-452 (api_key_env_var is shape-refused via EnvVarName::parse). There are FOUR cases: env map refused, mcp_seed env tables refused, api_key_env_var shape-refused, argv stored verbatim. lib.rs:19-23 under-claims the same binary; migrate.rs:10 'Ten versions today' vs SCHEMA_VERSION 11. PLAN DEFECT (mine): no clause could go red on a newly written scope claim. Terminal complete; work KEPT. FOLDED INTO D25-S8-SETTINGS (same files, next in the lane) rather than a fifth ARGV round."
     }
   ],
   "outcome": {

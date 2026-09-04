@@ -1,0 +1,37 @@
+{
+  "id": "CW-N35-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "CW-N35 build-QA falsification",
+  "objective": "Grade CW-N35: the fixture twin carries the real PROOF-prefixed shape; the == mutant reddens by name (falsification re-derives by reading the predicate and fixture; no mutation by QA personas); regen_twins.py unchanged.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N35"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N35",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

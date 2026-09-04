@@ -1,0 +1,50 @@
+{
+  "id": "MV-R1c",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the test-doubles guard sees every feature-table spelling and every tracked manifest",
+  "objective": "SUCCESSOR TO MV-R1b (split; see MV-R1b-build-qa-falsification's evidence, byte-verified with function:line traces). xtask/src/test_doubles_guard.rs (+ main.rs only if wiring changes). (1) In the [features] arm use enables_feature (bare 'test-doubles' OR any dep/test-doubles, dep?/test-doubles) under any key other than the same-name passthrough 'test-doubles = [...]' -- so 'default = [\"test-doubles\"]' is a violation; verify no false positive at HEAD (fe-api:40/:45, ingest:44, llm:28 name it only under the exempt key). (2) File-scope dotted keys 'features.<key> = [...]' before any header classify as the [features] table (extend the dotted-key classification that already handles dependencies.x). (3) The manifest SET is derived, not listed: walk the repo for every Cargo.toml (skip target/ and any dir named target, node_modules, .git) OR intersect with git ls-files -- and add a test asserting the swept set equals the walked set, so a new member or a nested manifest (crates/hylla-findings/fuzz/Cargo.toml today) cannot be silently unswept; docstring :12-13 then becomes true. (4) [patch.*] and [replace] tables classify as production dependency tables. (5) A zero-manifest sweep is an ERROR, not a green line (keep the count in the success line); update the :677-681 test to assert the refusal. (6) Add the double-quoted cfg target test. Executed falsifiers, each RED naming file+section then restored byte-identical: 'default = [\"test-doubles\"]' under [features] in crates/hylla-ingest/Cargo.toml; a file-scope 'features.default = [\"hylla-ingest/test-doubles\"]' in crates/hylla-fe-api/Cargo.toml; a [patch.crates-io] entry in the root manifest. Fix the module docstring so it claims only what the code enforces (section 8). NO new dependency. Report attachment PRESENT/ABSENT.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1b"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs",
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE: three executed manifest mutations each make cargo xtask test-doubles-guard exit non-zero naming file and section -- bare self-enable under [features]; file-scope dotted features.default; [patch.crates-io] -- and the clean tree exits 0 with a swept count equal to the number of tracked Cargo.toml files outside target/ (29 at HEAD, re-derive with git ls-files). REFUTING OBSERVATION: any mutation exiting 0, the clean tree failing, or the count below the tracked total.",
+    "GUARD, may only say NO: no false positive on the unmodified tree (six dev-dep edges, three same-name passthrough declarations silent); an empty sweep is refused; the swept-set test compares against a walk, not a list. REFUTING OBSERVATION: a false positive, an empty sweep exiting 0, or a hardcoded expected count in the test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 60,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask; cargo xtask test-doubles-guard (clean + three falsifiers, exit codes on their own lines); cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check; git ls-files '*Cargo.toml' | wc -l. Never a hylla-* suite."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: test_doubles_guard.rs 291/83, main.rs untouched; the three mutated manifests restored byte-identical (numstat empty). Clean tree: '29 manifests swept' TASK_EXIT=0, equal to git ls-files '*Cargo.toml' | wc -l = 29. Falsifiers RED naming file+section: crates/hylla-ingest/Cargo.toml:44 in [features]: default = [test-doubles]; crates/hylla-fe-api/Cargo.toml:1 in [features]: features.default = [hylla-ingest/test-doubles] (all three feature keys at file scope, header removed -- the literal above-header insertion is a TOML duplicate key cargo refuses with exit 101 before the guard runs, recorded in the capture); Cargo.toml:8 in [patch.crates-io]. 59 -> 69 tests (13 new incl. the_swept_set_equals_every_tracked_manifest comparing against git ls-files -z with no written count, sweeps_a_manifest_nested_below_a_member, check_refuses_a_tree_with_nothing_to_scan; 2 obsolete removed). NEXTEST_EXIT=0 CLIPPY_EXIT=0 FMT_EXIT=0. Attachment PRESENT (headed) and REFUSED. Captures promoted: docs/evidence/MV-R1C_{FALSIFIER_SELF_ENABLE,FALSIFIER_DOTTED_FEATURES,FALSIFIER_PATCH,BASELINE}.txt.",
+      "STANDING HAZARD recorded: the swept-set test compares against git's index, so an UNTRACKED Cargo.toml in a WIP tree reddens -p xtask until staged -- fail-loud in the intended direction; the section 2.1 gate runs on a quiet tree. Builders adding a crate must expect it and report it, never work around it."
+    ],
+    "ts": "2026-09-04T01:38:15Z"
+  }
+}
