@@ -1,0 +1,35 @@
+{
+  "id": "MV-R6-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R6",
+  "objective": "Grade MV-R6: the enumeration is gone, every universal in the block :255-280 carries its file:line site in-sentence, and no + line adds a claim beyond the quoted pointer phrases.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R6's acceptance is met. REFUTING OBSERVATION: a surviving enumeration item, an unanchored universal in the block, or a new claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

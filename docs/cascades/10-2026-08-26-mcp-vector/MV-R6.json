@@ -1,0 +1,42 @@
+{
+  "id": "MV-R6",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The ingest declaration comment carries no unanchored universal and no enumeration of the resolve",
+  "objective": "SUCCESSOR TO MV-R5 (split; see MV-R5-build-qa-falsification's evidence, byte-verified). PROSE ONLY, crates/hylla-cli/src/cmd/ingest.rs ~:261-278 (re-derive). ADD NO CLAIM. (1) Delete the six-item enumeration of what the resolve checks (~:273-275, 'route, declared width, width match against the corpus, key env var set, embedder build, guard deps') and replace it with 'What the resolve checks (content_runtime.rs:305-353) fails loud here' -- a pointer, not a list; 'width match against the corpus' cannot fire at this site (both dims derive from one cascade; a disagreement fails earlier at :246 as VectorDimMismatch). (2) For each of the four universals in untouched lines, either append the establishing site in the SAME sentence or delete the sentence: ~:266-268 'must hold a runtime for every FUTURE ingest' -> delete the rationale and cite serve.rs:137-140's own stated reason (a vector-less corpus has nowhere for an embedding to land); ~:269-270 'only the guard knows whether THIS walk carries eligible content' -> append (pipeline.rs:1125-1130); ~:271-273 'the single enforcement point' -> append (pipeline.rs:1128, the one construction site); ~:277-278 'surfaces only at request time' -> append (openai_compat.rs:88-106 builds a client and stores strings). (3) ~:275-277 'the corpus file and its schema already exist by then (common.rs:285-321, run at :246)' -> 'on the on-disk path (common.rs:285-321, run at :246)'. The MV-R4 lines (~:270-271) stay byte-identical. Section 8. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R5"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE: rg -n 'width match against the corpus|route, declared width|every FUTURE ingest' crates/hylla-cli/src/cmd/ingest.rs exits 1 (exit 0 at HEAD). REFUTING OBSERVATION: exit 0 after.",
+    "GUARD, may only say NO: every universal token (only|single|every|cannot|any|never) in the block ~:255-280 has a file:line site in the same sentence; comment-only diff; the MV-R4 lines unchanged; rg 'DL-' over the block exits 1. REFUTING OBSERVATION: an unanchored universal, a code line changed, or a DL token."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(ingest)' --no-fail-fast (full count incl. skipped); cargo check -p hylla-cli; cargo fmt --all -- --check. SERIALIZER: hylla-cli mutator -- no cli suite concurrently; serial with any settings/workflow/audit mutator (the cli suite compiles them)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:09:35Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (a new enumeration item names a check that cannot fire at this site; four pre-existing universals in the block lack in-sentence anchors and the acceptance ranges over the block). Work KEPT (9dbd372e). Successor MV-R6: delete the enumeration, anchor-or-delete the four universals; no new claim."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

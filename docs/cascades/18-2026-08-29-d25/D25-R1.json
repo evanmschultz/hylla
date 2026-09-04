@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The agent_routes table exists and a crash mid-migration never loses a route row",
   "objective": "DL-188 ruled a user-declared agent_routes surface in settings.db keyed by agent_type. rg over hylla-settings for AgentRoute, base_policy, pin_tools, bind_gdd_identity and extra_seed_files returns ZERO, so it is unbuilt in full. This droplet adds the migration past crates/hylla-settings/src/migrate.rs:34 SCHEMA_VERSION 11 using exactly the column set D25-R0 fixed, and holds it to the DL-179 crash-safety bar. It stores rows and reads them back; the LOWERING into hylla_harness AgentRoute is D25-R3 and the secret refusal is D25-R2.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "D25-R0",
