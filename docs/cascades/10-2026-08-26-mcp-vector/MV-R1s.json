@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:25:28Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED (proof 0 findings; falsification OPUS FALLBACK, 2 MAJOR 2 MINOR, none refuting). Successor MV-R1t carries the two MAJORs: the depth anchoring of is_opaque_metadata is unlocked (a broadening to any stack key named metadata survives all 115 tests and would silence [dependencies.metadata] features = [test-doubles]), and the module doc at ~:296 'Walks EVERY table in the document' contradicts ~:306-309 and the limits bullet."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

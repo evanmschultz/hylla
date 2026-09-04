@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1t-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-R1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R1t",
+  "objective": "Grade the depth-2 anchoring lock and the bounded walk sentence against bytes and the executed mutant.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1t"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1t's acceptance is met. REFUTING OBSERVATION: the broadened-metadata mutant green, or a walk universal without its bound."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

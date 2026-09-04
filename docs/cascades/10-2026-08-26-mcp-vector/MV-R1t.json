@@ -1,0 +1,40 @@
+{
+  "id": "MV-R1t",
+  "cascade": "mcp-vector",
+  "parent": "MV-R1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the metadata skip is anchored at depth 2 and the walk doc says so",
+  "objective": "SUCCESSOR TO MV-R1s (falsification MAJOR (b) and MAJOR (c)). xtask/src/test_doubles_guard.rs only. (1) ORACLE, RED-FIRST: a test that a manifest carrying [dependencies.metadata] features = [\"test-doubles\"] (and the [workspace.dependencies.x.metadata] and [target.'cfg(unix)'.dependencies.y.metadata] siblings) is REPORTED as a violation -- the skip applies only to package.metadata and workspace.metadata at depth 2. MUTANT (executed, restored): broaden is_opaque_metadata to stack.iter().any(|k| k.name == \"metadata\") -> that test RED by name. (2) the module doc sentence 'Walks EVERY table in the document' (~:296) is made true by bounding it in-sentence to the two unwalked subtrees, consistent with the limits bullet. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1s"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the depth test RED under the broadened is_opaque_metadata mutant, green at HEAD+fix; nextest -p xtask count grows, none removed. REFUTING OBSERVATION: the mutant green.",
+    "GUARD, may only say NO: rg -F 'Walks EVERY table' xtask/src/test_doubles_guard.rs exits 1 or its only hit carries the two unwalked subtrees in-sentence; cargo xtask test-doubles-guard exit 0; clippy -p xtask clean; fmt clean. REFUTING OBSERVATION: an unbounded walk universal, or a red guard."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast; cargo xtask test-doubles-guard; clippy -p xtask; fmt. SERIALIZER: xtask lane, no other agent runs xtask."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
