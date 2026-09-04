@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1f",
   "objective": "Grade D25-R1f against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1f"
@@ -31,5 +31,16 @@
   "target_id": "D25-R1f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE VERIFIED: devserver.rs:1377 harness_delete_of_a_referenced_profile_is_a_conflict drives the real handler :992 with a real AppState :1402-1409 (real SettingsDb, in-memory LibsqlStorage). Status assertion at :1420 (CONFLICT), body-key assertion at :1425 (contains enricher), no-leak loop at :1432-1435 over the sentinels at :1427-1430, success-after-retire assertion at :1444-1447 (NO_CONTENT). Arm in the CONFLICT group at devserver.rs:676; the 400 group ends :657 and its comments :641-656 no longer name ProfileInUse; the 409 group WHY :660-663 applies the file own criterion, consistent with :614; handler docstring :990-991 states 409.",
+      "GUARD VERIFIED: harness.rs:813 seeds enricher :827 then auditor :830, inverting the sort, and asserts the ordered vector at :842-845 against ORDER BY agent_type at :276-277. rg for the removed narration in error.rs exits 1. harness_delete docstring :235-237 narrowed to this call, naming migrate::enable_foreign_keys.",
+      "EXECUTED at fd253615, CARGO_TARGET_DIR=/private/tmp/hylla-gate: hylla-settings 165 passed 0 skipped exit 0; hylla-fe-api all-features 64 passed 0 skipped exit 0 with the oracle PASS 47/64; workspace check all-targets all-features exit 0. No clippy or fmt here.",
+      "MUTANTS graded from the builder recorded lines and the bytes, not executed (qa-proof cannot mutate). BAD_REQUEST revert flips :676 so :1420 reads left 400 right 409, red by name. DESC at :277 flips :842, red by name. Both sit in production lines.",
+      "SIZING re-derived from numstat fd253615: prod_symbols 0, prod_loc about 23, test_loc about 91, prod_files 3, versus planner 0/12/50/3. Telemetry only per DL-241. OWED NON-WRITABLE FIELD EDIT on D25-R1f sizing if re-stamped: 0, 23, 91, 3.",
+      "auto_mode shell-I/O attachment ABSENT this session in every variant. No file mutated; git read-only."
+    ],
+    "ts": "2026-09-04T07:40:00Z"
+  }
 }

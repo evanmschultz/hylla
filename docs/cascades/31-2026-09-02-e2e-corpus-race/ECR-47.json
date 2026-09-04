@@ -41,6 +41,11 @@
       "ts": "2026-09-04T07:06:50Z",
       "author": "orchestrator",
       "body": "SPLIT: falsification REFUTED (one false universal at spec ~:274-276 plus two MINORs); proof still owed and holds the Playwright slot behind D25-R1f. Work kept at ec1f05c7. Successor ECR-48."
+    },
+    {
+      "ts": "2026-09-04T07:12:31Z",
+      "author": "orchestrator",
+      "body": "CLOSED AS SPLIT: both lenses REFUTED on the same 'only way' universal; the executed oracle (fallback control green in three projects) is supported by both. ECR-48 carries the close."
     }
   ],
   "outcome": {

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-47",
   "objective": "Grade the four docstring closes and the executed fallback-reachability attempts against bytes and the retained captures.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-47"
@@ -30,6 +30,24 @@
   "require_children_complete": false,
   "target_id": "ECR-47",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T07:12:31Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification: executed Playwright 14 passed 4 skipped exit 0 and check-types 0; the MAJOR converges with the falsification (the 'only way' universal vs ATTEMPT_3) and is ECR-48's item (1). ECR-47 CLOSED AS SPLIT: both lenses refuted on the same sentence, oracle supported by both."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MAJOR a CONFIRMED from bytes, and it is THIS node's own REFUTING OBSERVATION verbatim (a docstring claim about which arm fires that the captures contradict). app/tests/e2e/console-errors.spec.ts:272-276 reads: 'of a Worker, a blob:/data: script, a javascript: URL and this, it is the only main-frame origin measured to leave location().url empty and so the only way to provoke the fallback arm.' The trailing conjunct is unqualified and is contradicted by the droplet's own retained capture docs/evidence/ECR47_ATTEMPT_3.txt:8,11 -- {url:'',text:'ECR47_PROBE_JSURL_IFRAME'}, 'url EMPTY -> || <console> IS reached'. attachConsole (app/tests/e2e/console-collectors.ts:65-69) filters on message.type() alone and has NO frame component, so that child-frame message IS adopted by the collector; ATTEMPT_3:12-13 concedes the capture and calls it incidental. Fix belongs to ECR-48.",
+      "EXECUTED PLAYWRIGHT, live config webServer (embeddings fixture + devserver :4952 + Vite :1420, seen at run log lines 1-5): env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts -> '4 skipped' / '14 passed (13.7s)' / PW_EXIT=0, 18 total = 6 blocks x 3 projects. The new control 'falls back to <console> when the message carries no source url' (spec:268) is GREEN in ALL THREE projects: mobile-375x667 (2.8s), tablet-768x1024 (2.3s), desktop-1280x800 (792ms). ORACLE DISCRIMINATES: collectConsoleErrors returns string[] (console-collectors.ts:81), so expect.poll(...).toContain('<console>: MARKER') at spec:286-288 is ARRAY-ELEMENT EQUALITY, not substring -- deleting the || '<console>' arm yields ': MARKER' and goes RED; dropping withSource yields bare MARKER and goes RED. addInitScript at spec:277-279 emits before any document script.",
+      "CAPTURES, each stated: ATTEMPT_1 Worker -> url 'blob:http://localhost:1420/0463a395-...' NON-EMPTY, arm not reached. ATTEMPT_2 data: and blob: scripts -> both 'http://localhost:1420/@vite/client' NON-EMPTY (dev-server client patched console), arm not reached. ATTEMPT_3 javascript: anchor -> '@vite/client' NON-EMPTY; javascript: IFRAME -> '' EMPTY, arm REACHED, child frame, not adopted. ATTEMPT_4 addInitScript -> '' EMPTY, arm REACHED, main frame, ADOPTED as the control. Four origins, four files, all present under docs/evidence/.",
+      "GUARDS all hold, re-derived: rg -F 'only the first fires' app/tests/e2e exit 1; rg -F 'hiding behind' app/tests/e2e/console-errors.spec.ts exit 1; rg -n Vite app/tests/e2e/console-collectors.ts = ONE hit at :34 whose sentence carries 'under the dev server' in-sentence and states a built target ships no such client; the receiver close at spec:49-52 says the pattern has no receiver component and names the 'non-page receiver' fixture row, present at :134; probe spec ecr47-fallback-probe.spec.ts ABSENT from the tree (rg exit 1, ls exit 1); tree clean, git log -1 = 497b8365. env -C app pnpm check-types exit 0 (tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json), re-run by me.",
+      "MINOR (concur with falsification, both carried by ECR-48). (i) The new control at spec:268-270 runs in all three projects with NO stated reason, while the default-set siblings carry test.skip plus a reason at :173-176 and :208-211 and the withSource sibling carries an explicit justification at :239-241. (ii) console-collectors.ts:17-18 parenthetical '(the third fires console only)' is TRUE but under-describes: with four controls the fourth fires console only as well.",
+      "SIZING re-derived from git show --numstat ec1f05c7: console-collectors.ts +12/-6, console-errors.spec.ts +31/-4, plus 4 evidence .txt files. Both changed files are under app/tests/e2e, so ACTUAL prod_loc 0 / prod_files 0 / prod_symbols 0 / test_loc +43-10. Planner recorded prod_loc 2, prod_files 1, test_loc 12. DRIFT REPORTED, not a finding (DL-241): the planner counted the collector module as prod. HEAD has no further edits to either file (git diff ec1f05c7 HEAD -- <both> is empty).",
+      "Auto-mode shell-I/O attachment ABSENT: I hold neither Edit nor Write, and the only system-reminder envelope on my first tool result carried the context7 MCP-server instructions. No mid-session instruction preferring shell tools over the built-ins was received. One tool refusal recorded and NOT worked around: a Bash redirect of the Playwright log into the scratchpad was DENIED by DL-211 (planner/QA may write only under docs/cascades/); the run was re-executed writing nothing."
+    ],
+    "ts": "2026-09-04T07:11:40Z"
+  }
 }
