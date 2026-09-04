@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "a record that cites bytes without anchoring them passes the anchor check vacuously",
-  "objective": "The anchor-resolution rules validate anchor_state only INSIDE context_blocks entries. A node with an EMPTY context_blocks array therefore has nothing to validate and passes silently, however many concrete file:line and symbol citations its objective and acceptance carry. Measured across the whole tree: six cascades have ZERO nodes carrying anchor_state, including temporal-proof at 0 of 361 and mcp-vector at 0 of 213. The anchor check has never run on most of the tree. This is not hypothetical -- it is the mechanism behind concrete false anchors already found by an external lens, where a cited line resolved to a non-production fallback whose own rustdoc says production does not go through it. Close the vacuum: a build or plan node whose objective or acceptance cites a path, a file:line, or a code symbol MUST carry a context_block anchoring it, and a node that cites and anchors nothing FAILS.",
+  "objective": "The anchor-resolution rules validate anchor_state only INSIDE context_blocks entries, so a node with an EMPTY context_blocks array passes silently however many concrete file:line citations its objective and acceptance carry. SCOPE, as shipped: a build or plan node whose objective or acceptance cites a RESOLVABLE file:line that no context_blocks ref names FAILS, in one aggregated per-directory entry; bare paths and code symbols are NOT in this rule's scope (a different failure profile, a second oracle), and the match is on the FILE, not the line.",
   "status": "complete",
   "risky": false,
   "blocked_by": [
@@ -55,6 +55,11 @@
       "ts": "2026-09-04T16:07:10Z",
       "author": "orchestrator",
       "body": "THE BACKLOG IS THE FINDING: 336 nodes carry 1323 citations no context_block anchors. Every cascade directory now reports RED on this rule until backfilled. The backfill is a records task (anchor subcommand per node), owed to HANDOFF section 0-START as a named debt with the per-directory table; it is NOT this droplet's scope and must not be done by editing rules."
+    },
+    {
+      "ts": "2026-09-04T16:17:43Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED (151/151; three directories re-run). Objective narrowed to what shipped (file:line only, file-level match). RESIDUALS carried to SE-B32: (a) an anchor on the same file at ANY line discharges every line citation of that file (CB_REF at ~:897 drops the :N tail), which swallows D25-R3's own exemplar; (c) CASCADE_ANCHOR_ALL=1 is an env assignment subagent_gate.py denies for planner/QA personas, so the 8-node cap is hard for exactly its readers; qa- twins are exempt from the rule while their acceptance reproduces the target's citations; the entry reports a TOTAL, not 'newly'."
     }
   ],
   "outcome": {

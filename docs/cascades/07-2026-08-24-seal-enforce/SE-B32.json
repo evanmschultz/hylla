@@ -1,0 +1,41 @@
+{
+  "id": "SE-B32",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an anchor discharges only the citations its range covers, and the listing is reachable",
+  "objective": "SUCCESSOR TO SE-B15 (falsification MAJOR a, MAJOR c, MINORs). .claude/skills/cascade/check_nodes.py and check_nodes_test.py. (1) ORACLE: a context_block ref carrying a line or range (file:N, file:N-M) discharges only citations of that file whose line falls inside the block's range (with a small declared slack, say 5 lines, stated as a constant with WHY); a whole-file ref (no line) discharges all, as today. RED-FIRST: D25-R3's exemplar (anchors on the cited file but at unrelated lines) fires. (2) the listing escape hatch becomes a CLI flag (--anchor-all) rather than an env assignment, because subagent_gate.py denies env prefixes before the exempt script; the docstring names the flag. (3) qa- twins: either include them or state in the rule's docstring why their citations are graded through the target. (4) the entry's wording says TOTAL, not newly. Byte-identical on directories with no line-carrying anchors is NOT expected -- report the per-directory delta instead. Section 8. Serial after SE-B31 (same files).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B31"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a scratch copy of D25-R3's shape (citation at file:118, anchor at the same file :40-60) FIRES naming the citation; moving the anchor to cover :118 clears it; a whole-file anchor still clears it. REFUTING OBSERVATION: the same-file-wrong-line shape passing.",
+    "GUARDS: --anchor-all lists every node; rg -n CASCADE_ANCHOR_ALL check_nodes.py exits 1; suite total grows, none removed; the qa- exemption is stated or removed. REFUTING OBSERVATION: an env-only escape hatch, or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; check_nodes.py over 18-d25 with and without --anchor-all. SERIALIZER: after SE-B31."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

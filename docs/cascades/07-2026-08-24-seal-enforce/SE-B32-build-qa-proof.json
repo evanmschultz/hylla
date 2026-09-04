@@ -1,0 +1,35 @@
+{
+  "id": "SE-B32-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for SE-B32",
+  "objective": "Grade range-scoped anchor discharge and the reachable listing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B32"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "SE-B32's acceptance is met. REFUTING OBSERVATION: a wrong-line anchor still discharging, or a listing a persona cannot reach."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B32",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

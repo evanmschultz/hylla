@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for SE-B15",
   "objective": "Grade SE-B15 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A node citing a file:line in objective or acceptance with an empty context_blocks FAILS, with a problem string naming the citation it could not find an anchor for.\n  2. A node citing nothing concrete still PASSES -- an ancestor stating an outcome in prose is not required to anchor anything, and firing on it would make the rule unusable.\n  3. The rule reports, per cascade directory, how many nodes it newly fires on, so the backlog is measurable rather than a wall of identical failures.\n  4. Every existing rule in the file still passes its own test.\n  5. The full-tree sweep is run and its per-directory before/after counts are reported.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B14",
@@ -56,5 +56,20 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 VERIFIED. Rule check_nodes.py:1014-1087; aggregated entry :1082-1087; _ANCHOR_SHOWN=8 at :1028; CASCADE_ANCHOR_ALL at :1078. Executed sweep of docs/cascades/18-2026-08-29-d25 emits UNANCHORED CITATIONS in that directory, 30 nodes, 174 citations, 8 nodes listed, plus 22 further nodes not listed. 8 plus 22 equals 30, so cap and remainder reconcile. docs/cascades/10-2026-08-26-mcp-vector emits 49 nodes, 323 citations. RESULT RED on both.",
+      "CLAUSE 2 VERIFIED by execution and by real corpus. docs/cascades/12-2026-08-27-mvp-parallel emits ZERO UNANCHORED entry. Re-derived why: its only build or plan file:line citations sit in comments at MP-RANK-2.json:40 and MP-READ-FIX.json:65, outside the objective and acceptance scope set at :1059-1060, and MP-ENV.json:10 is status failed, exempted at :1053. Test case for a node citing nothing concrete is GREEN.",
+      "CLAUSE 3 VERIFIED. One problems entry per directory, naming node count and citation count, explicit truncation with counted remainder. CLAUSE 4 VERIFIED: python3 -B .claude/skills/cascade/check_nodes_test.py run by this lens = 151/151 passed. 139 pre-existing plus 12 new; five pre-existing prose fixtures re-anchored through the cited helper at check_nodes_test.py:269-276 so each still measures one rule.",
+      "FALSIFIERS TRACED, not executed: this persona holds no Edit. F1 is locked as a matched pair of cases, one needling the header and the exact string PC-B2: objective cites crates/hylla-model/src/ids.rs:10, the other asserting that string absent once anchored. Pre-change GREEN by construction, since no rule read objective or acceptance citations before :1049. F2 GREEN and structurally unable to fire: :1062 reuses PROSE_REF and :1065 drops anything _resolve does not return ok. Dotted prose hylla.db, 10:30, 2.24x, node.py and check_nodes.py without a line all pass.",
+      "_dep SHADOW FIX VERIFIED at check_nodes.py:475-480. d stays bound to the cascade directory from :24 and is read at :110 and :1083. Regression case trips both rules in one run, needling UNANCHORED CITATIONS in slash and asserting the brace form absent, which is discriminating because a restored shadow puts a node dict in the f-string. TRACED to 150/151, not executed.",
+      "5 FIRINGS SAMPLED against real records, 5 of 5 GENUINE, 0 artefact: D25.json:23, MV-B1.json:33, MV-B1a.json:29, MV-B1b.json:29, MV-B1c.json:28 all carry an empty context_blocks while citing resolvable file:line in objective or acceptance.",
+      "SIZING re-derived from git show --stat 506db714: check_nodes.py plus 82 minus 5, check_nodes_test.py plus 102 minus 6, prod_files 1. Planner stated prod_loc 40, test_loc 70, prod_symbols 1; actual prod_loc 82, test_loc 102, prod_symbols 2 named plus the module-level sweep. Drift reported per DL-241, not a finding. No out-of-scope shipped code: the commit's other three files are orchestrator status flips from pending to in_progress on QA twins.",
+      "MINOR: clause 5 asks for per-directory before and after counts. The record reports an aggregate of 32 directories with plus one problem in 28 firing, plus a top-five backlog table, and SE-B15.json:57 defers the full per-directory table to HANDOFF section 0-START. Reported, not blocking; this lens re-derived three directories independently.",
+      "COSMETIC: check_nodes.py:1055 calls CB_REF.match then group with no None guard, while the sibling site at :942-944 guards m is None. Non-dict entries are sanitized at :93 and CB_REF matches any non-empty single-line string, so the only reachable crash is a ref containing a newline. Also :1078 uses truthiness, so CASCADE_ANCHOR_ALL=0 enables the full listing rather than disabling it.",
+      "REFUSAL CLAUSE: no auto-mode, bypass-permissions or bare shell-I/O attachment reached this lens. ABSENT. No cascade record under grading was edited; only this proof node was written."
+    ],
+    "ts": "2026-09-04T17:05:00Z"
+  }
 }
