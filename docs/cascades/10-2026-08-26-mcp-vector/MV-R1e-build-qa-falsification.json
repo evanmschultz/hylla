@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1e-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R1e",
+  "objective": "Grade MV-R1e's shipped bytes: the carry-to-0 mutant must be red by name (derive the trace; the builder executed it), the sweep test must not rest on untracked state, every touched universal must name its site.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1e's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a carry mutant that ships green, a sweep test that reddens on an untracked manifest, or an unanchored universal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

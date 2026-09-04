@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T02:13:41Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA: proof SUPPORTED (5 MINOR 2 INFO), falsification SUPPORTED (2 MINOR 5 INFO, Opus fallback). Residuals minted as MV-R1e: the multi-line features carry has no firing oracle (unlocked hardening), the headerless dotted multi-line array is a derived false negative, :97/:1048/:1062 docstrings overstate, and the swept-set test reddens on an untracked manifest."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

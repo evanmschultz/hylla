@@ -1,0 +1,43 @@
+{
+  "id": "MV-R1e",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The guard's multi-line features carry has a firing oracle and its sweep test owns its state",
+  "objective": "SUCCESSOR TO MV-R1d (both build-QA lenses SUPPORTED with residuals; see MV-R1d-build-qa-proof and -falsification evidence). xtask/src/test_doubles_guard.rs ONLY. (1) FIRING ORACLE for the open_features carry: a [dependencies] entry whose features array spans lines ('features = [' newline '\"test-doubles\",' newline '] }') must report ONE violation on the continuation line; today hardwiring the carry to 0 leaves 75 green. (2) The HEADERLESS dotted form 'dependencies.foo = { features = [' with the elements on later lines: the continuation line yields dotted_key None so production_section returns None -- carry the dotted section across the open array (re-derive :220-236) and add the test. (3) Docstrings: :97 'Every Cargo.toml in the tree' -> name SKIPPED_DIRS and the symlink non-descent in the same sentence; :1062 'the walk's own predicate' is false (manifests uses an inline basename check at :121) -- either make manifests call is_manifest so the sentence is true, or say it is a test-side copy locked by the swept-set test; :1048 assertion message overstates ONE predicate -- name the basename half only. (4) the_swept_set_equals_every_tracked_manifest (:1019) rests on unowned state: an untracked Cargo.toml outside the skipped dirs reddens the suite. Assert tracked SUBSET-OF swept (every git-listed manifest is swept) and REPORT, never assert, swept-but-untracked extras; keep the exact-basename filter test. (5) does_not_read_default_features_as_a_feature_list cannot fail under the opposite tokenisation -- give is_key_char a firing oracle (a key literally named features-x or x-features must not open the array) or delete the vacuous test and say why. HYLLA.md section 8 for every comment. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1d"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE: with the open_features carry hardwired to 0 (temporary mutation, restored), a named test on a multi-line [dependencies] features array goes RED by name and the headerless dotted multi-line test goes RED by name; restored, all pass. REFUTING OBSERVATION: the carry-to-0 mutant ships green.",
+    "GUARD, may only say NO: with an untracked scratch Cargo.toml planted under the worktree outside SKIPPED_DIRS (temporary, removed after), cargo nextest run -p xtask stays green and the sweep test REPORTS the extra; a tracked manifest hidden from the walk (derived, not executed) still reddens. REFUTING OBSERVATION: the untracked manifest reddens the suite, or a skipped tracked manifest is green.",
+    "GUARD, may only say NO: every universal in the touched docstrings names its establishing site in the same sentence; cargo xtask test-doubles-guard still exits 0 on the real tree naming 29 manifests; prior 75 tests present by name. REFUTING OBSERVATION: an unanchored universal, a changed guard verdict, or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 25,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (full count); cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard. xtask is standalone: no serializer beyond the file itself."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
