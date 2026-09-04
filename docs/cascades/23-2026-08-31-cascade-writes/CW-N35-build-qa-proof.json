@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "CW-N35 build-QA proof",
   "objective": "Grade CW-N35: the fixture twin carries the real PROOF-prefixed shape; the == mutant reddens by name (falsification re-derives by reading the predicate and fixture; no mutation by QA personas); regen_twins.py unchanged.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N35"
@@ -33,5 +33,16 @@
   "target_id": "CW-N35",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "EXECUTED python3 -B .claude/skills/cascade/node_test.py -> 122/122 passed, NODE_TEST_EXIT=0 (unredirected). New case passes by name: regen_twins leaves a prefixed conforming twin byte-identical and unrefreshed (node_test.py:1624-1648, registered in R at :2113). Prior 121 cases all present and green, none renamed or dropped: the worktree diff of node_test.py is +129/-0, pure addition.",
+      "DERIVATION not-hand-copied: node_test.py:1568-1580 _regen_const parses regen_twins.py with ast and literal_evals the FALS Assign, raising AssertionError if the name disappears; the fixture twin objective at :1594-1595 is the emitter own literal via _regen_const(FALS) plus TARGET OBJECTIVE plus FIXTURE cascade objective, not a transcription. Only the separator string is inline (regen_twins.py:73 spells the same) and separator drift cannot break the case, because the graded property is the endswith(target objective) tail. INFO, not a finding.",
+      "BOTH clauses asserted, ordered as the record honest limit states: node_test.py:1641-1643 grades rewritten (sha256 via digest, :89-91) AND the string refreshed 1 unrun twins in out; :1637 preconditions distinct = obj.endswith(target_obj) and obj != target_obj, so the suffix-not-equality shape must hold going in.",
+      "MUTANT DERIVED (this persona holds no Write; stated as derivation, not execution). Predicate re-derived at regen_twins.py:74 = acceptance equality AND objective endswith target objective. Under endswith -> ==, the prefixed conforming twin objective no longer equals the target, its outcome is None, so it falls through to :88-90 and increments refreshed to 2 -> the :1643 refreshed 1 unrun twins assertion fails and the case is RED by name; CW-N34 positive control at :1615 asserts the same string and also reddens -> 120/122, matching the builder reported mutant exactly. The write is idempotent (want_obj equals current bytes), so rewritten stays False: the COUNT is the discriminator and the byte clause is a guard, exactly as CW-N35.json:42 records. HONEST LIMIT CONFIRMED, not a defect.",
+      "regen_twins.py byte-unchanged by CW-N35: worktree diff is +11/-3, identical to CW-N34 recorded regen_twins.py 11/3 (CW-N34.json:54) - argv guard :25-28, PROOF why-comment :30-32, dir-leading print :92-93. No CW-N35 hunk in it.",
+      "SIZING re-derived vs planner (telemetry, never a finding per DL-241): planner prod_symbols 0 / prod_loc 0 / test_loc 25 / prod_files 0; actual CW-N35 share = 129 node_test additions minus CW-N34 recorded 78 = ~51 test LOC, 0 prod. Drift explained by the _regen_const ast helper and the fixture-twin arm beyond the single case. Section 8 CLEAN on every added line: no date, DL number, round reference, was-X-now-Y. Shell-I/O system-reminder: ABSENT this session; none received, none obeyed. Read-only lane: Read plus read-only VCS status/diff, no cargo, no mutation."
+    ],
+    "ts": "2026-09-04T01:52:10Z"
+  }
 }

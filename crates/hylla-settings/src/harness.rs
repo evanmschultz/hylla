@@ -98,11 +98,11 @@ impl ApiAuthMode {
 /// One `harness_profiles` row — the v11 tuple + audit timestamp.
 ///
 /// Shape follows HYLLA.md §1 (*calling an agent is JUST running a CLI
-/// command*): ONE declared `argv`, never a `cmd`/`args`/`headless_cmd` split
-/// (DL-168). `hylla-harness/src/profile.rs` still carries that 4-way split and
-/// has NO `argv` field — the flat `Vec<String> argv` is `SpawnRequest`'s
-/// (`spawn.rs`), which `SpawnRequest::from_profile` builds by concatenation.
-/// `hylla-runtime::routes` lowers this row onto that split (DL-183).
+/// command*): ONE declared `argv`, never a `cmd`/`args`/`headless_cmd` split.
+/// `hylla-harness/src/profile.rs` carries that 4-way split and has NO `argv`
+/// field — the flat `Vec<String> argv` is `SpawnRequest`'s (`spawn.rs`), which
+/// `SpawnRequest::from_profile` builds by concatenation.
+/// `hylla-runtime::routes` lowers this row onto that split.
 ///
 /// Field group `api_*` deliberately holds NO secret value: `api_key_env_var`
 /// is the NAME of the env var a run reads its key from; the value stays in the
@@ -301,10 +301,10 @@ impl SettingsDb {
 /// silently misassigns every later field, so `profile_columns_index_contract`
 /// locks the order against a real row's `column_name`.
 ///
-/// `env` is ABSENT because the column no longer EXISTS: schema v10 dropped it
-/// (HYLLA.md §12). The read side moved first (d3.6, while v9 still carried
-/// legacy plaintext values) so migration never had a window where they were
-/// readable through this API.
+/// `env` is ABSENT because no such column EXISTS: env VALUES are not
+/// persistable (HYLLA.md §12 — names persist, values stay in the environment),
+/// so there is nothing to select and [`row_to_profile`] synthesizes the map
+/// EMPTY.
 const PROFILE_COLUMNS: &str = "name, argv, cwd, config_dir, mcp_seed, \
      output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at";
 
@@ -461,7 +461,7 @@ fn opt_text(v: Option<String>) -> Value {
 
 /// Reconstructs a [`HarnessProfile`] from a [`PROFILE_COLUMNS`]-shaped row.
 /// `env` is never selected (see [`PROFILE_COLUMNS`]) — always reconstructed
-/// EMPTY, so a legacy v9 row's plaintext values cannot surface.
+/// EMPTY, so no stored bytes can surface as an env VALUE through this API.
 fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
     let name: String = row.get(0)?;
     let argv_json: String = row.get(1)?;
@@ -479,8 +479,8 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
         SettingsError::CorruptRow(format!("negative stored timeout_ms: {timeout_ms}"))
     })?;
 
-    // DL-169: a TYPED decode (`from_str::<Vec<String>>`) embeds the offending
-    // stored VALUE in its serde message, so stored content would render into an
+    // A TYPED decode (`from_str::<Vec<String>>`) embeds the offending stored
+    // VALUE in its serde message, so stored content would render into an
     // error/log. Decode untyped, then filter — the diagnostic names the profile
     // and the shape only, never an element.
     let Ok(Json::Array(items)) = serde_json::from_str::<Json>(&argv_json) else {
@@ -522,8 +522,8 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
 fn default_profiles() -> Vec<HarnessProfile> {
     let epoch = OffsetDateTime::UNIX_EPOCH;
     vec![
-        // claude: subscription/OAuth auth (the DEFAULT — dev ruling 2026-08-07),
-        // isolated via config_dir + clean MCP seed.
+        // claude: subscription/OAuth auth (the DEFAULT), isolated via
+        // config_dir + clean MCP seed.
         // NO `--bare`, deliberate: `claude --help` states that under `--bare`
         // "Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper via
         // --settings (OAuth and keychain are never read)" — seeding it alongside
@@ -534,9 +534,10 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // `--bare` (hence API-key auth) edits this user-customizable tuple
         // themselves. Distinct from the agents Hylla LAUNCHES ITSELF, which it
         // deliberately DOES constrain (RunDir cwd, pinned MCP, tool floor).
-        // COST, stated plainly: dropping `--bare` also drops the settings/hooks/
-        // skills/plugin/`.mcp.json`/`CLAUDE.md`/`~/.claude` suppression it gave.
-        // Replacing that suppression = follow-up unit, needs a real-binary canary.
+        // COST, stated plainly: without `--bare` this seed suppresses none of
+        // the settings/hooks/skills/plugin/`.mcp.json`/`CLAUDE.md`/`~/.claude`
+        // inheritance that flag suppresses. An equivalent suppression is OWED
+        // and needs a real-binary canary.
         // NOT `--setting-sources`: its empty-string form is undocumented.
         HarnessProfile {
             name: "claude".into(),
@@ -613,12 +614,10 @@ mod tests {
         }
     }
 
-    /// ASSERTION INVERTED (D2-α d3.3). This test previously round-tripped
-    /// `sample()`'s populated env and asserted `got.env == p.env`; that assertion
-    /// WAS the leak — it locked in persisting env VALUES to a plaintext column
-    /// (HYLLA.md §12). Kept rather than deleted so the old behaviour cannot
-    /// silently return: it now asserts the write is REFUSED, names-only, with no
-    /// value in the rendered error.
+    /// Round-tripping a populated `env` would LOCK IN persisting env VALUES to a
+    /// plaintext column (HYLLA.md §12), so the assertion runs the other way: the
+    /// write is REFUSED, names-only, with no value in the rendered error and no
+    /// row left behind.
     #[tokio::test]
     async fn upsert_rejects_env_values() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -640,8 +639,8 @@ mod tests {
         assert!(db.harness_get("claude").await.expect("get").is_none());
     }
 
-    /// Acceptance (d): an EMPTY env still round-trips through path 1, preserving
-    /// the argv array (order + embedded spaces) and every other field.
+    /// An EMPTY env still round-trips through the upsert path, preserving the
+    /// argv array (order + embedded spaces) and every other field.
     #[tokio::test]
     async fn profile_roundtrip_preserves_argv_with_empty_env() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -662,13 +661,11 @@ mod tests {
         assert_eq!(got.api_base_url, p.api_base_url);
     }
 
-    /// RENAMED + PREMISE REWRITTEN (D2-α d3.11). Was
-    /// `read_path_ignores_legacy_env_column`: it raw-INSERTed plaintext env
-    /// VALUES to prove the v9-era projection skipped them. At v10 the column is
-    /// DROPPED, so that INSERT is a hard SQL error and the premise is dead — the
-    /// leak is designed out, not filtered out. What still needs locking: `env`
-    /// cannot come back through the schema, and `row_to_profile` maps every
-    /// remaining position correctly with `env` synthesized EMPTY.
+    /// With no `env` column the leak is designed out rather than filtered out,
+    /// which leaves two things to lock: `env` cannot come back through the
+    /// schema, and `row_to_profile` maps every remaining position correctly with
+    /// `env` synthesized EMPTY. The raw INSERT reaches the read path without
+    /// passing the write path's guards.
     #[tokio::test]
     async fn read_path_yields_empty_env_after_v10_drop() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -706,7 +703,7 @@ mod tests {
         assert_eq!(got.api_key_env_var.as_deref(), Some("MY_KEY_NAME"));
     }
 
-    /// Acceptance (d), INDEX-DRIFT LOCK: asserts the live `SELECT`'s column
+    /// INDEX-DRIFT LOCK: asserts the live `SELECT`'s column
     /// NAMES at positions 0..=10 via `Row::column_name` (libsql 0.9.30). A
     /// round-trip cannot catch an off-by-one between type-compatible columns
     /// (e.g. `cwd`/`config_dir`), so the contract is pinned by name.
@@ -940,7 +937,7 @@ mod tests {
         assert!(db.harness_get("z").await.expect("get").is_none());
     }
 
-    /// Acceptance (b): seeding creates exactly 3 profiles; re-seed inserts 0
+    /// Seeding creates exactly 3 profiles; re-seed inserts 0
     /// (no dupes) and does not clobber a user-modified row.
     #[tokio::test]
     async fn seed_is_idempotent_and_non_clobbering() {
@@ -967,7 +964,7 @@ mod tests {
         );
     }
 
-    /// Path 2 (`seed_default_harness_profiles`) guards with the SAME preflight.
+    /// `seed_default_harness_profiles` guards with the SAME preflight.
     /// It has no argument, and `default_profiles()` is a fixed private vec, so a
     /// populated env cannot be injected through the public seed API — this drives
     /// the exact fn the seed loop calls, on the exact profile shape, and the
@@ -1049,7 +1046,7 @@ mod tests {
         reject_env_values(&p).expect("an empty env table declares no value");
     }
 
-    /// Acceptance (d), path 2: every shipped default is env-empty, so the seed
+    /// Every shipped default is env-empty, so the seed
     /// still inserts all 3. A future default gaining an env VALUE fails HERE
     /// rather than at a user's first seed.
     #[tokio::test]
@@ -1061,7 +1058,7 @@ mod tests {
         assert_eq!(db.seed_default_harness_profiles().await.expect("seed"), 3);
     }
 
-    /// AUTH CONTRADICTION GUARD (dev ruling 2026-08-07). `--bare` makes claude
+    /// AUTH CONTRADICTION GUARD. `--bare` makes claude
     /// read ONLY `ANTHROPIC_API_KEY`/apiKeyHelper — OAuth + keychain never read.
     /// A seed declaring [`ApiAuthMode::Subscription`] while passing `--bare`
     /// authenticates by NEITHER path, and a seed PERSISTS into settings.db.
@@ -1081,7 +1078,7 @@ mod tests {
         }
     }
 
-    /// Acceptance (e), type-level proof: destructuring EVERY field of
+    /// Type-level proof: destructuring EVERY field of
     /// [`HarnessProfile`] without `..` — if a future edit added a secret-value
     /// field (`api_key`, `api_secret`, …) this test would fail to compile,
     /// forcing review. That compile-time half is the proof. The two assertions
@@ -1123,10 +1120,10 @@ mod tests {
             cols.push(row.get::<String>(1).expect("col name"));
         }
         assert!(cols.contains(&"api_key_env_var".to_string()));
-        // `env` is FIRST-CLASS here (D2-α d3.12, sol S9): it was the ONE column
-        // that actually persisted plaintext secret VALUES, yet the list omitted
-        // it while the destructure above spells `env: _` — so this test was
-        // vacuous on the exact column the v10 migration exists to remove.
+        // `env` is FIRST-CLASS in this list: it is the one column that would
+        // actually persist plaintext secret VALUES, and the destructure above
+        // spells `env: _`, so omitting it here leaves the test vacuous on
+        // exactly the column that matters most.
         for forbidden in [
             "env",
             "api_key",

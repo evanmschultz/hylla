@@ -16,11 +16,13 @@
 //!   caps): default reads drain fully, an explicit `limit` reports truncation.
 //! - Repos are inherent `impl SettingsDb` blocks per table (`settings`,
 //!   `harness`, `prompt`, `workflow`, `event_log` modules).
-//! - Secrets: the `env` MAP is refused by NAME before serialization, and
-//!   [`HarnessProfile::api_key_env_var`] holds a variable NAME whose value is
-//!   read from the environment at spawn time. `argv` is the other case — it is
-//!   stored exactly as declared and never content-screened, so a literal typed
-//!   there is persisted in plaintext (HYLLA.md §12).
+//! - Secrets: a harness write refuses THREE declarations before serialization —
+//!   the `env` MAP by variable NAME, an `env` table declared at any depth inside
+//!   `mcp_seed` by variable NAME, and [`HarnessProfile::api_key_env_var`] by
+//!   name SHAPE. What persists is a variable NAME whose value is read from the
+//!   environment at spawn time. `argv` is the FOURTH case and carries no screen
+//!   at all: it is stored exactly as declared, so a literal typed there is
+//!   persisted in plaintext (HYLLA.md §12).
 
 mod error;
 mod event_log;
@@ -57,12 +59,12 @@ pub use workflow::WorkflowDef;
 /// `hylla_model_settings_*` commands, and the devserver HTTP shim.
 ///
 /// WHY here (not per-surface): a divergent prefix (`models.` in MCP vs
-/// `model_settings.` in the FE/devserver) made ONE algorithm TWO truths — FE
-/// writes were invisible to MCP and vice-versa (S1). Owning the prefix + builder
-/// in this crate makes a model setting have EXACTLY ONE storage key, derivable
-/// only from [`model_setting_key`]. Canonical `models.` matches the Em3
-/// config-cascade `models.<algo_id>` grouping (EM4B) so a settings.db row
-/// flattens straight onto the keypath `resolve_algo_model` reads.
+/// `model_settings.` in the FE/devserver) makes ONE algorithm TWO truths — FE
+/// writes invisible to MCP and vice-versa. Owning the prefix + builder in this
+/// crate gives a model setting EXACTLY ONE storage key, derivable only from
+/// [`model_setting_key`]. Canonical `models.` matches the config cascade's
+/// `models.<algo_id>` grouping, so a settings.db row flattens straight onto the
+/// keypath `resolve_algo_model` reads.
 pub const MODEL_SETTING_PREFIX: &str = "models.";
 
 /// Builds the canonical `settings.db` key for `algo_id`'s model setting.
@@ -135,9 +137,9 @@ impl SettingsDb {
 mod tests {
     use super::*;
 
-    /// Acceptance (a): a fresh open migrates through every step to
-    /// `user_version = SCHEMA_VERSION` (v10), creating all base + trust +
-    /// event-log + lsp + usage-skill tables, and re-opening the same file is idempotent.
+    /// A fresh open migrates through every step to
+    /// `user_version = SCHEMA_VERSION`, creating all base + trust + event-log +
+    /// lsp + usage-skill tables, and re-opening the same file is idempotent.
     #[tokio::test]
     async fn fresh_open_creates_tables_at_current_version() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -204,8 +206,8 @@ mod tests {
 
     /// A real on-disk v1 file (base tables + `user_version = 1`, no
     /// `trusted_paths`) migrates UP to v2 on open: the trust table appears, the
-    /// version advances, and a second open is a no-op. Locks the WAVE2 T1
-    /// step-migration + its idempotence.
+    /// version advances, and a second open is a no-op. Locks the step migration
+    /// + its idempotence.
     #[tokio::test]
     async fn v1_file_migrates_to_v2_idempotently() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -213,7 +215,7 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
 
         // Build a v1-shaped file directly (base tables + version stamp 1),
-        // deliberately WITHOUT trusted_paths, to simulate an older release.
+        // deliberately WITHOUT trusted_paths: the fixture IS an older release.
         {
             let raw = libsql::Builder::new_local(path.as_std_path())
                 .build()
@@ -229,7 +231,7 @@ mod tests {
             .expect("seed v1");
         }
 
-        // Open migrates 1 -> 10 (through the v2..v10 steps).
+        // Open migrates the v1 file up through every later step.
         let db = SettingsDb::open(&path).await.expect("open v1 file");
         assert_eq!(pragma_user_version(&db).await, SCHEMA_VERSION);
 
@@ -246,9 +248,9 @@ mod tests {
             crate::TrustDecision::Trusted
         );
 
-        // v4 `lsp_servers` also materialized by the step migration, not just
-        // `trusted_paths`: set/get round-trips post-upgrade (would fail if the
-        // v3->v4 step never created the table on an upgraded file).
+        // `lsp_servers` also materializes by step migration, not just
+        // `trusted_paths`: set/get round-trips post-upgrade, which a step that
+        // never created the table on an upgraded file could not satisfy.
         let server = LspServer {
             language: "rust".into(),
             command: "rust-analyzer".into(),
@@ -261,7 +263,7 @@ mod tests {
             server
         );
 
-        // Re-open: idempotent no-op, still v9, data preserved.
+        // Re-open: idempotent no-op, still current, data preserved.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
         assert_eq!(pragma_user_version(&db2).await, SCHEMA_VERSION);
         assert_eq!(
@@ -270,12 +272,12 @@ mod tests {
         );
     }
 
-    /// S1 invariant: a model setting has EXACTLY ONE storage key, derivable only
-    /// from the shared builder — and the shared strip is its exact inverse. A row
-    /// written under [`model_setting_key`] (the key EVERY surface now mints) is
-    /// recovered to the same `algo_id` by [`strip_model_setting_prefix`] (the key
-    /// EVERY surface now reads), against a REAL in-memory `settings.db`. Locks
-    /// out the divergent-namespace regression (`models.` vs `model_settings.`).
+    /// A model setting has EXACTLY ONE storage key, derivable only from the
+    /// shared builder — and the shared strip is its exact inverse. A row written
+    /// under [`model_setting_key`] (the key EVERY surface mints) is recovered to
+    /// the same `algo_id` by [`strip_model_setting_prefix`] (the key EVERY
+    /// surface reads), against a REAL in-memory `settings.db`. Locks out a
+    /// divergent namespace (`models.` vs `model_settings.`).
     #[tokio::test]
     async fn model_setting_key_and_strip_round_trip_through_real_db() {
         assert_eq!(model_setting_key("summaries"), "models.summaries");

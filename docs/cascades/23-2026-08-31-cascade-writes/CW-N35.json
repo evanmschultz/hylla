@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the regen_twins suffix predicate has a fixture that reddens under equality",
   "objective": "FROM CW-N34's falsification (byte-verified): regen_twins.py:74 (RE-DERIVE) decides conformance by r.objective.endswith(t.objective); node_test.py's fixture (:30-39 default objective, FIXTURE :45-58) gives the target and the conforming twin IDENTICAL objectives, so mutating endswith to == leaves both CW-N34 cases green -- the suffix half is unlocked. Give the fixture a conforming twin whose objective is PROOF-prefix + target objective (the real emitted shape) so that == reddens while endswith stays green; add one case asserting that twin is left untouched with 'refreshed 0' for it. node_test.py only; regen_twins.py unchanged. Section 8 prose. Report attachment PRESENT/ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N34"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited: node_test.py +51/0 (129 total minus CW-N34's 78); regen_twins.py and node.py untouched by this droplet. The conforming fixture twin's objective is built from regen_twins.py's own FALS literal read by ast (_regen_const), so the fixture cannot drift from the emitter; one case added, regen_twins_leaves_a_prefixed_conforming_twin_alone. HEAD 122/122 exit 0 (+1); mutant (private copy, endswith -> ==) 120/122 exit 1, RED by name on the new case AND on the CW-N34 positive control (refreshed 2 vs 1), no collateral. HONEST LIMIT recorded: under the mutant the rewrite is idempotent (rewritten=False), so the byte-identity clause is a guard and the COUNT clause is the discriminator. Attachment PRESENT (bare, MCP-instructions block) and REFUSED; one shell redirect denied, replaced by a Write-authored runner."
+    ],
+    "ts": "2026-09-04T01:41:59Z"
+  }
 }

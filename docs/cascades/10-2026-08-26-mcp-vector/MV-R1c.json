@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:41:16Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (69/69 exit 0; 29 swept = 29 tracked; attachment ABSENT), self-landed and checked. Falsification in flight."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

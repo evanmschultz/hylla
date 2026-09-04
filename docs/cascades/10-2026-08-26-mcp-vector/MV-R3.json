@@ -25,9 +25,9 @@
     "MV-V-h15-build-qa-proof",
     "MV-V-h2",
     "MV-V-h2-build-qa-proof",
-    "MV-V-h2-build-qa-falsification",
     "MV-V-h23-build-qa-proof",
-    "MV-V-h23-build-qa-falsification"
+    "MV-V-h23-build-qa-falsification",
+    "MV-V-h24"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"

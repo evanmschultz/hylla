@@ -1,0 +1,37 @@
+{
+  "id": "MV-R2d-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "MV-R2d build-QA proof",
+  "objective": "Grade MV-R2d: exact per-file test-attribute counts, equality refuter, both fn pipeline callers, r3 twins re-quoting. Falsification: try to delete a migrated test without changing any recorded count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2d"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the record's rg commands; check_nodes"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

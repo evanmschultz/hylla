@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "MV-R2c build-QA falsification",
   "objective": "Grade MV-R2c's four clause repairs against crates/hylla-ingest bytes: set equality of the turbofish rg hits vs clause 4's two lists; clause 2's ranging deletion detector; :1971/:1963 descriptions; r3 twins quoting the final array. No cargo.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2c"
@@ -33,5 +33,12 @@
   "target_id": "MV-R2c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK declared (node not RISKY). Attachment ABSENT. Landed by the orchestrator from the lens report. BLOCKING B1: e2 clause 2's counts range over CALL-SITE LINES, not migrated TESTS -- xfile_references.rs fans out through helpers (ingest_inline :151->:161, ingest_corpus :188->:195), so deleting rust_references_match_golden_exactly (:303-342, calls only ingest_corpus) leaves all eight counts and the ignore count unchanged: clause green with a migrated test deleted; MV-R2c's own refuting observation fires. B2: the refuter is a FLOOR ('below the number recorded'), so an added site masks a deletion. MAJOR M3: e2 clause 4 'fn pipeline whose sole caller is :2249' is byte-false -- :1967 (embedding_pipeline's body) also calls it, as clause 2 itself says; quoted into both r3 twins. M4: MV-R2c's comment says the falsification-r3 blocked_by edge was NOT created while the record carries it -- the edge was applied by the orchestrator, attribution corrected here. MEDIUM M5: the contract exists in four byte-identical copies (e2 acceptance, proof-r3 objective + acceptance, falsification-r3 objective) with nothing machine-checking equality. m6: MV-R2c's acceptance has no clause for the twins rewrite. m7: the FOURTH-ignore observable fires on any test in the crate.",
+      "SURVIVED: all 20 turbofish/plain hits re-derived and correctly partitioned; F4 wording true (:1967 chains the runtime, :1971-1972 forwards dimension()); eight counts exact and the population complete; three ignores exact; r3 twins quote the final array byte-for-byte (jq contains = true x5 both); e2 diff 2/2, e1 no hunk."
+    ],
+    "ts": "2026-09-04T01:40:08Z"
+  }
 }

@@ -7,17 +7,17 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! Ten versions today (v1 base tables, v2 `trusted_paths`, v3
-//! `workflow_events`, v4 `lsp_servers`, v5 `trusted_paths.artifact_id`
-//! target-binding, v6 `trusted_paths.reserve_refs` + `.bound_durable`
-//! refcounted first-write reserves, v7 `gdd_sessions` identity registry, v8
-//! `gdd_sessions.generation` owner token, v9 `usage_skills` harness usage-skill
-//! store — DL-88, v10 drops the plaintext `harness_profiles.env` column after
-//! harvesting its variable NAMES to the durable `migration.v10.env_dropped`
-//! marker, under `secure_delete` + a truncating checkpoint so freed pages
-//! cannot retain secret VALUES — DL-168, v11 rebuilds `harness_profiles` as
-//! `name` PK + ONE `argv` array, collapsing `prefix|cmd|headless_cmd|args` —
-//! DL-178). Each future change appends a `DDL_V{n}`
+//! ELEVEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
+//! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
+//! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
+//! `gdd_sessions` identity registry, v8 `gdd_sessions.generation` owner token, v9
+//! `usage_skills` harness usage-skill store, v10 drops the plaintext
+//! `harness_profiles.env` column after harvesting its variable NAMES to the
+//! durable `migration.v10.env_dropped` marker, under `secure_delete` + a
+//! truncating checkpoint so freed pages cannot retain secret VALUES, v11
+//! rebuilds `harness_profiles` as `name` PK + ONE `argv` array, collapsing
+//! `prefix|cmd|headless_cmd|args`). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -44,11 +44,13 @@ pub const SCHEMA_VERSION: i64 = 11;
 /// - `settings`: KV, `value` is arbitrary JSON gated by `CHECK(json_valid)`.
 /// - `harness_profiles`: the harness tuple; `cwd` NULL = per-run tmp dir;
 ///   `api_key_env_var` holds a variable *NAME*, its value read from the
-///   environment at spawn time. The `env` column here is the plaintext one v10
-///   drops; the write path refuses the env MAP by NAME before serialization.
-///   That refusal is the env map ONLY — every other column, `args` here and
-///   `argv` from v11, is stored as declared and never content-screened
-///   (HYLLA.md §12). `timeout_ms` `CHECK(> 0)`.
+///   environment at spawn time. The `env` column here is the plaintext one the
+///   v10 step drops. The write path screens THREE fields before serialization —
+///   the env MAP by variable NAME, an `env` table at ANY depth inside
+///   `mcp_seed` by variable NAME, and `api_key_env_var` by name SHAPE (through
+///   `EnvVarName::parse`). The declared command line is the FOURTH case and is
+///   screened by NOTHING: `args` here, `argv` from v11, stored exactly as
+///   declared (HYLLA.md §12). `timeout_ms` `CHECK(> 0)`.
 /// - `prompt_templates`: per node-TYPE × ACTION template, composite PK, NO
 ///   generic-fallback row (missing key = fail-loud in the repo).
 /// - `workflow_defs`: declarative DAG envelope; `definition` JSON gated by
@@ -95,8 +97,8 @@ CREATE TABLE IF NOT EXISTS workflow_defs (
 );
 "#;
 
-/// The v2 DDL: the `trusted_paths` table backing the GDD/edit trust gate
-/// (WAVE2 T1). Rows are canonical-absolute paths (see [`crate::trust`]) with a
+/// The v2 DDL: the `trusted_paths` table backing the GDD/edit trust gate.
+/// Rows are canonical-absolute paths (see [`crate::trust`]) with a
 /// coarse `kind` (a `repo` covers its subtree exactly like a `dir`; the label
 /// is UX metadata) and an explicit `trusted`/`denied` `decision`. The domain
 /// `CHECK`s mirror the typed enums as defense-in-depth: a raw insert that
@@ -112,8 +114,8 @@ CREATE TABLE IF NOT EXISTS trusted_paths (
 "#;
 
 /// The v3 DDL: the append-only `workflow_events` log backing the workflow
-/// engine's event taxonomy + kanban fold (WAVE2 W4, DL-10 #4 — workflow event
-/// metadata lives in settings.db; audit.db stays tool-call ground-truth only).
+/// engine's event taxonomy + kanban fold. Workflow event metadata lives in
+/// settings.db; audit.db stays tool-call ground-truth only.
 ///
 /// Append-only by contract: the typed repo issues INSERT exclusively (no
 /// UPDATE/DELETE), so `id` (a monotonic UUIDv7 string minted per emitter) is a
@@ -137,14 +139,14 @@ CREATE TABLE IF NOT EXISTS workflow_events (
 CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events (run_id, id);
 "#;
 
-/// The v4 DDL: the `lsp_servers` table backing the BYO LSP registry (UNIT L1,
-/// DL-60 fork 7 — settings.db is the ratified home). One row per `language`
-/// (PK), holding the launch `command`, its `args` (a JSON array), and optional
-/// `root_markers` (a JSON array of workspace-root sentinel filenames, e.g.
-/// `Cargo.toml`; NULL = the L2 gate falls back to its own default anchor).
+/// The v4 DDL: the `lsp_servers` table backing the BYO LSP registry —
+/// settings.db is its home. One row per `language` (PK), holding the launch
+/// `command`, its `args` (a JSON array), and optional `root_markers` (a JSON
+/// array of workspace-root sentinel filenames, e.g. `Cargo.toml`; NULL = the
+/// caller falls back to its own default anchor).
 ///
 /// BYO-ONLY by contract: ZERO rows ship pre-seeded — an absent language is a
-/// typed [`crate::SettingsError::LspNotRegistered`] miss the L2 gate branches
+/// typed [`crate::SettingsError::LspNotRegistered`] miss the caller branches
 /// on, NEVER a silent built-in fallback.
 ///
 /// COLUMN-SHAPE LAYERING (two guards, distinct strength — NOT one):
@@ -173,11 +175,11 @@ CREATE TABLE IF NOT EXISTS lsp_servers (
 "#;
 
 /// The v5 DDL: adds the nullable `artifact_id` binding column to
-/// `trusted_paths` (D4c target-binding, AF22/MAJOR-3 fix). A trusted ROOT binds
+/// `trusted_paths` — the write-target binding. A trusted ROOT binds
 /// (TOFU on first GDD write, or explicit `trust_bind`) to the `artifact_id` a
 /// leg writes; a later write claiming a DIFFERENT artifact under that root is
 /// refused (the [`crate::trust`] gate). NULL = unbound (every pre-v5 row, and
-/// every `denied` row). Branch is deliberately NOT part of the key (DL-82).
+/// every `denied` row). Branch is deliberately NOT part of the key.
 ///
 /// UNLIKE the CREATE-IF-NOT-EXISTS steps, `ALTER TABLE ADD COLUMN` is NOT
 /// self-idempotent (a re-run raises "duplicate column"), so [`migrate`] guards
@@ -190,19 +192,18 @@ ALTER TABLE trusted_paths ADD COLUMN artifact_id TEXT;
 "#;
 
 /// The v6 DDL: adds the two REFCOUNTED first-write-reserve columns to
-/// `trusted_paths` (F2, sol r2 finding-2 — the DB-backed reservation fix). The
-/// v5 model bound/unbound the whole `artifact_id` with a single CAS, so a
-/// concurrent SAME-artifact leg that lost the bind CAS proceeded PIN-LESS while
-/// a releasing winner nulled the binding out from under it (sol's
-/// counterexample: the write landed on a now-unbound root). Two columns split
-/// the two concepts the single CAS conflated:
+/// `trusted_paths`. Binding and unbinding the whole `artifact_id` under ONE CAS
+/// conflates two concepts: a concurrent SAME-artifact leg that loses the bind
+/// CAS proceeds PIN-LESS while a releasing winner nulls the binding out from
+/// under it, and that leg's write then lands on an unbound root. Two columns
+/// split them:
 /// - `reserve_refs` = count of IN-FLIGHT first-write reservations pinning the
 ///   root. A pre-durable-write FAILURE decrements; the binding is nulled ONLY
 ///   when it hits 0 (no holder left), so a co-holder's release can never strand
 ///   another in-flight leg. Normally returns to 0 once a leg settles — a `> 0`
 ///   row seen after a crash is a STALE in-flight reserve. It is NOT auto-cleared
-///   at open (that would clobber a LIVE cross-process holder's ref, sol r3
-///   finding 1); it is left conservative-safe (`> 0` blocks the unbind guard, so
+///   at open (that would clobber a LIVE cross-process holder's ref); it is left
+///   conservative-safe (`> 0` blocks the unbind guard, so
 ///   the binding is retained) and DIAGNOSABLE via [`SettingsDb::trust_list`],
 ///   cleared only by the EXPLICIT [`SettingsDb::trust_repair_stale_reserves`]
 ///   operator repair.
@@ -225,16 +226,16 @@ ALTER TABLE trusted_paths ADD COLUMN reserve_refs INTEGER NOT NULL DEFAULT 0
 /// Guarded independently so a crash between the two ADD COLUMNs recovers.
 ///
 /// Existing BOUND rows (`artifact_id IS NOT NULL`) migrate as `bound_durable = 1`,
-/// NOT the column's `0` default (sol r3 finding 5): a v5 binding came
-/// predominantly from an explicit `trust_bind` or a landed first-write — real,
-/// already-written claims — and defaulting a historical pin to nondurable lets the
-/// next acquire-then-pre-mutation-failure cycle unbind it (the `reserve_refs=0 AND
+/// NOT the column's `0` default: such a binding comes predominantly from an
+/// explicit `trust_bind` or a landed first-write — real, already-written claims —
+/// and defaulting one to nondurable lets the next
+/// acquire-then-pre-mutation-failure cycle unbind it (the `reserve_refs=0 AND
 /// bound_durable=0` unbind guard fires) and hand the root to a rival. New/unbound
 /// rows keep the `0` default.
 ///
-/// NOT literally "durable by construction" (sol r3 re-QA finding 8): v5 CAS-bound
-/// at ACQUIRE time, so a v5 crash-orphan (acquire-bound, crashed BEFORE the write)
-/// — and a denied row that PRESERVED a prior `artifact_id` — also carry a non-null
+/// NOT literally "durable by construction": a pre-v6 row is CAS-bound at ACQUIRE
+/// time, so a crash-orphan (acquire-bound, crashed BEFORE the write) — and a
+/// denied row that PRESERVED a prior `artifact_id` — also carry a non-null
 /// `artifact_id` and thus migrate to `bound_durable = 1`, becoming a false-pin for
 /// a root never written under. This is the CONSERVATIVE-SAFE direction (a false
 /// pin locks rivals out — no authority hole; the opposite default would OPEN one),
@@ -254,12 +255,12 @@ COMMIT;
 "#;
 
 /// The v7 DDL: the `gdd_sessions` table backing the GDD edit-session identity
-/// registry (D7/D8, DL-82(5) — closes the DL-84 S2 cross-shadow-session clobber).
-/// One row per WORKING BAND (`(artifact_id, branch, band)` composite PK), pinning
-/// the FIRST identity (`session_id` / `shadow_id`, either nullable) that writes
-/// it; a later write by a DIFFERENT identity is a fail-loud conflict in
-/// [`crate::session`]. Band-keyed (not identity-keyed) is load-bearing: S2 is the
-/// band→identity direction. FROZEN once shipped.
+/// registry — it closes the cross-shadow-session clobber. One row per WORKING
+/// BAND (`(artifact_id, branch, band)` composite PK), pinning the FIRST identity
+/// (`session_id` / `shadow_id`, either nullable) that writes it; a later write by
+/// a DIFFERENT identity is a fail-loud conflict in [`crate::session`]. Band-keyed
+/// (not identity-keyed) is load-bearing: the question asked is band→identity.
+/// FROZEN once shipped.
 const DDL_V7: &str = r#"
 CREATE TABLE IF NOT EXISTS gdd_sessions (
     artifact_id TEXT NOT NULL,
@@ -273,8 +274,8 @@ CREATE TABLE IF NOT EXISTS gdd_sessions (
 "#;
 
 /// The v8 DDL: adds `gdd_sessions.generation` — the OWNER TOKEN that makes the
-/// session-pin release a GENERATION-CONDITIONED delete (finding 3 ABA close).
-/// A key-only clear could delete a LIVE successor's pin: request A binds a band,
+/// session-pin release a GENERATION-CONDITIONED delete, closing an ABA window.
+/// A key-only clear can delete a LIVE successor's pin: request A binds a band,
 /// fails early, and queues an ASYNC drop-clear; a same-identity request B then
 /// re-binds/continues the band and lands rows; A's delayed key-only clear would
 /// then erase B's live pin, handing the band to a rival. `bind_or_check` claims a
@@ -287,8 +288,8 @@ const DDL_V8: &str = r#"
 ALTER TABLE gdd_sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
 "#;
 
-/// The v9 DDL: the `usage_skills` table backing Hylla's harness usage-skill store (DL-88,
-/// SPEC §6.14 — "Hylla ships harness usage skills"). One row per skill `name` (PK), holding the
+/// The v9 DDL: the `usage_skills` table backing Hylla's harness usage-skill store
+/// (SPEC §6.14 — "Hylla ships harness usage skills"). One row per skill `name` (PK), holding the
 /// rendered skill `content` (markdown, opaque to this crate) + `updated_at`. Purely ADDITIVE
 /// (`CREATE TABLE IF NOT EXISTS`, self-idempotent — no guarded ALTER), so a crash between the
 /// DDL and its `user_version` stamp re-runs cleanly. `hylla skill install` upserts the rendered
@@ -307,19 +308,19 @@ CREATE TABLE IF NOT EXISTS usage_skills (
 /// Runs only AFTER [`record_dropped_env_names`] has harvested the names.
 ///
 /// Shape after the drop: 14 -> 13 columns; PK `prefix` SURVIVES, the
-/// `timeout_ms > 0` CHECK SURVIVES, `mcp_seed` stays NULLABLE (DL-164 FORK-2).
+/// `timeout_ms > 0` CHECK SURVIVES, `mcp_seed` stays NULLABLE.
 /// SQLite's `DROP COLUMN` rewrites the table, so those survivals are asserted,
 /// not assumed. The column-level `CHECK (json_valid(env))` does NOT block the
-/// drop on this libsql (measured: d3.7's `dropped_env_column_replays_as_noop`
-/// executes this exact ALTER) — no manual table rebuild needed.
+/// drop on this libsql — `dropped_env_column_replays_as_noop` executes this
+/// exact ALTER, so no manual table rebuild is needed.
 ///
-/// THE DROP DOES NOT ERASE. `docs/evidence/D2A_V10_DELETE_MODE.txt` M4: with
-/// `secure_delete=OFF` the sentinel value stayed readable at `offset=130091` at
-/// all four measurement points AFTER the drop. Byte erasure comes from
+/// THE DROP DOES NOT ERASE. With `secure_delete=OFF` the sentinel value stays
+/// readable at `offset=130091` at all four measurement points AFTER the drop
+/// (`docs/evidence/D2A_V10_DELETE_MODE.txt` M4). Byte erasure comes from
 /// [`enable_secure_delete`], never from this ALTER.
 ///
-/// NOT self-idempotent — M5 measured the bare replay as
-/// `no such column: "env"`, so a crash between this DDL and its `user_version`
+/// NOT self-idempotent — the bare replay measures as
+/// `no such column: "env"` (M5), so a crash between this DDL and its `user_version`
 /// stamp would hard-fail the db FOREVER. [`migrate`] therefore guards it with
 /// the same [`column_exists`] probe as v5/v6/v8. FROZEN once shipped.
 const DDL_V10_DROP_ENV: &str = r#"
@@ -393,13 +394,12 @@ async fn column_exists(
 
 /// Turns ON `PRAGMA secure_delete` for THIS connection and PROVES it took.
 ///
-/// The pragma is per-connection and OFF by default (probed:
-/// `docs/evidence/D2A_V10_MECHANISM.txt` — `secure_delete_default=0`, and
-/// `secure_delete=1` once set), so nothing inherits it from the file and the
-/// migration connection must set it ITSELF. The READ-BACK is the load-bearing
-/// half: with the pragma off, that same probe found a dropped 100 KB secret
-/// still readable at byte 130059 of the live `.db` at EVERY scan point,
-/// including after close. A future libsql that silently ignored the pragma
+/// The pragma is per-connection and OFF by default (`secure_delete_default=0`,
+/// `secure_delete=1` once set — `docs/evidence/D2A_V10_MECHANISM.txt`), so
+/// nothing inherits it from the file and the migration connection must set it
+/// ITSELF. The READ-BACK is the load-bearing half: with the pragma off, that
+/// same probe finds a dropped 100 KB secret still readable at byte 130059 of
+/// the live `.db` at EVERY scan point, including after close. A future libsql that silently ignored the pragma
 /// would make every downstream byte-erasure claim vacuous — asserting the
 /// read-back turns that into a typed, detectable failure instead.
 ///
@@ -588,7 +588,7 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 }
 
 /// Rebuilds `harness_profiles` into the v11 shape: `name` PK + ONE `argv`
-/// (`[cmd] ++ args`, DL-178 — never a whitespace split of `headless_cmd`, the
+/// (`[cmd] ++ args` — never a whitespace split of `headless_cmd`, the
 /// shell-splitting `hylla-harness/src/profile.rs` forbids).
 ///
 /// DIVERGENT `headless_cmd != cmd` = LOUD REFUSAL naming the ROWS, issued
@@ -596,7 +596,7 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 /// which survives would be silent data loss. Lossless for all three shipped
 /// defaults (each has `headless_cmd == cmd`); only user-edited rows block.
 ///
-/// CRASH MODEL — two guards, both load-bearing (DL-179 F3/F5):
+/// CRASH MODEL — two guards, both load-bearing:
 /// 1. the rebuild is ONE `BEGIN IMMEDIATE` transaction, so `execute_batch`'s
 ///    per-statement autocommit can never expose a dropped-but-unrenamed state;
 /// 2. the replay probe tests the SURVIVING artifact, not the vanished one. The
@@ -610,7 +610,7 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 /// BUSY POSTURE = FAIL LOUD, no retry (DECIDED, not defaulted). `settings.db`
 /// is multi-process, and LEG D reproduced `database is locked` at `CREATE
 /// TABLE` with ZERO mutation whenever another connection held an UNDRAINED
-/// cursor. A schema rebuild is not the DL-118 create-only-INSERT case: a rival
+/// cursor. A schema rebuild is not the create-only-INSERT case: a rival
 /// connection that survives the swap holds a STALE schema (LEG D measured `no
 /// such column: name` on it), so the operator must quiesce, not have Hylla
 /// spin. A lock NEVER becomes overwrite authority.
@@ -621,7 +621,7 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 /// [`SettingsError::CorruptRow`] (`error.rs` is outside this change's scope,
 /// matching [`checkpoint_truncate`]). Messages name ROWS and COLUMNS only; the
 /// `args` decode is untyped (`JsonValue`) with the serde error DISCARDED, since
-/// a type-mismatch `Display` quotes stored content verbatim (DL-169).
+/// a type-mismatch `Display` quotes stored content verbatim.
 async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsError> {
     if !column_exists(conn, "harness_profiles", "prefix").await? {
         let mut rows = conn
@@ -764,7 +764,7 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 }
             }
             5 => {
-                // Two guarded ADD COLUMNs (F2 refcount). Each probes its OWN
+                // Two guarded ADD COLUMNs (the reserve refcount). Each probes its OWN
                 // column so a crash between the two ALTERs re-runs only the
                 // missing half — never a "duplicate column" on replay.
                 if !column_exists(conn, "trusted_paths", "reserve_refs").await? {
@@ -790,8 +790,8 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 conn.execute_batch(DDL_V9).await?;
             }
             9 => {
-                // Harvest env NAMES BEFORE the v10 DROP (d3.8) destroys the
-                // column. LIVE since d3.10 bumped SCHEMA_VERSION to 10.
+                // Harvest env NAMES BEFORE the v10 DROP destroys the column:
+                // afterwards there is nothing left to name.
                 record_dropped_env_names(conn).await?;
                 // Guarded: `DROP COLUMN` is not self-idempotent (measured
                 // replay = `no such column: "env"`), so a crash between this
@@ -805,8 +805,8 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 checkpoint_truncate(conn).await?;
             }
             10 => {
-                // NOT a `column_exists` guard — see `collapse_profiles_to_argv`
-                // (DL-179 F3): a multi-step rebuild must probe the SURVIVOR.
+                // NOT a `column_exists` guard — see `collapse_profiles_to_argv`:
+                // a multi-step rebuild must probe the SURVIVOR.
                 collapse_profiles_to_argv(conn).await?;
             }
             // Unreachable while SCHEMA_VERSION == 11: every gap has a step above.
@@ -822,7 +822,7 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
         conn.execute_batch(&format!("PRAGMA user_version = {v}"))
             .await?;
     }
-    // NOTE (sol r3 finding 1): NO auto-reap here. `settings.db` is NOT
+    // NO auto-reap here. `settings.db` is NOT
     // single-process — a concurrent `hylla trust list` (or a second serve)
     // opening the same file must NOT clear a LIVE holder's in-flight ref, which a
     // boot reap would do (it cannot tell a crash-stale ref from a live one). A
@@ -834,16 +834,15 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     Ok(())
 }
 
-/// EXPLICIT operator repair for the F2 first-write reserve refcount (sol r3
-/// finding 1 — replaces the removed boot auto-reap). A `reserve_refs > 0` row
-/// left after a CRASH permanently blocks rivals (the `reserve_refs = 0` unbind
+/// EXPLICIT operator repair for the first-write reserve refcount. A
+/// `reserve_refs > 0` row left after a CRASH permanently blocks rivals (the `reserve_refs = 0` unbind
 /// guard in [`crate::SettingsDb::trust_release_write`] is unsatisfiable). This
 /// clears every in-flight ref AND unbinds any root whose pin never became
 /// durable (`bound_durable = 0`, no leg ever wrote under it), while KEEPING a
 /// `bound_durable = 1` root pinned — that pin is a real, already-written claim.
 ///
-/// UNLIKE the old boot reap, this is caller-INITIATED (`hylla trust repair`), so
-/// it is the operator's assertion that NO live holder exists — never run
+/// Caller-INITIATED (`hylla trust repair`), so running it IS the operator's
+/// assertion that NO live holder exists — never run
 /// automatically where it could clobber a concurrent process's live ref. Returns
 /// the row count cleared (0 = nothing stale). The columns are present because the
 /// caller opened through [`migrate`] (>= v6).
@@ -866,7 +865,7 @@ mod tests {
 
     use super::*;
 
-    /// D4c/F2 upgrade path: a real v4-shaped db (base + trust + events + lsp,
+    /// Upgrade path: a real v4-shaped db (base + trust + events + lsp,
     /// `user_version = 4`) carrying a pre-v5 `trusted_paths` row migrates UP
     /// through v5 AND v6 on `migrate` — the `artifact_id` column materializes,
     /// the legacy row SURVIVES with `artifact_id` NULL (a valid unbound root),
@@ -905,8 +904,8 @@ mod tests {
             );
         }
 
-        // Legacy row preserved: binding NULL, refs 0, not durable (the F2
-        // defaults a pre-v6 row upgrades into).
+        // Legacy row preserved: binding NULL, refs 0, not durable — the
+        // defaults a pre-v6 row upgrades into.
         let mut rows = conn
             .query(
                 "SELECT artifact_id, reserve_refs, bound_durable \
@@ -928,13 +927,12 @@ mod tests {
         assert_eq!(user_version(&conn).await.expect("uv2"), SCHEMA_VERSION);
     }
 
-    /// F2 point-7 upgrade lock: a real v5-shaped db (`user_version = 5`, base +
-    /// trust incl. `artifact_id`, no refcount columns) carrying a BOUND
-    /// `trusted_paths` row migrates UP to v6 — the existing binding row (path +
-    /// artifact_id) SURVIVES, `reserve_refs` defaults to `0`, and `bound_durable`
-    /// backfills to `1` (a v5 binding was durable BY CONSTRUCTION — sol r3
-    /// finding 5), so a later acquire+failure cycle can never unbind the
-    /// historical pin.
+    /// Upgrade lock: a real v5-shaped db (`user_version = 5`, base + trust incl.
+    /// `artifact_id`, no refcount columns) carrying a BOUND `trusted_paths` row
+    /// migrates UP to v6 — the existing binding row (path + artifact_id)
+    /// SURVIVES, `reserve_refs` defaults to `0`, and `bound_durable` backfills to
+    /// `1`, so a later acquire+failure cycle cannot unbind a pin that predates
+    /// the refcount columns.
     #[tokio::test]
     async fn v5_file_migrates_to_v6_bound_row_survives() {
         let db = Builder::new_local(":memory:").build().await.expect("build");
@@ -962,9 +960,8 @@ mod tests {
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
 
         // Bound row survives; `reserve_refs` defaults to 0, but `bound_durable`
-        // backfills to 1 — a v5 binding is a real prior claim, so it is durable by
-        // construction (sol r3 finding 5), never left nondurable where a later
-        // acquire+failure could unbind it.
+        // backfills to 1 — such a binding is a real prior claim, never left
+        // nondurable where a later acquire+failure could unbind it.
         let mut rows = conn
             .query(
                 "SELECT artifact_id, reserve_refs, bound_durable \
@@ -989,7 +986,7 @@ mod tests {
         );
     }
 
-    /// Finding 3 upgrade lock: a real v7-shaped db (`user_version = 7`) carrying a
+    /// Upgrade lock: a real v7-shaped db (`user_version = 7`) carrying a
     /// `gdd_sessions` pin row WITHOUT the `generation` column migrates UP to v8 —
     /// the column materializes, the legacy pin SURVIVES with `generation` backfilled
     /// to `0`, and a second `migrate` is an idempotent no-op (the guarded ALTER
@@ -1047,7 +1044,7 @@ mod tests {
         assert_eq!(user_version(&conn).await.expect("uv2"), SCHEMA_VERSION);
     }
 
-    /// DL-88 upgrade lock (acceptance d): a real v8-shaped db (`user_version = 8`, every table
+    /// Upgrade lock: a real v8-shaped db (`user_version = 8`, every table
     /// through `gdd_sessions.generation`) carrying pre-existing rows migrates UP to v9 —
     /// `usage_skills` MATERIALIZES additively, the pre-existing data is INTACT, and a second
     /// `migrate` is an idempotent no-op (the CREATE-IF-NOT-EXISTS never double-fails).
@@ -1122,7 +1119,7 @@ mod tests {
         row.get(0).expect("secure_delete value")
     }
 
-    /// Acceptance (1): a FILE-backed `SettingsDb::open` leaves the connection
+    /// A FILE-backed `SettingsDb::open` leaves the connection
     /// with `secure_delete = 1`. Asserts the OBSERVED pragma, never that the
     /// call merely returned `Ok` — the pragma is per-connection and off by
     /// default, so an un-read "success" would be vacuous evidence.
@@ -1140,7 +1137,7 @@ mod tests {
         assert_eq!(read_secure_delete(db2.conn()).await, 1);
     }
 
-    /// Acceptance (2): same guarantee on the in-memory substrate.
+    /// Same guarantee on the in-memory substrate.
     #[tokio::test]
     async fn open_in_memory_leaves_secure_delete_on() {
         let db = crate::SettingsDb::open_in_memory().await.expect("open");
@@ -1206,7 +1203,7 @@ mod tests {
             .map(|r| r.get::<String>(0).expect("marker value"))
     }
 
-    /// d3.7 acceptance (a) + (b): union of two rows' KEYS, sorted + deduped;
+    /// Union of two rows' KEYS, sorted + deduped;
     /// a second call is idempotent, and a pre-seeded name is MERGED not clobbered
     /// (a blind overwrite would drop an earlier partial run's harvest).
     #[tokio::test]
@@ -1239,8 +1236,8 @@ mod tests {
         );
     }
 
-    /// d3.7 acceptance (d): NO VALUE LEAK. The marker's bytes contain none of
-    /// the seeded env VALUES — the security property this node exists for.
+    /// NO VALUE LEAK. The marker's bytes contain none of the seeded env VALUES —
+    /// the security property the harvest exists for.
     #[tokio::test]
     async fn marker_never_contains_env_values() {
         let conn = v9_conn().await;
@@ -1257,7 +1254,7 @@ mod tests {
         }
     }
 
-    /// d3.7 acceptance (c): REPLAY tolerance. After the v10 DROP the call is a
+    /// REPLAY tolerance. After the v10 DROP the call is a
     /// no-op `Ok` and leaves an existing marker byte-identical — a crash between
     /// the DROP and its `user_version` stamp re-enters this step.
     #[tokio::test]
@@ -1274,8 +1271,7 @@ mod tests {
         assert_eq!(read_marker(&conn).await.as_deref(), Some(before.as_str()));
     }
 
-    /// d3.7 acceptance (e): empty `env` maps contribute nothing and create NO
-    /// vacuous marker row.
+    /// Empty `env` maps contribute nothing and create NO vacuous marker row.
     #[tokio::test]
     async fn empty_env_maps_write_no_marker() {
         let conn = v9_conn().await;
@@ -1299,15 +1295,16 @@ mod tests {
         .expect("seed marker");
     }
 
-    /// d3.15 acceptance (a). Sol's EXECUTED attack, verbatim: a pre-existing
-    /// marker of `[9876543210]` used to make `Vec<String>` decoding fail, and
-    /// the `?` carried `invalid type: integer '9876543210', expected a string`
-    /// out of production `SettingsDb::open` — leaking the row's content AND
-    /// aborting the migration BEFORE the DROP, so the plaintext `env` column
-    /// stayed on disk. A real FILE through the production open path, because
-    /// the abort was observed there.
+    /// THE HOSTILE-MARKER LOCK. A pre-existing marker of `[9876543210]` is what
+    /// a `Vec<String>` decode chokes on: the `?` would carry
+    /// `invalid type: integer '9876543210', expected a string` out of production
+    /// `SettingsDb::open`, leaking the row's content AND aborting the migration
+    /// BEFORE the DROP, leaving the plaintext `env` column on disk. A real FILE
+    /// through the production open path, because that is where such an abort
+    /// surfaces.
     ///
-    /// GOES RED on a pre-fix tree: `open` returns `Err` and nothing reaches v10.
+    /// DISCRIMINATES: a build that decodes the marker TYPED returns `Err` from
+    /// `open` and nothing reaches v10.
     #[tokio::test]
     async fn hostile_prior_marker_cannot_abort_the_v10_migration() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1359,7 +1356,7 @@ mod tests {
         assert!(!marker.contains("s3cret"), "VALUE leaked: {marker}");
     }
 
-    /// d3.15 acceptance (b): a marker that is valid JSON but NOT an array is
+    /// A marker that is valid JSON but NOT an array is
     /// treated as EMPTY — `migrate` still reaches v10 and still drops `env`.
     /// Both shapes pass the `json_valid` CHECK, so both are reachable.
     #[tokio::test]
@@ -1380,7 +1377,7 @@ mod tests {
         }
     }
 
-    /// d3.15 acceptance (c): mixed array — JSON strings are KEPT, non-strings
+    /// Mixed array — JSON strings are KEPT, non-strings
     /// DROPPED SILENTLY, harvested names still merged.
     #[tokio::test]
     async fn mixed_prior_marker_keeps_strings_and_drops_non_strings() {
@@ -1407,7 +1404,7 @@ mod tests {
         out
     }
 
-    /// d3.8 acceptance (a): the v10 DDL takes `harness_profiles` 14 -> 13
+    /// The v10 DDL takes `harness_profiles` 14 -> 13
     /// columns with `env` GONE, while the table rewrite `DROP COLUMN` performs
     /// preserves the `prefix` PK and the `timeout_ms > 0` CHECK (a lost CHECK
     /// would be a silent constraint regression, invisible to a column count).
@@ -1441,12 +1438,12 @@ mod tests {
         .expect_err("timeout_ms > 0 CHECK survives the rewrite");
     }
 
-    /// d3.8 acceptance (b) — the M5 lock. The GUARDED step is replay-safe: a
-    /// second pass over an already-dropped column is a clean no-op, never the
-    /// measured bare-ALTER `no such column: "env"`
-    /// (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5). Invokes the guard directly
-    /// rather than via `migrate`, to assert REPLAY over a v9 fixture — `migrate`
-    /// itself now reaches the arm exactly once at `SCHEMA_VERSION == 10`.
+    /// The GUARDED step is replay-safe: a second pass over an already-dropped
+    /// column is a clean no-op, never the measured bare-ALTER
+    /// `no such column: "env"` (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5).
+    /// Invokes the guard directly rather than via `migrate`, so REPLAY is
+    /// asserted over a v9 fixture — `migrate` reaches its `9 =>` arm exactly
+    /// once per file.
     #[tokio::test]
     async fn v10_guarded_drop_replays_as_noop() {
         let conn = v9_conn().await;
@@ -1469,9 +1466,9 @@ mod tests {
 
     /// Opens a REAL file-backed db through the production `SettingsDb::open`
     /// — in-memory dbs have different journal behaviour, so checkpoint claims
-    /// must be made on a file. STALE NAME since d3.10: at
-    /// `SCHEMA_VERSION == 10` the file lands at v10 with `env` already dropped,
-    /// so callers asserting a pre-drop shape are red until d3.11.
+    /// must be made on a file. THE NAME IS A MISNOMER: the file lands at
+    /// [`SCHEMA_VERSION`] with `env` already dropped, so a caller needing a
+    /// pre-drop shape must build that fixture itself.
     async fn v9_file_db(dir: &tempfile::TempDir) -> crate::SettingsDb {
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
@@ -1503,7 +1500,7 @@ mod tests {
         row.get(0).expect("busy")
     }
 
-    /// d3.9 acceptance (a) + (b): on a real FILE-backed db the checkpoint
+    /// On a real FILE-backed db the checkpoint
     /// returns `busy == 0` (M2), and a second call is a clean no-op.
     #[tokio::test]
     async fn checkpoint_truncate_is_not_busy_and_replays_clean() {
@@ -1517,7 +1514,7 @@ mod tests {
             .expect("second is a clean no-op");
     }
 
-    /// d3.9 acceptance (c): the whole v10 sequence — `secure_delete ON` ->
+    /// The whole v10 sequence — `secure_delete ON` ->
     /// guarded DROP -> unconditional checkpoint — completes with no error in
     /// the EFFECTIVE production journal mode, which is asserted here rather
     /// than assumed (M1: `journal_mode=delete` through real `SettingsDb::open`;
@@ -1600,11 +1597,10 @@ mod tests {
         }
     }
 
-    /// d3.12 test 1 — THE END-TO-END v10 LOCK, and the restoration of the
-    /// legacy-plaintext coverage d3.11 had to delete (`read_path_ignores_legacy_
-    /// env_column`: its raw INSERT of an `env` value is a hard SQL error once the
-    /// column is gone, so only a real v9-shaped db migrated FORWARD can still
-    /// exercise legacy data).
+    /// THE END-TO-END v10 LOCK, and the only remaining exercise of legacy
+    /// plaintext: a raw INSERT of an `env` value is a hard SQL error once the
+    /// column is gone, so a real v9-shaped db migrated FORWARD is the sole route
+    /// to that data.
     ///
     /// A v9 db carrying one profile with a plaintext `OPENROUTER_API_KEY` value
     /// and DISTINCT values in all 13 surviving columns migrates to v10: version
@@ -1613,9 +1609,9 @@ mod tests {
     /// migration that replaced the row with a shipped default would satisfy a
     /// count, hence the explicit `prefix != "claude"` check.
     ///
-    /// FAILS on a pre-d3.10 tree by construction: at `SCHEMA_VERSION == 9` the
-    /// `9 =>` arm never runs, so `migrate` stamps 9 (not 10), `env` survives, and
-    /// `migration.v10.env_dropped` is never written.
+    /// DISCRIMINATES by construction: a build whose `9 =>` arm never runs stamps
+    /// 9, leaves `env` in place, and never writes
+    /// `migration.v10.env_dropped`.
     #[tokio::test]
     async fn v9_file_migrates_to_v10_env_column_dropped_names_recorded() {
         let conn = v9_conn().await;
@@ -1677,7 +1673,7 @@ mod tests {
         );
     }
 
-    /// d3.12 test 2 — CRASH REPLAY. The v10 DDL and its `user_version` stamp are
+    /// CRASH REPLAY. The v10 DDL and its `user_version` stamp are
     /// separate autocommits, so a crash between them re-enters the `9 =>` arm with
     /// `env` already gone. Simulated by dropping the column while leaving the
     /// stamp at 9. `migrate` must return `Ok` (never the measured bare-ALTER
@@ -1709,7 +1705,7 @@ mod tests {
         );
     }
 
-    /// d3.12 test 3 — a second `migrate` over an already-v10 db is a clean no-op:
+    /// A second `migrate` over an already-migrated db is a clean no-op:
     /// no unguarded ALTER re-fires, and the marker is not rewritten.
     #[tokio::test]
     async fn v10_migration_is_idempotent() {
@@ -1732,7 +1728,7 @@ mod tests {
         );
     }
 
-    /// d3.12 test 5 — ZERO ELIGIBLE. A v9 db with NO `harness_profiles` rows
+    /// ZERO ELIGIBLE. A v9 db with NO `harness_profiles` rows
     /// migrates to 10 and writes NO `migration.v10.env_dropped` row. An empty
     /// marker would be a false durable claim that names were erased.
     #[tokio::test]
@@ -1792,8 +1788,8 @@ mod tests {
         (hit, ctl, rendered.join(" | "))
     }
 
-    /// d3.14 case (B) — THE ERASURE LOCK, and the permanent replacement for the
-    /// one-shot probe artifact `docs/evidence/D2A_V10_DELETE_MODE.txt`.
+    /// THE ERASURE LOCK — the standing, in-suite form of the one-shot probe
+    /// artifact `docs/evidence/D2A_V10_DELETE_MODE.txt`.
     ///
     /// A REAL v9 FILE (frozen `DDL_V1..DDL_V9`, stamped 9 — private, hence
     /// in-crate) carrying a plaintext env VALUE is migrated by the production
@@ -1810,8 +1806,8 @@ mod tests {
     /// `migration.v10.env_dropped`, so a name-based control could be satisfied by
     /// the marker row alone.
     ///
-    /// GOES RED on a pre-fix tree: at `SCHEMA_VERSION = 9` the `9 =>` arm never
-    /// runs, `env` survives, and the post-migration scan finds the sentinel.
+    /// DISCRIMINATES: a build whose `9 =>` arm never runs leaves `env` in place
+    /// and the post-migration scan finds the sentinel.
     #[tokio::test]
     async fn v9_file_upgrade_erases_env_value_from_disk() {
         let nanos = std::time::SystemTime::now()
@@ -1990,7 +1986,7 @@ mod tests {
             .expect("key_var")
     }
 
-    /// MD-17b-r2: a v10 row whose `api_key_env_var` holds a PASTED CREDENTIAL
+    /// A v10 row whose `api_key_env_var` holds a PASTED CREDENTIAL
     /// must not migrate forward. The rebuild refuses naming the ROW, the
     /// credential appears nowhere in the rendering, and the file stays on v10
     /// with no staging table — never a silent drop or blank of the column.
@@ -2186,9 +2182,9 @@ mod tests {
     const V10_COLUMNS: &str = "prefix,cmd,headless_cmd,args,cwd,config_dir,mcp_seed,output_mode,\
                                timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at";
 
-    /// D2β-1 acceptance 1 + 2: a real v10 FILE reaches `user_version = 11` with
-    /// `name`(PK) + `argv` present and every split column GONE, and `argv` is
-    /// byte-exact `[cmd] ++ args` (DL-178, probe LEG A).
+    /// A real v10 FILE reaches `user_version = 11` with `name`(PK) + `argv`
+    /// present and every split column GONE, and `argv` is byte-exact
+    /// `[cmd] ++ args`.
     #[tokio::test]
     async fn v10_file_migrates_to_v11_argv_is_cmd_then_args() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2217,7 +2213,7 @@ mod tests {
         );
     }
 
-    /// D2β-1 acceptance 3 (probe LEG B): a row whose `headless_cmd` differs from
+    /// A row whose `headless_cmd` differs from
     /// `cmd` cannot collapse into ONE argv, so the migration REFUSES, naming
     /// that row and no other — `user_version` stays 10, the v10 shape and every
     /// value are byte-identical, and NO staging table is left behind.
@@ -2260,13 +2256,13 @@ mod tests {
         );
     }
 
-    /// D2β-1 acceptance 4 — THE F3 LOCK (DL-179, probe LEG E). Hand-built crash
-    /// state: staging table populated with the FINAL argv, `harness_profiles`
-    /// DROPPED, RENAME never issued, `user_version` still 10. A v10-style
-    /// `column_exists("prefix")` guard reports "already v11" here and loses the
-    /// table permanently; the SURVIVOR probe must instead RESUME the rename.
+    /// THE SURVIVOR-PROBE LOCK. Hand-built crash state: staging table populated
+    /// with the FINAL argv, `harness_profiles` DROPPED, RENAME never issued,
+    /// `user_version` still 10. A v10-style `column_exists("prefix")` guard
+    /// reports "already v11" here and loses the table permanently; the SURVIVOR
+    /// probe must instead RESUME the rename.
     ///
-    /// GOES RED on any guard that probes the vanished column.
+    /// DISCRIMINATES: any guard that probes the vanished column goes red.
     #[tokio::test]
     async fn v11_crash_between_drop_and_rename_recovers_the_table_on_replay() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2296,7 +2292,7 @@ mod tests {
         );
     }
 
-    /// D2β-1 acceptance 5: a second full `migrate` over an already-v11 file is a
+    /// A second full `migrate` over an already-v11 file is a
     /// clean no-op — no re-rebuild, no argv rewrite, no staging residue.
     #[tokio::test]
     async fn v11_migration_is_idempotent() {
@@ -2316,12 +2312,12 @@ mod tests {
         );
     }
 
-    /// S8 PERMANENT LOCK. `column_exists` on a table that does not exist is
+    /// PERMANENT LOCK. `column_exists` on a table that does not exist is
     /// `Ok(false)`, NOT `Err` — probed as `missing_table_rows=0
     /// missing_table_err=none` (`docs/evidence/D2A_V10_MECHANISM.txt` P5:
     /// `PRAGMA table_info(<missing>)` returns an EMPTY result set, no error).
-    /// The guarded-ALTER replay model for v5/v6/v8 and the coming v10 step all
-    /// rest on this; nothing else locks it.
+    /// The guarded-ALTER replay model for v5/v6/v8/v10 all rests on this;
+    /// nothing else locks it.
     #[tokio::test]
     async fn column_exists_missing_table_returns_false() {
         let db = Builder::new_local(":memory:").build().await.expect("build");
