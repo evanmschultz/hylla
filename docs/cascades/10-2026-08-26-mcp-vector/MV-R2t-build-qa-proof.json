@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "MV-R2t",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:24:57Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification; both MINORs are telemetry under this node's route-only refuter."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
