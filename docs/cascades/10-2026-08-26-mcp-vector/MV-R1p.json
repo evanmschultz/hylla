@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:08:20Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED with three further pure-TOML escapes, all of the class 'line-oriented scan above a token that is not'. ORCHESTRATOR RULING: R1h..R1p is a regress against a grammar the scanner will never finish; the successor parses each manifest with the same crate Cargo uses (toml_edit, spans for coordinates) and keeps the text walk only for line numbers, so the guard's verdict equals Cargo's reading by construction. External dependency acquisition is the orchestrator's (HYLLA section 2): a research pass verifies the pin, licence, yanked and advisory status first; the module doc's 'no toml parser dependency' sentence is superseded by this ruling. Work kept at 8fb3e0ad."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

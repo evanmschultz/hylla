@@ -1,0 +1,41 @@
+{
+  "id": "ECR-48",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the fallback docstring names both measured paths to the arm",
+  "objective": "SUCCESSOR TO ECR-47 (split; falsification MAJOR, two MINORs). app/tests/e2e/console-errors.spec.ts and app/tests/e2e/console-collectors.ts, docstrings only. (1) spec ~:274-276 (re-derive): delete 'THE ONLY WAY TO PROVOKE THE FALLBACK ARM'; state the measured truth -- the init script is the only MAIN-FRAME origin measured to leave location().url empty, and a javascript: iframe ALSO leaves it empty and IS captured, because attachConsole (collectors ~:65-69) filters on message type alone with no frame component, so child-frame messages reach the collector; name docs/evidence/ECR47_ATTEMPT_3.txt as the capture. Decide and state whether the child-frame path is a second control (add it only if it stays deterministic; otherwise name it as measured-but-uncontrolled). (2) spec ~:268: the new control runs in all three projects -- give the in-file WHY its withSource sibling carries at ~:239-241, or skip the two non-desktop projects with a reason as the default-set siblings do at ~:173-176; say which and why. (3) collectors ~:17-18: move the parenthetical out of the default-option-set clause and make it true for four controls -- the third and fourth fire console only. Section 8: WHY only, no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-47"
+  ],
+  "paths": [
+    "app/tests/e2e/console-errors.spec.ts",
+    "app/tests/e2e/console-collectors.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -F 'THE ONLY WAY' app/tests/e2e exits 1, and the fallback docstring names the javascript: iframe path with ATTEMPT_3 as its capture and says whether it is controlled; if a child-frame control is added it asserts the '<console>' prefix and is green in every project it runs in. REFUTING OBSERVATION: the universal surviving, the iframe path unnamed, or an added control red.",
+    "GUARD, may only say NO: the three-project decision for the fallback control is stated in-file; the collectors parenthetical is true for all four controls; env -C app pnpm check-types 0; env -C app pnpm lint 0; playwright test tests/e2e/console-errors.spec.ts exit 0 with the count change named. REFUTING OBSERVATION: an unstated project decision, a false parenthetical, a type error, or an unnamed count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 10,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts. FALSIFIER: none (doc droplet); the retained ATTEMPT_3 capture is the executed observation. SERIALIZER: Playwright slot; same files as ECR-47's proof, so after it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

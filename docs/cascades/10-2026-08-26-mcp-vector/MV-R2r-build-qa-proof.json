@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2r",
   "objective": "Grade range-based span membership, the column-0 bounding rule and the filtered-index note; construct hunk shapes (pure insertion, pure deletion, replacement straddling a span edge) and judge each under the text as worded.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2r"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2r",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING 0 MAJOR 0 MEDIUM 2 MINOR. Attachment ABSENT. Spans re-derived: anchored rg -> 26, 1775, 1778; :26 gates the single :27 import (span {27}), :1775 the :1776 declaration, :1778 mod tests 1779..2815 (wc 2815). Pure-insertion route (-26,0 +27,N): for N>=2 items the :26 attribute gates exactly the first inserted item, lines 28.. are outside every column-0 span, the ANY-line-OUTSIDE disjunct fires -- REFUTED; at cba7bfce^ the start-based wording hid it, so the edit is a real observable. Hunks wholly inside :27 or inside 1779..2815 (all 30 committed hunks, max end 2812; all 11 working-tree hunks) stay non-observable -- no false red from the tightening. Guard phrase counts exact (1/2/1/1, all 0 at the parent); landing hunks at e2 :37 (array 34-40) and R2n :20 (array 19-22). Every clause command exit 0: 30 hunks, 11 hunks, numstat three rows both forms, 16 hunks, index 45, filtered 45/8/14/31/39/9 and unfiltered 56/10/14/31/39/13 both matching R2n, census 74, nextest list 345. Sizing 0/0/0/2 holds. MINOR-1 an insertion forming one multi-line item stays green correctly (the displaced import becomes ungated and dies at clippy). MINOR-2 the bounding rule enumerates import and mod only; a column-0 gate over a fn or struct has no spelled bound -- false-red direction only, open."
+    ],
+    "ts": "2026-09-04T07:09:15Z"
+  }
 }

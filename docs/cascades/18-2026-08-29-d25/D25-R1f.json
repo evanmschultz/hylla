@@ -7,7 +7,7 @@
   "lens": null,
   "title": "ProfileInUse maps to 409 and the ascending key order is locked",
   "objective": "SUCCESSOR TO D25-R1e (falsification MAJOR-2, MINOR-3/4/5). crates/hylla-fe-api/src/bin/devserver.rs, crates/hylla-settings/src/{harness.rs,error.rs}. (1) Move SettingsError::ProfileInUse from the BAD_REQUEST group to the CONFLICT (409) group at devserver.rs ~:658-674 (re-derive); the WHY beside it applies the file's own criterion -- a well-formed request refused by current resource state the caller can resolve and resubmit (RFC 9110 15.5.10) -- and the 400 group's comment no longer names ProfileInUse. LOCK the status with a devserver test (the bin's tests run under --all-features): a DELETE of a profile a route still names returns 409 with the keys in the body; deleting the route then the profile returns the success status. (2) harness.rs oracle test seeds a SECOND route on the SAME profile whose key sorts before the first and asserts the ascending two-element vector (MINOR-5). (3) error.rs ~:244-246: replace the past-tense 'surfaced as' narration with: a bare foreign-key failure reaches a caller as SettingsError::Backend, which it can neither branch on nor act on. (4) harness.rs ~:235-236: narrow 'the referent can never go while a live reference exists' to THIS call, naming the FK (migrate::enable_foreign_keys) as what holds it DB-wide. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1e"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Verified against bytes: numstat devserver.rs +98/-13, error.rs +3/-3, harness.rs +17/-5. (1) ProfileInUse now in the CONFLICT group (devserver.rs:676) with the group's WHY leading on the file's own criterion (well-formed request refused by current resource state the caller resolves and resubmits, RFC 9110 15.5.10) and the trust-CAS races as one instance; removed from the 400 group's comment; handler docstring states 409. ORACLE harness_delete_of_a_referenced_profile_is_a_conflict (:1377) drives the real handler with a real AppState and asserts status and body bytes; the route is retired by re-declaring the same agent_type onto another profile (routes_set upserts by key; no public routes_delete exists). RED-first: left 400 right 409. MUTANT (arm back to BAD_REQUEST): RED by name; restored. (2) the ascending lock: the existing oracle seeds a second route on the same profile sorting before the first and asserts the ordered vector; RED-first under DESC (left [enricher, auditor] right [auditor, enricher]); MUTANT ORDER BY DESC RED by name; restored (test count unchanged, the oracle was extended). (3) rg 'surfaced as' error.rs exits 1. (4) harness_delete docstring narrowed to this call, naming migrate::enable_foreign_keys as what holds it DB-wide. Orchestrator re-ran: nextest -p hylla-settings 165 passed; -p hylla-fe-api --all-features 64 passed (63 -> 64); cargo check --workspace --all-targets --all-features exit 0; fmt --all --check 0; builder clippy both crates clean. Attachment PRESENT (MCP-instructions block) and REFUSED; one Bash denied for sed -n and reissued as rg. Twins grade."
+    ],
+    "ts": "2026-09-04T07:09:15Z"
+  }
 }

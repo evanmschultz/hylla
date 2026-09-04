@@ -1,0 +1,35 @@
+{
+  "id": "ECR-48-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for ECR-48",
+  "objective": "Grade the fallback docstring against the four retained captures and the collector's frame handling.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-48"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-48's acceptance is met. REFUTING OBSERVATION: a docstring claim about which paths reach the fallback that a retained capture contradicts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-48",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

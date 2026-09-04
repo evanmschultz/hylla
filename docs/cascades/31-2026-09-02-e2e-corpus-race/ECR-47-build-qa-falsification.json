@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-47",
   "objective": "Grade the four docstring closes and the executed fallback-reachability attempts against bytes and the retained captures.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-47"
@@ -30,6 +30,28 @@
   "require_children_complete": false,
   "target_id": "ECR-47",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T07:41:00Z",
+      "author": "qa-falsification",
+      "body": "MINOR c. The new control at app/tests/e2e/console-errors.spec.ts:268 runs in ALL THREE projects with NO stated reason, while both default-set siblings carry test.skip plus a reason at :173-176 and :208-211, and the withSource sibling carries an explicit runs-in-every-project justification at :239-241. All three projects are devices Desktop Chrome differing only in viewport, app/playwright.config.ts:247-259, so the +3 is redundant cost with zero added discrimination and no in-file WHY. MINOR c. app/tests/e2e/console-collectors.ts:17-18 parenthetical the third fires console only is TRUE but MISPLACED: it sits inside the clause about the first two covering the DEFAULT option set while naming a control outside that pair, and with four controls now BOTH the third and the fourth fire console only, so it under-describes. Text was prescribed verbatim by ECR-47 objective item 1, so the defect is the planners, not the builders."
+    },
+    {
+      "ts": "2026-09-04T07:42:00Z",
+      "author": "qa-falsification",
+      "body": "SURVIVES, verified from bytes. 1. The new control DISCRIMINATES: sourced is string array per console-collectors.ts:77-84, so expect.poll toContain at :286-288 is ARRAY ELEMENT EQUALITY, not substring. Deleting the fallback arm yields the entry colon-space MARKER and goes RED; withSource false yields bare MARKER and goes RED; an isConsoleError narrowing goes RED. 2. addInitScript ordering is a DOCUMENTED Playwright guarantee, not merely observed -- evaluated after the document was created but before any of its scripts were run, Context7 class-page.md, @playwright/test caret 1.61.1 -- so the docstring does not over-claim there, and collectors.ts:38-41 correctly qualifies its measurement to the main frame. 4. All four evidence files carry the run command, the three-process backend line and the captured url/text pairs; ECR47_ATTEMPT_4.txt shows the empty url string explicitly; the four map exactly onto the four origins the objective listed. 5. All four doc closes hold: rg -F only-the-first-fires over app/tests/e2e exits 1; rg -F hiding-behind over console-errors.spec.ts exits 1; the single Vite hit at collectors.ts:34 binds under-the-dev-server in-sentence and states a built target ships no such client; the receiver sentence at spec:49-52 names the non-page receiver row, present at :134. 6. Count 15 to 18 IS named in ECR-47 outcome and is internally consistent: 6 blocks times 3 projects is 18, 2 blocks times 2 skipped projects is 4 skips, 14 passed. env -C app pnpm check-types exit 0, re-run by me. Tree clean, ecr47-fallback-probe.spec.ts absent. NOT RUN BY ME: Playwright, per dispatch -- the three-project green is the records claim, SUSPECTED not verified. OPUS FALLBACK LENS, Sol unavailable: SAME FAMILY AS THE BUILDER, so this lens was NOT independent under DL-140. Auto-mode shell-I/O attachment ABSENT: I hold no Edit or Write, and the first tool results MCP-instructions block carried context7 text only."
+    },
+    {
+      "ts": "2026-09-04T07:06:50Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief (outcome plus two comments). ACCEPTED after content verification: ATTEMPT_3's retained capture does show an empty url on the javascript: iframe path and attachConsole filters on type alone, so the 'only way' clause is false against the droplet's own evidence. MAJOR re-tagged (c): a one-sentence close, carried by ECR-48 with the two MINORs."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MAJOR a. FALSE UNIVERSAL, CONTRADICTED BY THE DROPLETs OWN RETAINED CAPTURE. app/tests/e2e/console-errors.spec.ts:274-276 ends: it is the only main-frame origin measured to leave location .url empty and so THE ONLY WAY TO PROVOKE THE FALLBACK ARM. The second conjunct drops the main-frame qualifier and is refuted by docs/evidence/ECR47_ATTEMPT_3.txt, which retains url EMPTY, text ECR47_PROBE_JSURL_IFRAME -- a javascript: iframe leaves the url empty AND is captured, because attachConsole at app/tests/e2e/console-collectors.ts:65-69 filters on message.type alone and has NO frame component, and Playwright page console events carry child-frame messages. ATTEMPT_3 itself concedes it: the collectors page-level capture of it is incidental. REPRODUCER: in any spec, s = collectConsoleErrors page withSource true, then setContent an iframe whose src is javascript:console.error X -- s gains the entry console-prefix + X, i.e. the arm reached by a path the docstring declares impossible. This is exactly this nodes REFUTING OBSERVATION and ECR-47 acceptance clause 2 surviving-false-sentence."
+    ],
+    "ts": "2026-09-04T07:40:00Z"
+  }
 }
