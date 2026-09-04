@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:44:38Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (executed 171/72/0 holding the slot), falsification REFUTED (MAJOR-1 the narrowing half is an anchored-but-false universal over a one-sample control; MAJOR-2 template channels are CAUGHT yet declared a miss; MAJOR-3 my clause 2 tested anchoring, not truth). Work KEPT (dbeebd23). Successor ECR-43: every universal in the two files is stated as what its control SAMPLES, the miss list is re-derived by execution against the live regex, and the acceptance requires the lens to fail to construct a control-green counterexample."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

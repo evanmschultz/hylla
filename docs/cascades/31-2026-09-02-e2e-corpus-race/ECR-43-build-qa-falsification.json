@@ -1,0 +1,35 @@
+{
+  "id": "ECR-43-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for ECR-43",
+  "objective": "Grade ECR-43: every universal carries its sampled limit in-sentence; try to construct a control-green mutant for each; re-execute the miss list against the live regex; regex unchanged.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-43"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-43's acceptance is met. REFUTING OBSERVATION: a control-green mutant for a sentence worded as a universal, or a miss-list entry the regex actually catches."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-43",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

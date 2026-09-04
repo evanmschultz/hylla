@@ -1,0 +1,41 @@
+{
+  "id": "ECR-43",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The collector docstrings claim only what their controls sample, and the miss list is measured against the live regex",
+  "objective": "SUCCESSOR TO ECR-42 (split; see ECR-42-build-qa-falsification's evidence, MAJOR-1/2 byte-verified). app/tests/e2e/console-collectors.ts and app/tests/e2e/console-errors.spec.ts ONLY. ADD NO CLAIM stronger than what a control shows. (1) console-collectors.ts ~:31-33 and console-errors.spec.ts ~:18-19: replace 'NARROWING it ... goes RED in the positive controls' with the SAMPLED truth: a narrowing that drops a plain page-evaluated console.error goes RED in the controls; a narrowing that still admits that one shape (e.g. one excluding 'Failed to load resource' texts) does not, and is caught by nothing here -- state that as the limit. (2) Re-derive the miss list (~:44-46) BY EXECUTION against the live regex at ~:52: for each candidate spelling (computed name, page[\"on\"], .call/Reflect.apply, concatenation, substitution template, plain backtick template, waitForEvent, comment between ( and the channel, whitespace between method and paren, receiver-split chain) run the regex in node (env -C app node -e is denied to QA but allowed to you; or a temporary spec) and list ONLY the spellings it MISSES; plain backtick templates are CAUGHT and leave the list. (3) ~:35 'sibling' -> the recursive truth (or make the scan non-recursive and say flat; choose and say why). (4) ~:70-71: say the reported line is that of the method token (the dot), which equals the opening-call line unless the receiver is split onto its own line. (5) ~:12 'Consumers assert these arrays are EMPTY' -> 'most consumers assert ... EMPTY; search.spec.ts and settings-models.spec.ts assert a filtered derivative' or delete. No regex change unless (2) shows a spelling worth catching cheaply (then it is a separate droplet -- report, do not do). Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "ECR-42"
+  ],
+  "paths": [
+    "app/tests/e2e/console-errors.spec.ts",
+    "app/tests/e2e/console-collectors.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: for every universal sentence in the two files that names a control, the builder RECORDS in the report the mutant that reddens it AND states the nearest mutant that does NOT (the sampled limit) -- the docstring text carries that limit in the same sentence. The falsification lens then attempts to construct a mutant that leaves the named control GREEN while the sentence says RED; FAILING to construct one is the pass. REFUTING OBSERVATION: a constructed control-green mutant for any sentence still worded as a universal.",
+    "GUARD, may only say NO: the miss list equals the set of spellings the live regex misses, as executed (the lens re-executes each); rg -n 'NARROWING it drops|sibling' over the two files exits 1; env -C app pnpm check-types exit 0; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts exit 0; regex at ~:52 byte-unchanged (git diff shows no hunk on that line). REFUTING OBSERVATION: a listed miss that the regex catches, an unlisted miss, a surviving phrase, or a regex hunk."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 15,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts (three projects); the regex execution table for every candidate spelling (recorded in the report). SERIALIZER: holds the single Playwright slot (port 4952). Full test:e2e NOT required (comment-only)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
