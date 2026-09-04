@@ -41,6 +41,11 @@
       "ts": "2026-09-04T06:50:34Z",
       "author": "orchestrator",
       "body": "SPLIT: falsification REFUTED on four (c) doc closes; proof still owed (held for the Playwright slot behind D25-R1e). Work kept at f0bab2e7; successor ECR-47 carries the closes and one EXECUTION: attempt to reach the <console> fallback under the devserver so the docstring says UNREACHABLE HERE or names the control."
+    },
+    {
+      "ts": "2026-09-04T06:55:31Z",
+      "author": "orchestrator",
+      "body": "CLOSED AS SPLIT: both lenses REFUTED on the same four doc closes (oracle supported by both, executed by the proof). ECR-47 carries all four plus the fallback-reachability execution. Work kept at f0bab2e7."
     }
   ],
   "outcome": {

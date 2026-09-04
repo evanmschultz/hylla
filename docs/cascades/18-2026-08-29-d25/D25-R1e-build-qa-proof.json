@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "D25-R1e",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:55:31Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification (the orchestrator re-ran the 165 suite and the workspace check at 15aa4ec2). Sizing re-derived 3/37/64/5 vs planner 1/30/40/3 -- telemetry (DL-241), recorded here rather than the sizing field."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
