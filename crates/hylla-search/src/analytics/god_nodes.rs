@@ -90,8 +90,9 @@ const DATA_GRAMMAR_BLOCK_KINDS: &[&str] = &[
 /// §1.1.22 NO SILENT CAPS: a kind-filtered ranking must say so).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KindFilter {
-    /// `include_all` was set: every node touched by an edge was ranked,
-    /// regardless of kind.
+    /// `include_all` was set: every CANDIDATE was ranked regardless of kind.
+    /// Candidacy is still an open node row in the queried scope, so this
+    /// widens the kind axis only — never the scope or snapshot one.
     All,
     /// An explicit `include_kinds` allow-list was given: only nodes whose
     /// kind exactly matches one of these were ranked.
@@ -133,6 +134,13 @@ pub fn is_behavior_carrier(kind: &str) -> bool {
 }
 
 /// One node's position in the global degree ranking.
+///
+/// Every field is read from a node row OPEN AT THE PIN AND IN THE QUERIED
+/// SCOPE — there is no other source, so a ranked entry can never be a
+/// synthesized placeholder for an id the store cannot show. A cross-scope
+/// endpoint therefore never appears in a scoped ranking even though its edge
+/// counts toward the in-scope survivor's degree; see [`god_nodes`] and
+/// `god_nodes_scoped_rank_drops_a_cross_scope_endpoint_but_still_counts_its_edge`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeRank {
     /// The ranked node.
@@ -165,11 +173,24 @@ pub struct GodNodesResult {
     pub kind_filter: KindFilter,
 }
 
-/// Ranks every node that is OPEN at `at` and touched by an edge in `scope`
-/// (or the whole store when `scope` is `None`) by total degree, descending,
-/// returning at most `limit` entries. An edge endpoint with no open node row
-/// at `at` is never ranked — a pinned query answers with what exists at the
-/// pin, so an edge outliving its endpoint cannot resurrect it.
+/// Ranks every node that is OPEN at `at` IN THE QUERIED SCOPE and touched by
+/// an edge in that same scope (the whole store when `scope` is `None`) by
+/// total degree, descending, returning at most `limit` entries. Candidacy IS
+/// membership in that node set, which settles two cases a caller would
+/// otherwise have to guess at:
+///
+/// - an edge outliving its endpoint cannot resurrect it — a pinned query
+///   answers with what exists at the pin;
+/// - a CROSS-SCOPE endpoint is not a candidate for a scoped query, because a
+///   scoped question is answered inside the scope it names. Its edge still
+///   counts toward the in-scope survivor's degree, and a caller who wants it
+///   ranked asks with the wider scope. This is the shape production mints:
+///   `hylla_concept`'s submit handler writes an artifact-scoped `expresses`
+///   edge onto a corpus-scoped concept sense node.
+///
+/// Both are locked by
+/// `god_nodes_scoped_rank_drops_a_cross_scope_endpoint_but_still_counts_its_edge`
+/// and `god_nodes_never_ranks_an_endpoint_whose_node_closed_before_the_pin`.
 ///
 /// `at` bounds BOTH inner streams (degree-counting edges AND label nodes) to
 /// ONE snapshot (temporal correctness, RISKY): the caller resolves a pin to a
@@ -340,6 +361,28 @@ mod tests {
                 embedding_rejected: false,
             },
             version: SnapshotWindow::open(snap),
+            enrichment: None,
+        }
+    }
+
+    /// A corpus-scoped node shaped like `hylla-concept`'s sense node: id under
+    /// the corpus concept namespace (AF8 id↔scope coherence rejects any other
+    /// prefix at `Scope::Corpus`) and the concept kind, which is not a
+    /// behavior carrier — so only an opt-in filter can rank it.
+    fn corpus_node(segment: &str, name: &str) -> Node {
+        let namespace = hylla_model::corpus_concept_namespace();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&namespace).segment(segment).build(),
+                scope: Scope::Corpus,
+                kind: "concept.Concept".into(),
+                name: name.into(),
+                locator: None,
+                content: None,
+                veracity: None,
+                embedding_rejected: false,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         }
     }
@@ -675,5 +718,83 @@ mod tests {
             by_kind.page.items.iter().any(|r| r.id == alive.core.id),
             "the surviving endpoint still ranks under the same filter"
         );
+    }
+
+    /// Scope-bounded candidacy, on the shape production actually mints: an
+    /// ARTIFACT-scoped `expresses` edge whose target is a CORPUS-scoped
+    /// concept sense node. A scoped rank answers inside the scope it was
+    /// asked about, so the corpus endpoint is not a candidate there — but its
+    /// edge is still tallied, which is why the survivor's degree is asserted
+    /// as an equality rather than by presence. Widening the scope is the
+    /// caller's way to rank the sense.
+    #[tokio::test]
+    async fn god_nodes_scoped_rank_drops_a_cross_scope_endpoint_but_still_counts_its_edge() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let decl = node(&artifact, "expresser.rs", "expresser");
+        let neighbor = node(&artifact, "neighbor.rs", "neighbor");
+        let sense = corpus_node("parsing", "parsing");
+
+        // Two applies because a ChangeSet routes on ONE scope, exactly as the
+        // concept submit handler writes the sense and its edges separately.
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![sense.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply corpus sense");
+
+        let mut expresses = edge(scope.clone(), &decl, &sense);
+        expresses.relation_kind = Some("expresses".into());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![decl.clone(), neighbor.clone()],
+                edges: vec![edge(scope.clone(), &decl, &neighbor), expresses],
+            })
+            .await
+            .expect("apply artifact side");
+
+        let limit = NonZeroU32::new(10).unwrap();
+
+        let scoped = god_nodes(&storage, Some(scope), at1(), limit, &[], true)
+            .await
+            .expect("god_nodes scoped");
+        assert!(
+            scoped.page.items.iter().all(|r| r.id != sense.core.id),
+            "a corpus-scoped endpoint is not a candidate for an artifact-scoped rank"
+        );
+        let ranked_decl = scoped
+            .page
+            .items
+            .iter()
+            .find(|r| r.id == decl.core.id)
+            .expect("the in-scope endpoint ranks");
+        assert_eq!(
+            ranked_decl.degree(),
+            2,
+            "the cross-scope edge still counts toward the in-scope survivor's degree"
+        );
+        assert_eq!(ranked_decl.out_degree, 2);
+        assert_eq!(ranked_decl.in_degree, 0);
+
+        // The widest scope the API offers: no scope filter at all.
+        let wide = god_nodes(&storage, None, at1(), limit, &[], true)
+            .await
+            .expect("god_nodes unscoped");
+        let ranked_sense = wide
+            .page
+            .items
+            .iter()
+            .find(|r| r.id == sense.core.id)
+            .expect("the corpus-scoped sense ranks once the scope is widened");
+        assert_eq!(ranked_sense.kind, "concept.Concept");
+        assert_eq!(ranked_sense.degree(), 1);
     }
 }
