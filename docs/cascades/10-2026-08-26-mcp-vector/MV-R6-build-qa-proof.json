@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R6",
   "objective": "Grade MV-R6: the enumeration is gone, every universal in the block :255-280 carries its file:line site in-sentence, and no + line adds a claim beyond the quoted pointer phrases.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R6"
@@ -31,5 +31,11 @@
   "target_id": "MV-R6",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR 2 NOTES. Attachment ABSENT; one scratchpad write attempt denied by the persona gate, worked around with git show | rg. Diff 7d3f520b +13/-12, every +/- line a comment (filter empty). ORACLE exit 1 (pre-image 9dbd372e had all three phrases). Block re-derived :261-279; universal sweep over :254-280 = 5 hits, four in block each anchored and RE-DERIVED TRUE: :264 cannot -> serve.rs:145 same resolve call as ingest.rs:282; :269 only -> pipeline.rs:1125-1130 guard; :273 single -> pipeline.rs:1128 sole production construction (:2657/:2801 under cfg(test) at :1778-1779; fe-api api.rs:245 re-maps; ingest.rs:740 test matcher); :278 only -> openai_compat.rs:88-106 builder + stored strings, no request. serve.rs:137-140 states the attributed sentence verbatim; content_runtime.rs:305-353 is the whole resolve body; common.rs:285-321 on-disk arm (open_in_memory arm :278 excluded by the new scoping); ingest.rs:246 the call. DL sweep exit 1. MV-R4 sentence word sequence preserved vs 9dbd372e; :261-264 byte-identical; item 2c mandates the append. Executed nextest -p hylla-cli -E test(ingest) 31 passed 112 skipped exit 0. :256 ruling CONCUR out of scope (separate blob-root comment; routed to D25-SPECCITE in c047e6dc). Sizing prod_loc 13 vs 6 (telemetry). NOTE-1 guard window and objective range should be written identical in future prose droplets (MV-R5's lens ruled the window governs; here the objective did -- both defensible on their facts). NOTE-2 brief's HEAD^ anchor was stale by two commits."
+    ],
+    "ts": "2026-09-04T05:45:40Z"
+  }
 }
