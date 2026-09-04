@@ -94,10 +94,13 @@ fn scan(workspace_root: &Path, manifests: &[PathBuf]) -> Result<Vec<Violation>> 
 /// JS, and git's own object store.
 const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", ".git"];
 
-/// Every `Cargo.toml` in the tree, sorted for a stable report. Walked rather
-/// than listed, so a workspace exclusion (`app/src-tauri`) and a nested
-/// manifest (`crates/*/fuzz`) are covered by the same rule as a member. Any
-/// `read_dir` failure is an error, never a shorter list.
+/// Every `Cargo.toml` the walk below reaches, sorted for a stable report:
+/// "every" is bounded by [`SKIPPED_DIRS`], whose subtrees are never entered,
+/// and by the `is_dir` arm below testing the entry's OWN `file_type`, so a
+/// symlinked directory is not descended and a link back up cannot loop the
+/// walk. Walked rather than listed, so a workspace exclusion (`app/src-tauri`)
+/// and a nested manifest (`crates/*/fuzz`) are covered by the same rule as a
+/// member. Any `read_dir` failure is an error, never a shorter list.
 fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut pending = vec![workspace_root.to_path_buf()];
@@ -109,8 +112,6 @@ fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_str();
-            // Unfollowed: a symlinked directory is not descended, so a link
-            // back up the tree cannot loop the walk.
             let kind = entry
                 .file_type()
                 .with_context(|| format!("file_type {}", path.display()))?;
@@ -118,13 +119,20 @@ fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
                 if !name.is_some_and(|n| SKIPPED_DIRS.contains(&n)) {
                     pending.push(path);
                 }
-            } else if name == Some("Cargo.toml") {
+            } else if is_manifest(&path) {
                 out.push(path);
             }
         }
     }
     out.sort();
     Ok(out)
+}
+
+/// The one predicate deciding what is a manifest, so the walk above and the
+/// tracked-side filter in `the_swept_set_equals_every_tracked_manifest` compare
+/// under the same rule rather than two spellings of it.
+fn is_manifest(path: &Path) -> bool {
+    path.file_name() == Some(std::ffi::OsStr::new("Cargo.toml"))
 }
 
 /// A table header split for classification: `raw` is what the report shows,
@@ -158,6 +166,10 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
     let mut feature_key: Option<String> = None;
     // Bracket depth of a `features = [` value a previous line left open.
     let mut open_features = 0i32;
+    // The dotted key of the line that left that array open. A continuation line
+    // carries no key of its own, so without this a headerless
+    // `dependencies.foo = { features = [` names no table and stays silent.
+    let mut open_key: Option<Vec<String>> = None;
     for (idx, raw) in content.lines().enumerate() {
         let line = strip_comment(raw);
         let trimmed = line.trim();
@@ -165,16 +177,24 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
             header = parse_header(trimmed);
             feature_key = None;
             open_features = 0;
+            open_key = None;
             continue;
         }
 
-        if let Some(key) = dotted_key(line) {
-            feature_key = features_key(header.as_ref(), &key);
+        let line_key = dotted_key(line);
+        if let Some(key) = &line_key {
+            feature_key = features_key(header.as_ref(), key);
         }
 
         // Scanned on EVERY line, used on some: the carried depth is only right
         // if every line advances it.
+        let was_open = open_features > 0;
         let dep_values = feature_values(line, &mut open_features);
+        if open_features <= 0 {
+            open_key = None;
+        } else if !was_open {
+            open_key = line_key.clone();
+        }
 
         let section = match feature_key.as_deref() {
             // The same-name passthrough IS the declaration of the feature;
@@ -183,7 +203,7 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
                 && feature_key_values(line).into_iter().any(names_feature))
             .then(|| features_section(header.as_ref())),
             None if dep_values.into_iter().any(names_feature) => {
-                production_section(header.as_ref(), line)
+                production_section(header.as_ref(), line_key.as_deref().or(open_key.as_deref()))
             }
             None => None,
         };
@@ -216,14 +236,15 @@ fn parse_header(trimmed: &str) -> Option<Header> {
 /// The production dependency table a line belongs to, if any. A DOTTED key
 /// carries its own table path (`dependencies.x = …` before any header names
 /// the table a `[dependencies]` header would), so it is appended before the
-/// classification.
-fn production_section(header: Option<&Header>, line: &str) -> Option<String> {
+/// classification. `key` is the line's own dotted key, or — on a continuation
+/// line, which has none — the key of the line that opened the array.
+fn production_section(header: Option<&Header>, key: Option<&[String]>) -> Option<String> {
     let mut parts: Vec<String> = header.map(|h| h.parts.clone()).unwrap_or_default();
     let named_by_header = kind_of(&parts).is_some();
-    if let Some(key) = dotted_key(line)
+    if let Some(key) = key
         && (key.len() > 1 || header.is_none())
     {
-        parts.extend(key);
+        parts.extend(key.iter().cloned());
     }
     let kind = kind_of(&parts)?;
     if kind == ALLOWED_SECTION {
@@ -851,6 +872,72 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies.hylla-ingest]");
     }
 
+    /// A dependency ENTRY may open its array and end the line, so the flag
+    /// rests on the depth `feature_values` carries out through `open_features`:
+    /// zero that carry and the element line reads as depth 0, collecting
+    /// nothing.
+    #[test]
+    fn flags_a_dependency_entry_whose_features_array_spans_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { path = \"../foo\", features = [\n    \"test-doubles\",\n] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// A HEADERLESS dotted entry names its own table, and the enable lands on a
+    /// continuation line whose `dotted_key` is `None` — so the section can only
+    /// come from the key carried across the open array.
+    #[test]
+    fn flags_a_headerless_dotted_dependency_across_a_multiline_array() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "dependencies.foo = { path = \"../foo\", features = [\n    \"test-doubles\",\n] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// …and the carried key classifies as precisely as an inline one, so the
+    /// carry is no blanket flag: the dev spelling of that shape stays exempt.
+    #[test]
+    fn does_not_flag_a_headerless_dotted_dev_dependency_across_a_multiline_array() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "dev-dependencies.foo = { path = \"../foo\", features = [\n    \"test-doubles\",\n] }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// `features` must be the WHOLE key: `-` is a bare-key character in
+    /// [`is_key_char`], so `x-features` is ONE token and opens no list. Drop the
+    /// `-` there and this line flags.
+    #[test]
+    fn does_not_read_a_key_ending_in_features_as_the_features_key() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { path = \"../foo\", x-features = [\"test-doubles\"] }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
     /// A comment naming the feature is prose, not an edge.
     #[test]
     fn does_not_flag_a_comment_naming_the_feature() {
@@ -1014,7 +1101,10 @@ mod tests {
 
     /// The swept set is checked against git's index — an enumeration this file
     /// does not produce — so a new member or a nested manifest cannot go
-    /// silently unswept, and no expected count is written down here.
+    /// silently unswept, and no expected count is written down here. ONE-WAY on
+    /// purpose: an UNTRACKED manifest in the working tree is swept, is nobody's
+    /// defect, and is state this test does not own, so extras are PRINTED and
+    /// never asserted.
     #[test]
     fn the_swept_set_equals_every_tracked_manifest() {
         let root = repo_root();
@@ -1043,25 +1133,27 @@ mod tests {
             .collect();
         swept.sort();
 
-        assert_eq!(
-            swept, tracked,
-            "walk and git index must enumerate under ONE predicate: exact basename Cargo.toml"
+        let missed: Vec<&PathBuf> = tracked.iter().filter(|p| !swept.contains(p)).collect();
+        assert!(
+            missed.is_empty(),
+            "tracked manifests the walk never returned: {missed:?}"
         );
+
+        let extra: Vec<&PathBuf> = swept.iter().filter(|p| !tracked.contains(p)).collect();
+        if !extra.is_empty() {
+            println!("swept but not tracked (reported, not asserted): {extra:?}");
+        }
     }
 
-    /// The walk takes a file named exactly `Cargo.toml`; the tracked side must
-    /// take the same, or the two enumerations disagree over a path git's glob
-    /// accepts and [`manifests`] never returns.
+    /// Both sides take a file named exactly `Cargo.toml` because both call
+    /// [`is_manifest`]; were the tracked side to take more, the two
+    /// enumerations would disagree over a path git's `*Cargo.toml` glob accepts
+    /// and [`manifests`] never returns.
     #[test]
     fn the_tracked_filter_takes_only_exact_basenames() {
         assert!(is_manifest(Path::new("crates/hylla-a/Cargo.toml")));
         assert!(!is_manifest(Path::new("docs/example-Cargo.toml")));
         assert!(!is_manifest(Path::new("Cargo.toml.bak")));
-    }
-
-    /// The walk's own predicate, named so the tracked side can reuse it.
-    fn is_manifest(path: &Path) -> bool {
-        path.file_name() == Some(std::ffi::OsStr::new("Cargo.toml"))
     }
 
     /// A sweep that read NOTHING is refused: a green line over zero manifests
