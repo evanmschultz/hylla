@@ -158,8 +158,8 @@ pub enum AuditError {
     /// `NOT NULL` cannot see an empty string, and a capability scoped to `""`
     /// pins nothing. Refused before any write, never stored and never defaulted
     /// (HYLLA §1 forbids inventing a `'main'` nobody granted). What admit
-    /// compares and on which arm: hylla-runtime/src/admission.rs, `admit`'s
-    /// docstring.
+    /// compares and on which arm: crates/hylla-runtime/src/admission.rs,
+    /// `admit`'s docstring.
     #[error("admission scope column {column} must be non-empty (an empty scope pins nothing)")]
     EmptyAdmissionScope {
         /// Which scope column was blank.

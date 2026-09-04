@@ -854,8 +854,8 @@ impl AuditDb {
 
     /// Reads the spawn lineage bound to `capability_hash` — the root, parents
     /// and definition ancestry a fresh child PROCESS recovers. What admit
-    /// compares and on which arm: hylla-runtime/src/admission.rs, `admit`'s
-    /// docstring.
+    /// compares and on which arm: crates/hylla-runtime/src/admission.rs,
+    /// `admit`'s docstring.
     ///
     /// Zero / one / many never guesses: the column has no `UNIQUE` constraint and
     /// no index, so a collision is representable and returns
@@ -2510,9 +2510,10 @@ mod tests {
     }
 
     /// A blank scope column is refused BEFORE any write. `NOT NULL` cannot see
-    /// `""`, and a stored `""` would match a request carrying `""`, so this
-    /// boundary check is what keeps that pair off disk. What admit compares and
-    /// on which arm: hylla-runtime/src/admission.rs, `admit`'s docstring.
+    /// `""`, and a stored `""` would be admitted against a request carrying `""`
+    /// (equality on this column), so this boundary check is what keeps that pair
+    /// off disk. What admit compares and on which arm:
+    /// crates/hylla-runtime/src/admission.rs, `admit`'s docstring.
     #[tokio::test]
     async fn blank_scope_column_is_refused_with_zero_rows() {
         let dir = tempfile::tempdir().expect("tempdir");

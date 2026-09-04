@@ -200,7 +200,7 @@ pub struct Contribution {
 /// child PROCESS has no ancestry to recover and starts at depth 0. With it, that
 /// process can look the row up by `capability_hash`.
 ///
-/// What admit compares and on which arm: hylla-runtime/src/admission.rs,
+/// What admit compares and on which arm: crates/hylla-runtime/src/admission.rs,
 /// `admit`'s docstring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmissionRecord {
@@ -217,12 +217,13 @@ pub struct AdmissionRecord {
     /// or default, and the DDL declares neither a CHECK nor a DEFAULT for the
     /// column (HYLLA §1 hardcodes-nothing): a ceiling belongs to the
     /// per-definition DECLARATION, and `WorkflowDefinition` has no field for
-    /// one. UNENFORCED AT HEAD — `hylla-runtime`'s `mint_root_admission`
-    /// (admission.rs:56-83) is the record-minting site and sets depth 0. What
-    /// admit compares and on which arm: hylla-runtime/src/admission.rs,
-    /// `admit`'s docstring. A persisted row is therefore NOT evidence a ceiling
-    /// was checked. Cite an enforcement site here once its bytes exist: naming
-    /// one that does not check stops the search for the check.
+    /// one. UNENFORCED AT HEAD — `hylla-runtime`'s `mint_root_admission` is the
+    /// record-minting site and sets depth 0, and admit reads this field on
+    /// none of its three arms. What admit compares and on which arm:
+    /// crates/hylla-runtime/src/admission.rs, `admit`'s docstring. A persisted
+    /// row is therefore NOT evidence a ceiling was checked. Cite an enforcement
+    /// site here once its bytes exist: naming one that does not check stops the
+    /// search for the check.
     pub depth: i64,
     /// JSON array of definition ids, stored VERBATIM (never parsed here); the
     /// column's `json_valid` CHECK rejects malformed text at the storage layer.
@@ -235,7 +236,7 @@ pub struct AdmissionRecord {
     pub created_ms: i64,
     /// Corpus artifact the capability was granted over. REQUIRED, never
     /// `Option`: an absent value gives admission nothing to disagree with. What
-    /// admit compares and on which arm: hylla-runtime/src/admission.rs,
+    /// admit compares and on which arm: crates/hylla-runtime/src/admission.rs,
     /// `admit`'s docstring.
     pub artifact_id: String,
     /// Branch within the artifact. Mirrors `ArtifactRef`'s mandatory-non-empty
