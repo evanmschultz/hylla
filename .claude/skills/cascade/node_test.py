@@ -10,8 +10,8 @@ tempdir, so nothing under docs/cascades/ is read and nothing survives the run.
 
     python3 -B .claude/skills/cascade/node_test.py
 """
-import ast, contextlib, hashlib, importlib.util, io, itertools, json, pathlib, shlex
-import subprocess, sys, tempfile
+import ast, contextlib, hashlib, importlib.util, io, itertools, json, pathlib, re, shlex
+import subprocess, sys, tempfile, tokenize
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -1522,6 +1522,60 @@ def only_node_py_writes_a_record() -> bool:
     return ok
 
 
+SELF = pathlib.Path(__file__).resolve()
+_PAIR_TOTAL = re.compile(r"\d+\s*(?:/|of)\s*\d+")
+
+
+def _prose_pair_totals(src: str) -> list[str]:
+    """Pair-form numbers in COMMENT and bare-string statements of <src>, as `line: text`.
+
+    Code is deliberately outside the scan: the suite's own total is an expression over the case
+    list and must stay writable. Prose is the half nothing re-derives, so it is the half where a
+    number becomes a measurement claim no run can contradict.
+    """
+    hits = [f"{t.start[0]}: {t.string.strip()[:70]}"
+            for t in tokenize.generate_tokens(io.StringIO(src).readline)
+            if t.type == tokenize.COMMENT and _PAIR_TOTAL.search(t.string)]
+    for stmt in ast.walk(ast.parse(src)):
+        if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)):
+            continue
+        hits += [f"{stmt.lineno + off}: {line.strip()[:70]}"
+                 for off, line in enumerate(stmt.value.value.splitlines())
+                 if _PAIR_TOTAL.search(line)]
+    return sorted(hits, key=lambda h: int(h.split(":", 1)[0]))
+
+
+def suite_total_literals_stay_out_of_this_files_own_prose() -> bool:
+    """A GUARD on this suite's own comments: no pair-form total in prose.
+
+    The count here moved three times inside one cascade, and each move made a sentence that
+    reads as evidence into a false measurement — the number does rhetorical work nothing
+    re-checks, while the load-bearing fact is only that the boundary was tried and the suite
+    stayed GREEN. The total at the bottom is computed from the case list; prose names none.
+
+    POSITIVE CONTROL, IN-PROCESS: the same detector is run over a synthetic source carrying a
+    planted total and must FIRE. Without it a detector that scans nothing passes identically to
+    one that scans everything and finds nothing.
+
+    BLIND SPOTS — named AS blind spots, never as coverage. Each is a spelling that reaches prose
+    unseen: a total spelled in WORDS; a BARE total with no pair form; and a pair SPLIT ACROSS A
+    WRAPPED comment line, which is the live risk because the passages at issue are wrapped. No
+    regex can be total: a number asserting a suite total is a SEMANTIC property.
+    """
+    label = "no pair-form suite total in this file's own comment or docstring prose"
+    n = "119"  # built, so the control's shape never lands in this file as matchable prose
+    fires = _prose_pair_totals(f'"""fixture"""\n# the run showed {n}/{n} passed\n')
+    hits = _prose_pair_totals(SELF.read_text())
+    ok = not hits and bool(fires)
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    for h in hits:
+        print(f"        SUITE TOTAL IN PROSE: {SELF.name}:{h}")
+    if not fires:
+        print("        DETECTOR DID NOT FIRE on the planted control — it grades nothing")
+    return ok
+
+
 REGEN = HERE / "regen_twins.py"
 # The path a defaulting run would pick. The fixture is planted THERE and the bare run is made
 # from a tempdir root, so a default that still exists writes into the fixture and is caught.
@@ -2225,6 +2279,7 @@ R = [
     value_file_flattens_into_a_path_shaped_field(),
     help_advertises_every_accepted_context_block_key(),
     only_node_py_writes_a_record(),
+    suite_total_literals_stay_out_of_this_files_own_prose(),
     regen_twins_refuses_a_bare_invocation(),
     regen_twins_refreshes_the_named_directory(),
     regen_twins_leaves_a_prefixed_conforming_twin_alone(),

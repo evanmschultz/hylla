@@ -61,59 +61,69 @@ def record() -> dict:
 
 
 def main() -> int:
+    graded: list[bool] = []
     failures: list[str] = []
+
+    def check(ok: bool, why: str) -> None:
+        """One graded arm. The population is counted AT the arm, so the printed total cannot
+        outlive the set it summarises — a denominator written down separately is a claim the
+        run stops re-deriving."""
+        graded.append(ok)
+        if not ok:
+            failures.append(why)
+
     comment = ["comment", str(SCRATCH), "--id", "GUARD",
                "--author", "t", "--ts", "2026-01-01"]
     outcome = ["outcome", str(SCRATCH), "--id", "GUARD",
                "--verdict", "shipped", "--status", "complete", "--ts", "2026-01-01"]
 
     fresh()
-    if run(*comment, "--body", TICKED).returncode == 0:
-        failures.append("FALSE NEGATIVE: backticked --body accepted")
+    check(run(*comment, "--body", TICKED).returncode != 0,
+          "FALSE NEGATIVE: backticked --body accepted")
 
     fresh()
     src = SCRATCH / "body.txt"
     src.write_text(TICKED, encoding="utf-8")
     r = run(*comment, "--body-file", str(src))
     stored = record()["comments"][-1]["body"] if record()["comments"] else None
-    if r.returncode != 0 or stored != TICKED:
-        failures.append(f"--body-file lost or refused prose: {stored!r}")
+    check(r.returncode == 0 and stored == TICKED,
+          f"--body-file lost or refused prose: {stored!r}")
 
     fresh()
-    if run(*comment).returncode == 0:
-        failures.append("FALSE NEGATIVE: missing body accepted (silent empty)")
+    check(run(*comment).returncode != 0,
+          "FALSE NEGATIVE: missing body accepted (silent empty)")
 
     fresh()
-    if run(*comment, "--body", "x", "--body-file", str(src)).returncode == 0:
-        failures.append("FALSE NEGATIVE: both body sources accepted (silent precedence)")
+    check(run(*comment, "--body", "x", "--body-file", str(src)).returncode != 0,
+          "FALSE NEGATIVE: both body sources accepted (silent precedence)")
 
     fresh()
-    if run(*comment, "--body", "ordinary prose, no code spans").returncode != 0:
-        failures.append("FALSE POSITIVE: plain inline body refused")
+    check(run(*comment, "--body", "ordinary prose, no code spans").returncode == 0,
+          "FALSE POSITIVE: plain inline body refused")
 
     # The evidence path shares the detector but not the code path.
     fresh()
-    if run(*outcome, "--evidence", TICKED).returncode == 0:
-        failures.append("FALSE NEGATIVE: backticked --evidence accepted")
+    check(run(*outcome, "--evidence", TICKED).returncode != 0,
+          "FALSE NEGATIVE: backticked --evidence accepted")
 
     fresh()
     src.write_text(TICKED, encoding="utf-8")  # `fresh` clears SCRATCH, src with it
     r = run(*outcome, "--evidence-file", str(src))
     got = (record().get("outcome") or {}).get("evidence") or []
-    if r.returncode != 0 or got != [TICKED]:
-        failures.append(f"--evidence-file lost or refused prose: {got!r}")
+    check(r.returncode == 0 and got == [TICKED],
+          f"--evidence-file lost or refused prose: {got!r}")
 
     fresh()
-    if run(*outcome, "--evidence", "plain evidence line").returncode != 0:
-        failures.append("FALSE POSITIVE: plain inline evidence refused")
+    check(run(*outcome, "--evidence", "plain evidence line").returncode == 0,
+          "FALSE POSITIVE: plain inline evidence refused")
 
     shutil.rmtree(SCRATCH, ignore_errors=True)
     if failures:
         for line in failures:
             print(line)
-        print(f"FAIL {len(failures)}/8")
+        print(f"FAIL {len(failures)}/{len(graded)}")
         return 1
-    print("PASS 8/8")
+    print(f"PASS {sum(graded)}/{len(graded)}")
     return 0
 
 

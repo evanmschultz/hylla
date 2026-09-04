@@ -149,10 +149,12 @@ codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
 
 **`-c sandbox_workspace_write.network_access=true` IS MANDATORY ON EVERY SOL DISPATCH (DL-248).**
 Without it the sandbox DENIES binding a local port, so every suite that stands up a fixture HTTP
-server or needs a provider route reports a FALSE RED. **Measured:** a Sol run reported
-`2935 tests run: 2904 passed, 31 failed`; the identical command on the identical tree outside the
-sandbox reported `2935 passed, 17 skipped`. All 31 were artifacts, and the orchestrator recorded two
-wrong causes before re-running it. **Executed accept-vs-control probe:** without the flag a
+server or needs a provider route reports a FALSE RED. **Measured:** a Sol run reported the workspace
+suite with failures; the identical command on the identical tree outside the sandbox reported that
+same suite fully green. Every failure was a sandbox artifact, and the orchestrator recorded two wrong
+causes before re-running it. **The figures live in `docs/MVP_DECISIONS_LOG.md` DL-248** — an
+append-only record, where a dated measurement stays checkable instead of rotting against a suite that
+grows. **Executed accept-vs-control probe:** without the flag a
 `socket.bind(('127.0.0.1', 0))` returns `PermissionError: [Errno 1] Operation not permitted`; with it,
 `BOUND_OK`. `--strict-config` ACCEPTS the key, which is what proves it real rather than ignored.
 The key is `network_access`, NOT loopback-only — it grants general egress to Sol's shell commands,
@@ -170,7 +172,7 @@ sends you hunting a phantom. **Measured twice in one session before the flags we
 fell back to DERIVING their findings, and one worked around it by executing an already-built test
 binary. Both sets of findings held when re-run — so the lens was never the problem, the sandbox was.
 **Verified by executed probe at `codex-cli 0.150.1`:** with these flags a write to the gate dir
-succeeds and `cargo nextest run -p hylla-model` reports 183/183.
+succeeds and `cargo nextest run -p hylla-model` runs its cases and reports them all passing.
 `--add-dir` grants write alongside the workspace; `-C/--cd` is a DIFFERENT flag (it moves the working
 root) — do not reach for it here.
 
