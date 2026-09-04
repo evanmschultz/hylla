@@ -16,7 +16,9 @@
     "CW-N28",
     "CW-N31"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "THE GUARD FIRES ON A PLANTED SECOND WRITER, AND THAT FIRING IS ASSERTED BY A COMMITTED CASE. ORACLE: with the detection pass neutered so that it reports nothing - the shape a crashed walk, an empty glob or an over-tuned scope rule would leave - the new case goes RED, while today every case in this suite stays GREEN under that same neutering because none of them makes the guard fire. Observe that red before the case exists and quote it. A case that passes whether or not the pass detects anything is exactly the defect being closed and does not satisfy this clause.",
@@ -47,6 +49,11 @@
       "ts": "2026-09-03T00:40:00Z",
       "author": "planner",
       "body": "OWED NON-WRITABLE FIELD EDIT - paths. The field IS writable by node.py replace, but the subagent gate refuses a bare python-source path token in argv unless it sits in the interpreter script position, so every attempt to declare it was denied at the permission layer. EXACT REPLACEMENT TEXT for the paths array, ONE element: the path .claude/skills/cascade/node_test with the standard python source extension appended. ORDERING WHEN IT LANDS: about fifty records already declare that path. This node is blocked_by CW-N27, which makes a collision between two terminal nodes unreported, and behind CW-N28 and CW-N31, the live ones on that file. Land CW-N27 first or add the edges."
+    },
+    {
+      "ts": "2026-09-04T01:14:12Z",
+      "author": "orchestrator",
+      "body": "OWED paths edit APPLIED by the orchestrator (the persona gate refuses a .py token in argv for planner/QA lanes; the field itself was writable). CW-N33 ordered behind CW-N31 on the shared file."
     }
   ],
   "outcome": null

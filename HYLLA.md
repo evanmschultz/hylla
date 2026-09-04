@@ -333,7 +333,7 @@ ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-trac
 
 ```bash
 cargo xtask ci      # merge gate, in the order xtask/src/main.rs:71-92 runs them:
-                    #   env-guard · doc-counts · fmt --check · clippy -D warnings ·
+                    #   env-guard · test-doubles-guard · doc-counts · fmt --check · clippy -D warnings ·
                     #   test + coverage (70% floor) · doctests · size regression tripwire
                     #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
                     #   cargo-llvm-cov is absent, xtask/src/main.rs:150-157. Nightly
@@ -383,7 +383,8 @@ REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicit
 
 **`cargo xtask --help` DOES NOT WORK** — `xtask/src/main.rs:38` is a hand-rolled
 `std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`, `doctests`, `doc-counts`,
-`size`, `env-guard`, `reclaim`.
+`size`, `env-guard`, `test-doubles-guard` (no production dependency edge may enable the
+`test-doubles` feature; `xtask/src/test_doubles_guard.rs`), `reclaim`.
 
 ```bash
 set -o pipefail
@@ -401,6 +402,7 @@ GATE_FAILURES=""
 step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 
 step env-guard env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask env-guard
+step test-doubles-guard env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask test-doubles-guard
 step fmt       cargo fmt --all -- --check
 step clippy    env CARGO_TARGET_DIR="$GATE_TARGET" cargo clippy --all-targets --all-features --workspace -- -D warnings
 step discovery env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features --no-run

@@ -12,7 +12,9 @@
   "blocked_by": [
     "CW-N21"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/regen_twins.py"
+  ],
   "crates": [],
   "acceptance": [
     "NO DOCSTRING OR COMMENT IN THE TWIN-REFRESH HELPER NAMES A PERSON, A ROUND, A DATE OR A PRIOR VERSION OF THE CODE, AND NONE OPENS BY RESTATING WHAT THE NEXT LINES DO. THE OBSERVABLE: read every docstring in that file against HYLLA section 8 and confirm the module docstring still explains why a twin frozen against a superseded contract is worthless, and the write helper docstring still explains why a refusal aborts rather than skips. A repair that deletes the history AND the reason together FAILS this clause - the justification is the load-bearing half and only the history and the narration come out.",
@@ -42,6 +44,11 @@
       "ts": "2026-09-03T00:20:00Z",
       "author": "planner",
       "body": "OWED NON-WRITABLE FIELD EDIT - paths. The field IS writable by node.py replace, but I could not reach it: the subagent gate refuses any non-exempt py token in argv, and the target file is not one of the five pinned exempt scripts, so every create and replace naming it was denied at the permission layer. EXACT REPLACEMENT TEXT for the paths array, ONE element: the path .claude/skills/cascade/regen_twins with the standard python source extension appended. THE ORCHESTRATOR MUST APPLY IT - until it lands, this droplet has no declared file scope and the collision check cannot see it. There is exactly one other node in this cascade holding that path, CW-N21, and this droplet is already blocked_by CW-N21, so no new collision arises when paths is filled."
+    },
+    {
+      "ts": "2026-09-04T01:14:12Z",
+      "author": "orchestrator",
+      "body": "OWED paths edit APPLIED by the orchestrator (the persona gate refuses a .py token in argv for planner/QA lanes; the field itself was writable). CW-N33 ordered behind CW-N31 on the shared file."
     }
   ],
   "outcome": null

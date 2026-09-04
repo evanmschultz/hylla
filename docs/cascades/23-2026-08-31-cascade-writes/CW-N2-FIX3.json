@@ -41,6 +41,11 @@
       "ts": "2026-09-04T01:01:16Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (node_test.py 119/119 exit 0; check_nodes 60 problems all cascade-wide bookkeeping, only this node's own UNRUN row cleared; attachment ABSENT), self-landed by the proof persona and checked against its report. The falsification twin REFUTED earlier; the cascade-23 hygiene pass owns the successor. This node stays complete as the KEPT round."
+    },
+    {
+      "ts": "2026-09-03T01:00:00Z",
+      "author": "planner",
+      "body": "SPLIT RECORDED, DL-213: this node is complete with a SPLIT at build-QA - the proof twin stands supported while the falsification twin returned REFUTED. One lens refuting IS the verdict, so complete overstates the grade. Status stays complete because outcome and status are write-once and terminal, and the work is KEPT. NO SUCCESSOR IS OWED, and each of the three findings is accounted for. ONE, the BLOCKING finding is HOLDS-BUT-NOT-THIS-DROPLET: this node own record states a zero net production contribution because the repair had already landed under CW-N2-FIX2, so its labelled ORACLE is a GUARD for this droplet - an inert CW-N2-FIX3 satisfies it. The behaviour is load-bearing and correct, it just cannot be attributed here, and no production repair follows. TWO, the MAJOR was a RECORD defect - the repaired comment shifted CW-N2 citations by one line and the validator reported three anchor failures on CW-N2. THAT IS RESOLVED AT HEAD: the validator now reports ZERO anchor failures across this cascade, so the re-anchoring the lens said was owed separately has been applied. THREE, the MINOR was historical coordinate and count drift, explicitly unattributable to this droplet and carrying no repair obligation. The falsification also confirmed by execution that the shipped four-key refusal fails LOUD at exit 2 naming the offending keys with the record byte-unchanged, which is what this droplet was cut to make the comment say."
     }
   ],
   "outcome": {

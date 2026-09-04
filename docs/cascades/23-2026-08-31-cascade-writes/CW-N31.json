@@ -14,7 +14,9 @@
     "CW-N27",
     "CW-N28"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "THE DOCSTRING ON THE EATEN-PIECE CASE BUILDER IS TRUE ABOUT WHAT THE FUNCTION RETURNS. It no longer claims a universal over the eaten-piece space, and it names the shapes the function actually returns plus the control that distinguishes a working splitter from a guard refusing every comma. THE OBSERVABLE: read the docstring beside the returned list and confirm every shape the sentence promises is present in the list and every shape in the list is covered by the sentence. A sentence promising more than the list holds FAILS, and so does one that quietly drops the control, because the control is what makes the refusals discriminating.",
@@ -45,6 +47,11 @@
       "ts": "2026-09-03T00:30:00Z",
       "author": "planner",
       "body": "OWED NON-WRITABLE FIELD EDIT - paths. The field IS writable by node.py replace, but I could not reach it: the subagent gate refuses a bare python-source path token in argv unless it sits in the interpreter script position, so every create and replace naming the target file was denied at the permission layer. EXACT REPLACEMENT TEXT for the paths array, ONE element: the path .claude/skills/cascade/node_test with the standard python source extension appended. ORDERING THAT MUST HOLD WHEN IT LANDS: about fifty records in this cascade already declare that same path, so the collision check will pair this droplet against each of them. This node is blocked_by CW-N27, which makes a collision between two TERMINAL nodes unreported, and blocked_by CW-N28 and CW-N22, the live ones. If CW-N27 has not landed when paths is filled, expect a collision FAIL against every complete same-file sibling and either land CW-N27 first or add the edges."
+    },
+    {
+      "ts": "2026-09-04T01:14:12Z",
+      "author": "orchestrator",
+      "body": "OWED paths edit APPLIED by the orchestrator (the persona gate refuses a .py token in argv for planner/QA lanes; the field itself was writable). CW-N33 ordered behind CW-N31 on the shared file."
     }
   ],
   "outcome": null
