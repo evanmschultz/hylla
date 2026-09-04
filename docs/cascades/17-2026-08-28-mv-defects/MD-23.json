@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Two rustdocs overstate what a test harness must do and what a crate does not depend on",
   "objective": "ONE surviving comment states cascade-node narrative and a prior compile state, which HYLLA.md section 8 bans outright: crates/hylla-cli/src/cmd/mod.rs:306-308 reads 'the oracle S7a authored but could not run while cmd/workflow.rs was undeclared (never compiled).' S7a is a cascade node id, and 'was undeclared' describes a state of the code that no longer exists. Hylla INGESTS this repo and agents generate summaries from these bytes, so a comment carrying our changelog teaches the graph our process instead of our system -- that is why the rule is hard rather than stylistic. The comment's LOAD-BEARING half is that the test drives the real command tree; keep that and drop the provenance. Deleting the docstring entirely is correct if the overstatement was all it said.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-16",

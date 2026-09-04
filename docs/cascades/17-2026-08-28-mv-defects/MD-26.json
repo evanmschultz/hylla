@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a ten-second deadline with sixty milliseconds of margin is a coin flip",
   "objective": "hylla_serve_tolerates_lagoms_double_initialize_probe waits ten seconds for a spawned serve binary to respond and MEASURES 9.939 seconds when the machine is quiet. Sixty milliseconds of margin is not a deadline, it is a coin flip, and under the parallel cargo load this project runs constantly it reddens. Two independent agents hit it this session and a third diagnosed it precisely by re-running it in isolation; it was green at the wave gate, which is exactly what a load-sensitive threshold looks like. DO NOT SIMPLY RAISE THE NUMBER unless you first establish that the wait is inherent. A ten-second sleep-and-hope is a poll in disguise: prefer making the probe EVENT-DRIVEN, waiting on the condition that actually signals readiness rather than on a clock. If the startup genuinely takes nine-plus seconds, that is itself worth reporting -- it would mean the binary is slow to serve, not that the test is impatient.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"

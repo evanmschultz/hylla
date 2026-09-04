@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1j",
   "objective": "Grade every surviving docstring in the delete path against the code it describes.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1j"

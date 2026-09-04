@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the delete docstrings agree with the code they sit on",
   "objective": "SUCCESSOR TO D25-R1i (falsification MAJOR-1..3, MINOR-1..4, MINOR-6). crates/hylla-settings/src/harness.rs and crates/hylla-fe-api/src/bin/devserver.rs. Comments, docstrings and one test only; no production behaviour change. (1) Every sentence saying the Raced arm is unprovokable in-process (~:436-440, ~:1441, re-derive with rg -n 'unprovokable') is DELETED; the :263-268 statement (same-connection write mid-SELECT is the window the retry absorbs) is the one description and nothing contradicts it. (2) ~:259 'ONE delete plus ONE classifying read' becomes true of the code: one DELETE, and a classifying read only when nothing was deleted. (3) ~:426-430: the creation case is qualified -- the retry deletes the rival's fresh row and answers Ok(true) UNLESS the rival also declared a route first, in which case ProfileInUse. (4) DELETE classify_delete_calls_a_rival_creation_raced_not_absent (its assertion is already made by the eight-shape test) and the citation of delete_race_retry_returns_the_first_settled_verdict as locking Ok(true); state in the eight-shape test's doc that the pure fn cannot distinguish creation from retirement. (5) devserver.rs ~:631-633: the status-class enumeration includes 503. (6) devserver.rs ~:725-726: replace the unmeasured 'clears in well under a second' with the bounded WHY (a well-formed request whose contention a retry settles; the value is the smallest integer Retry-After permits). Section 8: no history. Run both suites; count may drop by exactly one named test and that removal is declared here.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1i"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Six items shipped, docs plus one declared test deletion, zero production behaviour change. Orchestrator re-ran: rg -i unprovokable harness.rs exit 1; rg -F 'ONE classifying read' exit 1 (headline now 'ONE delete, plus a classifying read only when nothing was deleted'); rg -F 'under a second' devserver.rs exit 1; fmt clean; nextest -p hylla-settings 168 (169 minus classify_delete_calls_a_rival_creation_raced_not_absent, the only non-comment hunk); -p hylla-fe-api --all-features 65. Builder ran clippy both crates clean. Raced doc (harness.rs:426-432) names both rivals, the Ok(true) consequence, and the ProfileInUse exception when the rival also declared a route; the eight-shape doc states the pure fn cannot tell creation from retirement; the cap test doc names the stub; devserver enumeration ends with 503 as the one retry class; Retry-After WHY bounded (smallest integer permitted, no measurement backs a larger wait). numstat 6/3 devserver.rs, 13/21 harness.rs. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-04T15:39:30Z"
+  }
 }

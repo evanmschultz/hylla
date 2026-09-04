@@ -256,7 +256,7 @@ impl SettingsDb {
         delete_with_race_retry(name, || self.harness_delete_attempt(name)).await
     }
 
-    /// ONE delete plus ONE classifying read.
+    /// ONE delete, plus a classifying read only when nothing was deleted.
     ///
     /// The read is a single statement ([`PROFILE_DELETE_CLASSIFY_SQL`]) covering
     /// both the profile row and the referencing keys, so the presence half and
@@ -427,17 +427,17 @@ enum DeleteOutcome {
     /// inside the delete/classify window: one that retired the last route, and
     /// one that CREATED the profile. The retry re-runs the DELETE, so the
     /// creation case removes the rival's fresh row and answers `Ok(true)` —
-    /// linearizable, since the create is ordered before this delete.
+    /// linearizable, since the create is ordered before this delete — unless
+    /// the rival declared a route too, which the next DELETE's NOT EXISTS arm
+    /// refuses as `ProfileInUse`.
     Raced,
 }
 
 /// Decides one attempt's outcome from what it measured, with no IO and no race.
 ///
-/// Extracted because the `Raced` arm is unprovokable in-process — a rival's
-/// route retirement is a write commit that cannot begin until the DELETE
-/// releases the write lock, so it lands wholly before or wholly after — while
-/// its inputs are trivially constructible. Every arm is therefore testable
-/// exactly, which is what the caller's whole-domain oracle rests on.
+/// Extracted because its inputs are trivially constructible while the window
+/// that produces them is not: every arm is decidable exactly without staging a
+/// rival, which is what the caller's whole-domain oracle rests on.
 ///
 /// Total over all eight input shapes, including the `affected > 0` ones the
 /// caller now short-circuits: branch ORDER is the property under test, and an
@@ -1389,7 +1389,10 @@ mod tests {
     /// branches survives. The `Raced` arm is the one that mattered: a zero-row
     /// delete over a PRESENT unreferenced profile means a rival wrote inside
     /// the delete/classify window, and reporting that as `Absent` tells the
-    /// caller a live profile does not exist. The two shapes carrying keys over
+    /// caller a live profile does not exist. A rival CREATING the profile and a
+    /// rival retiring its last route present that identical measurement, and
+    /// this pure fn holds no state that could tell them apart, so `Raced` — a
+    /// retry — is the only answer either can get. The two shapes carrying keys over
     /// an absent profile row are FK-IMPOSSIBLE — `agent_routes.profile_name`
     /// cannot name a row that is gone — and are pinned anyway so the function
     /// stays total and the branch order stays observable.
@@ -1423,22 +1426,11 @@ mod tests {
         );
     }
 
-    /// A rival CREATING the profile inside the delete/classify window presents
-    /// the SAME measurement as a rival retiring the last route: nothing
-    /// deleted, the row present, no keys. Both must be `Raced`, so the retry
-    /// re-runs the DELETE and removes the fresh row
-    /// (`delete_race_retry_returns_the_first_settled_verdict` locks that
-    /// `Ok(true)`) instead of reporting a profile the caller can read as gone.
-    #[test]
-    fn classify_delete_calls_a_rival_creation_raced_not_absent() {
-        assert_eq!(classify_delete(0, true, vec![]), DeleteOutcome::Raced);
-    }
-
     /// The retry bound is the cap and nothing looser: a permanently racing
     /// classification is attempted exactly [`DELETE_RACE_MAX_ATTEMPTS`] times
     /// and then fails loud carrying that same count, so an unbounded loop and
-    /// an off-by-one both show. A stub attempt supplies the `Raced` verdict the
-    /// real window makes unprovokable in-process.
+    /// an off-by-one both show. A stub attempt supplies the `Raced` verdict
+    /// directly: the cap is the property, not the window that reaches it.
     #[tokio::test]
     async fn delete_race_retry_attempts_exactly_the_cap_then_fails_loud() {
         let mut attempts = 0usize;

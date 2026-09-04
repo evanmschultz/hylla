@@ -7,7 +7,7 @@
   "lens": null,
   "title": "two DL references entered source in a commit that could have avoided them",
   "objective": "HYLLA \u00a78 bans DL numbers as narrative in comments and docstrings, and the WHY is not style: Hylla INGESTS this repo and agents generate summaries from these bytes, so the graph learns our decision log instead of our system. \u00a78 also scopes the remedy honestly -- the SWEEP of the existing tree is roadmap RM24, while NEW AND TOUCHED material conforms NOW. These two are touched material. git blame puts both at 4b1cbe8d, MD-24's own landing commit: crates/hylla-cli/src/cmd/ingest.rs:267 reads 'Refusing here would reject the contentless ingest DL-161' and the test rustdoc at :708 repeats '(DL-161)'. SCOPE THIS NARROWLY AND DO NOT WIDEN IT. The same file carries DL references at :17, :18, :153, :155, :179, :194, :224, :226, :305 and the repo carries hundreds more -- 132 in crates/hylla-mcp/src/tools/gdd.rs alone. Those are RM24's, not this droplet's, and touching them here would make an unreviewable diff out of a two-line fix. THE REPAIR IS NOT DELETION. Each comment carries a real justification; what must go is the OPAQUE REFERENCE standing in for it. State the rule the code obeys -- that an ingest containing no eligible content nodes is legitimately allowed to publish zero embeddings -- so a reader who has never opened the decision log understands why the refusal does not fire.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"

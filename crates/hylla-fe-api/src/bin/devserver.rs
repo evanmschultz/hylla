@@ -630,7 +630,8 @@ impl IntoResponse for SettingsHttpError {
     fn into_response(self) -> Response {
         // Branch on the typed variant (never string-match): the fail-loud
         // input rejections map to 4xx; a prompt miss is 404; corruption /
-        // backend / schema failures are 500.
+        // backend / schema failures are 500; an exhausted contention budget is
+        // 503, the one class that tells the client to retry.
         let (status, msg) = match self {
             SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
@@ -722,8 +723,10 @@ impl IntoResponse for SettingsHttpError {
         };
         let mut response = (status, Json(serde_json::json!({ "error": msg }))).into_response();
         if status == StatusCode::SERVICE_UNAVAILABLE {
-            // Without this the client must guess whether to retry at all; the
-            // contention behind a 503 here clears in well under a second.
+            // Without this the client must guess whether to retry at all. The
+            // request is well-formed and only a rival writer refused it, so a
+            // retry is what settles it; 1 is the smallest integer `Retry-After`
+            // permits, and no measurement backs a larger wait.
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
