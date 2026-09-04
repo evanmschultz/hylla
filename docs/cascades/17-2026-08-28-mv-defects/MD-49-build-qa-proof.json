@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-49",
   "objective": "Grade whether every sentence of the module docstring is true of both waits at HEAD; a still-false sentence refutes, a missing one does not.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-49"
