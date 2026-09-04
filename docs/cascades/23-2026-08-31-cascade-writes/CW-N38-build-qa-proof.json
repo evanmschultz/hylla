@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "CW-N38",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:03:09Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: self-recorded SUPPORTED checked against bytes. BRIEF DEFECT (mine): node_guard_test.py is not on the QA persona allowlist, so the lens could not run it; the orchestrator executed it (PASS 8/8, computed denominator) before dispatch and the lens verified the denominator by bytes at :71/:124/:126."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
