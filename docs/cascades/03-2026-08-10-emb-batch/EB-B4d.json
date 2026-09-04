@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4d",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a provider-isolated detection in an earlier sub-batch survives a later sub-batch's fault",
+  "objective": "SUCCESSOR TO EB-B4b (falsification MAJOR), work KEPT. crates/hylla-llm/src/guard.rs. EB-B4b's oracle locks the PRE-FLIGHT warn (emitted before any partition exists), not a detection raised INSIDE a sub-batch. The only in-sub-batch detection is the provider_isolated warn in embed_bisect (the singleton arm under a length-class provider error, ~:248-262, re-derive), and no test enters that arm at all: the RecordingEmbedder double never returns a length-class error. So the title's property - an EARLIER sub-batch's detection survives a LATER sub-batch's fatal failure - is unobserved for the one detection that is genuinely sub-batch-internal. Build the observation: extend the test-local recorder/embedder double so a chosen input yields a length-class error (driving bisect to the singleton arm) while a later sub-batch yields a fatal transport error; assert on the shared Timeline that the provider_isolated warn for the earlier item is recorded BEFORE the fatal error propagates and that the call returns Err. Production change expected ZERO; if the property does not hold at HEAD, the fix is in guard.rs and is in scope. Section 8: no history in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4b",
+    "EB-B4b-build-qa-proof",
+    "EB-B4c-build-qa-proof",
+    "EB-B4c-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion: provider_isolated_detection_in_an_earlier_sub_batch_survives_a_later_fault - on one call the recorded entries contain the basis=provider_isolated warn for the earlier item at a position before the fatal error, and the call's result is Err. REFUTING OBSERVATION: the warn absent, or recorded only after the error.",
+    "GUARDS: partition logic and per-item cap behaviour untouched (EB-B4 and EB-B4b tests unmodified and green); llm suite grows by one, none removed; clippy -D warnings and fmt clean. REFUTING OBSERVATION: a changed partition test or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast (58 -> 59, 2 env-gated skips reported); cargo clippy -p hylla-llm --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. FALSIFIER, RUN AND OBSERVE RED: defer the provider_isolated warn (collect it and emit after the sub-batch loop, so a later Err drops it); exactly the new assertion fails, count unchanged, zero tracebacks; restore by hash. SERIALIZER: hylla-llm is mutated; no agent may run the llm suite meanwhile (after EB-B4c's twins)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

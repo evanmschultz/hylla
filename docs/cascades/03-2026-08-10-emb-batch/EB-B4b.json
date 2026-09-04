@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T22:30:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE BUILD FALSIFICATION LENS (Opus fallback), verified against bytes: the oracle at guard.rs ~:908-911 locks the PRE-FLIGHT warn, which is emitted before plan_batches and before any sub-batch exists; the only detection raised INSIDE a sub-batch is the provider_isolated warn in embed_bisect's singleton arm (~:254), and the RecordingEmbedder double never returns a length-class error, so no test enters it. HEAD behaviour is believed correct; the gap is oracle coverage. EB-B4b stays complete and its test stands. Successor EB-B4d builds the missing observation. The three MINORs are carried on the falsification record."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
