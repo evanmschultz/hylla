@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-48",
   "objective": "Grade whether the bad-byte test's assertion is now decided by the child's liveness alone, the executed shrunken-ceiling contrast, and the mutant.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-48"

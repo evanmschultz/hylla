@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2i",
   "objective": "Grade the overflow-length fixture, the executed mutant, and whether the docstring's stated bound is what the code and pragma actually give.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2i"
@@ -31,5 +31,18 @@
   "target_id": "D25-R2i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "FLAG1 ORACLE SUPPORTED: routes_env_on_disk.rs:129-132 overflow_element wraps the 68-byte sentinel (SENTINEL_LEN :47, sentinel() :111-123) in two 50000-byte fillers, same shape as secret_on_disk.rs:99-102 overflow_value; the element is passed at index 1 of upstream_env_names (:191) and reject_non_name_env_names (routes.rs:174-185) enumerates 0-based, so position 1 at :210 is the offending element; scan_artifacts :69-87 reads all four ARTIFACTS :37-42 whole; byte assertion :198-201 runs BEFORE the refusal-shape assertion :203-214 on a held outcome :190-192; positive control asserted found at :226-229. MUTANT JUDGED FROM BYTES (no Edit held, not applied): removing the routes.rs:73 call leaves serde_json::to_string of upstream_env_names at routes.rs:75 to serialize the 100001-byte element into the ROUTE_UPSERT_SQL bind at :87, so the sentinel lands in settings.db and :198 fails by name before :203 is reached - the builder's reported RED-at-the-byte-assertion is what this test produces. EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast: Summary 171 tests run: 171 passed, 0 skipped, exit 0; routes_env_on_disk case 169/171 PASS, count unchanged vs D25-R2h lens 171, none removed.",
+      "FLAG2 STATED BOUND SUPPORTED: routes_env_on_disk.rs:9-15 claims exactly what is armed. enable_secure_delete migrate.rs:451-463 executes PRAGMA secure_delete=ON then READS IT BACK and errors SecureDeleteUnavailable on observed != 1 (:459-461); called unconditionally and FIRST at migrate.rs:796 inside migrate(), which SettingsDb::open runs on the single Connection it then stores (lib.rs:111-118, conn field :98-100) - so the pragma is armed on the very connection routes_set writes through (routes.rs:92 self.conn().execute). The docstring claims no more: it says absence means never-written OR securely-erased ON THIS CONNECTION (:11-13) and declares the insert-then-compensating-delete screen INVISIBLE, not closed (:13-15). The former overclaim (freelist/overflow/journal residue) is deleted - guard rg -F 'freelist, overflow pages or journal' exits 1.",
+      "FLAG3 JOURNAL_MODE DOCSTRINGS SUPPORTED: :134-137 and :235-239 both state the mode is read on a FRESH connection AFTER the scans and that only WAL persists in the file header, so assert_eq :240-244 bounds the header only and a writer-side switch to memory/off/truncate/persist is declared invisible - true of SQLite per-connection journal_mode semantics and matches journal_mode() :138-151 which opens its own Builder. Falsification MINOR-1 is answered by declaration, not by a claim of coverage.",
+      "FLAG4 GUARDS SUPPORTED: rg -n -F 'freelist, overflow pages or journal' exits 1; rg -n -F secure_delete hits :10 exit 0; clippy -p hylla-settings --tests -D warnings exit 0; cargo fmt --all --check exit 0; history-word rg over the file returns ONE hit, :173 'was scanned in', which is an UNCHANGED context line in git show 195d5d3c (hunk header @@ -156,7 +173,8 @@) and is not history narrative - zero hits on added lines; added docstrings carry WHY only, no dates, no DL numbers, no prior-version narrative.",
+      "FLAG5 SIZING re-derived from git show --numstat 195d5d3c: ONE file crates/hylla-settings/tests/routes_env_on_disk.rs 61 added / 40 removed, prod_symbols 0, prod_loc 0, prod_files 0, test_loc net +21 (61 raw added). Planner stated test_loc 25; drift reported, not a finding (DL-241). node.py sizing is a WRITER not a deriver, so no sizing write was made on the target node.",
+      "MINOR-1 (reported, non-blocking): D25-R2i outcome evidence says the mutant produced 'settings.db size 196608 (three pages)'. 196608 bytes at libsql's default 4096-byte page is 48 pages, not three; the page-count gloss is imprecise. Load-bearing half - that a 100001-byte element cannot fit a single page and must occupy overflow - stands regardless.",
+      "SCOPE NOTE: git status --short shows M on crates/hylla-cli/tests/common/mod.rs and lagom_compat.rs (sibling WIP outside D25-R2i paths). Not red for this node: hylla-settings compiled and ran 171/171 green. Per brief, cli and fe-api suites not run.",
+      "AUTO-MODE SHELL-I/O ATTACHMENT: ABSENT this session. No block titled 'While auto mode is active' or 'While bypass permissions mode is active', and no bare paragraph preferring cat/head/sed reads or sed/heredoc writes, appeared in any tool-result envelope. Read-only throughout: no source edit, no git mutation, no staging."
+    ],
+    "ts": "2026-09-04T20:05:00Z"
+  }
 }

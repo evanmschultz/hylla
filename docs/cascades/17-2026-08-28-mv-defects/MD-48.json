@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the bad-byte stderr test waits on the child, not on a wall clock",
   "objective": "SUCCESSOR TO MD-47 (falsification MAJOR f). crates/hylla-cli/tests/lagom_compat.rs and crates/hylla-cli/tests/common/mod.rs. SEAM: a_bad_utf8_stderr_line_does_not_silence_the_lines_after_it drives recv_response with Duration::from_secs(1) and asserts on what the sink holds when that clock expires, so a slow scheduler fails it like a regression, contradicting common/mod.rs:4-8. (1) ORACLE, RED-FIRST: before driving the ceiling, the test waits LIVENESS-DECIDED for the sink to hold the plain line: a small helper on ServeIo (name yours) that loops on try_wait plus a short slice until stderr_so_far contains the needle or the child has EXITED, panicking with the child's stderr if it exits first; only then does recv_response run with its short ceiling, whose panic is now the expected control rather than the oracle. RED-FIRST: with the helper present but the wait removed and the ceiling shrunk to a few milliseconds the assertion fails; with the wait, the same shrunken ceiling passes (executed, then the ceiling restored to one second as the CONTROL that the child is alive and silent). MUTANT (executed, restored): the stderr reader back to read_to_end -> the wait itself fails by name because the child never exits and the sink never fills; bound that wait by the child's liveness only, never a clock, except the existing response_ceiling default as an outermost safety that is NOT the oracle. (2) GUARDS: module docstring :4-8 stays true of every wait in both files; rg -n 'from_secs|from_millis' crates/hylla-cli/tests shows no NEW fixed oracle beyond the pre-existing sites, the control ceiling and the liveness slice; both cli binaries green three times; clippy --tests; fmt. Section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-47"
@@ -37,5 +37,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. common/mod.rs:163-203 ServeIo::wait_for_stderr loops on the sink, returns when the needle is present, and on child exit gives the drain one LIVENESS_SLICE then asserts with the child's stderr; response_ceiling is an outermost backstop only. lagom_compat.rs:199 the bad-byte test waits for SECOND-PLAIN-LINE before recv_response, whose 1 s ceiling at :208 is now the control that the child is alive and silent. THE RECORD'S LITERAL CONTRAST DID NOT DISCRIMINATE and the builder said so: recv_response evaluates its ceiling only after a full 250 ms recv_timeout slice, so a 5 ms ceiling without the wait still passed (0.264 s). The builder modelled the real flake vector instead: probe prefixed sleep 1, ceiling 5 ms: WITHOUT the wait RED at :219 with an empty sink; WITH the wait GREEN at 1.28 s; both restored. MUTANT executed and restored (stderr reader back to read_to_end, HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=3 to bound the backstop): the WAIT fails by name at mod.rs:197 with an empty sink. Orchestrator: 3/3 twice, clippy --tests exit 0, fmt exit 0, pgrep sleep 30 empty.",
+      "GUARDS MET: mod.rs:4-8 stays true, the new wait's terminating verdicts are needle-present and child-exited; rg from_secs|from_millis over crates/hylla-cli/tests shows only the four pre-existing sites (LIVENESS_SLICE, the ceiling default and parse, the control ceiling). #[allow(dead_code)] at :171-174 with WHY: each test binary compiles mod common separately and clippy -D warnings errored on the unused helper in search_after_cli_ingest (measured). numstat mod.rs 43/0, lagom_compat.rs 6/0. Attachment PRESENT, REFUSED. RESIDUALS for the lenses: the exit arm sleeps one slice before judging the needle absent (delays a NO, never manufactures a YES); the mutant run needed the env ceiling override to finish under nextest; the helper is exercised by lagom_compat only. PLANNER NOTE: the acceptance's shrunken-ceiling contrast was my restatement of the lens's finding and was not executable as written; the slow-writer contrast is the one that binds."
+    ],
+    "ts": "2026-09-05T01:30:00Z"
+  }
 }
