@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-52",
   "objective": "Grade the reduction: the surviving comment blocks must contain no sentence a change elsewhere in the repo could falsify.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-52"
@@ -31,5 +31,11 @@
   "target_id": "ECR-52",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS (Sol usage-limited; not RISKY). Attachment ABSENT. No Playwright. 0 BLOCKING 1 MAJOR 4 MINOR. Acceptance re-derived and HOLDS: collectors:51-55 five lines, spec:11-20 ten lines, zero hits of the ten words inside either block (all 17 file hits outside), both hunks comment-only, three titles exact and unique (:159, :368, :226). MAJOR-1 (a) collectors:52-54 'A narrowing that drops a console.error goes RED in the positive controls' is a universal over narrowings: message.type() === error && !text.startsWith('Failed to load resource') drops real console.errors, spares the five markers, all controls GREEN, check-types green; the deleted pre-commit sentence bounded exactly this case, so the reduction removed the bound and kept the quantifier -- the false-guarantee class. MINOR-1 (a) spec:17-19 'reads the *.ts files under this directory off disk' is unranged: narrowing typescriptFilesUnder (:62-73, sole caller :89) to collectors.ts keeps the toEqual([]) lock green; standing text. MINOR-2 (a) spec:12-13 'Consumers assert emptiness' is a cross-file universal over 14 specs, true today, unlocked; the un-reduced collectors:12-14 keeps the qualifier 'Most consumers'. MINOR-3 (c) 'the five' has no oracle and the describe holds SEVEN test( sites (five page controls plus two node-only); accepted residual per ECR-51 SURVIVED; collectors:18-20 'the first two ... the remaining three' is positional. MINOR-4 (b) spec:17-18 narrates what :62-73 states; collectors:3-23 and :26-48 remain verbose (ECR-51 MINOR-4 partly discharged). Orphaned claims CLEAN. Telemetry: e5ec788f also carries the tooling files outside ECR-52's paths. Lens did not execute check-types or Playwright. OWED replacement for collectors:52-54 supplied verbatim: 'A narrowing that drops one of the marker messages goes RED in console-errors.spec.ts's console + pageerror collector control; a narrowing that spares them is unranged there.'"
+    ],
+    "ts": "2026-09-04T15:41:36Z"
+  }
 }

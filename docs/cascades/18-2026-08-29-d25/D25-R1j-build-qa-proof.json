@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1j",
   "objective": "Grade every surviving docstring in the delete path against the code it describes.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1j"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1j",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR. OPUS PROOF LENS; parent chain D25-R1 is RISKY and the falsification lens on D25-R1i ran under a DECLARED OPUS FALLBACK (Sol usage-limited), so a Sol pass remains owed on this chain. Auto-mode shell-I/O attachment: ABSENT (no such block in any tool-result envelope this session). EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast -> 168 tests run: 168 passed, 0 skipped; -p hylla-fe-api --all-features --no-fail-fast -> 65 tests run: 65 passed, 0 skipped. Both counts equal the declared 168/65 (169 minus the one declared removal). rg guards re-derived: 'unprovokable' harness.rs exit 1; 'ONE classifying read' exit 1; 'under a second' devserver.rs exit 1; 'in-process|cannot begin|wholly before|provok' exit 1; classify_delete_calls_a_rival_creation_raced_not_absent absent from crates/ (exit 1); delete_race_retry_returns_the_first_settled_verdict occurs ONLY at its own definition harness.rs:1454, the false-guarantee citation is gone."
+    ],
+    "ts": "2026-09-04T15:52:00Z"
+  }
 }

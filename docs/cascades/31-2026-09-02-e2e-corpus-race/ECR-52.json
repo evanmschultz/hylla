@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:41:36Z",
+      "author": "orchestrator",
+      "body": "SPLIT: falsification REFUTED on the surviving quantifier (proof in flight on the Playwright slot). Work kept at e5ec788f. Successor ECR-53 applies the lens's exact bounded sentence and deletes the walker narration and the cross-file consumers universal; 'the five' stays a declared residual."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

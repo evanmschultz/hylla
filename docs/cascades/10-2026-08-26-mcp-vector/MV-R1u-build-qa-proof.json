@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1u",
   "objective": "Grade the two comment corrections against Cargo's manifest semantics and the predicate.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1u"

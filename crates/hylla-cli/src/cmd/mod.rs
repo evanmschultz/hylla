@@ -303,9 +303,9 @@ mod tests {
         }
     }
 
-    /// The wired subcommand yields the exact typed [`workflow::WorkflowArgs`]
-    /// — the oracle S7a authored but could not run while `cmd/workflow.rs` was
-    /// undeclared (never compiled).
+    /// Parses through the real [`Cli`] command tree, not an `Args`-flatten
+    /// harness: only that route proves the subcommand is reachable and yields
+    /// the exact typed [`workflow::WorkflowArgs`].
     #[test]
     fn parses_workflow_run_authority_tuple() {
         let cli = Cli::parse_from([

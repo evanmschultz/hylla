@@ -1,0 +1,40 @@
+{
+  "id": "ECR-53",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the filter docstring states the bound, not a universal over narrowings",
+  "objective": "SUCCESSOR TO ECR-52 (falsification MAJOR-1, MINOR-1, MINOR-2). Comments only. (1) app/tests/e2e/console-collectors.ts ~:52-54: replace the sentence 'A narrowing that drops a console.error goes RED ...' with EXACTLY: 'A narrowing that drops one of the marker messages goes RED in console-errors.spec.ts's console + pageerror collector control; a narrowing that spares them is unranged there.' (backticks around the file name and describe title as the surrounding style uses). (2) app/tests/e2e/console-errors.spec.ts ~:17-19: delete the walker narration ('reads the *.ts files under this directory off disk'); keep only the WHY clause with the test title. (3) spec ~:12-13: 'Consumers assert emptiness' becomes 'Consumers assert emptiness or a filtered derivative' or is deleted; no cross-file universal. Bounds stay: collectors block <= 6 lines, spec header <= 10 lines. Section 8: no history. check-types only; NO Playwright.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-52"
+  ],
+  "paths": [
+    "app/tests/e2e/console-collectors.ts",
+    "app/tests/e2e/console-errors.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (guard-only, prose truth): rg -n -F 'drops a console.error' app/tests/e2e exits 1; rg -n -F 'unranged there' app/tests/e2e/console-collectors.ts hits once; rg -n -F 'off disk' app/tests/e2e/console-errors.spec.ts exits 1; rg -n -F 'Consumers assert emptiness.' exits 1; both blocks within their line bounds; the ten ECR-52 words still absent from the blocks; comment-only diff; check-types exit 0. REFUTING OBSERVATION: any hit, a longer block, or a surviving sentence whose truth depends on bytes outside the two files other than the titles it names."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 4,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the rg guards; wc on the two blocks; non-comment hunk filter; env -C app pnpm check-types; proof: env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts (one Playwright agent at a time; not while a settings builder is in flight)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

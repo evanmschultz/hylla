@@ -1,0 +1,35 @@
+{
+  "id": "ECR-53-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for ECR-53",
+  "objective": "Grade the bounded sentence and the two deletions; every surviving sentence must be locked by the controls it names or be a WHY.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-53"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-53's acceptance is met. REFUTING OBSERVATION: a surviving universal over narrowings, consumers, or files that nothing in the named controls locks."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-53",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

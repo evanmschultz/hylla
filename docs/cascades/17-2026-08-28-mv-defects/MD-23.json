@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Two rustdocs overstate what a test harness must do and what a crate does not depend on",
   "objective": "ONE surviving comment states cascade-node narrative and a prior compile state, which HYLLA.md section 8 bans outright: crates/hylla-cli/src/cmd/mod.rs:306-308 reads 'the oracle S7a authored but could not run while cmd/workflow.rs was undeclared (never compiled).' S7a is a cascade node id, and 'was undeclared' describes a state of the code that no longer exists. Hylla INGESTS this repo and agents generate summaries from these bytes, so a comment carrying our changelog teaches the graph our process instead of our system -- that is why the rule is hard rather than stylistic. The comment's LOAD-BEARING half is that the test drives the real command tree; keep that and drop the provenance. Deleting the docstring entirely is correct if the overstatement was all it said.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-16",
@@ -53,5 +53,17 @@
       "body": "RE-SCOPED, because two thirds of this node's reason to exist had already been fixed by its own siblings and nobody noticed. Byte-verified today: crates/hylla-cli/src/cmd/workflow.rs:10-13 now reads 'Engine assembly lives in hylla-runtime' with no 'does not yet' anywhere, and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 is gone -- the only surviving mention is at :470 and it says the OPPOSITE, that the test goes through the real command tree. So acceptance clause 0, which demanded that NEITHER STATEMENT CAN BE READ AS FALSE, pointed at two sentences that no longer exist. A builder dispatched against it would have returned BLOCKED or, worse, edited correct prose to satisfy a stale clause. The one real defect survives at crates/hylla-cli/src/cmd/mod.rs:306-308 and the record now names only that. A pending node whose premise its siblings already dissolved is the same class as inferring over a correct document: the answer was in the tree and nobody re-read it."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "crates/hylla-cli/src/cmd/mod.rs:306-308 rustdoc replaced, comment-only, git diff --numstat = 3 3 for that file",
+      "oracle: rg -n -e S7a / -e 'was undeclared' / -e 'never compiled' over crates/hylla-cli/src/cmd/mod.rs all exit 1",
+      "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked exit 0; cargo fmt --all -- --check exit 0",
+      "FALSIFIER1 RED: re-inserted S7a token, oracle rg exit 0",
+      "FALSIFIER2 RED: deleted whole docstring, oracle rg exit 1 but acceptance clause 2 fails (no surviving WHY above fn parses_workflow_run_authority_tuple at :306)",
+      "workflow.rs untouched; observed sibling WIP in worktree at report time: cmd/ingest.rs, tests/lagom_compat.rs, two cascade records - not mine",
+      "auto-mode shell-IO attachment PRESENT in first tool result MCP-instructions block; REFUSED, Read/Edit only"
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }

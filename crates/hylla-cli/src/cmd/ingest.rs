@@ -713,10 +713,13 @@ mod tests {
         }
     }
 
-    /// EMBEDDINGS REQUIRED at the CLI ingest surface (DL-161), asserted on the
-    /// OUTCOME both ways: an UNDECLARED walk carrying eligible content is
-    /// REFUSED with the typed eligible-count reject and publishes nothing, while
-    /// the DECLARED control over the identical repo really embeds.
+    /// An embedding is a GRAPH-VALIDITY property, not a provider preference: an
+    /// ingest carrying eligible content may never publish a vector-less result,
+    /// so this surface rejects a missing declaration BEFORE publication rather
+    /// than leaving unsearchable rows behind. Asserted on the OUTCOME both ways:
+    /// an UNDECLARED walk carrying eligible content is REFUSED with the typed
+    /// eligible-count reject and publishes nothing, while the DECLARED control
+    /// over the identical repo really embeds.
     ///
     /// The control is the load-bearing half — a resolver that refused
     /// unconditionally would satisfy the reject arm alone.
