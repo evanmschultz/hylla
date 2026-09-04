@@ -39,6 +39,11 @@
       "ts": "2026-09-04T16:02:02Z",
       "author": "orchestrator",
       "body": "Falsification SUPPORTED ('the five marker controls' byte-exact: 7 test( sites, 5 page-taking). Out-of-paths MAJOR: console-collectors.ts:14-16 carries the twin phrase 'a working listener from a broken one', falsified by settings-models.spec.ts:539-551/:780. Successor ECR-55 makes the same broken -> SILENT substitution there. Proof in flight."
+    },
+    {
+      "ts": "2026-09-04T16:04:25Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED (live 11/10). 'five' as a prose count without a mechanical lock is a declared residual on this node (DL-241 bars a count alone). ECR-55 carries the collectors twin phrase."
     }
   ],
   "outcome": {

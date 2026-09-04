@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the collectors docstring carries the same silent-listener bound as the spec",
   "objective": "SUCCESSOR TO ECR-54 (falsification out-of-paths MAJOR-1). app/tests/e2e/console-collectors.ts ~:14-16 only, comments only, ONE substitution: 'a working listener from a broken one' -> 'a working listener from a SILENT one'. Nothing else changes. check-types only; NO Playwright.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-54"
