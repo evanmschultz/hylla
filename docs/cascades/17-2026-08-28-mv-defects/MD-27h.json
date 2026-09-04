@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [],
   "paths": [
-    "crates/hylla-cli/src/cmd/retraction.rs"
+    "crates/hylla-cli/src/cmd/retraction.rs",
+    "crates/hylla-cli/src/report.rs"
   ],
   "crates": [
     "hylla-cli"
