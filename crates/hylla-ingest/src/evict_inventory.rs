@@ -10,15 +10,17 @@
 //! and this read follows.
 //!
 //! The kind read is one of TWO. A build surface — a lockfile, a CI workflow —
-//! carries its own kind (`build.Lockfile.*`, `ci.Workflow`), and those kinds sit
-//! outside the declared file roots, so a kind-filtered read never selects it
-//! however it is named. Its producer stamps a whole-file locator, and the
-//! located read below drains every open row's locator under no kind filter at
-//! all, which is what recovers those paths.
+//! carries its own kind (`build.Lockfile.*`, `ci.Workflow`), and under the
+//! SHIPPED DEFAULT declaration those kinds sit outside the declared file roots,
+//! so a kind-filtered read never selects it. `ingest.file_root_kinds` is user
+//! data, so a corpus that declares them would. Its producer stamps a whole-file
+//! locator, and the located read below drains every open row's locator under no
+//! kind filter at all, which is what recovers those paths whatever the
+//! declaration says.
 
 use std::collections::BTreeSet;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use futures::StreamExt;
 use hylla_model::{NodeQuery, Scope};
 use hylla_storage::{Storage, StorageError};
@@ -84,12 +86,13 @@ where
 /// points at, sorted.
 ///
 /// The second read an eviction pass needs, and it filters on NO kind, which is
-/// how it reaches rows the kind read structurally cannot select. A build surface
-/// — a lockfile, a CI workflow — is minted under `build.Lockfile.*` or
-/// `ci.Workflow`, kinds outside `ingest.file_root_kinds`, so no kind-filtered
-/// read returns it; its producer stamps a whole-file locator, so its walked path
-/// is here. Many rows share one file, so the set is deduplicated: an evicting
-/// caller must see each vanished file once.
+/// how it reaches rows the kind read cannot select. A build surface — a
+/// lockfile, a CI workflow — is minted under `build.Lockfile.*` or
+/// `ci.Workflow`, kinds the SHIPPED DEFAULT `ingest.file_root_kinds` does not
+/// name, so under that declaration no kind-filtered read returns it; its
+/// producer stamps a whole-file locator, so its walked path is here whatever a
+/// corpus declares. Many rows share one file, so the set is deduplicated: an
+/// evicting caller must see each vanished file once.
 ///
 /// Cursor-drained with no limit, for the same reason the kind read is: a
 /// truncated set evicts a subset and leaves live windows open silently.
@@ -116,6 +119,50 @@ where
         }
     }
     Ok(paths.into_iter().collect())
+}
+
+/// The walked paths this artifact still holds OPEN under `walked_root` that
+/// this walk no longer saw — the eviction list.
+///
+/// ORDER IS LOAD-BEARING: the union of both arms is restricted to
+/// `walked_root` BEFORE `still_seen` is subtracted. Differencing first is
+/// wrong: one artifact id legitimately spans several subtrees, so an
+/// artifact-wide restatement retires every row a partial-subtree ingest never
+/// walked.
+///
+/// `still_seen` is this walk's built plus skipped paths PLUS the build
+/// surfaces' own input paths. A skipped file is on disk, so retiring it is a
+/// false eviction; and the walk drops lockfiles ([`crate::skiplist`]) and
+/// `.github/workflows/*.yml` ([`crate::surfaces::classify`]) before either
+/// bucket exists, while [`located_file_paths`] carries both — so a walker-only
+/// set evicts live build surfaces.
+///
+/// Paths compare AS WALKED ([`crate::walker::WalkedFile::path`]): repo-relative
+/// under a relative root, absolute under an absolute one. `walked_root` must
+/// carry the spelling this artifact was ingested under. A mismatched spelling
+/// prefixes nothing and yields an empty list — under-eviction, never the
+/// retirement of live rows.
+pub fn vanished_paths(
+    inventory: &FileRootInventory,
+    located: &[Utf8PathBuf],
+    walked_root: &Utf8Path,
+    still_seen: &[Utf8PathBuf],
+) -> Vec<Utf8PathBuf> {
+    let under_root: BTreeSet<&Utf8Path> = inventory
+        .kinds
+        .iter()
+        .flat_map(|entry| entry.paths.iter())
+        .chain(located.iter())
+        .map(Utf8PathBuf::as_path)
+        .filter(|path| path.starts_with(walked_root))
+        .collect();
+    let seen: BTreeSet<&Utf8Path> = still_seen.iter().map(Utf8PathBuf::as_path).collect();
+    // BTreeSet both dedupes the two arms and fixes the output order a caller
+    // diffing runs needs.
+    under_root
+        .difference(&seen)
+        .map(|path| (*path).to_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -254,10 +301,10 @@ mod tests {
     /// The two reads over ONE corpus: a build surface reaches the located arm
     /// and is invisible to the kind read, so neither arm is redundant.
     ///
-    /// `Cargo.lock` and `.github/workflows/ci.yml` are minted by the build
-    /// surfaces under a PACKAGE/WORKFLOW name, never the walked path, so the
-    /// name-keyed kind read cannot reach them at any declaration. Two located
-    /// rows share `lib.rs`, so the path appearing once is the DISTINCT
+    /// `Cargo.lock` and `.github/workflows/ci.yml` are minted under
+    /// `build.Lockfile.*` and `ci.Workflow`, kinds the shipped default
+    /// declaration does not name, so the kind read filters them out. Two
+    /// located rows share `lib.rs`, so the path appearing once is the DISTINCT
     /// property under observation rather than an accident of the fixture.
     #[tokio::test]
     async fn located_arm_recovers_the_build_surface_root_the_kind_read_misses() {
@@ -328,6 +375,107 @@ mod tests {
                 ],
                 vec![repo.join("lib.rs")],
             )
+        );
+    }
+
+    /// One set equality over the whole composition.
+    ///
+    /// Two real ingests under ONE artifact seed subtree `alpha` and the
+    /// disjoint subtree `beta`; `alpha/gone.rs` is then deleted and `alpha` is
+    /// re-walked with the PRODUCTION walker. The walk yields neither
+    /// `Cargo.lock` (skip-list) nor `.github/workflows/ci.yml`
+    /// (surface-owned), so the still-seen set adds those build-surface inputs
+    /// alongside it — present on disk, unbuilt by the walk, and carried by the
+    /// located arm.
+    ///
+    /// The one equality goes red if `beta` leaks in, if the still-present
+    /// `a.rs` or `README.md` is retired, if either live build surface is
+    /// retired, or if a path both arms carry appears twice.
+    #[tokio::test]
+    async fn vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt()
+    {
+        let db_dir = TempDir::new().expect("db tempdir");
+        let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
+            .await
+            .expect("open on-disk libsql");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure embedding dimension before schema");
+        storage.ensure_schema().await.expect("ensure schema");
+
+        let repo_dir = TempDir::new().expect("repo tempdir");
+        let root = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8 repo");
+        let alpha = root.join("alpha");
+        let beta = root.join("beta");
+        std::fs::create_dir_all(alpha.join(".github/workflows")).expect("alpha workflows dir");
+        std::fs::create_dir_all(&beta).expect("beta dir");
+        std::fs::write(alpha.join("a.rs"), "/// Stays.\npub fn a() -> u32 { 1 }\n")
+            .expect("write surviving root");
+        std::fs::write(
+            alpha.join("gone.rs"),
+            "/// Vanishes.\npub fn g() -> u32 { 2 }\n",
+        )
+        .expect("write vanishing root");
+        std::fs::write(
+            alpha.join("README.md"),
+            "# Alpha\n\nIntro.\n\n## Usage\n\nUse it.\n",
+        )
+        .expect("write doc root");
+        std::fs::write(
+            alpha.join("Cargo.lock"),
+            "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("write lockfile build surface");
+        std::fs::write(
+            alpha.join(".github/workflows/ci.yml"),
+            "name: ci\non: push\n",
+        )
+        .expect("write workflow build surface");
+        std::fs::write(
+            beta.join("b.rs"),
+            "/// Never walked.\npub fn b() -> u32 { 3 }\n",
+        )
+        .expect("write sibling root");
+
+        let blob_dir = TempDir::new().expect("blob tempdir");
+        let blobs = FsBlobStore::new(
+            Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob tempdir"),
+        );
+        let artifact =
+            ArtifactRef::new("example/evict-inventory-vanished", "main").expect("artifact");
+
+        for (subtree, snapshot) in [(&alpha, 1), (&beta, 2)] {
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs.clone())
+                .with_content_embedding(crate::testing::content_embedding_runtime())
+                .ingest(
+                    subtree,
+                    artifact.clone(),
+                    Snapshot::committed(snapshot).expect("committed snapshot"),
+                )
+                .await
+                .expect("real ingest through the production pipeline");
+        }
+
+        std::fs::remove_file(alpha.join("gone.rs")).expect("delete the vanished file");
+        let mut still_seen: Vec<Utf8PathBuf> = crate::walker::walk(&alpha)
+            .expect("re-walk alpha with the production walker")
+            .into_iter()
+            .map(|walked| walked.path)
+            .collect();
+        still_seen.push(alpha.join("Cargo.lock"));
+        still_seen.push(alpha.join(".github/workflows/ci.yml"));
+
+        let scope = Scope::Artifact(artifact);
+        let inventory = file_root_inventory(&storage, &scope, &declared_kinds())
+            .await
+            .expect("kind read drains HEAD");
+        let located = located_file_paths(&storage, &scope)
+            .await
+            .expect("located arm drains HEAD");
+
+        assert_eq!(
+            vanished_paths(&inventory, &located, &alpha, &still_seen),
+            vec![alpha.join("gone.rs")]
         );
     }
 
