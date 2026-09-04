@@ -54,5 +54,32 @@
       "ORACLE MET, orchestrator re-verified. imports.rs hydrate_endpoint (~:160) and concept_group.rs member_at edge side (~:129-131): both Rust-side band tests deleted; both issue the caller's predicate unchanged into NodeQuery/EdgeQuery, and the builder confirmed in reads.rs that push_snapshot_predicate band-filters every variant (None -> open windows, At(committed) -> push_exclude_working_band, At(working) -> half-open overlay window, inequalities -> push_committed_only), node and edge sharing one builder; docstrings rewritten to say storage owns the band rule. No site was locked as deliberate behaviour. Two tests, one property: imports_find_equals_the_storage_reads_at_a_working_pin_a_committed_pin_and_head and membership_equals_the_storage_reads_at_a_working_pin_a_committed_pin_and_head - three-arm fixture over embedded libsql (a legacy band-0 raw row and edge via apply at Snapshot::new(7); a working row and edge through production advance_working_set Open + EdgeOpen; a shared endpoint), each pin's answer equal to the answer composed from the storage streams at that pin, with positive controls on the storage side. RED-first at both sites (left [] vs right [legacy.rs, wip.rs]); GREEN; FALSIFIERS A and B (each site's test restored): its oracle RED at the working arm while the other 79 stay green; the pre-existing a_working_band_member_counts_at_head_but_not_at_a_committed_pin stayed green under both, the executed form of EV-3c's MAJOR 2. Orchestrator: search 80/80 (78 -> 80, none removed, none modified), clippy 0, fmt 0, rg is_working|is_committed|DL- over both files exit 1, numstat concept_group.rs 149/8 imports.rs 164/6. Attachment PRESENT, REFUSED; no denied calls. EV-3g unblocks behind this node's twins."
     ],
     "ts": "2026-09-06T11:40:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T12:45:00Z",
+      "by": "build-qa-proof",
+      "basis": "build-qa-proof re-derived from git show --numstat of 1ce90535: two prod files (imports.rs, concept_group.rs) net +15 after band-test deletion, 284 test LOC across the two three-arm tests; planner 0/-4/35/1",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 15,
+        "test_loc": 284,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": -4,
+          "measured": 15
+        },
+        "test_loc": {
+          "recorded": 35,
+          "measured": 284
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }
