@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2m",
   "objective": "Grade the orchestrator's clause-2 edit: CE-3 refuted by the body span; nine members; working-tree form primary; census true; commands execute.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2m"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2m",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MEDIUM 3 MINOR. Attachment ABSENT. ORACLE: CE-3 REFUTED by the body-span sentence -- TestStopAfterCandidateApply at :248/:1315/:1993/:2051; fn index :1976/:2025/:2097; the :2025 member's body is 2025..2096, :1993 belongs to the :1976 member and :2051 dies with the gut, so neither hit is presence. Exception set enumerated from clause text = NINE (37d56ab8's seven union 154dfdb2's three, overlap vectorless_eligible_reject; EXCEPTION B excluded by the parenthetical). GUARD: 6edc6ebf numstat 1 1, one hunk @@ -36 +36 @@; phrases present, 'grades the committed tree' absent; census re-derived 339 @9f8aa2f2 / 344 @7fbd9630 / 344 @dce37873 with per-path counts 18/1/5/8/18/24 identical so the growth is outside the six; every clause-2 command executed exit 0 (list 345 first/last lines; both numstat forms three rows; 16 hunks at the pinned starts; 45 fn entries); ignore inventory 3 attributes + 4 doc mentions incl. tests/pipeline.rs:50. Sizing 0/0/0/1 exact. MINOR-1 the refuting-observation gloss 'the complement of the members carrying a by-form entry' drops the appended-SHA qualifier (restored by the governing sentence and the disjunct's tail). MINOR-2 pin says dce37873, HEAD c5d6ac0a, listing still 345 -- conservative. MINOR-3 (SUSPECTED) a nested 4-space fn inside a member would truncate its span; not instanced (45 entries all mod-level)."
+    ],
+    "ts": "2026-09-04T06:20:28Z"
+  }
 }
