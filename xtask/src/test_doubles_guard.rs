@@ -13,6 +13,9 @@
 //! quoted strings, table headers, dotted keys, and inline-table keys inside a
 //! value — that fourth shape is what [`feature_values`]' brace stack walks, and
 //! it is what names the table in `flags_a_nested_inline_dependencies_table`.
+//! That stack CROSSES lines, because the keys naming the table and the array
+//! they name it for need not share one —
+//! `flags_a_nested_inline_dependencies_table_split_across_lines`.
 //!
 //! Declared limits, each locked by a test naming it:
 //!
@@ -60,11 +63,17 @@
 //!   `reports_one_row_for_a_line_enabling_two_production_kinds`. What is lost is
 //!   the second COORDINATE, never the verdict: the manifest still fails.
 //!
-//! The manifest set is WALKED, never listed: every `Cargo.toml` under the
-//! workspace root, so an in-tree nested manifest and a workspace exclusion are
-//! covered by the same rule as a member. Out-of-tree members and symlinked
-//! directories are NOT descended — [`manifests`] states that bound. Keyed on
-//! the FEATURE NAME, never a crate list, for the same reason.
+//! The manifest set is WALKED, never listed: every `Cargo.toml` in the
+//! workspace-root TREE outside [`SKIPPED_DIRS`], so an in-tree nested manifest
+//! and a workspace exclusion are covered by the same rule as a member —
+//! `sweeps_a_manifest_nested_below_a_member`,
+//! `sweeps_the_workspace_excluded_tauri_manifest`. Three bounds on that
+//! "every", each locked: the [`SKIPPED_DIRS`] subtrees are never entered at any
+//! depth (`skips_build_output_vendored_js_and_the_git_dir`), a symlinked
+//! directory is not descended (`does_not_descend_a_symlinked_directory`), and a
+//! member declared outside the root is not reached
+//! (`does_not_reach_an_out_of_tree_member`) — [`manifests`] states all three.
+//! Keyed on the FEATURE NAME, never a crate list, for the same reason.
 
 use std::path::{Path, PathBuf};
 
@@ -145,12 +154,16 @@ fn scan(workspace_root: &Path, manifests: &[PathBuf]) -> Result<Vec<Violation>> 
 const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", ".git"];
 
 /// Every `Cargo.toml` the walk below reaches, sorted for a stable report:
-/// "every" is bounded by [`SKIPPED_DIRS`], whose subtrees are never entered,
-/// and by the `is_dir` arm below testing the entry's OWN `file_type`, so a
-/// symlinked directory is not descended and a link back up cannot loop the
-/// walk. Walked rather than listed, so a workspace exclusion (`app/src-tauri`)
-/// and a nested manifest (`crates/*/fuzz`) are covered by the same rule as a
-/// member. Any `read_dir` failure is an error, never a shorter list.
+/// "every" is bounded by [`SKIPPED_DIRS`], whose subtrees are never entered
+/// (`skips_build_output_vendored_js_and_the_git_dir`); by the `is_dir` arm
+/// below testing the entry's OWN `file_type`, so a symlinked directory is not
+/// descended and a link back up cannot loop the walk
+/// (`does_not_descend_a_symlinked_directory`); and by the TREE itself — this
+/// descends, it never resolves `members`, so a member declared outside the root
+/// is not reached (`does_not_reach_an_out_of_tree_member`). Walked rather than
+/// listed, so a workspace exclusion (`app/src-tauri`) and a nested manifest
+/// (`crates/*/fuzz`) are covered by the same rule as a member. Any `read_dir`
+/// failure is an error, never a shorter list.
 fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut pending = vec![workspace_root.to_path_buf()];
@@ -214,8 +227,8 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
     // Carried across lines so a multi-line array is still attributed to the
     // feature key that opened it. `None` = this line is outside `[features]`.
     let mut feature_key: Option<String> = None;
-    // Bracket depth of a `features = [` value a previous line left open.
-    let mut open_features = 0i32;
+    // What the previous line left unterminated.
+    let mut open_value = OpenValue::default();
     // The key PATH down to the array the previous line left open, so a
     // headerless `dependencies.foo = { features = [` still names its table on
     // the line that holds the element — see
@@ -227,7 +240,7 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             header = parse_header(trimmed);
             feature_key = None;
-            open_features = 0;
+            open_value = OpenValue::default();
             open_key = None;
             continue;
         }
@@ -237,10 +250,11 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
             feature_key = features_key(header.as_ref(), key);
         }
 
-        // Scanned on EVERY line, used on some: the carried depth is only right
+        // Scanned on EVERY line, used on some: the carried state is only right
         // if every line advances it.
-        let was_open = open_features > 0;
-        let arrays = feature_values(line, &mut open_features);
+        let was_open = open_value.depth > 0;
+        let was_nested = !open_value.braces.is_empty();
+        let arrays = feature_values(line, &mut open_value);
         // A line inside an open array may still carry a key of its own —
         // closing the array and starting a further field puts a top-level `=`
         // on it, and `dotted_key` then reads the element plus the `]` as the
@@ -249,8 +263,16 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         // A line that closes one array and opens a SECOND keeps the first
         // opener's key, which sits under the same top-level table there, per
         // `flags_a_second_array_opened_on_the_line_that_closed_the_first`.
+        // An inline table an earlier line left open already carries the whole
+        // path down to this line's key, so the line's OWN key must not be
+        // prepended to it: doing so would put a dependency NAMED for a kind
+        // ahead of the table it actually sits under, and `kind_at` takes the
+        // outermost — see
+        // `does_not_flag_a_dependency_named_for_the_production_table_split_across_lines`.
         let base = if was_open {
             open_key.clone()
+        } else if was_nested {
+            None
         } else {
             line_key.clone()
         };
@@ -269,7 +291,7 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
                 },
             })
             .collect();
-        if open_features > 0 {
+        if open_value.depth > 0 {
             open_key = paths.last().cloned().flatten();
         }
 
@@ -489,20 +511,34 @@ struct FeatureArray<'a> {
     values: Vec<&'a str>,
 }
 
+/// What a line leaves unterminated for the next one. BOTH halves must cross the
+/// break: an inline dependency TABLE may be opened on one line and its
+/// `features` array written on the next, and a continuation line rebuilt from
+/// its own text alone names no table at all — see
+/// `flags_a_nested_inline_dependencies_table_split_across_lines`.
+#[derive(Default)]
+struct OpenValue {
+    /// Bracket depth of a `features = [` value left open.
+    depth: i32,
+    /// The key each still-open inline table was assigned to, outermost first;
+    /// `None` where a table opened under no key.
+    braces: Vec<Option<String>>,
+}
+
 /// The feature names a DEPENDENCY line enables: the elements of every
 /// `features = [...]` value on it and nothing else. Only that list can turn a
 /// feature on, while a `path`, `git`, `package` or `registry` value may spell
-/// one and enable nothing (`path = "../test-doubles"`). `open` carries the
-/// bracket depth of an array a previous line left unterminated.
+/// one and enable nothing (`path = "../test-doubles"`). `open` is read as the
+/// state this line INHERITS and left holding the state it passes on.
 ///
 /// Each array carries the INLINE-TABLE keys it sits under: a dependency table
 /// spelled inside the VALUE (`x = { dependencies = { b = { features = [`) is
 /// named by nothing left of the first `=`, so without them that shape
 /// classifies as no table at all — see `flags_a_nested_inline_dependencies_table`.
-fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<FeatureArray<'a>> {
+fn feature_values<'a>(line: &'a str, open: &mut OpenValue) -> Vec<FeatureArray<'a>> {
     let cs: Vec<(usize, char)> = line.char_indices().collect();
     let mut out: Vec<FeatureArray<'a>> = Vec::new();
-    let mut depth = *open;
+    let mut depth = open.depth;
     // The array elements land in: `Some` exactly while `depth > 0`.
     let mut current: Option<FeatureArray<'a>> = (depth > 0).then(|| FeatureArray {
         nested: None,
@@ -510,8 +546,7 @@ fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<FeatureArray<'a>> {
     });
     // What an `=` would assign to; only `features` opens a value list.
     let mut key: Option<&str> = None;
-    // The key each still-open inline table was assigned to, outermost first.
-    let mut braces: Vec<Option<&str>> = Vec::new();
+    let mut braces: Vec<Option<String>> = std::mem::take(&mut open.braces);
     let mut i = 0;
     while i < cs.len() {
         let (at, c) = cs[i];
@@ -554,7 +589,7 @@ fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<FeatureArray<'a>> {
             {
                 depth = 1;
                 current = Some(FeatureArray {
-                    nested: Some(braces.iter().flatten().map(|k| k.to_string()).collect()),
+                    nested: Some(braces.iter().flatten().cloned().collect()),
                     values: Vec::new(),
                 });
                 key = None;
@@ -564,7 +599,7 @@ fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<FeatureArray<'a>> {
             if let Some(v) = value_at
                 && cs[v].1 == '{'
             {
-                braces.push(key);
+                braces.push(key.map(str::to_string));
                 key = None;
                 i = v + 1;
                 continue;
@@ -594,7 +629,8 @@ fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<FeatureArray<'a>> {
         }
         i += 1;
     }
-    *open = depth;
+    open.depth = depth;
+    open.braces = braces;
     // An array left open runs on to the next line; its elements from THIS line
     // are still elements of it.
     out.extend(current);
@@ -685,10 +721,10 @@ mod tests {
     /// ships the feature, and the table itself cannot say which members do. A
     /// DECLARED LIMIT rides on that: where every member inherits the edge only
     /// under `[dev-dependencies]`, the refusal is a false NO, accepted rather
-    /// than resolved — [`manifests`] already reads every member under the
-    /// workspace root; resolving it needs
-    /// each member's inheritance KIND correlated back to this table, which the
-    /// per-manifest scan does not do.
+    /// than resolved — [`manifests`] already reads every member in the tree
+    /// outside [`SKIPPED_DIRS`]; resolving it needs each member's inheritance
+    /// KIND correlated back to this table, which the per-manifest scan does not
+    /// do.
     #[test]
     fn flags_a_workspace_dependencies_entry_in_the_root_manifest() {
         let dir = tempfile::tempdir().unwrap();
@@ -1179,6 +1215,48 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies]");
     }
 
+    /// The nested TABLE itself split over lines, not just its array: the keys
+    /// naming `dependencies` are all on the opening line, so a walk that
+    /// rebuilds them per line sees only `b` and names no table. Asserted under a
+    /// header and at file scope, because the header supplies a path prefix and
+    /// could hide a value path that resolves to nothing.
+    #[test]
+    fn flags_a_nested_inline_dependencies_table_split_across_lines() {
+        for prefix in ["[target.'cfg(unix)']\n", ""] {
+            let dir = tempfile::tempdir().unwrap();
+            let content = format!(
+                "{prefix}x = {{ dependencies = {{\nb = {{ features = [\"test-doubles\"] }} }} }}\n"
+            );
+            write_manifest(dir.path(), "hylla-fake", &content);
+
+            let violations = sweep(dir.path());
+            assert_eq!(violations.len(), 1, "prefix {prefix:?}: {violations:?}");
+            assert_eq!(violations[0].section, "[dependencies]");
+            assert_eq!(
+                violations[0].line,
+                if prefix.is_empty() { 2 } else { 3 },
+                "prefix {prefix:?}"
+            );
+        }
+    }
+
+    /// The mirror of the split shape, and the lock on the carried path being
+    /// used INSTEAD of the continuation line's own key rather than after it: the
+    /// dev table is opened on line 1 and the dependency on line 2 is NAMED
+    /// `dependencies`. Prepending the line's key would put that name outermost
+    /// and flag a dev edge.
+    #[test]
+    fn does_not_flag_a_dependency_named_for_the_production_table_split_across_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "x = { dev-dependencies = {\ndependencies = { features = [\"test-doubles\"] } } }\n",
+        );
+
+        assert_eq!(sweep(dir.path()), vec![]);
+    }
+
     /// Locks the EXEMPTION the walk reaches: the dev spelling of that nested
     /// shape is silent, so the walk is not a blanket flag of any nested
     /// `features` array. It cannot show the walk RUNS — deleting the walk
@@ -1579,6 +1657,50 @@ mod tests {
             manifests(dir.path()).unwrap(),
             vec![dir.path().join("crates/hylla-a/Cargo.toml")]
         );
+    }
+
+    /// A symlinked directory is not descended: the walk tests the entry's OWN
+    /// `file_type`, so a link cannot smuggle a tree in — nor loop the walk by
+    /// pointing back up.
+    #[cfg(unix)]
+    #[test]
+    fn does_not_descend_a_symlinked_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write_manifest(dir.path(), "hylla-a", "[package]\n");
+        write_file(
+            &outside.path().join("Cargo.toml"),
+            "[dependencies]\nfoo = { path = \"..\", features = [\"test-doubles\"] }\n",
+        );
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linked")).unwrap();
+
+        assert_eq!(
+            manifests(dir.path()).unwrap(),
+            vec![dir.path().join("crates/hylla-a/Cargo.toml")]
+        );
+    }
+
+    /// A member declared OUTSIDE the root is not reached: the walk descends the
+    /// tree, it does not resolve `members`. The violation such a member carries
+    /// is therefore unreported — the bound, stated as a verdict.
+    #[test]
+    fn does_not_reach_an_out_of_tree_member() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("root");
+        let shared = parent.path().join("shared");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        write_file(
+            &root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"../shared\"]\n",
+        );
+        write_file(
+            &shared.join("Cargo.toml"),
+            "[dependencies]\nfoo = { path = \"..\", features = [\"test-doubles\"] }\n",
+        );
+
+        assert_eq!(manifests(&root).unwrap(), vec![root.join("Cargo.toml")]);
+        assert_eq!(sweep(&root), vec![]);
     }
 
     /// The swept set is checked against git's index — an enumeration this file
