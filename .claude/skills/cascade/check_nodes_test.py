@@ -710,6 +710,20 @@ RESULTS = [
          "GREEN", prose("PC-B1.json", "see /tmp/foo+SPEC.md:999999")),
     case("[RB/GA] partial capture naming nothing in the repo is discarded silently",
          "GREEN", prose("PC-B1.json", "see /tmp/foo+ghost_not_in_this_repo.md:5")),
+    # The RIGHT edge, mirroring the two above. Past-EOF is again what discriminates: the RED
+    # this used to produce could only come from binding a real file out of a string that is
+    # not a citation, so GREEN is the wrong bind gone.
+    case("[RB/GA] partial capture glued to a trailing word does not bind the in-repo file",
+         "GREEN", prose("PC-B1.json", "see SPEC.md:999999junk")),
+    case("[RB/GA] right-edge partial naming nothing in the repo is discarded silently",
+         "GREEN", prose("PC-B1.json", "see ghost_not_in_this_repo.md:5junk")),
+    # GUARDS on that discard: trailing punctuation is prose AROUND a citation, so a
+    # right-edge test wide enough to swallow it turns a false RED into a false GREEN.
+    # The hyphen is the `:200-204` range style, which over half the live refs use.
+    case("[GG] full-stop-terminated ref is still bounds-checked", "RED",
+         prose("PC-B1.json", "see SPEC.md:999999."), needle="stale prose anchor"),
+    case("[GG] range-style ref with a trailing hyphen is still bounds-checked", "RED",
+         prose("PC-B1.json", "see SPEC.md:999999-1000000"), needle="stale prose anchor"),
     # 24 live refs sit behind a parenthesis; a boundary set without it stops checking them.
     case("[GG] parenthesised ref is still bounds-checked", "RED",
          prose("PC-B1.json",

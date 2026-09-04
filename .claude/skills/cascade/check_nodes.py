@@ -970,11 +970,23 @@ def _token_head(text: str, i: int) -> bool:
     DISCARDED, silently — prose scanning is best-effort and a path-like string the pattern
     cannot parse is not a defect in the record.
 
-    Head only: the pattern's `.<ext>:<digits>` tail is greedy and anchored, so a capture
-    cannot stop short of its own end. `(` opens the boundary set because a parenthetical
-    citation is prose, not a path prefix.
+    `(` opens the boundary set because a parenthetical citation is prose, not a path prefix.
     """
     return i == 0 or text[i - 1] in " \t\r\n'\"`("
+
+
+def _token_tail(text: str, j: int) -> bool:
+    """Does the capture ENDING at <j> stop at a whole prose token?
+
+    `SPEC.md:999999junk` is not a citation, yet it yields a real file and a line number and
+    REDs the record for a stale anchor nobody wrote. Same wrong-bind class as a head
+    truncation, same silent DISCARD.
+
+    Only a word character breaks the boundary. `\\d+` is greedy so no digit can follow, and
+    trailing punctuation carries real citations — a full stop, a comma, a closing paren, and
+    the `:200-204` range style this repository writes constantly — which must stay checked.
+    """
+    return j >= len(text) or not (text[j].isalnum() or text[j] == "_")
 
 
 def rule_prose_refs_resolve(nid, n):
@@ -983,7 +995,8 @@ def rule_prose_refs_resolve(nid, n):
     for field, text in prose:
         for ref, line in sorted({(m.group(1), m.group(2))
                                  for m in PROSE_REF.finditer(text)
-                                 if _token_head(text, m.start())}):
+                                 if _token_head(text, m.start())
+                                 and _token_tail(text, m.end())}):
             status, info = _resolve(ref)
             if status == "ambiguous":
                 cands = info if isinstance(info, list) else []
@@ -1214,7 +1227,7 @@ def rule_collect_unanchored_citations(nid, n):
     _prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
     for field, text in _prose:
         for m in PROSE_REF.finditer(text):
-            if not _token_head(text, m.start()):
+            if not _token_head(text, m.start()) or not _token_tail(text, m.end()):
                 continue
             if _resolve(m.group(1))[0] != "ok":
                 continue
