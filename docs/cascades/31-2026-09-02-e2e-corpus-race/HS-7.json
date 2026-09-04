@@ -7,7 +7,7 @@
   "lens": null,
   "title": "range the lock-retry contract over the whole settings.db write population",
   "objective": "THE FIFTH RECORDED paths UNDER-CUT OF THIS SESSION, AND HS-5 OWN BUILDER REPORTED IT AGAINST ITSELF. HS-5 oracle said RANGE over the settings.db write sites; its paths admitted only three files, so the range was unsatisfiable inside the droplet by construction -- the same defect class as HS-3. The builder named the remaining production sites it was not permitted to touch: lsp.rs:76,104 - workflow.rs:60,104 - prompt.rs:41,100 - session.rs:124,218,251 - settings.rs:66,89,128 - migrate.rs:497,680,849. FIFTEEN cited, in six files. TREAT THAT LIST AS A HINT, NOT AN INVENTORY: re-derive the population yourself and report the true count, because a list inherited from the node that under-cut it may itself be short. migrate.rs and settings.rs deserve particular care -- migration writes may run under a schema lock where retry semantics differ, and settings.rs carries the DL-164 secret-name contract and the setting_create tests that HS-4 and HS-5 both held byte-frozen. A site that must stay bare is a legitimate outcome IF the reason is recorded in code at the site, as HS-5 did at trust.rs:407-410.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "HS-6"
@@ -61,5 +61,11 @@
       "body": "DOCSTRING SCOPE NOTE FROM AN ORCHESTRATOR SWEEP, AND IT IS DELIBERATELY NOT A DEFECT CLAIM. I swept the touched files for universal words after five false-guarantee docstrings were found elsewhere today. retry.rs:1-8 came up and I checked it: IT IS ACCURATE AS WRITTEN AND MUST NOT BE \"REPAIRED\". Line 3 says every write path in this crate RACES THE SAME FILE -- a claim about the HAZARD, which is true -- not that every write path USES the executor. Do not treat it as the same false universal as trust.rs:407. WHAT IS NEVERTHELESS WORTH DOING WHILE YOU ARE IN HERE: line 1 calls this the settings.db write boundary ONE busy/locked retry contract, and a reader who takes lines 1 and 3 together can easily infer full coverage that does not exist today, since eleven production write paths do not route through it. When you land the wraps, consider one added clause stating the ACTUAL scope at that moment. If your work makes the coverage genuinely crate-wide, the honest edit is to say so THEN, not before. And whatever you write must survive the same universal-word sweep: only, every, never, no, all, the same."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY OTHER LANDINGS, premise sweep by the orchestrator. This node asked for the lock-retry contract to be RANGED over the whole settings.db write population with the true count re-derived. That work landed under the d25 chain: 9a2e8709 (D25-R1n: eight write fns wrapped, a declared budgeted_writes table with a held-lock row per fn), 4b4828c2 (D25-R1o: the three session.rs writes), 3b3cec58 and cdfb5b55 (D25-R1p/R1r: the row-returning executor with its first step inside the budget), f1d9d80d (D25-R1q: the migration env-harvest upsert; the DDL transaction declared outside the budget at the table docstring with the structural reason), 2ca47545 (HS-6: the trust acquisition loop). The population was re-derived by execution at each step (rg execute( split at mod tests boundaries), not inherited from the HS-5 list. Sites that stay bare are recorded in code where they sit. Note: this record's status was set in_progress by an orchestrator id-collision slip at d9fe77d8 while minting a docstring droplet; the slip's builder was stopped before it read this record, and that droplet is HS-9."
+    ],
+    "ts": "2026-09-05T19:00:00Z"
+  }
 }

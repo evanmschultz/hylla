@@ -1,0 +1,40 @@
+{
+  "id": "HS-9",
+  "cascade": "e2e-corpus-race",
+  "parent": "HS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the query-shaped executor's docstring names every caller's shape",
+  "objective": "SUCCESSOR TO HS-6 (falsification MAJOR). crates/hylla-settings/src/retry.rs docstring ONLY (query_first_row_with_lock_retry, ~:87-93, re-derive), no executable change. Replace the only-caller sentences with what holds at HEAD: the executor returns the first row and later steps are outside the budget; its callers are statements that yield at most one row (rg query_first_row_with_lock_retry crates/hylla-settings/src lists them: session.rs's RETURNING keyed on a primary key, trust.rs's classify SELECT on trusted_paths.path, a primary key); no budgeted_writes row drives it, and held-lock reachability is locked by the two held-lock tests by name rather than by a reachability argument. No count that drifts. ORACLE: rg -n -i 'only caller' crates/hylla-settings/src/retry.rs exits 1; every caller rg finds is covered by the docstring; settings suite count unchanged; clippy; fmt. Section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "HS-6"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: no sentence in the query executor's docstring claims a single caller or a single caller shape; every caller rg finds is covered; settings suite count unchanged. REFUTING OBSERVATION: a surviving single-caller claim, an uncovered caller, or an executable line changed.",
+    "GUARD, may only say NO: git diff confined to doc-comment lines; clippy and fmt clean. REFUTING OBSERVATION: a non-comment hunk or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; clippy --all-targets; fmt. SERIALIZER: settings prose mutator; before TDP-LOCK-b."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
