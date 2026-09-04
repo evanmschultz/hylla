@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1e",
   "objective": "Grade MV-R1e's shipped bytes: the carry-to-0 mutant must be red by name (derive the trace; the builder executed it), the sweep test must not rest on untracked state, every touched universal must name its site.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1e"

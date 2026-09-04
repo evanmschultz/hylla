@@ -1,0 +1,35 @@
+{
+  "id": "CW-N39-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for CW-N39",
+  "objective": "Grade CW-N39: the carrier-hidden cd row denies, the discard mutant is red by name (derive; the builder executed it), no prior row flipped, the prose edits carry no history. RISKY: Sol owns the falsification when available.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N39"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CW-N39's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a carrier spelling that still allows a relative write after a payload cd, or a flipped prior row."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N39",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

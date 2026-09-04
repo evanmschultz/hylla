@@ -1,0 +1,35 @@
+{
+  "id": "CW-N38-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for CW-N38",
+  "objective": "Grade CW-N38's shipped bytes: the self-prose guard must be red on a planted literal (derive; the builder executed it), node_guard_test's total must be computed, SKILL.md must carry no literal suite total.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N38"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CW-N38's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a literal total surviving anywhere in the three paths, or a guard case that passes on a planted literal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N38",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

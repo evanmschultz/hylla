@@ -1,0 +1,42 @@
+{
+  "id": "CW-N40",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The twin regenerator keys the preamble on kind and detects preamble drift",
+  "objective": "SUCCESSOR TO CW-N37 (its falsification found three MAJORs in the regenerator's keying; see CW-N37-build-qa-falsification's evidence). .claude/skills/cascade/regen_twins.py and .claude/skills/cascade/node_test.py. (1) regen_twins.py ~:72 keys the preamble on r['lens'], which check_nodes.py never validates and which is null on 216 of 989 live qa-proof records, so those get the FALSIFICATION preamble (nine already do, e.g. docs/cascades/05-2026-08-24-tooling/TL-B1-build-qa-proof.json). Key on r['kind'] (qa-proof / qa-falsification), which check_nodes validates against the id suffix; refuse loud on any other kind. (2) ~:74 decides staleness by acceptance mismatch only; add preamble drift (objective does not start with the preamble its kind demands) as a second staleness trigger so a wrong-lens twin with matching acceptance is refreshed rather than skipped forever. (3) node_test.py: fixture twins mint lens null on one proof twin and a wrong-preamble-matching-acceptance twin so both defects are red by name; _regen_const counts AugAssign, AnnAssign, tuple-unpack and chained assignments as bindings (or asserts the sole binding is a plain Assign of a Constant and fails loud with a correct message); fix the WHY at ~:1556-1557 to name the actual readback; delete the vacuous docstring claim at ~:1539-1541 or make it true. Do NOT run regen_twins.py against a real cascade dir; the fixture is the only target. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N38"
+  ],
+  "paths": [
+    ".claude/skills/cascade/regen_twins.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a fixture proof twin with lens null and a stale acceptance is refreshed to the PROOF preamble, RED by name under the mutant that keys on lens again (temporary, restored). REFUTING OBSERVATION: the lens-keyed mutant ships green.",
+    "GUARD, may only say NO: a fixture twin whose acceptance matches but whose objective carries the other kind's preamble is refreshed (named case), and a conforming twin is still left byte-identical; 'PROOF += extra' appended to regen_twins.py makes node_test.py fail loud with a message naming the binding count, restored. REFUTING OBSERVATION: the drifted twin is skipped, a conforming twin rewritten, or the AugAssign spelling green.",
+    "GUARD, may only say NO: node_test.py count rises by the added cases only, every prior label present; regen_twins.py's success line still names the directory and its argv[1] refusal is unchanged. REFUTING OBSERVATION: a removed label or a changed CLI contract."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 15,
+    "test_loc": 45,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py (full count). SERIALIZER: no planner or QA landing executes regen_twins.py, and no other agent runs node_test.py, while in flight; same file as CW-N38 -- ordered after it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

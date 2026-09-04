@@ -7,7 +7,7 @@
   "lens": null,
   "title": "qa-proof lens on CW-N19 (retrospective DL-213 backfill)",
   "objective": "PROOF LENS on CW-N19, minted RETROSPECTIVELY \u2014 the droplet was completed without its DL-213 twin, which is an orchestrator process defect, not a builder one. Grade it honestly and expect that a retrospective grade may be unable to attribute the droplet's contribution, because later droplets in this cascade rewrote the same files: the suite moved 92 -> 97 -> 98 -> 103 -> 107 across CW-N21, CW-N22 and CW-N23.\n\n'REFUTED-AT-HEAD, no repair owed' and 'HOLDS-BUT-NOT-THIS-DROPLET' are HONEST verdicts here and are STRONGLY PREFERRED to laundering an unattributable grade into a pass. Do not manufacture a pass and do not manufacture a finding.\n\nRead CW-N19.json IN FULL, then re-derive every citation in it against CURRENT bytes \u2014 coordinates in this cascade have drifted repeatedly and several records already carry unresolvable anchors. Run the node's oracle, python3 -B .claude/skills/cascade/node_test.py, and REPORT THE COUNT YOU OBSERVE; never carry a count forward from any record.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N19",
@@ -34,5 +34,11 @@
   "target_id": "CW-N19",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "RETROSPECTIVE proof lens. Attachment ABSENT. Executed subagent_gate_test.py 674/674 exit 0. Landing commit a09d5180 (bundled wave). REFUTED 1 BLOCKING 2 MAJOR 1 MINOR. BLOCKING: acceptance clause 2's universal (a segment that changes directory then writes a relative path never silently allows) is still bypassable at HEAD via a carrier-hidden cd: command_verdict recurses into carrier payloads at subagent_gate.py:1948-1956 passing dir_changed IN but never receiving changed state OUT; the outer state is set only by _changes_dir(tokens) at :1959, which sees eval, not cd; _changes_dir :1963-1966 reads the outer segment's command words only; no test row covers the split-across-carrier form (test:605-606 keeps both halves inside one payload); NO node owns it. DERIVED by this lens (the gate refuses python3 probes for QA personas), EXECUTED earlier by CW-N19-build-qa-falsification -- its BLOCKING #2 still stands. MAJOR-2: CW-N19.json:62's residual ('the write arm does NOT paren-re-split ... a subshell-paren write is still ALLOW, unchanged by this droplet') was false at its own landing commit -- a09d5180 adds _has_unquoted_paren and applies it in command_verdict (now :1931-1932); the arm docstring :1231-1234 stays literally true. MAJOR-3: section 8 violations at HEAD -- subagent_gate_test.py:570-574/:595-598/:614-620 narrate RED-BEFORE/GREEN-AFTER; subagent_gate.py:517-518 'chmod and chown change the mode git tracks alongside them' is a false justification (git tracks no ownership, only the executable bit). MINOR: record coordinates drifted (:1282->1291-1292, :1355->1364, :1852->1953, :1858->1959, :1727->1823). HOLDS: clause 1's four forms DENY and are locked (rows 575-586, guards 591-594); clause 2's top-level forms locked (599-613); write arm iterates command_word_indices (:1262) like the git arm (:1823); falsifier BLOCKING #1 (function/coproc) closed by CW-GATE (8395959f) and CW-GATE-DATA (85e823fa), not by CW-N19."
+    ],
+    "ts": "2026-09-04T02:22:44Z"
+  }
 }

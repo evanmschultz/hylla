@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N37",
   "objective": "Grade the shipped bytes of CW-N37 against its own acceptance. The oracle is a mutant on regen_twins.py:72 that a QA persona cannot execute; grade by re-deriving the trace from the fixture and the assertion, label derivation as derivation, and execute node_test.py at HEAD for the count.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N37"
@@ -31,5 +31,11 @@
   "target_id": "CW-N37",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS declared. Attachment ABSENT. Executed node_test.py 125/125 exit 0; regen_twins.py diff empty; +2 R entries, zero labels removed; all three clauses hold. Mutant table (derived): :72 base=PROOF -> the new falsification case red alone; :72 base=FALS -> regen_twins_refreshes_the_named_directory red; :74 inverted -> 4 red; count message -> 3 red; :74 widened with startswith(base) -> NONE; :74 endswith dropped -> NONE; :72 keyed on kind not lens -> NONE. SUPPORTED with 3 MAJOR 3 MINOR routed to CW-N40: F1 regen_twins.py:72 keys on r[lens], the one QA field check_nodes.py never validates -- 216 of 989 live *-qa-proof*.json carry lens null and so receive the FALSIFICATION preamble; nine already do (e.g. docs/cascades/05-2026-08-24-tooling/TL-B1-build-qa-proof.json); the fixture mints every twin with lens agreeing with kind so it cannot see it. F2 node_test.py:1539-1541 'a second one is refused' is false for AugAssign (PROOF += extra stays 1 hit and green), a second binding under if/try, tuple unpack, chained X = PROOF = y; PROOF: str = ... is loud with a wrong message; PROOF = FALS is an uncaught ValueError traceback. F3 staleness at :74 is decided by acceptance mismatch, never by preamble -- a wrong-lens twin with matching acceptance is skipped forever while the run prints success; the new case passes for the right reason as a ternary oracle only. MINOR: no fixture twin stale by objective alone (endswith drop green); :1556-1557 WHY names the wrong readback; refreshed-2 remains the sole shared discriminator for the two conforming-alone cases."
+    ],
+    "ts": "2026-09-04T04:43:41Z"
+  }
 }

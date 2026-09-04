@@ -48,6 +48,11 @@
       "ts": "2026-09-01T04:10:00Z",
       "author": "orchestrator",
       "body": "PARTIAL: CW-N19 CLOSED EVERY FORM THAT WAS REPORTED TO IT, AND THE GRAMMAR HAS MORE. Verified by orchestrator probe against the real hook, harness soundness established first on a known-DENY control. All four keyword bypasses and the top-level cd form now DENY, and six further constructs not previously tried also DENY - elif, until/do, a brace group, an if nested inside a for, a multi-step cd chain, and every legitimate builder operation still ALLOWS including cargo inside a for-loop. That is real progress and the node's work stands. TWO REMAIN, and both are grammar the splitter does not cut on rather than defects in this droplet's reasoning: a case statement, whose arms are separated by a close-paren and a double semicolon, and a cd-then-relative-write nested inside a SUBSHELL, which re-hides the directory change CW-N19 fixed at the top level. CW-N20 carries both. THE LESSON IS MINE, NOT THIS BUILDER'S. Each round I probed the forms someone reported and each round the next axis was one nobody had named. The fix is to enumerate the SEGMENT SPLITTER'S OWN GRAMMAR - every separator and construct it recognises - and cover each, instead of collecting example commands."
+    },
+    {
+      "ts": "2026-09-04T02:22:44Z",
+      "author": "orchestrator",
+      "body": "RETROSPECTIVE BUILD-QA: proof REFUTED (BLOCKING: carrier-hidden cd bypasses the relative-write refusal; the dir-changed state never flows back out of a carrier payload). Falsification had already refuted on the same ground. Record stays complete and terminal; the debt is carried by CW-N39 (hook droplet, quiesced-tree window, ordered after CW-GATE-COPROC and before CW-N26)."
     }
   ],
   "outcome": {

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Stop hardcoding the suite count in prose that cannot be checked",
   "objective": "THE SUITE THAT ENFORCES A DRIFT RULE REPRODUCES THAT DRIFT INSIDE ITSELF. CW-N24 acceptance clause eight says the suite count must be RE-DERIVED and reported as observed, and forbids carrying 103, 107 or 112 forward as fact - because the count has drifted repeatedly in this chain. THREE DOCSTRINGS IN THE SUITE HARDCODE IT ANYWAY. RE-DERIVE: .claude/skills/cascade/node_test.py:220, :226 and :623 each embed a literal 119 of 119 in prose. The CW-N24 proof lens reported ONE of these; the orchestrator found THREE. All are ACCURATE TODAY and all are GUARANTEED TO ROT - the count has already moved 107 to 112 to 119 within this cascade, and this node own outcome evidence still cites 112 and no longer reproduces. WHY A LITERAL IS THE WRONG INSTRUMENT HERE, and it is not a tidiness point: the sentences use the count to make a MEASUREMENT claim - that some boundary was tried and the suite stayed green at that number. The number is doing rhetorical work it cannot support, because nothing re-checks it and no gate can. When it rots, the sentence does not merely go stale, it makes a FALSE measurement claim while reading as evidence. That is the same shape as the two docstring defects found on the sibling cascade today: a true statement compressed or pinned until it became checkably wrong. THE REPAIR IS TO KEEP THE MEASUREMENT AND DROP THE FIGURE. Say that the boundary was tried and the suite stayed GREEN, without naming a total that only a rerun can confirm. The green is the load-bearing fact; the specific total is not, and it is the only part that can go false on its own. DO NOT delete the surrounding explanation - the orchestrator has ruled those passages ACCEPTABLE under HYLLA.md section 8 as measurement-as-WHY rather than changelog, since each states a measured boundary that explains why a constant is what it is. Removing them would trade an honesty defect for an unexplained constant. NO BEHAVIOUR CHANGES. This is comment text only and the suite must run identically.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N24-build-qa-proof",
@@ -72,7 +72,13 @@
       "body": "STATUS REPAIRED pending -> in_progress: the build landed in 325b081f and the proof twin ran (see comments), so pending was a DL-212 inversion in the record only. Falsification twin still owed; it runs after CW-N37 (which edits node_test.py) lands, because a lens reading the file mid-edit grades moving bytes."
     }
   ],
-  "outcome": null,
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Build landed in 325b081f (see first comment: the subject of that commit does not describe this file). Build-QA proof SUPPORTED (2 MINOR blind spots); falsification r1 refuted on the orchestrator's dispatch defect (lens had no write tools), r2 SUPPORTED (3 MINOR, routed to CW-N38). Three count literals gone; the passages keep TRIED + GREEN + RED."
+    ],
+    "ts": "2026-09-04T02:22:09Z"
+  },
   "sizing_rederived": [
     {
       "ts": "2026-09-02T06:50:00Z",

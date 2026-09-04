@@ -1,0 +1,43 @@
+{
+  "id": "CW-N38",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Suite totals are computed everywhere in the cascade tooling and a self-prose guard locks the class",
+  "objective": "SUCCESSOR TO CW-N25 (its r2 falsification found the class open one file over). (1) .claude/skills/cascade/node_guard_test.py ~:114/:116: the literal 8/8 denominator becomes the computed population (the shape node_test.py:2236 uses), so a ninth check cannot print a false total. (2) .claude/skills/cascade/SKILL.md ~:153-154: replace the two literal suite totals with number-free statements of what the run showed (or a pointer to the evidence file that holds the figure). (3) node_test.py: add a self-prose GUARD case that reads node_test.py's own comment lines and fails on a pair-form or 'N of N' suite-total literal, with a positive control (a planted literal in a fixture string turns it RED); label its blind spots (words-spelled, bare N cases, wrapped split) in the docstring as blind spots, not as coverage. No other behaviour changes. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CW-N25",
+    "CW-N37"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_guard_test.py",
+    ".claude/skills/cascade/SKILL.md",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the new self-prose case goes RED by name when a '119/119' style literal is planted in a node_test.py comment (temporary mutation, restored), and node_guard_test.py prints a total equal to its graded-check count after a ninth trivially-passing check is temporarily appended (restored). REFUTING OBSERVATION: the planted literal ships green, or the appended check prints 8/8.",
+    "GUARD, may only say NO: rg -n '[0-9]+ ?(/|of) ?[0-9]+ (passed|tests|cases)|[0-9]+/[0-9]+' over .claude/skills/cascade/*.py prose lines and SKILL.md exits 1 except inside the new case's fixture string; node_test.py count rises by the added case only, every prior label present. REFUTING OBSERVATION: a surviving literal total or a removed label."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 10,
+    "test_loc": 30,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py (full count); python3 -B .claude/skills/cascade/node_guard_test.py. SERIALIZER: no other agent executing node_test.py or node_guard_test.py while in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

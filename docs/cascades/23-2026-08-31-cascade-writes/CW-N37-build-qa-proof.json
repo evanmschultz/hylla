@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for CW-N37",
   "objective": "Grade the shipped bytes of CW-N37 against its own acceptance. The oracle is a mutant on regen_twins.py:72 that a QA persona cannot execute; grade by re-deriving the trace from the fixture and the assertion, label derivation as derivation, and execute node_test.py at HEAD for the count.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N37"
@@ -31,5 +31,21 @@
   "target_id": "CW-N37",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "EXECUTED at HEAD (node_test.py and regen_twins.py byte-identical to 70eeab9a; tree compare vs 70eeab9a empty for both): python3 -B .claude/skills/cascade/node_test.py -> 125/125 passed, NODE_TEST_EXIT=0. Both new labels printed: 'regen_twins refreshes a stale FALSIFICATION twin with the falsification preamble, never the proof one' and '_regen_const reads a singly-bound literal and REFUSES a twice-bound one'. Diff read myself from commit 70eeab9a: node_test.py +90/-19, one file, inside paths; the only other files in that commit are three cascade records (status transitions plus the CW-N37 outcome).",
+      "ORACLE, DERIVED not executed (this persona holds no Edit; labelled as derivation). regen_twins.py:72 base = PROOF if lens==proof else FALS. Under the mutant unconditional base=PROOF: the new fixture twin STALE_FALS_TWIN (node_test.py:1585-1590, lens falsification, acceptance ['a superseded clause'], objective = PROOF preamble + ' TARGET OBJECTIVE: ' + target objective) is NON-conforming at the predicate regen_twins.py:74 because its acceptance differs from the target's, carries no outcome verdict so it passes :78, and reaches the objective write at :89 with want_obj = base + ' TARGET OBJECTIVE: ' + target objective. node_test.py:1736 then evaluates obj.startswith(fals) FALSE (PROOF begins 'Re-derive the target', FALS begins 'Attack to REFUTE' - disjoint prefixes) and not obj.startswith(proof) FALSE, so ok is False, 'FAIL' prints with the label naming FALSIFICATION, and :2237 sys.exit(1). No traceback: obj, primed and r are all bound before the failure print at :1741. Case count unchanged at 125 (sum 124). No sibling reddens: STALE_TWIN is lens proof so its want_obj is PROOF either way (:1647); the FALS read at :1648 is on CONFORMING_TWIN which regen SKIPS at :74; 'refreshed 2' still holds because both stale twins refresh under the mutant. Matches the builder's reported 124/125 with exactly one FAIL.",
+      "NOT A READBACK: the fixture writes the PROOF preamble onto the falsification twin (:1588), so the value asserted AFTER the refresh (FALS preamble) is one the fixture never wrote. The 'primed' read at :1728-1729 is a PRECONDITION that the drift exists going in, not the graded assertion; the graded assertions are :1736-1738 plus twin acceptance equals target acceptance.",
+      "GUARD 2 VERIFIED by bytes: _regen_const (:1535-1549) collects ALL module-level Assigns binding the name (:1544-1545) and raises AssertionError 'binds NAME N times at module level; expected exactly 1' unless exactly one (:1546-1548). The src parameter defaults to None and :1543 reads REGEN.read_text(), the real regen_twins.py, so every other call site (:1578, :1583, :1588, :1647, :1700, :1726) still reads the emitter's own bytes. Case regen_const_refuses_a_twice_bound_literal (:1746) carries a positive control: reads = _regen_const('PROOF', real src) and ok = ok and bool(reads), so a helper that raised on everything fails.",
+      "GUARD 3 VERIFIED: R-list entries re-derived by comparing the '    name(),' lines of 70eeab9a^ against HEAD - 2 ADDED, 0 REMOVED, no duplicates; count 123 -> 125 executed. Tree compare of regen_twins.py between 70eeab9a^ and 70eeab9a is 0 lines, and it is identical at HEAD too. Clause (4): the restating comment removed at old :1683; the analogous comment kept at :1671 states WHY (suffix, not equality) so it does not restate.",
+      "MINOR 1, docstring universal false for one spelling: :1749-1750 claims 'Nothing else in the suite can see that gap, because both sides would still agree on a value neither of them emits.' True only for an APPENDING second binding. Under a PREPENDING one the old first-binding reader returns the short literal while the emitter writes the long one, and :1647 and :1700 startswith assertions both go RED, so the suite WOULD see it. The shipped guard is strictly stronger than the docstring's premise, so this is prose overclaim, not a code defect.",
+      "MINOR 2, annotation: :1535 declares src: str = None - a None default under a str annotation; should be str or None. No runtime effect.",
+      "INFO: line citations in CW-N37's own outcome evidence drift 1 to 5 lines at HEAD. Re-derived: _regen_const is :1535-1549 not :1537-1550; the stale falsification fixture is :1585-1590 not :1580-1586; the two new cases are :1715 and :1746 not :1716 and :1747. Hints per HYLLA.md section 12.",
+      "INFO sizing telemetry (DL-241, a count is never a finding): planner stated prod_symbols 1, prod_loc 30, test_loc 30, prod_files 1; re-derived from the real diff = 1 file, +90/-19, all of it test-suite bytes (2 new case functions, 1 new fixture constant, 2 helpers amended, 3 count literals moved from 'refreshed 1' to 'refreshed 2'). No production Rust or TS touched; nothing outside paths.",
+      "INFO worktree state at grading: two files modified OUTSIDE this node's paths - docs/cascades/18-2026-08-29-d25/D25-S8-SETTINGS2-build-qa-proof.json and xtask/src/test_doubles_guard.rs (sibling WIP). Neither is red for this node's validation plan, which is python only, and neither affected the executed run. HEAD advanced from 70eeab9a to 1b886183 during grading; both graded files are byte-identical across that move.",
+      "AUTO-MODE SHELL-I/O ATTACHMENT: ABSENT. No system-reminder in this session carried the auto or bypass shell-I/O text in any of its three shapes, consistent with the toolset gate since this persona holds neither Edit nor Write. All file reads went through Read; searches used rg; no sed, awk, heredoc or redirect write was issued - one attempted scratch redirect was refused by the persona gate and abandoned rather than retried by another spelling."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
 }

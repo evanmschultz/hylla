@@ -1,0 +1,35 @@
+{
+  "id": "CW-N40-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for CW-N40",
+  "objective": "Grade CW-N40: the preamble is keyed on kind, preamble drift is a staleness trigger, _regen_const counts every binding spelling, and the fixture twins make each defect red by name (derive the mutants; the builder executed them).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N40"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CW-N40's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a lens-null proof twin still handed the falsification preamble, a drifted twin still skipped, or a binding spelling still silent."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N40",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "D25-S8-SETTINGS2 build-QA falsification",
   "objective": "Grade D25-S8-SETTINGS2: every touched universal anchored in its own sentence; the five sites true of bytes; probe-id narrative gone. Falsification ranges over the whole three files for any unanchored universal introduced by ANY of the prose rounds.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-S8-SETTINGS2"
@@ -35,5 +35,11 @@
   "target_id": "D25-S8-SETTINGS2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS declared (Sol usage-limited; node not RISKY). Attachment ABSENT. Executed nextest -p hylla-settings 153 passed exit 0; clause 3 non-comment filter exits 1. REFUTED 0 BLOCKING 4 MAJOR 3 MINOR, byte-verified by orchestrator: MAJOR-1 migrate.rs:53-54 'a zero timeout_ms is refused ahead of both' is false on the crate's other write path -- seed_default_harness_profiles (harness.rs:268-296) has no timeout_ms == 0 check (the only check is harness.rs:166 in harness_upsert_with_retry_observer) and dies on the DB CHECK as a driver error. MAJOR-2 migrate.rs:521-525 lost its in-sentence anchors in this commit ('(measured M1)' -> '(measured)', pointer moved to :529) and 'nothing in this crate issues PRAGMA journal_mode' is literally false (migrate.rs:1489 queries it; intent is nothing SETS it). MAJOR-3 migrate.rs:616-619 'a rival connection that survives the swap holds a STALE schema -- the same probe read no such column: name' cites D2B_V11_PROBE.txt LEG D where the swap did NOT happen (:51 database is locked, F4 zero mutation); :52 is conn2 reading a db still at v10. MAJOR-4 harness.rs:541-544 mints a 7-item list of what --bare suppresses with no source in-sentence (the cited claude --help covers only the auth clause; the comment concedes no canary). MINOR-5 harness.rs:463-465 'returned as stored ... verbatim' -- row_to_profile re-parses at :509-511 (1.50 -> 1.5, duplicate keys collapse, non-JSON seed makes harness_get Err); key order survives so the load-bearing point stands. MINOR-6 migrate.rs:614-616 'reproduces whenever' is a universal from n=1 (F4 says only-when). PLAN MINOR-7 clause 2 ranges over code literals (:1517/:1536) that clause 3 forbids touching. SURVIVED: site 2 (env: _ at :1100; argv_on_disk.rs:113-169 establishes argv stored as declared with a raw-byte scan and a positive control); every evidence pointer resolves; the screen enumeration is complete (reject_env_values, reject_non_name_key_var, migration-only reject_stored_key_var_names); 'args here, argv from v11' right (v1 DDL migrate.rs:72)."
+    ],
+    "ts": "2026-09-04T02:22:09Z"
+  }
 }

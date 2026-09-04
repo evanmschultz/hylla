@@ -7,7 +7,7 @@
   "lens": null,
   "title": "CW-N25 build-QA falsification: can a count rot back in unseen",
   "objective": "CAN CW-N25 BE REFUTED? It removed three rotting count literals. The interesting question is not whether they are gone today but whether the CLASS is closed - a comment count rots the moment a case is added and nothing checks it, which is why these three were wrong in the first place.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N25-build-qa-proof"
@@ -40,5 +40,11 @@
   "target_id": "CW-N25",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS declared (Sol usage-limited; node not RISKY). Attachment ABSENT. Executed node_test.py 125/125 exit 0. Class sweep over .claude/skills/cascade/*.py: pair form has exactly one hit repo-dir-wide (node_guard_test.py:116, outside CW-N25's paths); node_test.py carries zero suite-total literals (four number-free green claims at :226/:460/:607/:1496; :624/:671 are fixture depths); wrapped-pair recogniser rc=1; both large suites compute their totals (:2236). Erosion: git diff 325b081f..HEAD on node_test.py is +249 -0 insertion-only; the three repaired passages (:219-220, :226-227 with RED, :622-624 with RED) byte-identical. Instrument probed over stdin: thousands-separated and 'N of N' caught; words-spelled, bare 'N cases' and wrapped split missed -- the blind spots the record already labels GUARD. SUPPORTED 0 BLOCKING 0 MAJOR 3 MINOR: node_guard_test.py:114/:116 literal 8/8 denominator (a ninth check prints a false total); the class is open by construction (no self-prose guard case, though _regen_const / ancestry_walk_carries_no_bound show the AST machinery is in-tree); .claude/skills/cascade/SKILL.md:153-154 carries suite totals that rot identically. Routed to CW-N38."
+    ],
+    "ts": "2026-09-04T02:22:09Z"
+  }
 }

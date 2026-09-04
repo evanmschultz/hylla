@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T04:43:41Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA COMPLETE: proof SUPPORTED (self-recorded by the lens), falsification SUPPORTED with 3 MAJOR on the regenerator's own keying (lens null twins get the wrong preamble; staleness never reads the preamble; _regen_const misses AugAssign). Successor CW-N40 owns them, ordered after CW-N38 (same file)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

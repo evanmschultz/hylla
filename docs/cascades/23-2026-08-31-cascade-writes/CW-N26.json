@@ -12,7 +12,8 @@
   "blocked_by": [
     "CW-GATE",
     "CW-GATE-ARM",
-    "CW-GATE-COPROC"
+    "CW-GATE-COPROC",
+    "CW-N39"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",

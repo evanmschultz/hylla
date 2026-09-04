@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T02:22:09Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (4 MAJOR -- three of them sentences this round ADDED). One lens refuting is the verdict. Work KEPT (29927fcf). SEVENTH round on this prose: the successor D25-S8-SETTINGS3 is DELETE-ONLY -- every flagged sentence is removed, no rewording is permitted, and clause 2 ranges over prose lines only. D25-R1 re-blocked on it (shared migrate.rs/lib.rs)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
