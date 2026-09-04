@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:54:46Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED. MAJOR-1 refuted by orchestrator execution (cargo 1.98 parses the split shape), so R1o's fix is a real closure, not forward-compat only; MAJOR-2 confirmed accepted by Cargo (multi-line basic string inside an inline table carrying the feature) and is the successor's oracle. MV-R1p carries it plus the three doc closes. Work kept at 16357e02."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

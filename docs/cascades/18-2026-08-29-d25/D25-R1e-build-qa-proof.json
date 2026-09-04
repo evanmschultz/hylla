@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1e",
   "objective": "Grade D25-R1e: a referenced profile's delete is refused by a typed variant listing only the referencing keys; the check-and-delete cannot be raced; positive control deletes after the route is gone.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1e"
@@ -31,5 +31,17 @@
   "target_id": "D25-R1e",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE VERIFIED harness.rs:807-860 harness_delete_refuses_a_profile_an_agent_route_still_names: seeds defaults :809, two routes :821 enricher-to-claude and :824 judge-to-codex as discrimination, harness_delete on claude expect_err :828, let-else on SettingsError::ProfileInUse :829 so a Backend error panics wrong variant, name equals claude :832, agent_types equals exactly the one seeded key enricher :833 not the seeded set, Display plus Debug leak assertion :834-845 rendering both and asserting NOT contains for --ARGV-SENTINEL, ENV_NAME_SENTINEL, packaging/lagom, opus, referent survives via harness_get is_some :846-849, POSITIVE CONTROL deletes the route :851 then harness_delete returns true :855 and harness_get is_none :859.",
+      "ATOMICITY VERIFIED: PROFILE_DELETE_SQL harness.rs:374-375 is ONE statement, DELETE FROM harness_profiles WHERE name = ?1 AND NOT EXISTS SELECT 1 FROM agent_routes WHERE profile_name = ?1. harness_delete :244-264 runs it; affected above zero returns Ok true, else routes_naming_profile :270-284 selects agent_type alone ORDER BY agent_type; empty gives Ok false, else Err ProfileInUse. No preceding SELECT, so no check-then-delete window. WHY-cite checks out: trust.rs:374-381 states settings.db is ONE Arc-shared libsql Connection with a single open-transaction slot and that a BEGIN would deadlock a concurrent acquire; trust_acquire_first_write exists at trust.rs:401.",
+      "GUARD VERIFIED: harness.rs:241-243 Errors section names SettingsError::ProfileInUse. Variant error.rs:241-256 is keys-only, name String plus agent_types Vec of String, thiserror message names profile and keys; no argv/env/policy field exists to leak. devserver.rs:664 places ProfileInUse in the BAD_REQUEST group with its WHY at :658-663 distinguishing rejected INPUT from the 409 concurrent-state group at :667-674.",
+      "EXECUTED with CARGO_TARGET_DIR=/private/tmp/hylla-gate, no clippy, no fmt: cargo nextest run -p hylla-settings --no-fail-fast reported Summary 0.391s 165 tests run: 165 passed, 0 skipped, EXIT=0; cargo check --workspace --all-targets --all-features Finished, EXIT=0. Growth 164 to 165 corroborated by git show -U0 15aa4ec2 adding exactly one tokio test and removing no test item.",
+      "DOC CLOSES VERIFIED: anchored rg for non-underscore routes.profile_name over crates/hylla-settings/src exits 1; rg for previously or passed before over routes.rs exits 1; surviving hits are agent_routes.profile_name at migrate.rs:469 and error.rs:210; routes.rs:288-291 regression-lock docstring has no history words and cites migrate tests enable_foreign_keys_refuses_when_the_pragma_cannot_take. New docstrings harness.rs:224-243, :266-269, :370-373, :799-805 and error.rs:241-249 carry no dates, DL numbers, or round narrative.",
+      "SIZING DRIFT, telemetry not a finding per DL-241. Planner 1/30/40/3. Re-derived from git show --stat and -U0 on 15aa4ec2: prod_files 5 devserver.rs error.rs harness.rs migrate.rs routes.rs; prod_symbols 3 ProfileInUse variant, routes_naming_profile, PROFILE_DELETE_SQL; prod_loc about 37 code lines plus about 52 doc-comment lines of the 89 non-test added lines; test_loc 64, a 63-line test plus one use item. OWED NON-WRITABLE FIELD EDIT on D25-R1e, since I do not write the graded node: sizing prod_symbols 3, prod_loc 37, test_loc 64, prod_files 5.",
+      "auto_mode shell-I/O attachment ABSENT this session in every shape, headed and bare, across system-reminders, task text and the MCP-instructions block. No instruction preferring shell file I/O was received, so none was refused."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
 }

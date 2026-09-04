@@ -1,0 +1,40 @@
+{
+  "id": "MV-R1p",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard reads a multi-line basic string inside an inline table",
+  "objective": "SUCCESSOR TO MV-R1o (split; falsification MAJOR-2 code, MAJOR-1 doc truth, MINOR-1/2/3 doc). xtask/src/test_doubles_guard.rs ONLY. THE ESCAPE, ACCEPTED BY CARGO (orchestrator executed cargo metadata on cargo 1.98.0): [dependencies] NEWLINE a = { path = \"\"\" NEWLINE ../a\"\"\", features = [\"test-doubles\"] } -- the lens traced feature_values' quote branch (~:553-565, re-derive) pairing the opening triple quote as an empty string plus an unterminated opener, so the scan swallows ', features = [' and the production edge is SILENT, and braces is never popped so was_nested sticks to the next header. Write the failing test FIRST (plant that manifest; expect one violation labelled [dependencies]); report BLOCKED-inert if it is green today. FIX: recognise triple-quoted basic AND literal strings (\"\"\" and ''') as one token that may span lines -- carry an open-multiline-string state in OpenValue exactly as depth and braces are carried, skipping content until the matching closer -- so the features array after it is read. DOC TRUTH (MAJOR-1): the cross-line inline-table sentences (~:16-18, ~:514-518) state that Cargo 1.98 ACCEPTS the shape (executed) and that a TOML-1.0-strict reader would refuse it; no claim about the spec. MINOR-1: qualify the symlink lock as unix-only where named (:20, :71-74, :158-163). MINOR-2: OpenValue.braces docstring says what the Vec holds and that a depth-0 '}' pops it (name the underflow limit as declared). MINOR-3: :266-271 bounded to a non-dotted continuation key or fixed. Section 8: WHY only, no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1o"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a new test flags_a_multi_line_basic_string_inside_an_inline_dependency_table plants the Cargo-accepted manifest above (basic \"\"\" and a literal ''' arm) and asserts one violation labelled [dependencies] each; RED before the fix (recorded), GREEN after; MUTANT (executed, restored): drop the multi-line-string carry -> that test RED by name, all others green. REFUTING OBSERVATION: the new test green before the fix, or the mutant leaving it green.",
+    "GUARD, may only say NO: nextest -p xtask count grows by the added tests, none removed; cargo xtask test-doubles-guard exits 0 over the real workspace (29); rg -n 'TOML 1.0|spec' xtask/src/test_doubles_guard.rs hits carry 'cargo 1.98' or 'executed' in-sentence; the symlink lock is named unix-only wherever named; fmt and clippy -p xtask -D warnings clean. REFUTING OBSERVATION: a removed test, a guard failure on the real tree, or an unexecuted spec claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (count; RED-first, mutant, restore); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check. SERIALIZER: xtask standalone; none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

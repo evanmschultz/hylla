@@ -19,7 +19,7 @@
   "crates": [],
   "acceptance": [
     "ORACLE: executing clause 3's re-derive command AS WRITTEN yields exactly the three column-0 attributes (:26, :1775, :1778 at HEAD) and a hypothetical production hunk at :1310 is OUTSIDE every span under the clause as worded; and the co-scheduled-builder case is named in clause 2 as a declared residual rather than left implicit. REFUTING OBSERVATION: the written command emitting an indented attribute, or a wording under which :1310 is inside a span.",
-    "GUARD, may only say NO: rg -F \"rg -n '^#\\[cfg\\(test\\)\\]'\" MV-B4-e2.json 1 hit; rg -F 'the other twin' MV-B4-e2.json exits 1; rg -F 'DECLARED RESIDUAL, ACCEPTED: a co-scheduled builder' 1 hit; MV-R2n acceptance[0] ends 'REFUTING OBSERVATION: CE-4 passing.' and acceptance[1] names 'THERE IS NO EXEMPTION'; the diff to MV-B4-e2.json is inside the acceptance array; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing or surviving phrase, a hunk outside the array, or a command error."
+    "GUARD, may only say NO: rg -F 'COLUMN-0 cfg(test)-GATED REGION' MV-B4-e2.json 1 hit and rg -F 'the caret is load-bearing' 1 hit (the command itself is checked by EXECUTING it from the decoded record text, not by grepping the raw JSON, whose backslashes are doubled); rg -F 'the other twin' MV-B4-e2.json exits 1; rg -F 'DECLARED RESIDUAL, ACCEPTED: a co-scheduled builder' 1 hit; MV-R2n acceptance[0] ends 'REFUTING OBSERVATION: CE-4 passing.' and acceptance[1] names 'THERE IS NO EXEMPTION'; the diff to MV-B4-e2.json is inside the acceptance array; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing or surviving phrase, a hunk outside the array, or a command error."
   ],
   "context_blocks": [],
   "sizing": {

@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1p-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R1p",
+  "objective": "Grade the multi-line-string carry against bytes and the executed Cargo acceptance; attack the tokenizer through the grammar (escapes inside basic strings, a triple quote inside a literal string, unterminated openers).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1p"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1p's acceptance is met. REFUTING OBSERVATION: a Cargo-accepted spelling that still leaves a production test-doubles edge silent."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1p",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
