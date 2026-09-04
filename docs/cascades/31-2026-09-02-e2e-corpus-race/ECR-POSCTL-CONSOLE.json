@@ -41,6 +41,11 @@
       "ts": "2026-09-04T01:15:15Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (3/3 clauses; check-types exit 0; playwright 3 passed 0 skipped on the live devserver; attachment ABSENT), self-landed and checked against its report. Falsification (reading, Opus fallback) in flight."
+    },
+    {
+      "ts": "2026-09-04T01:17:04Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED on the objective -- the control is an eighth private copy and cannot see the seven collectors it was minted to control, because they are copies with no shared helper; the plan's 'rewrite no consumer' guard made the objective unachievable (planner defect, mine). RULING: the surveyed finding REMAINS OPEN. Work KEPT as a SHAPE control. Successor ECR-38 extracts one shared collector module, repoints every copy, and makes this control exercise the shared helpers; it also fixes the false-guarantee docstring, the section-8 line, the 62-line count and the per-project skip."
     }
   ],
   "outcome": {

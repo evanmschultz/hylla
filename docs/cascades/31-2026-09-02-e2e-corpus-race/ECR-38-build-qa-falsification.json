@@ -1,0 +1,38 @@
+{
+  "id": "ECR-38-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ECR-38 build-QA falsification",
+  "objective": "Grade ECR-38 against its record: the shared-module extraction, the ranging rg, the control's reach, preserved semantics per copy. Proof runs the suite (one Playwright agent at a time); falsification grades by reading plus check-types and pnpm lint and executes nothing on the port.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-38"
+  ],
+  "paths": [
+    "app/tests/e2e/console-collectors.ts",
+    "app/tests/e2e/console-errors.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; proof only: env -C app pnpm exec playwright test"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-38",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

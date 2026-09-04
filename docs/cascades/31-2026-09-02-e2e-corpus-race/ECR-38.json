@@ -1,0 +1,53 @@
+{
+  "id": "ECR-38",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one shared console and page-error collector, controlled by the positive control that every spec inherits",
+  "objective": "SUCCESSOR TO ECR-POSCTL-CONSOLE (split; see its last orchestrator comment and its falsification twin's evidence, byte-verified). The seven named collectors and the inline copies are independent definitions, so the landed control (app/tests/e2e/console-errors.spec.ts) controls only itself. Extract ONE shared module app/tests/e2e/console-collectors.ts (NEW) exporting collectConsoleErrors(page) and collectPageErrors(page) with the exact semantics the copies share (RE-DERIVE each copy: type filter, attachment timing, return shape); repoint EVERY copy -- trust.spec.ts:82, settings-prompts.spec.ts:129, settings-harness.spec.ts:133, graph.spec.ts:90 (+:114,:272 inline), search.spec.ts:66, settings-models.spec.ts:538/:551, graph-nav-breakpoints.spec.ts:118,179,244, graph-scale.spec.ts:1361,1686,1764, graph-data.spec.ts:77, kanban.spec.ts:90,170 (rg -n 'page\\.on\\(\"(console|pageerror)\"' app/tests/e2e is the ranging enumeration; every hit outside the module is either repointed or named in the report with why) -- deleting the local copies; make console-errors.spec.ts import the shared helpers so its RED now reaches every consumer. Fix its docstring so it claims only what it controls (the shared module), delete the section-8 guard restatement at :11, add test.skip for non-owning projects (the suite convention, e.g. graph.spec.ts:154). Where a copy's semantics differ (a different type filter, a pre-navigation attach), preserve the difference as a named option on the shared helper, never silently unify. Report the attachment PRESENT/ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-POSCTL-CONSOLE",
+    "ECR-37"
+  ],
+  "paths": [
+    "app/tests/e2e/console-collectors.ts",
+    "app/tests/e2e/console-errors.spec.ts",
+    "app/tests/e2e/trust.spec.ts",
+    "app/tests/e2e/settings-prompts.spec.ts",
+    "app/tests/e2e/settings-harness.spec.ts",
+    "app/tests/e2e/graph.spec.ts",
+    "app/tests/e2e/search.spec.ts",
+    "app/tests/e2e/settings-models.spec.ts",
+    "app/tests/e2e/graph-nav-breakpoints.spec.ts",
+    "app/tests/e2e/graph-scale.spec.ts",
+    "app/tests/e2e/graph-data.spec.ts",
+    "app/tests/e2e/kanban.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: mutating the shared module's console type filter (e.g. 'error' -> 'erro') turns console-errors.spec.ts RED by name, and rg -n 'page\\.on\\(\"(console|pageerror)\"' app/tests/e2e returns hits ONLY inside console-collectors.ts (or each survivor is named with its reason). REFUTING OBSERVATION: the control staying green under the shared-filter mutation, or an unnamed survivor.",
+    "GUARD, may only say NO: every repointed spec passes with the same test names and counts as before (full-suite run, per-project counts, skips named). REFUTING OBSERVATION: a test name lost or a count change not attributable to the added skip.",
+    "GUARD, may only say NO: no semantic change to any collector -- differences are preserved as named options. REFUTING OBSERVATION: a copy whose filter or timing changed without a named option."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 120,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test (FULL suite, three projects, counts, every skip named; ONE Playwright agent at a time, port 4952); EXECUTED FALSIFIER: mutate the shared filter, run console-errors.spec.ts, RED by name, restore, numstat proves it; captures in the scratchpad opening with git diff -U0 and ending with numstat, BASELINE last."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
