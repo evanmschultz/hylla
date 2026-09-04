@@ -1,0 +1,43 @@
+{
+  "id": "MD-27d",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the three routable live-state working-band refusals carry their caller's remedy",
+  "objective": "RE-CUT OF MD-27c (BLOCKED). crates/hylla-storage-libsql/src/apply.rs. Three LIVE-STATE working-band refusals (an existing row or edge found in the band) bypass reject_working_clobber and render no remedy (re-derive; the builder observed ~:2485 and ~:2548 VeracityWrite anchored root and unnamed batch sibling, caller hylla-ingest/src/retraction/apply.rs ~:958 under the hylla ingest retractions CLI; and ~:2674, the enrichment-submit containment-frontier EDGE). Route :2485 and :2548 through reject_working_clobber with ClobberRemedy::Ingest. For :2674 add a sibling fn (e.g. reject_working_frontier(id, edge_start, remedy)) rendering a sentence TRUE of that site (the submit does not close the edge; the refusal is stale grounding against a live working frontier) plus the shared 'To proceed: {remedy}.' tail with ClobberRemedy::EnrichmentSubmit, so remedy text lives in ONE Display impl. OUT OF SCOPE, stated: ~:2393 (InitializeContent, MD-27e) and the eleven caller-payload rejects (Class C, declared residual). WHY only in comments.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MD-27b-build-qa-proof",
+    "MD-27b-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion driving the :2674 frontier-edge site through the production enrichment-submit surface over embedded libsql (the path MD-27b's test already reaches, with the frontier edge rather than the child row moved into the working band): the rendered error contains 'To proceed:' and the EnrichmentSubmit remedy, and its leading sentence does not claim a close. REFUTING OBSERVATION: no remedy, or the clobber sentence rendered for a frontier edge.",
+    "GUARDS: :2485 and :2548 call reject_working_clobber with Ingest (verified by reading the diff); no remedy text outside ClobberRemedy's Display; MD-27, MD-27b tests unmodified and green; storage-libsql suite grows by one, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a second remedy literal, or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast (417 -> 418); cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: restore the :2674 site to its remedy-less error; the new test fails, MD-27b's stays green. Restore. SERIALIZER: apply.rs; after MD-27b's twins; MD-27e follows; no agent may run a suite that compiles hylla-storage-libsql meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,33 @@
+{
+  "id": "MD-27e-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for MD-27e",
+  "objective": "Verify the routed working-band refusals render their caller's remedy.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

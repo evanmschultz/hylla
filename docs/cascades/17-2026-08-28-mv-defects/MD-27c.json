@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every working-band refusal renders its caller's remedy, not only the ones behind the guard",
   "objective": "SUCCESSOR TO MD-27b (falsification MAJOR follow-up). crates/hylla-storage-libsql/src/apply.rs: four further working-band refusals (re-derive; the lens observed ~:2393, ~:2485, ~:2548, ~:2674) fire on the same is_gdd_working_band predicate but do NOT go through reject_working_clobber, so they render a CasDrift detail with no remedy - ~:2674 sits on the very enrichment-submit path MD-27b's oracle drives. THE SEAM: one refusal funnel - every working-band refusal in this file is produced by reject_working_clobber (or a sibling that takes a ClobberRemedy), so a remedy is present by construction and the variant is named at the site. WHY only in comments.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-27b-build-qa-proof",
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BLOCKED by the builder (DL-242, correct; zero edits, zero cargo). Planner defect on the orchestrator's side. (1) apply.rs ~:2393 (CasIntent::InitializeContent live-open-row refusal) has production caller hylla-concept/src/handlers/submit.rs ~:530 via the MCP tool hylla_n - an agent that fits none of ClobberRemedy::{Ingest, GddSession, EnrichmentSubmit}; a fourth variant is a ruling, taken by the orchestrator in MD-27e. (2) Acceptance clause 2's universal over every production is_gdd_working_band hit is unsatisfiable in paths=[apply.rs]: eleven caller-payload sites (~:267, :775, :812, :863, :896, :977, :1002, :1022, :1197, :1298) render remedy-less errors and three refuse through LibsqlError::WorkingBandApply, a variant with no detail field in lib.rs (~:137-143), outside scope, and a different class (payload mis-route, not a live-state clobber). Routable now: ~:2485 and ~:2548 (VeracityWrite; caller hylla-ingest retraction/apply.rs ~:958 under hylla ingest retractions) -> Ingest; ~:2674 (enrichment-submit containment-frontier EDGE) -> EnrichmentSubmit but through a SIBLING fn, since the funnel's 'would close a LIVE GDD working open row into the committed band' sentence is false for that site. Re-cut: MD-27d (the three routable sites, acceptance scoped to live-state refusals) then MD-27e (ConceptSubmit variant). Class C payload rejects are a DECLARED RESIDUAL carried to the handoff. Attachment PRESENT, REFUSED; no denied calls."
+    ],
+    "ts": "2026-09-05T23:50:00Z"
+  }
 }

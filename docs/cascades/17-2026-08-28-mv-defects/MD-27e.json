@@ -1,0 +1,43 @@
+{
+  "id": "MD-27e",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a concept-submit clobber refusal tells the agent to resubmit after the session settles",
+  "objective": "RE-CUT OF MD-27c (BLOCKED), second half. ORCHESTRATOR RULING: ClobberRemedy gains a fourth variant ConceptSubmit for apply.rs ~:2393 (CasIntent::InitializeContent live-open-row refusal; production caller hylla-concept/src/handlers/submit.rs ~:530 via MCP hylla_n). The operator is an agent that neither owns the GDD session nor requested enrichment context; the remedy it can act on is: resubmit this concept once the GDD session on the artifact has promoted or been abandoned. Route :2393 through reject_working_clobber with ConceptSubmit. Serial after MD-27d (same file). WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27d-build-qa-proof",
+    "MD-27d-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion driving the concept-submit path (apply_cas with CasIntent::InitializeContent against a row opened in the working band) over embedded libsql: the rendered error contains 'To proceed:' and the ConceptSubmit remedy and does not contain 're-ingest'. REFUTING OBSERVATION: no remedy, or a remedy naming an action the agent cannot take.",
+    "GUARDS: exactly one new Display arm; MD-27, MD-27b, MD-27d tests unmodified and green; suite grows by one; clippy, fmt, workspace check clean. REFUTING OBSERVATION: a removed test or remedy text outside the Display impl."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast (418 -> 419); cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: pass Ingest at :2393 instead; the new test fails on the re-ingest clause. Restore. SERIALIZER: apply.rs, after MD-27d's twins."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
