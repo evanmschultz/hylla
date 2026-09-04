@@ -1,0 +1,33 @@
+{
+  "id": "D25-R3i-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: D25-R3i",
+  "objective": "Grade D25-R3i: the base policy load through lagom_config reads Drop with five Keep tools, refuses a missing path by name, falsifier RED under passthrough.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R3i"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R3i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
