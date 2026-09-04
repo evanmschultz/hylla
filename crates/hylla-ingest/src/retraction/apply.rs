@@ -68,6 +68,16 @@ const RETRACTION_ALGO: &str = "retraction-ingest@0.1.0";
 /// counts transient `BUSY`/`LOCKED`.
 const MAX_CAS_ATTEMPTS: u32 = 8;
 
+/// The leading clause the adapter's working-band clobber guard holds fixed in
+/// every refusal it raises. Matched as TEXT under protest: `StorageError::CasDrift`
+/// carries no field separating "a concurrent writer advanced the paper" from "the
+/// row moved under a live GDD session", yet the two demand OPPOSITE handling — a
+/// race clears on a re-read, a live session never does. Anchored on this clause
+/// rather than the variable write-path prefix or the caller-supplied `To proceed:`
+/// remedy, so a reworded remedy cannot silently reclassify a standing refusal as
+/// a race and reinstate the retry storm.
+const WORKING_BAND_REFUSAL_CLAUSE: &str = "would close a LIVE GDD working open row";
+
 /// The `veracity` a retraction lifecycle state asserts on the paper node
 /// (SPEC §14.4 SPEC.md:2489-2491 + orch ruling 2026-07-14).
 ///
@@ -165,6 +175,13 @@ pub struct RetractionApplyReport {
     /// continues to every other DOI while the loser is auditable — never a
     /// silent drop and never a whole-run abort.
     pub retry_exhausted: Vec<RetractionExhaustion>,
+    /// Paper roots the adapter REFUSED mid-flight because their open row had
+    /// moved into a live GDD working band. Separate axis from both siblings:
+    /// [`Self::working_band_blocked`] is observed BEFORE any write, and
+    /// [`Self::retry_exhausted`] is a lost RACE — this is a STANDING condition
+    /// that no re-read clears, so it is recorded on the first attempt with the
+    /// adapter's remedy intact rather than reduced to an attempt count.
+    pub working_band_refused: Vec<RetractionWorkingBandRefusal>,
     /// Total genuine-DRIFT CAS rebuilds across the whole run (W1) — a re-read +
     /// re-anchor + re-issue after a [`StorageError::CasDrift`]. `0` on an
     /// uncontended run (the idempotent re-run proof: read-check-skip issues NO
@@ -265,6 +282,21 @@ pub struct RetractionExhaustion {
     /// How many drift rebuilds were attempted before giving up (=
     /// [`MAX_CAS_ATTEMPTS`]).
     pub attempts: u32,
+}
+
+/// One paper root whose veracity CAS the adapter refused because the row sits in
+/// a live GDD working band — a session edit landed between this run's fresh read
+/// and the adapter's in-transaction gate. Carries the refusal DETAIL because the
+/// adapter's `To proceed:` remedy is the operator's only actionable output, and
+/// a count-only entry would discard it (NO SILENT CAPS).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetractionWorkingBandRefusal {
+    /// The normalized DOI whose paper root was refused.
+    pub doi: String,
+    /// The refused paper root node (its `NodeId` as text).
+    pub node_id: String,
+    /// The adapter's verbatim refusal detail, remedy tail included.
+    pub detail: String,
 }
 
 /// Errors from [`apply_retractions`]. Typed variants (branched, never
@@ -875,8 +907,11 @@ where
 /// satisfy — phase 1 owns idempotency accounting), reports a concurrent-forward
 /// advance (DL-51.1), else anchors on `version_start` +
 /// [`NodeCore::content_fingerprint`] and writes forward under
-/// [`CasIntent::VeracityWrite`]. A [`StorageError::CasDrift`] (a concurrent
-/// writer won the race) triggers a bounded RE-READ + re-anchor + re-issue up to
+/// [`CasIntent::VeracityWrite`]. A [`StorageError::CasDrift`] splits two ways: a
+/// working-band refusal ([`WORKING_BAND_REFUSAL_CLAUSE`]) is a live GDD session
+/// holding the row, so it is recorded ONCE in `working_band_refused` with its
+/// remedy and never re-issued; any other drift is a concurrent writer winning the
+/// race and triggers a bounded RE-READ + re-anchor + re-issue up to
 /// [`MAX_CAS_ATTEMPTS`]; the re-read re-evaluates skip/forward each time (a
 /// concurrent writer may have set the target OR advanced past the band), so a
 /// rebuild that no longer needs a write exits cleanly. Persistent drift past the
@@ -962,6 +997,22 @@ where
             Ok(applied) => {
                 report.veracity_writes += 1;
                 report.veracity_windows_closed += applied.windows_closed;
+                return Ok(());
+            }
+            // A live GDD session took the row: NOT a race, so re-reading cannot
+            // win it. Record once, with the adapter's remedy intact — a retry
+            // here burns MAX_CAS_ATTEMPTS re-reads, ends in a remedy-less
+            // report entry, and tells the operator nothing they can act on.
+            Err(StorageError::CasDrift { detail, .. })
+                if detail.contains(WORKING_BAND_REFUSAL_CLAUSE) =>
+            {
+                report
+                    .working_band_refused
+                    .push(RetractionWorkingBandRefusal {
+                        doi: intent.doi.clone(),
+                        node_id: intent.node_id.to_string(),
+                        detail,
+                    });
                 return Ok(());
             }
             // A drift = a concurrent writer advanced the paper between our read
@@ -1866,6 +1917,11 @@ mod tests {
         /// CAS keeps drifting WITHOUT ever forward-blocking — the persistent-loss
         /// shape that must surface as `retry_exhausted`, not a clobber.
         InPlace,
+        /// A concurrent GDD session first-edits the paper into its working band
+        /// via `advance_working` — the AF7(h) TOCTOU shape the adapter's
+        /// `reject_working_clobber` gate exists for. Unlike the two drift modes
+        /// this is PERMANENT: no re-read clears it while the session is live.
+        WorkingBand,
     }
 
     /// A REAL-libsql [`Storage`] decorator that injects a concurrent write into
@@ -1886,6 +1942,11 @@ mod tests {
         /// drift-once-then-succeed; `i64::MAX` = perpetual.
         budget: AtomicI64,
         counter: AtomicU64,
+        /// Every `apply_cas` the pipeline issues for `target`, drifted or not —
+        /// the attempt observer. A refusal that must not be retried is visible
+        /// ONLY as a call count; `cas_retries` alone cannot distinguish "not
+        /// retried" from "retried and the counter was not bumped".
+        cas_calls: AtomicU64,
     }
 
     impl<'a> DriftInjector<'a> {
@@ -1903,7 +1964,12 @@ mod tests {
                 mode,
                 budget: AtomicI64::new(budget),
                 counter: AtomicU64::new(0),
+                cas_calls: AtomicU64::new(0),
             }
+        }
+
+        fn cas_calls(&self) -> u64 {
+            self.cas_calls.load(Ordering::SeqCst)
         }
 
         /// The concurrent write: mutate the target paper's content (and, for
@@ -1920,6 +1986,19 @@ mod tests {
                 }
                 DriftMode::InPlace => {
                     mutated.version = head.version;
+                }
+                DriftMode::WorkingBand => {
+                    // A plain `apply` of a working band is rejected by the
+                    // adapter, so a genuine GDD first-edit is the only faithful
+                    // way to move the row into the band under the pipeline.
+                    self.inner
+                        .advance_working(hylla_storage::WorkingAdvance {
+                            node: mutated,
+                            expected_snapshot: head.version.version_start,
+                            expected_region_hash: head.core.content_fingerprint(),
+                        })
+                        .await?;
+                    return Ok(());
                 }
             }
             Storage::apply(
@@ -1949,8 +2028,11 @@ mod tests {
             // Race a concurrent writer into the CAS's TOCTOU window: drift the
             // target paper AFTER the pipeline built its anchor, BEFORE the real
             // gate runs — so the real adapter rejects the stale token.
-            if expect.node_id == self.target && self.budget.fetch_sub(1, Ordering::SeqCst) > 0 {
-                self.drift().await?;
+            if expect.node_id == self.target {
+                self.cas_calls.fetch_add(1, Ordering::SeqCst);
+                if self.budget.fetch_sub(1, Ordering::SeqCst) > 0 {
+                    self.drift().await?;
+                }
             }
             Storage::apply_cas(self.inner, cs, expect).await
         }
@@ -2086,6 +2168,71 @@ mod tests {
         let head = head_paper(&store).await;
         assert_eq!(head.core.content.as_deref(), Some("concurrent-ingest-0"));
         assert_eq!(head.core.veracity, Some(0.0));
+    }
+
+    /// A live GDD session moves the matched paper into its working band inside
+    /// the CAS's TOCTOU window. The adapter refuses (it will not clobber an
+    /// in-flight edit), and that refusal is a STANDING condition — retrying it
+    /// burns [`MAX_CAS_ATTEMPTS`] re-reads, misreports a session as a lost race,
+    /// and drops the one sentence telling the operator what to do. So: exactly
+    /// ONE `apply_cas`, no drift accounting, and the remedy carried verbatim.
+    /// The genuine-drift control is
+    /// `racing_ingest_drifts_cas_then_retry_preserves_both_writes` (unchanged).
+    #[tokio::test]
+    async fn working_band_refusal_is_reported_once_never_retried() {
+        let store = seed("10.1/x").await;
+        let injector = DriftInjector::new(
+            &store,
+            Scope::Artifact(artifact()),
+            paper_id(),
+            DriftMode::WorkingBand,
+            1,
+        );
+        let report = apply_retractions(
+            &injector,
+            &[event("10.1/x", RetractionKind::Retracted)],
+            Snapshot::committed(3).unwrap(),
+            1,
+            &artifact(),
+        )
+        .await
+        .expect("run Ok: a refused root never aborts the run");
+
+        assert_eq!(
+            injector.cas_calls(),
+            1,
+            "the working-band refusal was re-issued instead of classified"
+        );
+        assert_eq!(report.cas_retries, 0, "a refusal is not a drift rebuild");
+        assert!(
+            report.retry_exhausted.is_empty(),
+            "a standing refusal must not masquerade as a lost race"
+        );
+        // The re-issue this classification replaces re-reads a row the session
+        // just minted FORWARD of the run band, so a retried refusal lands here
+        // instead — the misclassification, remedy-less, that must not survive.
+        assert!(
+            report.forward_blocked.is_empty(),
+            "the refusal was retried and re-labelled a concurrent advance: {:?}",
+            report.forward_blocked
+        );
+        assert_eq!(report.veracity_writes, 0, "nothing was written");
+
+        assert_eq!(report.working_band_refused.len(), 1);
+        let refused = &report.working_band_refused[0];
+        assert_eq!(refused.doi, "10.1/x");
+        assert_eq!(refused.node_id, paper_id().to_string());
+        assert!(
+            refused.detail.contains("To proceed:"),
+            "the operator's remedy was discarded: {}",
+            refused.detail
+        );
+
+        // The live working row is untouched: the refusal is a refusal, not a
+        // partial write the report happens to describe.
+        let head = head_paper(&store).await;
+        assert!(head.version.version_start.is_working());
+        assert_eq!(head.core.veracity, None);
     }
 
     /// W1 exhaustion: a persistently-drifting paper loses every bounded retry →
