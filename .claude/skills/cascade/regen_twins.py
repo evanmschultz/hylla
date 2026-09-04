@@ -20,9 +20,16 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 NODE = HERE / "node.py"
 
-D = pathlib.Path(sys.argv[1] if len(sys.argv) > 1
-                 else "docs/cascades/14-2026-08-28-temporal-proof")
+# A DEFAULT here is a bulk rewrite of a directory the caller never named, and the success line
+# cannot tell that run from the intended one. The only safe target is the stated one.
+if len(sys.argv) < 2:
+    raise SystemExit("regen_twins.py: missing the cascade directory to regenerate\n"
+                     "usage: python3 -B regen_twins.py <cascade-dir>")
+D = pathlib.Path(sys.argv[1])
 
+# Compared by SUFFIX below, so an edit to this body never reaches a twin already carrying the
+# old one: that twin still conforms, is skipped, and keeps the superseded text forever. Editing
+# it forks the corpus into two graded contracts with nothing reporting the split.
 PROOF = ("Re-derive the target's claims against real bytes. Every cited path, symbol and line "
          "must resolve; every acceptance clause must be traceable to something that actually "
          "runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never "
@@ -82,4 +89,5 @@ for nid, path in sorted(recs.items()):
     write(nid, "set", "--field", "objective", "--value", want_obj)
     refreshed += 1
 
-print(f"refreshed {refreshed} unrun twins; {stale} already-run twins left untouched")
+# The directory leads: a count alone reads the same whichever corpus it was spent on.
+print(f"{D}: refreshed {refreshed} unrun twins; {stale} already-run twins left untouched")

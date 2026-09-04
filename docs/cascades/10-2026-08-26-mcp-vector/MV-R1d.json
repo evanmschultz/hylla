@@ -1,0 +1,42 @@
+{
+  "id": "MV-R1d",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the test-doubles guard names only feature enables and compares like with like",
+  "objective": "FOLLOW-UP TO MV-R1c (both lenses supported; the falsification's three MINORs, byte-verified with traces). xtask/src/test_doubles_guard.rs only. (F1) forwards_feature (~:338-343) matches ANY quoted string whose suffix is test-doubles preceded by '/', so a dependency whose path/git URL/package name ends in test-doubles (path = '../test-doubles', git = 'https://x/test-doubles', package = 'test-doubles') is reported as an enable -- restrict the match to the value list of a features key (dependency entries: only the features = [...] array; features tables: only the array elements), never a path/git/package/registry value; add tests for each false-positive shape staying silent and the true forwarding shape still caught. (F2) the swept-set test's git side uses 'git ls-files -z *Cargo.toml' which suffix-matches basenames (example-Cargo.toml would count) -- filter the ls-files output to exact basename Cargo.toml so both enumerations use one predicate; add a test with a tracked 'sample-Cargo.toml'-shaped fixture path if the test harness can express it, else document the predicate equality in the test's assertion message. (F3) leave the production non-empty floor as is; make the docstring say the tracked-equality check lives in the test tier. No new dependency. Executed falsifier: a path = '../test-doubles' dev-dependency entry in a member manifest must stay SILENT after the fix and (as the pre-fix control) is REPORTED before it -- capture both. Section 8 comments. Report attachment PRESENT/ABSENT.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1c"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE: with a dependency entry whose path ends in /test-doubles (no features key) added to a member manifest, cargo xtask test-doubles-guard exits 0; with features = [test-doubles] on the same entry it exits 1 naming file and section; both mutations restored byte-identical. REFUTING OBSERVATION: the path-only entry reported, or the features entry silent.",
+    "GUARD, may only say NO: the swept-set test filters ls-files output to exact basename Cargo.toml and still equals the walk (29 at HEAD, re-derive); every prior test still passes by name; the six edges + three passthrough declarations silent. REFUTING OBSERVATION: a suffix-matched basename counted, a prior test lost, or a false positive."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask; cargo xtask test-doubles-guard (clean, path-only control before and after, features mutation); cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check. Never a hylla-* suite."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

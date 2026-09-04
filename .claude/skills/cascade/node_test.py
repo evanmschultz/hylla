@@ -1522,6 +1522,132 @@ def only_node_py_writes_a_record() -> bool:
     return ok
 
 
+REGEN = HERE / "regen_twins.py"
+# The path a defaulting run would pick. The fixture is planted THERE and the bare run is made
+# from a tempdir root, so a default that still exists writes into the fixture and is caught.
+REGEN_DEFAULT = pathlib.Path("docs/cascades/14-2026-08-28-temporal-proof")
+STALE_TWIN = "PC-plan-qa-proof"
+CONFORMING_TWIN = "PC-plan-qa-falsification"
+
+
+def _regen_const(name: str) -> str:
+    """The producer's own literal, read out of its bytes.
+
+    A hand-copied prefix drifts from the emitter it imitates, and a fixture imitating a shape
+    nothing emits grades nothing.
+    """
+    for n in ast.parse(REGEN.read_text()).body:
+        if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == name:
+            return ast.literal_eval(n.value)
+    raise AssertionError(f"regen_twins.py no longer defines {name}")
+
+
+def _regen_fixture(root):
+    """One twin stale against its target, one already conforming.
+
+    A fixture holding only the stale twin cannot see a predicate that refreshes everything.
+
+    The conforming twin carries the REAL emitted objective — base prefix, then the target's —
+    so it ENDS WITH the target's objective without EQUALLING it. Handing it the target's
+    objective verbatim, as a bare default does, is satisfied by equality: the suffix compare
+    could be narrowed to one and nothing here would move.
+    """
+    dst = root / REGEN_DEFAULT
+    build_fixture(dst)
+    (dst / f"{STALE_TWIN}.json").write_text(json.dumps(_rec(
+        id=STALE_TWIN, kind="qa-proof", lens="proof", target_id="PC", qa_phase="plan",
+        blocked_by=["PC"], title="Plan-QA proof of the fixture",
+        objective="a superseded contract", acceptance=["a superseded clause"]), indent=2)
+        + "\n")
+    (dst / f"{CONFORMING_TWIN}.json").write_text(json.dumps(_rec(
+        id=CONFORMING_TWIN, kind="qa-falsification", lens="falsification", target_id="PC",
+        qa_phase="plan", title="Plan-QA falsification of the fixture",
+        objective=f"{_regen_const('FALS')} TARGET OBJECTIVE: "
+                  f"{FIXTURE['cascade']['objective']}"), indent=2) + "\n")
+    return dst
+
+
+def regen_twins_refuses_a_bare_invocation() -> bool:
+    """A wrong-target bulk rewrite is indistinguishable from the intended one once it lands.
+
+    The graded byte set is the whole fixture, not the stale twin: a defaulting run rewrites
+    whatever it finds, and the conforming records are where that shows.
+    """
+    label = "regen_twins with no directory REFUSES, names the argument, and writes nothing"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        dst = _regen_fixture(root)
+        was = digest(dst)
+        r = subprocess.run([sys.executable, "-B", str(REGEN)], cwd=str(root),
+                           capture_output=True, text=True)
+        out = (r.stdout + r.stderr).strip()
+        now = digest(dst)
+        drift = sorted(set(was) ^ set(now)) + sorted(
+            k for k in set(was) & set(now) if was[k] != now[k])
+        ok = bool(r.returncode) and "cascade directory" in out and not drift
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    if not ok:
+        if drift:
+            print(f"        WROTE THROUGH A REFUSAL: {', '.join(drift)}")
+        print(f"        rc={r.returncode}\n        {out[:300]}")
+    return ok
+
+
+def regen_twins_refreshes_the_named_directory() -> bool:
+    """THE POSITIVE CONTROL. A refusal that also refuses the intended call proves nothing.
+
+    The conforming twin is graded byte-identical beside the refreshed one: a predicate that
+    rewrote every twin would satisfy the refresh assertion alone.
+    """
+    label = "regen_twins given the directory refreshes the stale twin and names the dir"
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = _regen_fixture(pathlib.Path(tmp))
+        keep = "PC-plan-qa-falsification.json"
+        was = digest(dst)[keep]
+        r = subprocess.run([sys.executable, "-B", str(REGEN), str(dst)],
+                           capture_output=True, text=True)
+        out = (r.stdout + r.stderr).strip()
+        # The target is the cascade root; its record is filed under its structural stem.
+        twin, target = node(dst, STALE_TWIN), node(dst, "cascade")
+        ok = (not r.returncode and str(dst) in out
+              and twin["acceptance"] == target["acceptance"]
+              and twin["objective"].endswith(target["objective"])
+              and "refreshed 1 unrun twins" in out
+              and digest(dst)[keep] == was)
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+    if not ok:
+        print(f"        rc={r.returncode} objective={twin['objective'][-60:]!r}\n"
+              f"        {out[:300]}")
+    return ok
+
+
+def regen_twins_leaves_a_prefixed_conforming_twin_alone() -> bool:
+    """THE SUFFIX HALF. A conforming twin's objective ENDS WITH the target's, never equals it.
+
+    A predicate narrowed to equality calls this twin stale and rewrites it, so the byte
+    identity and the count are two ways the narrowing shows.
+    """
+    label = "regen_twins leaves a prefixed conforming twin byte-identical and unrefreshed"
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = _regen_fixture(pathlib.Path(tmp))
+        keep = f"{CONFORMING_TWIN}.json"
+        was, obj = digest(dst)[keep], node(dst, CONFORMING_TWIN)["objective"]
+        # Suffix, NOT equality — the property the case exists to grade must hold going in.
+        target_obj = node(dst, "cascade")["objective"]
+        distinct = obj.endswith(target_obj) and obj != target_obj
+        r = subprocess.run([sys.executable, "-B", str(REGEN), str(dst)],
+                           capture_output=True, text=True)
+        out = (r.stdout + r.stderr).strip()
+        rewritten = digest(dst)[keep] != was
+        ok = distinct and not r.returncode and not rewritten \
+            and "refreshed 1 unrun twins" in out
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+    if not ok:
+        print(f"        distinct={distinct} rc={r.returncode} rewritten={rewritten}\n"
+              f"        {out[:300]}")
+    return ok
+
+
 R = [
     # --- `rerun`: a refuted twin is terminal, so every dependent is stranded until it is
     # moved onto the replacement. The move is the step a human forgets. ---
@@ -1982,6 +2108,9 @@ R = [
     value_file_flattens_into_a_path_shaped_field(),
     help_advertises_every_accepted_context_block_key(),
     only_node_py_writes_a_record(),
+    regen_twins_refuses_a_bare_invocation(),
+    regen_twins_refreshes_the_named_directory(),
+    regen_twins_leaves_a_prefixed_conforming_twin_alone(),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")

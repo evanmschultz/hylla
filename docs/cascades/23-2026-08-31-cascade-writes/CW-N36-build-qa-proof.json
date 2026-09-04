@@ -1,0 +1,37 @@
+{
+  "id": "CW-N36-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "CW-N36 build-QA proof",
+  "objective": "Grade CW-N36: proof-prefix assertion present and derivable-RED under base = FALS; docstring corrected; regen_twins.py unchanged.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N36"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N36",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

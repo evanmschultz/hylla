@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "CW-N35 build-QA falsification",
   "objective": "Grade CW-N35: the fixture twin carries the real PROOF-prefixed shape; the == mutant reddens by name (falsification re-derives by reading the predicate and fixture; no mutation by QA personas); regen_twins.py unchanged.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N35"
@@ -33,5 +33,12 @@
   "target_id": "CW-N35",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK declared (node not RISKY). Attachment ABSENT. Landed by the orchestrator from the lens report. 122/122 exit 0. ORACLE holds: refreshed (regen_twins.py:90) increments on entering the write path unconditionally, so a rewrite-everything predicate cannot report the right count and the 'refreshed 1 unrun twins' literal is not spoofable; under == the conforming twin loses its verdict and refreshed=2 -> RED by name. GUARD holds: 0 deletions, 121 -> 122, regen_twins.py carries only CW-N34's hunks.",
+      "MAJOR 1 (section 8 / false-guarantee docstring): node_test.py:1627-1628 says byte identity and count are 'two ways the narrowing shows' while the rewrite is idempotent and rewritten stays False -- the byte clause is an inert guard. MAJOR 2 (unlocked hardening): the PROOF lens branch (regen_twins.py:72) has NO oracle -- PROOF is never read by the suite; mutating base = FALS (or = PROOF) stays 122/122. MINOR 3: the validation_plan's 'private copy of regen_twins.py' is unexercisable as written -- REGEN is pinned to HERE, the whole .claude/skills/cascade dir must be copied preserving depth so REPO resolves; the builder did so but the record does not say. MINOR 4: the new case's per-twin observable is inert; its live oracle is the whole-run count. -> CW-N36."
+    ],
+    "ts": "2026-09-04T01:47:12Z"
+  }
 }

@@ -40,6 +40,11 @@
       "ts": "2026-09-04T01:45:03Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (122/122 exit 0; attachment ABSENT), self-landed and checked. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:47:12Z",
+      "author": "orchestrator",
+      "body": "RATIFIED both lenses SUPPORTED. Two MAJOR follow-ups -> CW-N36: the :1627-1628 docstring must say the count discriminates and byte identity is a guard; the PROOF lens branch needs a conforming proof twin built from _regen_const('PROOF') so base = FALS reddens. MINOR 3 (mutant mechanism) recorded here: copy the whole .claude/skills/cascade dir preserving depth so REPO = HERE.parents[2] resolves."
     }
   ],
   "outcome": {
