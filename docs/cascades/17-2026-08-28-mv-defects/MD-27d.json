@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the three routable live-state working-band refusals carry their caller's remedy",
   "objective": "RE-CUT OF MD-27c (BLOCKED). crates/hylla-storage-libsql/src/apply.rs. Three LIVE-STATE working-band refusals (an existing row or edge found in the band) bypass reject_working_clobber and render no remedy (re-derive; the builder observed ~:2485 and ~:2548 VeracityWrite anchored root and unnamed batch sibling, caller hylla-ingest/src/retraction/apply.rs ~:958 under the hylla ingest retractions CLI; and ~:2674, the enrichment-submit containment-frontier EDGE). Route :2485 and :2548 through reject_working_clobber with ClobberRemedy::Ingest. For :2674 add a sibling fn (e.g. reject_working_frontier(id, edge_start, remedy)) rendering a sentence TRUE of that site (the submit does not close the edge; the refusal is stale grounding against a live working frontier) plus the shared 'To proceed: {remedy}.' tail with ClobberRemedy::EnrichmentSubmit, so remedy text lives in ONE Display impl. OUT OF SCOPE, stated: ~:2393 (InitializeContent, MD-27e) and the eleven caller-payload rejects (Class C, declared residual). WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27b-build-qa-proof",
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed pipe; every gate re-run). apply.rs: the two VeracityWrite live-state refusals (anchored root, unnamed batch sibling; now ~:2512 and ~:2572) go through reject_working_clobber with ClobberRemedy::Ingest; the enrichment-submit containment-frontier EDGE refusal (~:2696) goes through the new sibling reject_working_frontier (~:746) whose sentence states the frontier is mid-edit and claims no close, with the shared 'To proceed: {remedy}.' tail; remedy text exists only in ClobberRemedy's Display arms - rg 'To proceed' hits the two funnels' format strings and the tests only. Test enrichment_submit_on_a_working_frontier_edge_states_its_remedy (~:8010) drives production apply_cas EnrichmentSubmit over embedded libsql with the contains edge re-seeded into the working band: RED before (no remedy), GREEN after; FALSIFIER (frontier site restored to its remedy-less inline CasDrift): the new test FAILS while MD-27b's and MD-27's stay green; restored. Orchestrator: storage-libsql 418/418 (417 -> 418, none removed), clippy 0, fmt 0, cargo check --workspace --all-targets --all-features 0, section 8 filter empty, numstat 109/25 apply.rs only. Attachment PRESENT, REFUSED. DECLARED RESIDUAL carried to the handoff: crates/hylla-test-support/tests/self_test.rs (~:1792, ~:1823, ~:1950) hard-codes the OLD remedy-less detail strings for the InMemoryStorage port double, so the double now diverges from the adapter on these three refusals - a candidate follow-up droplet on the contract suite."
+    ],
+    "ts": "2026-09-06T00:40:00Z"
+  }
 }

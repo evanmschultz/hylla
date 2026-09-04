@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T00:41:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE BUILD FALSIFICATION LENS (Opus fallback) on the titled property, not the oracle: the test fixes the offender in sub-batch ordinal 0 at bisect depth 1, so an ordinal-keyed or depth-keyed deferral of the provider_isolated warn keeps it green while an earlier sub-batch's detection is lost for every ordinal above 0. DECLARED RESIDUAL after four rounds on this seam (EB-B4, B4b, B4c, B4d): the class of keyed deferrals is unbounded and cannot be closed by enumeration; the correction owed to the next droplet touching guard.rs's tests is to place the offender in ordinal 1 or later at bisect depth 2 or deeper, which closes the two named constructions. EB-B4d stays complete. Carried to the handoff beside EB-B4e."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

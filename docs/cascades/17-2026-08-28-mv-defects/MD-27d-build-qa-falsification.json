@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for MD-27d",
   "objective": "Attack whether the routed site's sentence is true of its caller and whether the remedy is reachable by that operator.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27d",

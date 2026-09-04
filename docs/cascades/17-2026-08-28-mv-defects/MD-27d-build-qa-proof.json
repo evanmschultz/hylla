@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for MD-27d",
   "objective": "Verify the routed working-band refusals render their caller's remedy.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27d"
