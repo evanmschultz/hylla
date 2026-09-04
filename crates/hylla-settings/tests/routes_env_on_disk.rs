@@ -4,9 +4,15 @@
 //!
 //! WHY FILE-BACKED: `SettingsDb::open_in_memory` writes ZERO bytes, so an
 //! in-memory refusal test can only assert that no ROW is readable back through
-//! the API. That is satisfied by a screen running AFTER the insert with a
-//! compensating delete, which leaves the rejected element in the file's freelist,
-//! overflow pages or journal. Only a byte scan separates the two.
+//! the API — a claim about rows, never about bytes.
+//!
+//! THE BOUND THIS SCAN ACTUALLY CARRIES: `SettingsDb`'s connection arms
+//! `PRAGMA secure_delete=ON` (`migrate.rs` `enable_secure_delete`, read-back
+//! proven), so SQLite ZEROES a freed cell and its freed overflow pages. Absence
+//! therefore means "never written OR securely erased on this connection", not
+//! "never written". A screen running AFTER the insert with a compensating
+//! delete is INVISIBLE here. That is the declared limit of the instrument, not
+//! a closed hole.
 //!
 //! WHY A POSITIVE CONTROL: "absent" is worthless until the same search is shown
 //! to find something. The control is a route whose every element parses, written
@@ -35,18 +41,18 @@ const ARTIFACTS: [&str; 4] = [
     "settings.db-journal",
 ];
 
-/// Bytes of the refused element. Past [`hylla_config::EnvVarName`]'s whole-name
-/// ceiling AND its per-segment ceiling, so the refusal does not depend on which
-/// of the two rules fires first.
-const PLACEHOLDER_LEN: usize = 68;
+/// Bytes of the unique sentinel carried MID-element by [`overflow_element`].
+/// Wide enough that an unrelated byte run cannot spell it, short enough to scan
+/// for cheaply.
+const SENTINEL_LEN: usize = 68;
 
 /// A route element that parses, used as the positive control. Underscore-broken,
 /// every run short — the shape a real declaration has.
 const CONTROL_NAME: &str = "SYNTHETIC_DISK_CONTROL";
 
 /// Byte-offset of `needle` in `hay`. Naive whole-buffer scan: a line/UTF-8 reader
-/// would skip freelist + overflow-page residue, which is exactly where a written
-/// then deleted element survives.
+/// would skip binary page residue, and a written element lands in pages no such
+/// reader visits.
 fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
@@ -59,14 +65,14 @@ struct ArtifactScan {
     size: Option<usize>,
 }
 
-/// Reads all four artifacts whole and reports placeholder/control presence.
-fn scan_artifacts(dir: &Path, placeholder: &str) -> Vec<ArtifactScan> {
+/// Reads all four artifacts whole and reports sentinel/control presence.
+fn scan_artifacts(dir: &Path, sentinel: &str) -> Vec<ArtifactScan> {
     ARTIFACTS
         .into_iter()
         .map(|name| match std::fs::read(dir.join(name)) {
             Ok(bytes) => ArtifactScan {
                 name,
-                placeholder: find_bytes(&bytes, placeholder.as_bytes()).is_some(),
+                placeholder: find_bytes(&bytes, sentinel.as_bytes()).is_some(),
                 control: find_bytes(&bytes, CONTROL_NAME.as_bytes()).is_some(),
                 size: Some(bytes.len()),
             },
@@ -98,26 +104,37 @@ fn render(scans: &[ArtifactScan]) -> String {
         .join(" | ")
 }
 
-/// A unique-per-run, credential-SHAPED, credential-FREE placeholder of exactly
-/// [`PLACEHOLDER_LEN`] bytes. Uniqueness is dep-free (`uuid` is not a
-/// dependency) and matters because a fixed literal could be matched by an
-/// unrelated byte run and turn a leak into a pass.
-fn placeholder() -> String {
+/// A unique-per-run, credential-SHAPED, credential-FREE sentinel of exactly
+/// [`SENTINEL_LEN`] bytes. Uniqueness is dep-free (`uuid` is not a dependency)
+/// and matters because a fixed literal could be matched by an unrelated byte run
+/// and turn a leak into a pass.
+fn sentinel() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock >= epoch")
         .as_nanos();
     let mut s = format!("SYNTHETICPLACEHOLDERNOTAVARIABLENAME{nanos}");
-    while s.len() < PLACEHOLDER_LEN {
+    while s.len() < SENTINEL_LEN {
         s.push('X');
     }
-    s.truncate(PLACEHOLDER_LEN);
-    assert_eq!(s.len(), PLACEHOLDER_LEN, "placeholder width is the fixture");
+    s.truncate(SENTINEL_LEN);
+    assert_eq!(s.len(), SENTINEL_LEN, "sentinel width is the fixture");
     s
 }
 
-/// Effective `PRAGMA journal_mode`, read on its OWN connection AFTER the scans so
-/// the probe cannot create the very sidecars it would be measuring.
+/// The refused element: ≥100 KB with `sentinel` embedded MID-element, so it
+/// cannot sit in whatever page a scrub happens to touch — 50 000 filler bytes
+/// each side push it into overflow pages. A short fixture passes for the wrong
+/// reason. Mirrors `tests/secret_on_disk.rs` `overflow_value`.
+fn overflow_element(sentinel: &str) -> String {
+    let filler = "f".repeat(50_000);
+    format!("{filler}{sentinel}{filler}")
+}
+
+/// Effective `PRAGMA journal_mode`, read on a FRESH connection AFTER the scans so
+/// the probe cannot create the very sidecars it would be measuring. The mode is
+/// per-connection for every mode but WAL, which alone persists in the file
+/// header — so this reads the header, never the writing connection's mode.
 async fn journal_mode(path: &Utf8PathBuf) -> String {
     let db = libsql::Builder::new_local(path.as_std_path())
         .build()
@@ -156,7 +173,8 @@ fn route(agent_type: &str, env_names: Vec<String>) -> AgentRouteRow {
 /// credited to a different database than the one the refusal was scanned in.
 #[tokio::test]
 async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
-    let pasted = placeholder();
+    let pasted = sentinel();
+    let element = overflow_element(&pasted);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
@@ -166,13 +184,23 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
         .await
         .expect("seed referents");
 
-    let err = db
-        .routes_set(&route(
-            "enricher",
-            vec![CONTROL_NAME.to_owned(), pasted.clone()],
-        ))
-        .await
-        .expect_err("a non-name element must be refused");
+    // Held, not unwrapped: a screen that stopped running makes the call SUCCEED,
+    // and asserting its shape first would kill the test at setup and never reach
+    // the byte claim. The bytes are the oracle, so they are asserted first.
+    let outcome = db
+        .routes_set(&route("enricher", vec![CONTROL_NAME.to_owned(), element]))
+        .await;
+
+    drop(db); // close BEFORE the scan: pending journal state must be settled.
+
+    let refused = scan_artifacts(dir.path(), &pasted);
+    let refused_rendered = render(&refused);
+    assert!(
+        !refused.iter().any(|s| s.placeholder),
+        "refused element reached disk: {refused_rendered}"
+    );
+
+    let err = outcome.expect_err("a non-name element must be refused");
     assert!(
         matches!(
             err,
@@ -183,15 +211,6 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
             }
         ),
         "refusal must name the column and the offending position: {err:?}"
-    );
-
-    drop(db); // close BEFORE the scan: pending journal state must be settled.
-
-    let refused = scan_artifacts(dir.path(), &pasted);
-    let refused_rendered = render(&refused);
-    assert!(
-        !refused.iter().any(|s| s.placeholder),
-        "refused element reached disk: {refused_rendered}"
     );
 
     // The control enters through the SAME write door, so a search that finds it
@@ -215,7 +234,9 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
 
     // Co-located with the scan on purpose: a switch to WAL would relocate bytes
     // into sidecars, and a stale artifact list would turn "not found" into a
-    // vacuous pass. Re-audit ARTIFACTS before changing this expectation.
+    // vacuous pass. WAL is the one mode the file header records, so this bounds
+    // the header only — a writer-side switch to memory/off/truncate/persist is
+    // per-connection and invisible here. Re-audit ARTIFACTS before changing it.
     assert_eq!(
         journal_mode(&path).await,
         "delete",
