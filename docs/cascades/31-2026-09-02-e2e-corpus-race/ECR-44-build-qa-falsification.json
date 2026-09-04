@@ -1,0 +1,35 @@
+{
+  "id": "ECR-44-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for ECR-44",
+  "objective": "Grade ECR-44: the pattern table test reads the live constant, covers every caught and declared-missed spelling by name, reddens under the two mutants, and the docstring cites it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-44"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-44's acceptance is met. REFUTING OBSERVATION: a spelling the docstring claims that the table does not assert, or a mutant the table does not catch."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-44",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

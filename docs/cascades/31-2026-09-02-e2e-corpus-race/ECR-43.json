@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:58:27Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (executed 5/4/0 on the live devserver; miss list derived), falsification REFUTED (self-recorded by the lens -- conduct note; content byte-verified against its own citations). MAJOR-1: the withSource option axis has no positive control -- an early return when withSource is true stays GREEN everywhere (settings-models.spec.ts asserts subtractively). MAJOR-2: the ranging lock has no positive control -- deleting \\s* from the pattern leaves the lock green because no in-tree file spells a wrapped registration. Work KEPT (f7397732). Successors: ECR-44 (pattern table test: constant fixture strings, caught and missed rows, red under a narrowed pattern) then ECR-45 (withSource positive control), serial on console-errors.spec.ts."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

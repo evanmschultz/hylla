@@ -1,0 +1,40 @@
+{
+  "id": "ECR-44",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The registration pattern has a positive control over constant fixtures for every caught and missed spelling",
+  "objective": "SUCCESSOR TO ECR-43 (split; falsification MAJOR-2). app/tests/e2e/console-errors.spec.ts ONLY. Add a test in the same file, e.g. 'the registration pattern matches every spelling its docstring claims and none it declares missed', that applies LISTENER_REGISTRATION (the live constant, not a copy) to constant fixture strings: CAUGHT rows -- double-quoted, single-quoted, newline after the paren (wrapped), plain backtick template, receiver split onto its own line, once/addListener/prependListener/prependOnceListener; MISSED rows -- the nine declared misses (computed name, page[\"on\"], .call, Reflect.apply, concatenation, substitution template, waitForEvent, comment between ( and channel, whitespace before paren). Each row asserts match/no-match by name so a red names the spelling. Also cover the line-derivation helper: a wrapped registration reports the opening-call line (extract the file:line mapping into a pure function over (text, index) if needed -- TS, test-file scope only). The declared-miss list in the docstring (~:41-51) then cites this test in-sentence instead of standing alone. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "ECR-43"
+  ],
+  "paths": [
+    "app/tests/e2e/console-errors.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: MUTANT (builder-executed, restored byte-identical): delete \\s* from LISTENER_REGISTRATION -> the new test goes RED naming the wrapped and receiver-split rows, and the existing lock stays GREEN (proving ECR-43's MAJOR-2); a second mutant adding waitForEvent to the alternation -> RED naming that missed row (a declared miss that becomes caught is a false docstring). REFUTING OBSERVATION: either mutant leaves the new test green.",
+    "GUARD, may only say NO: the test reads the live LISTENER_REGISTRATION constant (no copied regex literal in the test body); env -C app pnpm check-types exit 0; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts exit 0 with the count grown by the new test x3 projects; the docstring miss list names the test in-sentence. REFUTING OBSERVATION: a copied regex, a type error, or an unnamed list."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 10,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts (three projects; both mutants then restore). SERIALIZER: holds the single Playwright slot (port 4952); serial with ECR-45 on the same file."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

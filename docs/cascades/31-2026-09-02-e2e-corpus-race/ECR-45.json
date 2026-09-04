@@ -1,0 +1,41 @@
+{
+  "id": "ECR-45",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The withSource option has a positive control that reddens when the console branch is skipped",
+  "objective": "SUCCESSOR TO ECR-43 (split; falsification MAJOR-1). app/tests/e2e/console-errors.spec.ts (and console-collectors.ts docstrings only if a sentence must be scoped). Add a control: collect with withSource true (collectConsoleErrors or collectBrowserErrors with { withSource: true }), provoke a page-evaluated console.error(marker), and assert the captured entry carries a source prefix ending in ': ' before the marker (the location url or '<console>'). Then scope console-collectors.ts ~:15-17 and the ConsoleCollectorOptions docstring (~:24-28) so the controls' coverage of the option axis is stated by name. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-44"
+  ],
+  "paths": [
+    "app/tests/e2e/console-errors.spec.ts",
+    "app/tests/e2e/console-collectors.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: MUTANT (builder-executed, restored): make attachConsole return early when withSource is true -> the new control RED by name, three projects; the two existing controls stay GREEN (proving ECR-43's MAJOR-1 was real). REFUTING OBSERVATION: the mutant leaving the suite green.",
+    "GUARD, may only say NO: env -C app pnpm check-types exit 0; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts exit 0 with the count grown by one test x3; settings-models.spec.ts untouched; every universal in touched docstrings names its control in-sentence. REFUTING OBSERVATION: a type error, a touched consumer spec, or an unanchored universal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 25,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts (three projects; mutant then restore). SERIALIZER: Playwright slot; after ECR-44 (same file)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
