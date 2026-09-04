@@ -683,6 +683,10 @@ pub(crate) enum ClobberRemedy {
     /// and cannot ingest; its grounding anchors are stale the moment an overlay
     /// lands, so the only sound retry is a fresh context.
     EnrichmentSubmit,
+    /// An agent submitting a concept body. It holds no session authority, cannot
+    /// ingest, and asked for no enrichment context to re-request — its identity
+    /// simply moved under it, so waiting out the session is its only move.
+    ConceptSubmit,
 }
 
 impl std::fmt::Display for ClobberRemedy {
@@ -696,6 +700,10 @@ impl std::fmt::Display for ClobberRemedy {
             Self::EnrichmentSubmit => f.write_str(
                 "re-request enrichment context once the GDD session has promoted, then resubmit \
                  against the fresh anchors",
+            ),
+            Self::ConceptSubmit => f.write_str(
+                "resubmit this concept once the GDD session on the artifact has promoted or been \
+                 abandoned",
             ),
         }
     }
@@ -2417,14 +2425,12 @@ async fn cas_gate(
                         .to_string(),
                 });
             };
-            if is_gdd_working_band(Snapshot::new(version_start)) {
-                return Err(LibsqlError::CasDrift {
-                    id: expect.node_id.clone(),
-                    detail: format!(
-                        "open row version_start {version_start} is a GDD working band (live edit session)"
-                    ),
-                });
-            }
+            reject_working_clobber(
+                expect.node_id.as_str(),
+                version_start,
+                "concept content submit",
+                ClobberRemedy::ConceptSubmit,
+            )?;
             if version_start != expect.expected_version_start.value() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
@@ -8087,6 +8093,54 @@ mod tests {
         assert!(
             rendered.contains("the grounding frontier is mid-edit"),
             "the leading sentence must state the real fault, got {rendered}"
+        );
+    }
+
+    /// The concept submitter owns neither the GDD session nor an enrichment
+    /// context request, so both of the older remedies name authority it does
+    /// not hold. The only move it has is to come back once the session settles,
+    /// and it learns that only if this site renders its own remedy. Driven
+    /// through the production `apply_cas` surface over embedded libsql.
+    #[tokio::test]
+    async fn concept_submit_over_a_working_open_row_states_the_resubmit_remedy() {
+        let storage = store().await;
+        let mut live = initialize_node(" \n");
+        live.version =
+            SnapshotWindow::open(Snapshot::new(Snapshot::committed(1).unwrap().value() + 5));
+        storage
+            .seed_raw(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![live],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed the concept identity into a live GDD working band");
+
+        let rendered = storage
+            .apply_cas(
+                initialize_changeset("grounded concept body"),
+                initialize_expectation(InitializeContentExpected::Blank),
+            )
+            .await
+            .expect_err("a concept submit over a live working open row must be rejected")
+            .to_string();
+
+        assert!(
+            rendered.contains("To proceed:"),
+            "a concept-submit refusal must name a remedy like every other working-band refusal, \
+             got {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "resubmit this concept once the GDD session on the artifact has promoted or been \
+                 abandoned"
+            ),
+            "the remedy must be the submitting agent's own, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("re-ingest"),
+            "this agent cannot ingest, so the remedy must not ask it to, got {rendered}"
         );
     }
 
