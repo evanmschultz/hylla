@@ -42,9 +42,11 @@ pub struct Violation {
 /// swept COUNT, and a sweep that read NOTHING is refused rather than reported
 /// green — a gate that scanned no manifests has proved nothing about them.
 ///
-/// That floor is NON-EMPTY only. That the swept set equals every manifest git
-/// tracks is asserted in the TEST tier, which both gates run — production here
-/// takes no dependency on a git index that a working tree may lag.
+/// That floor is NON-EMPTY only. That every manifest git TRACKS is swept is
+/// asserted in the TEST tier, which both gates run — production here takes no
+/// dependency on a git index that a working tree may lag. That assertion is a
+/// SUBSET one: a swept manifest git does not track is reported, never asserted,
+/// per `every_tracked_manifest_is_swept`.
 pub fn check(workspace_root: &Path) -> Result<()> {
     let manifests = manifests(workspace_root)?;
     anyhow::ensure!(
@@ -129,8 +131,8 @@ fn manifests(workspace_root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The one predicate deciding what is a manifest, so the walk above and the
-/// tracked-side filter in `the_swept_set_equals_every_tracked_manifest` compare
-/// under the same rule rather than two spellings of it.
+/// tracked-side filter in `every_tracked_manifest_is_swept` compare under the
+/// same rule rather than two spellings of it.
 fn is_manifest(path: &Path) -> bool {
     path.file_name() == Some(std::ffi::OsStr::new("Cargo.toml"))
 }
@@ -166,9 +168,10 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
     let mut feature_key: Option<String> = None;
     // Bracket depth of a `features = [` value a previous line left open.
     let mut open_features = 0i32;
-    // The dotted key of the line that left that array open. A continuation line
-    // carries no key of its own, so without this a headerless
-    // `dependencies.foo = { features = [` names no table and stays silent.
+    // The dotted key of the line that left that array open, so a headerless
+    // `dependencies.foo = { features = [` still names its table on the line
+    // that holds the element — see
+    // `flags_a_headerless_dotted_dependency_across_a_multiline_array`.
     let mut open_key: Option<Vec<String>> = None;
     for (idx, raw) in content.lines().enumerate() {
         let line = strip_comment(raw);
@@ -190,11 +193,16 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         // if every line advances it.
         let was_open = open_features > 0;
         let dep_values = feature_values(line, &mut open_features);
-        if open_features <= 0 {
-            open_key = None;
-        } else if !was_open {
+        if !was_open && open_features > 0 {
             open_key = line_key.clone();
         }
+        // While the array stays open, the key of the line that OPENED it owns
+        // every line inside it. A line inside one may still carry a key of its
+        // own — closing the array and starting a further field puts a
+        // top-level `=` on it, and `dotted_key` then reads the element plus the
+        // `]` as the key — so the carried key must win, not merely fill in.
+        // See `flags_a_headerless_dotted_dependency_closing_with_a_trailing_field`.
+        let section_key = if was_open { &open_key } else { &line_key };
 
         let section = match feature_key.as_deref() {
             // The same-name passthrough IS the declaration of the feature;
@@ -203,7 +211,7 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
                 && feature_key_values(line).into_iter().any(names_feature))
             .then(|| features_section(header.as_ref())),
             None if dep_values.into_iter().any(names_feature) => {
-                production_section(header.as_ref(), line_key.as_deref().or(open_key.as_deref()))
+                production_section(header.as_ref(), section_key.as_deref())
             }
             None => None,
         };
@@ -236,8 +244,9 @@ fn parse_header(trimmed: &str) -> Option<Header> {
 /// The production dependency table a line belongs to, if any. A DOTTED key
 /// carries its own table path (`dependencies.x = …` before any header names
 /// the table a `[dependencies]` header would), so it is appended before the
-/// classification. `key` is the line's own dotted key, or — on a continuation
-/// line, which has none — the key of the line that opened the array.
+/// classification. `key` is the line's own dotted key, or — while a
+/// `features = [` array left open by an earlier line is still open — the key of
+/// the line that opened it.
 fn production_section(header: Option<&Header>, key: Option<&[String]>) -> Option<String> {
     let mut parts: Vec<String> = header.map(|h| h.parts.clone()).unwrap_or_default();
     let named_by_header = kind_of(&parts).is_some();
@@ -293,8 +302,11 @@ fn kind_of(parts: &[String]) -> Option<&str> {
     })
 }
 
-/// The dotted key path left of a line's first top-level `=`, unquoted. `None`
-/// on a continuation line, which carries no key of its own.
+/// The dotted key path left of a line's first top-level `=`, unquoted, or
+/// `None` where the line holds no such `=`. It is only a KEY where the line
+/// starts one: inside an array a closing `]` drives [`top_level_eq`]'s depth
+/// negative, so a further field after it yields the element and the bracket —
+/// which is why the caller prefers the carried key while an array is open.
 fn dotted_key(line: &str) -> Option<Vec<String>> {
     let eq = top_level_eq(line)?;
     let key = line[..eq].trim();
@@ -370,8 +382,8 @@ fn names_feature(s: &str) -> bool {
 }
 
 /// The elements a `[features]` key declares: every quoted string RIGHT of the
-/// key, so a key spelling the feature is not read as its own enable. A
-/// continuation line carries no key, so all of it is value.
+/// key, so a key spelling the feature is not read as its own enable. A line
+/// holding no top-level `=` is all value.
 fn feature_key_values(line: &str) -> Vec<&str> {
     match top_level_eq(line) {
         Some(eq) => quoted_strings(&line[eq + 1..]),
@@ -923,6 +935,45 @@ mod tests {
         assert!(sweep(dir.path()).is_empty());
     }
 
+    /// The element and the CLOSING bracket may share a line with a further
+    /// field, and then the continuation line does carry a `top_level_eq`: the
+    /// `]` drives [`top_level_eq`]'s depth negative, so `package =` reads as a
+    /// top-level separator and [`dotted_key`] returns the element plus the
+    /// bracket as a key. That garbage must lose to the key carried across the
+    /// open array, or a headerless entry names no table and stays silent.
+    #[test]
+    fn flags_a_headerless_dotted_dependency_closing_with_a_trailing_field() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "dependencies.foo = { features = [\n    \"test-doubles\" ], package = \"bar\" }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// The headered spelling of that same shape: here the header alone names
+    /// the table, so this one stands whichever key wins — it is the control
+    /// telling a key-selection defect apart from a bracket-depth one.
+    #[test]
+    fn flags_a_headered_dependency_closing_with_a_trailing_field() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { features = [\n    \"test-doubles\" ], package = \"bar\" }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
     /// `features` must be the WHOLE key: `-` is a bare-key character in
     /// [`is_key_char`], so `x-features` is ONE token and opens no list. Drop the
     /// `-` there and this line flags.
@@ -1106,7 +1157,7 @@ mod tests {
     /// defect, and is state this test does not own, so extras are PRINTED and
     /// never asserted.
     #[test]
-    fn the_swept_set_equals_every_tracked_manifest() {
+    fn every_tracked_manifest_is_swept() {
         let root = repo_root();
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -1136,7 +1187,9 @@ mod tests {
         let missed: Vec<&PathBuf> = tracked.iter().filter(|p| !swept.contains(p)).collect();
         assert!(
             missed.is_empty(),
-            "tracked manifests the walk never returned: {missed:?}"
+            "tracked manifests the walk never returned: {missed:?} — either the walk has a hole, \
+             or one of these is tracked yet absent from the working tree (deleted, not staged), \
+             or one sits under a SKIPPED_DIRS subtree ({SKIPPED_DIRS:?}) and is force-tracked"
         );
 
         let extra: Vec<&PathBuf> = swept.iter().filter(|p| !tracked.contains(p)).collect();
