@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-49",
   "objective": "Grade the shape-vs-origin correction, the dev-server bounds and the uniform project rule against bytes.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-49"
