@@ -46,6 +46,11 @@
       "ts": "2026-09-04T01:17:04Z",
       "author": "orchestrator",
       "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED on the objective -- the control is an eighth private copy and cannot see the seven collectors it was minted to control, because they are copies with no shared helper; the plan's 'rewrite no consumer' guard made the objective unachievable (planner defect, mine). RULING: the surveyed finding REMAINS OPEN. Work KEPT as a SHAPE control. Successor ECR-38 extracts one shared collector module, repoints every copy, and makes this control exercise the shared helpers; it also fixes the false-guarantee docstring, the section-8 line, the 62-line count and the per-project skip."
+    },
+    {
+      "ts": "2026-09-04T01:18:42Z",
+      "author": "orchestrator",
+      "body": "GATE RED AT HEAD CAUSED HERE: settled-summary.spec.ts:532 'ledger covers the spec directory' fails on all three projects since 9fd2da74 because console-errors.spec.ts has no LEDGER disposition. The builder's validation_plan (mine) ran the new spec and the six collector specs but not the suite-wide ledger spec. Repaired by ECR-39. Rule for every new e2e spec: run settled-summary.spec.ts too."
     }
   ],
   "outcome": {

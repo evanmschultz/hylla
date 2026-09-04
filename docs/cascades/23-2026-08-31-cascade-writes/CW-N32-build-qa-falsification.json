@@ -7,7 +7,7 @@
   "lens": null,
   "title": "qa-falsification lens on CW-N32",
   "objective": "FALSIFICATION LENS on CW-N32. ATTACK TO REFUTE. The droplet claims a prose repair with no behaviour change, so hunt BOTH failure directions. FIRST, a behaviour change hiding in a comment-only claim: diff the file and prove every changed line is a docstring or comment line, and that the record suite count is unchanged - a count that moved means the droplet touched what it was forbidden to touch. SECOND, an incomplete repair: rg the whole file for a person name, a round number, a date, a measurement narrative and a restatement of the correction itself, and read every docstring the droplet did NOT touch as well - a sweep that stops at the two passages the record names has graded the record rather than the file. THIRD, the honest-loss direction: if the justification went out with the history, the file now carries an unexplained constant and that is a worse defect than the one repaired. Mutate only copies under a uniquely-named subdirectory of /private/tmp/hylla-gate and never mutate the repository.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N32"

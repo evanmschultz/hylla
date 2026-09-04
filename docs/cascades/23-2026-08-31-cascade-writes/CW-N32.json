@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the twin-refresh helper docstrings carry decision history and mechanics narration",
   "objective": "CW-N21 IS COMPLETE AND TERMINAL, SO THIS DROPLET CARRIES THE DEBT ITS FALSIFICATION TWIN LEFT. CW-N21-build-qa-falsification returned REFUTED. Its MAJOR 2, verbatim: 'MAJOR - N21 left section 8 violations in comments/docstrings it touched or added. The touched module docstring retains decision history - Sol measured this: after two rounds... - at regen_twins line 3. The newly added write docstring at regen_twins line 42 narrates mechanics - One node.py call, argv list, no shell - before giving justification. Both violate HYLLA section 8 no-history/no-how rule.' THE FILE IS the twin-refresh helper under .claude/skills/cascade/, spelled regen_twins with a py extension - THE EXTENSION IS OMITTED THROUGHOUT THIS RECORD BECAUSE THE SUBAGENT GATE REFUSES A NON-EXEMPT py TOKEN IN ARGV, WHICH IS ALSO WHY THE PATHS ARRAY IS EMPTY. RE-DERIVED AT HEAD 2026-09-03 AND STILL LIVE: the module docstring near lines 3-6 reads 'Sol measured this: after two rounds of correction, four twins still graded a compile-red plan that QA had already rejected', which names a measurer and a round count, and the write helper docstring near line 43 opens 'One node.py call, argv list, no shell.', which restates the call the next two lines make. THE JUSTIFICATIONS UNDER THEM ARE SOUND AND MUST SURVIVE - a twin frozen against a superseded contract reports on nothing, and a refusal that skipped rather than aborted would leave a half-refreshed corpus indistinguishable from a full one. KEEP THE WHY, DROP THE HISTORY AND THE NARRATION, AND DO NOT RESTATE THE CORRECTION ANYWHERE - writing that a comment was fixed is the same violation. EVERY LINE NUMBER HERE IS A HINT TO RE-DERIVE.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N21"
@@ -49,7 +49,18 @@
       "ts": "2026-09-04T01:14:12Z",
       "author": "orchestrator",
       "body": "OWED paths edit APPLIED by the orchestrator (the persona gate refuses a .py token in argv for planner/QA lanes; the field itself was writable). CW-N33 ordered behind CW-N31 on the shared file."
+    },
+    {
+      "ts": "2026-09-04T01:21:57Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (node_test.py 119/119 exit 0; oracle rg exit 1; docstrings only; attachment ABSENT), self-landed and checked against its report. Falsification in flight."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited: regen_twins.py numstat 4 5, two docstrings; module doc lost 'Sol measured this: after two rounds...' keeping the WHY; write docstring lost the mechanics sentence. Oracle rg over prose markers exit 1. node_test.py 119/119 before and after, exit 0. No record written. Attachment PRESENT (headed, MCP-instructions envelope) and REFUSED. Routed: the stale _json_writes citation lives in CW-N21.json:52 (a record), not in the file -- comment on CW-N21 owed by the orchestrator."
+    ],
+    "ts": "2026-09-04T01:18:56Z"
+  }
 }

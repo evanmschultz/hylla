@@ -1,0 +1,38 @@
+{
+  "id": "MV-R2b-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MV-R2b build-QA falsification",
+  "objective": "Grade MV-R2b's three record edits against crates/hylla-ingest bytes and the MV-B4-e1/e2 records: e2's proof-r2 twin now carries e2's five clauses; clause 4's enumeration matches the stated rg plus the fn pipeline helper; clause 2 carries no unfalsifiable count refuter; e1 byte-unchanged. No cargo.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2b"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-proof-r2.json"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the record's oracle rg; rg -n 'IngestPipeline(::<[^>]*>)?::new' crates/hylla-ingest; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

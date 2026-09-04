@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The settled-summary header's opening universal names only the regexes the selection admits",
   "objective": "SUCCESSOR TO ECR-35 (both lenses supported; this is the falsification's F1). ONE SENTENCE. app/tests/e2e/settled-summary.spec.ts header docblock near :7-8 (RE-DERIVE) reads 'Locks the readiness bound on every regex in this tree that reads the settled summary's readiness term.' Counterexample at HEAD: app/tests/e2e/readiness-bound-lock.ts near :29 TRAILING_TERM = /^renderer:\\s*ready(?![\\w-])/ reads the term and is never bound -- readsReadiness (settled-summary.spec.ts near :435-438) is false for it (caret vs a summary starting 'nodes:'), so it never enters the readiness set and violations never runs on it; LEDGER near :174-177 already calls it 'a readiness literal the bound check cannot reach'. Rewrite the sentence so its universal ranges over what the behavioural selection admits, e.g. 'Locks the readiness bound on every regex in this tree that the behavioural selection admits; a literal it rejects is denied its discount and declared, never bound.' Then sweep the header for any other universal the TRAILING_TERM class contradicts. TSDoc rule: why not how, no history. No code lines change. Report the shell-I/O attachment PRESENT or ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-35"
@@ -36,5 +36,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: settled-summary.spec.ts numstat 3 2, header :7-9 now 'Locks the readiness bound on every regex in this tree that the behavioural selection admits; a literal it rejects is denied its discount and declared, never bound.'; whole-header sweep found no other universal the TRAILING_TERM class contradicts. check-types exit 0; pnpm lint exit 0 (pre-existing kanban warning). Attachment PRESENT (headed, MCP-instructions envelope) and REFUSED.",
+      "playwright settled-summary.spec.ts exit 1: 48 passed 3 failed -- ONE test in all three projects, ':532 settled-summary ledger covers the spec directory', Array [console-errors.spec.ts]: a spec on disk with no LEDGER disposition. PRE-EXISTING AT HEAD, introduced by commit 9fd2da74 (ECR-POSCTL-CONSOLE), byte-verified (git show b3860bc5 rg -c console-errors = 0). The ECR-POSCTL-CONSOLE builder ran its own spec and the six collector specs, never settled-summary: a gap in that droplet's validation_plan, mine. Adding the LEDGER row is a code line outside this comment-only droplet's guard; minted as ECR-39. Both readiness-bound-lock cases carrying the counterexample this droplet closes PASS."
+    ],
+    "ts": "2026-09-04T01:18:42Z"
+  }
 }

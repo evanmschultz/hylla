@@ -1,0 +1,40 @@
+{
+  "id": "ECR-39",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "console-errors.spec.ts has a LEDGER disposition, so the ledger test is green at HEAD",
+  "objective": "GATE RED AT HEAD (introduced by 9fd2da74, found by ECR-37's run): app/tests/e2e/settled-summary.spec.ts near :532 'settled-summary ledger covers the spec directory' fails on all three projects with Array [console-errors.spec.ts] -- a spec on disk with no LEDGER entry. Read the LEDGER (near :159-187) and its disposition vocabulary (the header :33-38 explains totality; existing rows show the shapes, e.g. claimant(...) for specs spelling readiness words, and the not-readiness disposition for specs that do not). Read app/tests/e2e/console-errors.spec.ts and decide its disposition from its bytes: it spells no readiness literal (verify with the spec's own tokenizer rules), so it takes the same disposition as other non-readiness specs. Add exactly ONE LEDGER row. No other change. Report the attachment PRESENT/ABSENT.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "ECR-37"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: env -C app pnpm exec playwright test tests/e2e/settled-summary.spec.ts passes 51/51 across the three projects, the ':532 ledger covers the spec directory' test by name included. REFUTING OBSERVATION: that test red, or any other settled-summary test newly red.",
+    "GUARD, may only say NO: git diff --numstat shows only settled-summary.spec.ts with ONE added line inside the LEDGER. REFUTING OBSERVATION: any other file, or a change outside the LEDGER."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 1,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/settled-summary.spec.ts (three projects, full counts, ONE Playwright agent at a time, port 4952)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

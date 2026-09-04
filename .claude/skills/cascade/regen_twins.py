@@ -1,9 +1,8 @@
 """Regenerate every QA twin's graded contract from its target's CURRENT record.
 
-A twin authored at mint time and never refreshed grades the plan as it was, not as it is. Sol
-measured this: after two rounds of correction, four twins still graded a compile-red plan that
-QA had already rejected. The twin is the instrument; an instrument frozen against a superseded
-contract reports on nothing.
+A twin authored at mint time and never refreshed grades the plan as it was, not as it is. The
+twin is the instrument, and an instrument frozen against a superseded contract reports on
+nothing.
 
 A refresh is a field repair like any other, so it goes through node.py. Writing the record here
 would put a bulk rewrite past the settable set, the write-once outcome, the transition table and
@@ -40,7 +39,7 @@ FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuou
 
 
 def write(nid: str, verb: str, *rest: str) -> None:
-    """One node.py call, argv list, no shell. A refusal ABORTS rather than skipping a twin.
+    """A refusal ABORTS rather than skipping a twin.
 
     Continuing past one would leave the corpus half-refreshed with an OK line printed over it,
     and a partially regraded twin set is indistinguishable from a fully regraded one.

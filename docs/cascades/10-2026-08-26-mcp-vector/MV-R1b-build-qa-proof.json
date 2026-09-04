@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "MV-R1b build-QA proof",
   "objective": "Grade MV-R1b against its record; falsification constructs further manifest shapes (see MV-R1-build-qa-falsification's evidence for the seven already tried) and confirms the ci.yml step form.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1b"

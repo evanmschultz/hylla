@@ -4,8 +4,9 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 /**
- * Locks the readiness bound on every regex in this tree that reads the settled
- * summary's readiness term.
+ * Locks the readiness bound on every regex in this tree that the behavioural
+ * selection admits; a literal it rejects is denied its discount and declared,
+ * never bound.
  *
  * The bound is invisible to the browser tier: the component emits only two
  * readiness literals, so a summary reading `renderer: readying` never occurs at

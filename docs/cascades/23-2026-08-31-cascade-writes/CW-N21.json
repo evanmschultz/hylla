@@ -47,6 +47,11 @@
       "ts": "2026-09-03T00:45:00Z",
       "author": "planner",
       "body": "SPLIT RECORDED, DL-213: this node is complete while BOTH its build-QA twins returned REFUTED. One lens refuting IS the verdict, so complete overstates the grade. Status stays complete because outcome and status are write-once and terminal, and the work is KEPT - the seam closure itself is supported at 119 of 119. THREE THINGS THE TWINS LEFT, AND WHERE EACH NOW LIVES. ONE, the section 8 violations in the twin-refresh helper docstrings - a module docstring naming a measurer and a round count, and a write helper docstring restating the call the next lines make - are LIVE AT HEAD and are owned by SUCCESSOR CW-N32. TWO, this node outcome evidence calls the shipped check an ORACLE while the check own docstring says GUARD, NOT AN ORACLE and explains that a tree holding no second writer at all satisfies it. THE RECORD IS CORRECTED HERE because outcome is write-once: the sweep over the directory beside node.py is a GUARD, it can only say NO, and green reports only that nothing was found. The missing half, a committed case in which a planted second writer MUST redden, is owned by SUCCESSOR CW-N33. THREE, the scan shape this evidence describes no longer exists - there is no function of that name at HEAD and no payload pattern matching a serializer call. The surviving pass is the record-writes pass whose own docstring records why the payload shape failed: it follows THE DESTINATION, NEVER THE PAYLOAD. The blind spot this node evidence claims for its narrower implementation was separately closed by CW-N24, which added return-path taint and made the open call mode-aware."
+    },
+    {
+      "ts": "2026-09-04T01:18:56Z",
+      "author": "orchestrator",
+      "body": "STALE CITATION IN THIS RECORD (write-once outcome): evidence entry 3 names _json_writes; rg over .claude/skills/cascade = zero hits, the surviving pass is _record_writes at node_test.py:1418 (called :1517). Corrected here; the successor droplets CW-N32 (prose) and CW-N33 (positive control) carry the live work."
     }
   ],
   "outcome": {

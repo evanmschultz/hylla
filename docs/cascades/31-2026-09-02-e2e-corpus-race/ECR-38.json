@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "ECR-POSCTL-CONSOLE",
-    "ECR-37"
+    "ECR-37",
+    "ECR-39"
   ],
   "paths": [
     "app/tests/e2e/console-collectors.ts",

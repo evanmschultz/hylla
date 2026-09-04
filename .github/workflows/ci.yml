@@ -54,9 +54,11 @@ env:
     CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
-    # Lint tier: env-guard + fmt + clippy (deny warnings). Debug build graph only.
+    # Lint tier: the static guards + fmt + clippy (deny warnings). Debug build
+    # graph only. The guards run here, not only in `cargo xtask ci`, because
+    # nothing on the push path invokes that aggregate command.
     lint:
-        name: lint (env-guard · fmt · clippy)
+        name: lint (guards · fmt · clippy)
         runs-on: ubuntu-latest
         timeout-minutes: 45
         steps:
@@ -87,6 +89,9 @@ jobs:
 
             - name: env-guard
               run: cargo run -p xtask -- env-guard
+
+            - name: test-doubles-guard
+              run: cargo run -p xtask -- test-doubles-guard
 
             - name: cargo fmt --check
               run: cargo fmt --all -- --check
