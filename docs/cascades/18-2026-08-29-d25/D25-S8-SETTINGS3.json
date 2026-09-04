@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:08:37Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA COMPLETE: both lenses SUPPORTED -- the settings prose chain (ARGV -> ARGV2 -> ARGV3 -> S8-SETTINGS -> S8-SETTINGS2 -> S8-SETTINGS3) closes on the delete-only round. Residuals deliberately NOT minted as an eighth prose round: the harness.rs:541 orphaned 'OWED' antecedent and the pre-existing crash-model claim at migrate.rs:600-609 go to RM24's sweep (docs/DEFERRED.md) with this comment as the pointer. D25-R1 is unblocked."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
