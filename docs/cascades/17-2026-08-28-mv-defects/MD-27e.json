@@ -45,5 +45,28 @@
       "ORACLE MET, orchestrator re-verified (storage-libsql 419/419, 418 -> 419; clippy 0; fmt 0; workspace check --all-targets --all-features 0; numstat 62/8 apply.rs only; section 8 filter empty). ClobberRemedy::ConceptSubmit (~:689) with exactly one new Display arm (~:704: resubmit this concept once the GDD session on the artifact has promoted or been abandoned); cas_gate's CasIntent::InitializeContent live-open-row refusal (re-derived at ~:2420-2433, the ~:2393 hint was stale) now routes through reject_working_clobber(node_id, version_start, concept content submit, ConceptSubmit). Oracle concept_submit_over_a_working_open_row_states_the_resubmit_remedy (~:8105) drives production apply_cas over embedded libsql with the concept identity seeded open in the GDD working band and asserts To proceed: plus the ConceptSubmit remedy and no re-ingest. RED first (the old remedy-less CAS drift text), GREEN after. FALSIFIER (Ingest at that site): only the new test RED on the re-ingest clause while the MD-27, MD-27b, MD-27d tests stayed green; restored. Attachment PRESENT, REFUSED; no denied calls. DECLARED RESIDUALS: the shared clobber sentence says 'close' where the Blank heal path is an in-place row update (destructive property identical); hylla-test-support tests/self_test.rs still hard-codes old remedy-less detail strings for the InMemoryStorage double (carried from MD-27d)."
     ],
     "ts": "2026-09-04T23:05:07Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:40:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 55a501a9 numstat 62/8 on apply.rs alone: test hunk at 8096 is a pure insertion of 48 lines, so prod added = 62 - 48 = 14 (variant doc 686-689, Display arm 704-707, call site 2428-2433) with 8 prod lines removed (the old inline working-band CasDrift). prod_symbols 0: no new fn or type; the new ClobberRemedy::ConceptSubmit is an enum variant, not counted as a symbol under the planner basis.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 14,
+        "test_loc": 48,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 48
+        }
+      }
+    }
+  ]
 }
