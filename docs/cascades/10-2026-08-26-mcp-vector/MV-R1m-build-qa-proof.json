@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1m-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R1m",
+  "objective": "Grade MV-R1m by ranging over EVERY module-doc sentence (construct counterexamples through the code); the two-manifest lock asserts one violation at the root; delete-only otherwise.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1m"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1m's acceptance is met. REFUTING OBSERVATION: a module-doc sentence with a constructible counterexample."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

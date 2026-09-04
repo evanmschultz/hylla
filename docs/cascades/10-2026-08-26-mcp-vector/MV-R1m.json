@@ -1,0 +1,42 @@
+{
+  "id": "MV-R1m",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The guard's module doc keeps only sentences a test asserts; the workspace dev-only false NO gets its two-manifest lock",
+  "objective": "SUCCESSOR TO MV-R1l (split; falsification MAJOR-1/2, MINOR-1/2). xtask/src/test_doubles_guard.rs ONLY. MODULE DOC: DELETE-ONLY, no rewording -- (a) delete 'a spelling a headerless manifest does not contain' (~:48-50), leaving 'else the bare [kind] (flags_a_nested_inline_dependencies_table)'; (b) delete 'never a location' from ~:50-51, leaving 'the reported file:line is what locates it'; (c) delete 'since the flag fires on that one table and no member manifest can express the exemption' and change the :16-17 lead-in's 'where no manifest set expresses it' to nothing (the entry is simply ACCEPTED, now locked by the test below); (d) at ~:684 qualify 'every member' with 'under the workspace root' (the one added phrase, because the sweep is rooted -- name manifests()). TEST: add flags_a_workspace_dependency_inherited_only_under_dev (two-manifest fixture: root [workspace] members + [workspace.dependencies] x = { path = \"crates/x\", features = [\"test-doubles\"] }, member crates/y/Cargo.toml [dev-dependencies] x = { workspace = true }) asserting the guard reports exactly one violation at the ROOT table -- the accepted false NO locked as a verdict; the ACCEPTED bullet names it. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1l"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE (ranging, both lenses): every sentence in the module doc either names a test that asserts it or is a rule statement whose counterexample the lens cannot construct through feature_values/scan_manifest/kind_at/production_section; rg -n 'does not contain|never a location|cannot express|no manifest set expresses' xtask/src/test_doubles_guard.rs exits 1; the new two-manifest test exists and asserts one violation at the root table. REFUTING OBSERVATION: a constructed counterexample to any module-doc sentence, a surviving phrase, or the test absent.",
+    "GUARD, may only say NO: git diff -U0 hunks are doc comments plus exactly one new test inside mod tests; nextest -p xtask = 97; guard 29 on the workspace; no production hunk. REFUTING OBSERVATION: a production hunk, a removed test, or a count other than 97."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

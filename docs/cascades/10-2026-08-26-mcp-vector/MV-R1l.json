@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:19:38Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (two NEW false universals minted by this round, the converse of the ones R1k deleted). Work KEPT (3b62eb82). NINTH doc round on this module: successor MV-R1m is DELETE-ONLY on the module doc -- no rewording -- plus the one lock the lens showed is writable (a two-manifest fixture for the workspace dev-only false NO)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
