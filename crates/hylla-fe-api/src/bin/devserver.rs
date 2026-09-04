@@ -602,9 +602,10 @@ async fn main() -> Result<(), BoxError> {
 /// (unknown kind/decision/output_mode/auth_mode) → 400; `NotFound` = a
 /// well-formed request whose target row is absent → 404 (never conflated with
 /// `Bad`); `Conflict` = a create-only collision → 409. That variant is ONE of
-/// three 409 sources here; the other two arrive typed from `hylla-settings` —
-/// a trust-reserve CAS refusal and `ProfileInUse` — so a 409 body is not
-/// evidence of a collision. All distinct from a 500.
+/// FOUR 409 sources here; the other three arrive typed from `hylla-settings` —
+/// `TrustReserveLost` (a reserve CAS a rival won), `TrustReleaseNotHeld` (a
+/// release the refcount floor refuses, not a CAS) and `ProfileInUse` — so a 409
+/// body is not evidence of a collision. All distinct from a 500.
 #[derive(Debug)]
 enum SettingsHttpError {
     /// Caller-supplied wire token outside the known set OR a malformed request
@@ -662,21 +663,27 @@ impl IntoResponse for SettingsHttpError {
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
                     // an absent-row 404. RFC 9110 15.5.10 says a conflict MIGHT
-                    // be resolvable, and the members differ: a `ProfileInUse`
-                    // caller retires the routes and resubmits, while a double
-                    // trust release holds no reservation any state could restore
-                    // — that is a caller BUG to report, not to retry.
+                    // be resolvable, and the members differ in whether it is.
                     //
                     // Refcounted trust-reserve CAS races (F2): a rival artifact
-                    // already pinned the root, the trusted row vanished in the
-                    // gate->reserve window, or a double-release/settle hit a
-                    // reservation the caller never held.
+                    // already pinned the root, or the trusted row vanished in the
+                    // gate->reserve window.
                     SettingsError::TrustReserveLost { .. }
+                    // A release found no reservation to consume. It is raised at
+                    // whichever caller's release comes up empty, which may be the
+                    // buggy double-releaser, an honest co-holder whose ref a buggy
+                    // peer already consumed (the refcount carries no holder
+                    // identity — `trust.rs` `trust_release_write`), or a caller
+                    // racing `trust_revoke`. No state a caller can reach restores
+                    // a consumed ref, so it REPORTS what it observed and never
+                    // retries.
                     | SettingsError::TrustReleaseNotHeld { .. }
                     // The delete named an existing profile in a valid request;
-                    // what refuses it is the agent_routes rows that still name it,
-                    // which the caller retires before resubmitting the SAME
-                    // request. The variant carries the referencing keys only, so
+                    // what refuses it is the agent_routes rows that still name it.
+                    // The caller clears it by re-pointing those routes at another
+                    // profile or otherwise removing the reference — there is no
+                    // route-delete door yet, so no bare retirement to perform.
+                    // The variant carries the referencing keys only, so
                     // `e.to_string()` echoes no other declared column.
                     | SettingsError::ProfileInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
@@ -689,6 +696,14 @@ impl IntoResponse for SettingsHttpError {
                     // Storage could not enforce referential integrity — same
                     // class: a backend condition no request can cause or fix.
                     | SettingsError::ForeignKeysUnavailable { .. }
+                    // The delete kept racing until its budget ran out. This is
+                    // NOT the 409 group: no resource state refuses the request —
+                    // the server could not observe a settled one, and the
+                    // retrying a 409 would invite is exactly what already failed,
+                    // so the caller has nothing to resolve. Same class as the
+                    // members above: a backend condition the request cannot cause
+                    // or correct.
+                    | SettingsError::DeleteRaceExhausted { .. }
                     // A migration refused a pre-existing on-disk row. No live
                     // request supplied it, so a 4xx would blame the wrong actor
                     // and the operator — not the client — must repair the row.
@@ -1328,9 +1343,11 @@ mod tests {
 
     /// The typed-error → status map: `Bad`/input-rejections = 400, absent-row =
     /// 404 (delete-miss + `PromptNotFound`), the LOCAL `Conflict` variant = 409,
-    /// and corruption/backend = 500. Locks the D2/Em4 transport contract. The
-    /// two typed 409 sources — trust-reserve CAS and `ProfileInUse` — are NOT
-    /// asserted here, so this is not the whole 409 map.
+    /// and corruption/backend = 500. Locks the D2/Em4 transport contract.
+    /// `ProfileInUse` → 409 is locked by
+    /// `harness_delete_of_a_referenced_profile_is_a_conflict` below; the two
+    /// trust 409s — `TrustReserveLost` and `TrustReleaseNotHeld` — are asserted
+    /// nowhere in this module.
     #[test]
     fn error_status_map() {
         let status = |e: SettingsHttpError| e.into_response().status();
@@ -1374,8 +1391,9 @@ mod tests {
     }
 
     /// `DELETE /harness` on a profile an `agent_routes` row still names is a 409,
-    /// not a 400: the request is well-formed and the caller clears it by retiring
-    /// the naming route, then resubmits unchanged. Driven through the REAL handler
+    /// not a 400: the request is well-formed and what refuses it is the naming
+    /// route, which the caller re-points or otherwise clears before resubmitting
+    /// the same request. Driven through the REAL handler
     /// against a REAL `SettingsDb` so the status the FE sees is what is asserted —
     /// a `SettingsError`-level check would pass while the transport mapped it to
     /// anything at all. The body must name the referencing KEY and none of the

@@ -238,16 +238,31 @@ impl SettingsDb {
     /// `migrate::enable_foreign_keys` arms — the pragma is per-connection, so a
     /// connection opened anywhere else is outside its reach.
     ///
-    /// The classification is TWO statements: the key listing runs only AFTER a
-    /// zero-row delete, purely to name the routes. `Ok(false)` therefore reports
-    /// this call's row count and nothing beyond it — a rival retiring the last
-    /// route between the two statements reads the same as an absent profile, and
-    /// the two become distinguishable only once ONE statement decides both.
+    /// The DELETE and the classifying read are still two statements, so a rival
+    /// can retire the last route between them and leave a present, unreferenced,
+    /// undeleted profile. [`classify_delete`] names that state `Raced` instead of
+    /// reporting it as absent, and [`delete_with_race_retry`] re-runs the whole
+    /// attempt: the next DELETE either removes the row or observes whatever the
+    /// rival left. What the loop guarantees is that a returned `Ok(false)` was
+    /// decided by a classification that SAW no profile row — never inferred from
+    /// an empty route set — and that a state which keeps racing surfaces as
+    /// [`SettingsError::DeleteRaceExhausted`] rather than as absence.
     ///
     /// # Errors
     /// [`SettingsError::ProfileInUse`] when a route still names the profile;
-    /// driver failures.
+    /// [`SettingsError::DeleteRaceExhausted`] when every attempt raced; driver
+    /// failures.
     pub async fn harness_delete(&self, name: &str) -> Result<bool, SettingsError> {
+        delete_with_race_retry(name, || self.harness_delete_attempt(name)).await
+    }
+
+    /// ONE delete plus ONE classifying read.
+    ///
+    /// The read is a single statement ([`PROFILE_DELETE_CLASSIFY_SQL`]) covering
+    /// both the profile row and the referencing keys, so the presence half and
+    /// the route half are decided against one snapshot and cannot contradict
+    /// each other.
+    async fn harness_delete_attempt(&self, name: &str) -> Result<DeleteOutcome, SettingsError> {
         let affected = execute_with_lock_retry(
             || {
                 self.conn()
@@ -256,37 +271,20 @@ impl SettingsDb {
             |_| std::future::ready(()),
         )
         .await?;
-        if affected > 0 {
-            return Ok(true);
-        }
-        let agent_types = self.routes_naming_profile(name).await?;
-        if agent_types.is_empty() {
-            return Ok(false);
-        }
-        Err(SettingsError::ProfileInUse {
-            name: name.to_owned(),
-            agent_types,
-        })
-    }
-
-    /// `agent_routes.agent_type` of every route naming `profile`, ascending.
-    ///
-    /// Selects the KEY column alone: the caller is a diagnostic, and no other
-    /// column of a route belongs in one.
-    async fn routes_naming_profile(&self, profile: &str) -> Result<Vec<String>, SettingsError> {
         let mut rows = self
             .conn()
-            .query(
-                "SELECT agent_type FROM agent_routes WHERE profile_name = ?1 \
-                 ORDER BY agent_type",
-                [Value::Text(profile.to_string())],
-            )
+            .query(PROFILE_DELETE_CLASSIFY_SQL, [Value::Text(name.to_string())])
             .await?;
-        let mut out = Vec::new();
+        let mut present = false;
+        let mut agent_types = Vec::new();
         while let Some(row) = rows.next().await? {
-            out.push(row.get(0)?);
+            if row.get::<i64>(0)? == 0 {
+                present = true;
+            } else {
+                agent_types.push(row.get(1)?);
+            }
         }
-        Ok(out)
+        Ok(classify_delete(affected, present, agent_types))
     }
 
     /// Lists profiles ordered by name (drain / reported-truncation per
@@ -375,12 +373,97 @@ const PROFILE_UPSERT_SQL: &str = "INSERT INTO harness_profiles (
 
 /// The `NOT EXISTS` arm makes the reference check and the delete ONE atomic
 /// statement, so no rival writer can declare a route against a profile this call
-/// is removing. Zero rows affected therefore means EITHER no such profile OR a
-/// live reference; [`SettingsDb::harness_delete`] tells those apart with a
-/// FOLLOW-UP listing, so the two read the same when a rival retires the last
-/// route between the two statements.
+/// is removing. Zero rows affected therefore means no such profile, a live
+/// reference, OR a rival that retired the last route just late enough;
+/// [`PROFILE_DELETE_CLASSIFY_SQL`] and [`classify_delete`] separate the three.
 const PROFILE_DELETE_SQL: &str = "DELETE FROM harness_profiles WHERE name = ?1
      AND NOT EXISTS (SELECT 1 FROM agent_routes WHERE profile_name = ?1)";
+
+/// Presence and referencing keys from ONE statement, so no rival write can land
+/// between the two halves and make the classification disagree with itself.
+///
+/// `is_route` is the discriminator: `0` marks the at-most-one profile row (its
+/// `agent_type` is a filler the reader ignores), `1` marks a referencing key.
+/// The `ORDER BY` puts the marker row first and keeps the keys ascending, which
+/// is the order [`SettingsError::ProfileInUse`] documents.
+const PROFILE_DELETE_CLASSIFY_SQL: &str =
+    "SELECT 0 AS is_route, '' AS agent_type FROM harness_profiles WHERE name = ?1
+     UNION ALL
+     SELECT 1 AS is_route, agent_type FROM agent_routes WHERE profile_name = ?1
+     ORDER BY is_route, agent_type";
+
+/// Attempts one delete may spend before [`SettingsError::DeleteRaceExhausted`].
+///
+/// Each retry re-runs the DELETE, so a single rival retiring the last route
+/// settles on the next pass; the budget exists for pathological churn, not for
+/// the ordinary window.
+const DELETE_RACE_MAX_ATTEMPTS: usize = 8;
+
+/// What one delete attempt observed. `Raced` is the state a route listing alone
+/// cannot express: nothing deleted, nothing referencing, and the profile still
+/// there.
+#[derive(Debug, PartialEq, Eq)]
+enum DeleteOutcome {
+    /// The DELETE removed the row.
+    Removed,
+    /// The classification saw no profile row.
+    Absent,
+    /// Routes name the profile; keys ascending.
+    InUse(Vec<String>),
+    /// Present, unreferenced, and not removed — a rival retired the last route
+    /// inside the delete/classify window.
+    Raced,
+}
+
+/// Decides one attempt's outcome from what it measured, with no IO and no race.
+///
+/// Extracted because the `Raced` arm is unprovokable in-process — a rival's
+/// route retirement is a write commit that cannot begin until the DELETE
+/// releases the write lock, so it lands wholly before or wholly after — while
+/// its inputs are trivially constructible. Every arm is therefore testable
+/// exactly, which is what the caller's whole-domain oracle rests on.
+fn classify_delete(affected: u64, profile_present: bool, route_keys: Vec<String>) -> DeleteOutcome {
+    if affected > 0 {
+        DeleteOutcome::Removed
+    } else if !route_keys.is_empty() {
+        DeleteOutcome::InUse(route_keys)
+    } else if profile_present {
+        DeleteOutcome::Raced
+    } else {
+        DeleteOutcome::Absent
+    }
+}
+
+/// Runs `attempt` until it settles, capped at [`DELETE_RACE_MAX_ATTEMPTS`].
+///
+/// Generic over the attempt so the cap is lockable without a race: the real
+/// caller passes [`SettingsDb::harness_delete_attempt`].
+async fn delete_with_race_retry<Attempt, AttemptFuture>(
+    name: &str,
+    mut attempt: Attempt,
+) -> Result<bool, SettingsError>
+where
+    Attempt: FnMut() -> AttemptFuture,
+    AttemptFuture: Future<Output = Result<DeleteOutcome, SettingsError>>,
+{
+    for _ in 0..DELETE_RACE_MAX_ATTEMPTS {
+        match attempt().await? {
+            DeleteOutcome::Removed => return Ok(true),
+            DeleteOutcome::Absent => return Ok(false),
+            DeleteOutcome::InUse(agent_types) => {
+                return Err(SettingsError::ProfileInUse {
+                    name: name.to_owned(),
+                    agent_types,
+                });
+            }
+            DeleteOutcome::Raced => continue,
+        }
+    }
+    Err(SettingsError::DeleteRaceExhausted {
+        name: name.to_owned(),
+        attempts: DELETE_RACE_MAX_ATTEMPTS,
+    })
+}
 
 /// Seeding's collision decision is `DO NOTHING`, so a replayed attempt observes
 /// the durable row rather than clobbering it.
@@ -1276,5 +1359,62 @@ mod tests {
                 "secret-value column {forbidden:?} must not exist"
             );
         }
+    }
+
+    /// The whole domain of the classification, decided with no race at all.
+    /// The `Raced` arm is the one that mattered: a zero-row delete over a
+    /// PRESENT unreferenced profile means a rival retired the last route
+    /// between the delete and the classify, and reporting that as `Absent`
+    /// tells the caller a live profile does not exist.
+    #[test]
+    fn classify_delete_never_calls_a_present_unreferenced_profile_absent() {
+        assert_eq!(classify_delete(0, true, vec![]), DeleteOutcome::Raced);
+        assert_eq!(classify_delete(1, false, vec![]), DeleteOutcome::Removed);
+        assert_eq!(classify_delete(0, false, vec![]), DeleteOutcome::Absent);
+        assert_eq!(
+            classify_delete(0, true, vec!["enricher".to_owned()]),
+            DeleteOutcome::InUse(vec!["enricher".to_owned()])
+        );
+    }
+
+    /// The retry bound is the cap and nothing looser: a permanently racing
+    /// classification is attempted exactly [`DELETE_RACE_MAX_ATTEMPTS`] times
+    /// and then fails loud carrying that same count, so an unbounded loop and
+    /// an off-by-one both show. A stub attempt supplies the `Raced` verdict the
+    /// real window makes unprovokable in-process.
+    #[tokio::test]
+    async fn delete_race_retry_attempts_exactly_the_cap_then_fails_loud() {
+        let mut attempts = 0usize;
+        let err = delete_with_race_retry("claude", || {
+            attempts += 1;
+            std::future::ready(Ok(DeleteOutcome::Raced))
+        })
+        .await
+        .expect_err("a permanent race must exhaust");
+        assert_eq!(attempts, DELETE_RACE_MAX_ATTEMPTS);
+        let SettingsError::DeleteRaceExhausted { name, attempts: n } = &err else {
+            panic!("wrong variant: {err:?}");
+        };
+        assert_eq!(name, "claude");
+        assert_eq!(*n, DELETE_RACE_MAX_ATTEMPTS);
+    }
+
+    /// A verdict reached before the cap returns it rather than burning the
+    /// budget: the loop retries the race and nothing else.
+    #[tokio::test]
+    async fn delete_race_retry_returns_the_first_settled_verdict() {
+        let mut attempts = 0usize;
+        let removed = delete_with_race_retry("claude", || {
+            attempts += 1;
+            std::future::ready(Ok(if attempts == 1 {
+                DeleteOutcome::Raced
+            } else {
+                DeleteOutcome::Removed
+            }))
+        })
+        .await
+        .expect("a settled verdict must return");
+        assert!(removed);
+        assert_eq!(attempts, 2);
     }
 }

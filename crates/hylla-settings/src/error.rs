@@ -255,6 +255,23 @@ pub enum SettingsError {
         agent_types: Vec<String>,
     },
 
+    /// `harness_delete` re-ran its whole attempt the capped number of times and
+    /// every run came back racing: the profile was still present, still
+    /// unreferenced, and still not removed by the delete. Each individual race
+    /// is a rival retiring the last route in the delete/classify window, which
+    /// a re-run settles; only a rival re-declaring and retiring a route without
+    /// pause sustains it. Reported fail-loud with the budget actually spent
+    /// rather than collapsed into `Ok(false)`, which would tell the caller a
+    /// profile it can still read does not exist.
+    #[error("harness profile {name:?} delete raced {attempts} times without settling")]
+    DeleteRaceExhausted {
+        /// The profile the delete targeted (v11 PK).
+        name: String,
+        /// Attempts actually spent — the cap, since exhaustion is the only way
+        /// here.
+        attempts: usize,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     #[error("settings.db backend error: {0}")]
