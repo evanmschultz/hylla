@@ -144,9 +144,15 @@ where
 /// opens nothing, so a retry replays no partial work. Statements inside the
 /// returned transaction stay the caller's — this executor cannot replay a
 /// transaction whole. Under `IMMEDIATE` the write lock is held from here on, so
-/// no rival writer can make those statements busy and a budget one of them
-/// carries is inert; a `DEFERRED` begin leaves the first write contending and
-/// owing its own.
+/// no rival WRITER can make those statements busy — but that closes one axis
+/// only: a READER holding `SHARED` still refuses the `RESERVED`-to-`EXCLUSIVE`
+/// upgrade `COMMIT` needs under `journal_mode=delete`, so a budget a statement
+/// inside the transaction carries is NOT inert. `commit_migration_tx` spends
+/// exactly that one, driven to exhaustion by
+/// `a_step_commit_exhausts_the_shared_budget_under_a_held_reader` (both
+/// `migrate.rs`). A `DEFERRED` begin leaves the first write contending and
+/// owing its own — a caller duty no type or test enforces, and no caller passes
+/// `DEFERRED` today.
 pub(crate) async fn begin_with_lock_retry<OnRetry, RetryFuture>(
     conn: &Connection,
     behavior: TransactionBehavior,
