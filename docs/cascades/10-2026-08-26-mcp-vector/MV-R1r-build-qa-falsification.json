@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1r",
   "objective": "Grade the equals-sign header label fix and the two declared or reported silences against bytes and executed mutants.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1r"
