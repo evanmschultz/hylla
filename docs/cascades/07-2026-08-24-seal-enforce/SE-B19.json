@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:13:23Z",
+      "author": "orchestrator",
+      "body": "Falsification SUPPORTED on the enumerated four shapes, but it traced SIX further malformed shapes that still abort verdictless (check_nodes.py ~:1295, :1103/:221, :594-596 -> :651/:652, :568, :124, :116) and a dead advisory at :1216-1220. The title 'one malformed record must not abandon the sweep verdictless' is a universal the four-shape enumeration cannot deliver -- the oracles-must-range class. Successor SE-B20 ranges over the class: every per-record evaluation runs under one guard that reports the record and continues, locked by the six traced shapes plus a fuzz-shaped case. Proof in flight."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
