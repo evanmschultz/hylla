@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "T0-D2-e2"
+    "T0-D2-e2",
+    "T0-D2-e2-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

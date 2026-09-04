@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "T0-D2-e2"
+    "T0-D2-e2",
+    "T0-D2-e2-build-qa-proof",
+    "T0-D2-e2-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-ingest/src/evict_inventory.rs"
@@ -43,6 +45,13 @@
       "anchor_state": "existing",
       "kind": "code",
       "label": "the fold - Built pushes at 1046, Skipped at 1049 pushes nothing, which is why the still-seen set must be built plus skipped"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/parser.rs:189-196",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "ParsedFile.file_path documented as the path AS WALKED at 189 and ParsedNode.file_path at 196 - the carried unknown about relative versus absolute --repo spellings"
     }
   ],
   "sizing": {
@@ -52,15 +61,21 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(evict_inventory)",
-    "FALSIFIER, must be RUN and go RED: reorder the composition so the difference runs BEFORE the walked-root restriction - the FK-1 arm d shape DL-228 killed. The disjoint beta subtree leaks into the returned set and vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt goes RED. Restore, re-run GREEN.",
-    "SECOND FALSIFIER, RUN and RED: pass only the BUILT paths as the still-seen set instead of built plus skipped. The present-but-unbuilt doc file is then retired and the same equality goes RED."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt)",
+    "FALSIFIER 1 - PRODUCTION mutation in crates/hylla-ingest/src/evict_inventory.rs, must be RUN and go RED: reorder the composition so the difference runs BEFORE the walked-root restriction - the FK-1 arm d shape DL-228 killed. OBSERVER: vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt goes RED because the disjoint beta subtree leaks into the returned set. Restore, re-run GREEN.",
+    "FALSIFIER 2 - PRODUCTION mutation in crates/hylla-ingest/src/evict_inventory.rs, RUN and RED: narrow the difference so it subtracts only the still-seen paths ending in .rs, discarding the rest of the supplied set. OBSERVER: the same named assertion goes RED because the present-but-unbuilt doc-route file is then retired as vanished. Restore, re-run GREEN. This mutates the arm rather than its caller, so the still-seen contract is proven inside production and not by the test choosing a different argument."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T20:21:00Z",
+      "author": "planner",
+      "body": "ROUND-2 EDITS from the e1r/e1b plan-QA. Owed proof edit applied: the objective citation of crates/hylla-ingest/src/parser.rs:195 is now anchored by a context_block at crates/hylla-ingest/src/parser.rs:189-196, re-derived at HEAD - :189 documents file_path as the path AS WALKED and :196 is ParsedNode.file_path. MINOR 7 closed: the command was the substring filter -E test(evict_inventory) and now names test(vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt) exactly. MAJOR 5 ordering closed: blocked_by now carries T0-D2-e2-build-qa-proof and T0-D2-e2-build-qa-falsification alongside T0-D2-e2, since both twins write crates/hylla-ingest/src/evict_inventory.rs. FALSIFIER 2 REWRITTEN as a PRODUCTION mutation: it previously changed only what the TEST passed as the still-seen set, which proves nothing about the arm; it now narrows the difference inside the arm to subtract only still-seen paths ending in .rs, so the present-but-unbuilt doc-route file is retired and the same named assertion goes RED."
+    }
+  ],
   "outcome": null
 }

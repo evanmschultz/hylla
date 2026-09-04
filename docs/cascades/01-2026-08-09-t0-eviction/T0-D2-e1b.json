@@ -6,24 +6,31 @@
   "kind": "build",
   "lens": null,
   "title": "The locator-less doc.Doc paper root reaches the kind read from a real pipeline ingest",
-  "objective": "CARRIES THE HALF T0-D2-e1 COULD NOT PROVE. DL-208 and DL-228 rest on the paper corpus: doc.Doc is minted locator None at crates/hylla-ingest/src/builder/docload.rs:205, so any file_path-derived read is structurally blind to it and the kind read is the only arm that can see it. T0-D2-e1r proves the arm over the two roots reachable with real bage; this droplet proves the SAME arm over doc.Doc without the native pdfium library and without one untracked byte. HOW: crates/hylla-ingest/src/pipeline.rs:472-485 makes IngestPipeline generic over L DocLoader and holds doc_loader as an Option, and crates/hylla-ingest/src/router.rs:22-51 routes by EXTENSION ALONE with no byte sniffing - so a fixture file named paper.pdf carrying synthesized bytes takes Route::Doc, crates/hylla-ingest/src/runner.rs:157-175 hands it to the production DocLoadBuilder::build_file, and a test-local faithful DocLoader stores those bytes through the REAL FsBlobStore and returns a LoadedDoc. WHY THE DOUBLE IS ADMISSIBLE under HYLLA.md section 3 and section 8: the subject of this oracle is the INVENTORY READ over committed rows, not PDF extraction. Storage stays the real adapter - real on-disk libsql via LibsqlStorage::open_local - the walker, router, runner, DocLoadBuilder, blob store and apply path are all production, and the ONLY doubled element is pdfium page rendering, which no clause here asserts anything about. The double is a faithful port mirror of crates/hylla-doc/src/loader.rs:111-122: one method, returning real BlobRefs from the real store. It is NOT sole evidence for real-adapter semantics because no real-adapter semantics are claimed of it. The rejected alternatives are both refuted in-tree: an ignored test SELECTS AND RUNS NOTHING at exit 0 (crates/hylla-ingest/tests/builder_doc.rs:304-306), and un-ignoring it binds the oracle to a runtime-bound library (crates/hylla-doc/src/loader.rs:155) and to fixtures git ls-files does not carry. ZERO production symbols: this droplet adds no production code and MUST NOT change crates/hylla-ingest/src/evict_inventory.rs - if the arm needs a change to see doc.Doc, that is a DEFECT in T0-D2-e1r and the builder reports BLOCKED rather than editing it here.",
+  "objective": "CARRIES THE HALF T0-D2-e1 COULD NOT PROVE. DL-208 and DL-228 rest on the paper corpus: doc.Doc is minted locator None at crates/hylla-ingest/src/builder/docload.rs:205, so any file_path-derived read is structurally blind to it and the kind read is the only arm that can see it. T0-D2-e1r proves the arm over the two roots reachable with real bage; this droplet proves the SAME arm over doc.Doc without the native pdfium library and without one untracked byte. HOW: crates/hylla-ingest/src/pipeline.rs:472-485 makes IngestPipeline generic over L DocLoader and holds doc_loader as an Option, and crates/hylla-ingest/src/router.rs:22-51 routes by EXTENSION ALONE with no byte sniffing - so a fixture file named paper.pdf carrying hand-built minimal PDF bytes takes Route::Doc, crates/hylla-ingest/src/runner.rs:157-175 hands it to the production DocLoadBuilder::build_file, and a test-local DocLoader stores those bytes through the REAL FsBlobStore and returns a LoadedDoc with one page. WHY THE DOUBLE IS ADMISSIBLE under HYLLA.md section 3 and section 8: the subject of this oracle is the INVENTORY READ over committed rows, not PDF extraction. Storage stays the real adapter - real on-disk libsql via LibsqlStorage::open_local - the walker, router, runner, DocLoadBuilder, blob store and apply path are all production, and the ONLY doubled element is pdfium page rendering, which no clause here asserts anything about. ROUND-TWO REPAIR, and the record no longer calls the double faithful without saying on WHAT: plan-QA showed the round-one double was INVERTED on the accept/reject axis (arbitrary bytes named paper.pdf are rejected by every real impl and accepted by the double) and DEGENERATE-ADMITTING (a zero-page double passed). The contract is now STATED on three axes - header accept/reject mirroring DocLoadError::Gate at crates/hylla-doc/src/loader.rs:68-73, real-store Layer0 BlobRefs, at least one page with non-empty Layer2 text - and LOCKED by the oracle itself: the compared value pairs the kind-read value with the doc.Page row count, so a zero-page double goes RED, and falsifier 3 mutates production to prove that half actually fires. The RESIDUAL is stated rather than argued away: rg DocLoader over crates/hylla-test-support/src returns ZERO, so no shared contract suite locks this port and the double is faithful on those three axes only. The rejected alternatives are both refuted in-tree: an ignored test SELECTS AND RUNS NOTHING at exit 0 (crates/hylla-ingest/tests/builder_doc.rs:304-306), and un-ignoring it binds the oracle to a runtime-bound library (crates/hylla-doc/src/loader.rs:155) and to fixtures git ls-files does not carry. ZERO NET production symbols: this droplet adds no production code and MUST NOT change crates/hylla-ingest/src/evict_inventory.rs - if the arm needs a change to see doc.Doc, that is a DEFECT in T0-D2-e1r and the builder reports BLOCKED rather than editing it here. The two production files now listed in paths are the transient falsifier targets, declared so the collision checker can see them; both are restored byte-identical before the droplet is done.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "T0-D2-e1r"
+    "T0-D2-e1r",
+    "T0-D2-a-build-qa-proof",
+    "T0-D2-a-build-qa-proof-r2",
+    "T0-D2-a-build-qa-falsification-r2"
   ],
   "paths": [
-    "crates/hylla-ingest/tests/evict_inventory_doc_route.rs"
+    "crates/hylla-ingest/tests/evict_inventory_doc_route.rs",
+    "crates/hylla-config/src/ingest.rs",
+    "crates/hylla-ingest/src/builder/docload.rs"
   ],
   "crates": [
-    "hylla-ingest"
+    "hylla-ingest",
+    "hylla-config"
   ],
   "acceptance": [
-    "ORACLE - ONE named assertion: locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest. One real IngestPipeline run into a real on-disk libsql corpus (LibsqlStorage::open_local, crates/hylla-storage-libsql/src/lib.rs:976 - never open_in_memory) over a fixture holding exactly one Rust file and one file named paper.pdf whose bytes are synthesized, with the pipeline constructed carrying Some(loader). After that ingest the value the T0-D2-e1r kind-read arm returns under the declaration resolved from crates/hylla-config/src/ingest.rs:18-21 is compared WHOLE against one literal expected value and must equal exactly the code.File path plus the doc.Doc path with per-declared-kind matched counts code.File 1, doc.File 0, doc.Doc 1. It goes RED if the locator-less doc.Doc root the paper corpus depends on is missed.",
+    "ORACLE - ONE named assertion: locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest. One real IngestPipeline run into a real on-disk libsql corpus (LibsqlStorage::open_local, crates/hylla-storage-libsql/src/lib.rs:961-980 - never open_in_memory at :961) over a tempdir fixture holding exactly one Rust file and one file named paper.pdf whose bytes are a hand-built minimal single-page PDF carrying the %PDF- header and one line of body text - the in-tree technique at crates/hylla-ingest/tests/builder_doc.rs:249-292 - with the pipeline constructed carrying Some(loader). DECLARED PRECONDITION met in setup: crates/hylla-ingest/src/pipeline.rs:1125-1129 rejects an ingest carrying eligible content with no embedding declaration, so the pipeline is built with with_content_embedding (crates/hylla-ingest/src/pipeline.rs:524) fed hylla_ingest::testing::content_embedding_runtime (crates/hylla-ingest/src/testing.rs:85), already on for every test target via the self dev-dependency at crates/hylla-ingest/Cargo.toml:50. THE COMPARED VALUE IS ONE LITERAL PAIR, asserted in one assert_eq: (i) the value the T0-D2-e1r kind-read arm returns under the declaration resolved from crates/hylla-config/src/ingest.rs:18-21 - exactly the code.File path plus the doc.Doc path equal to the walked paper.pdf spelling with per-declared-kind matched counts code.File 1 doc.File 0 doc.Doc 1 - paired with (ii) the number of doc.Page rows open at HEAD in the same corpus which must be 1. It goes RED if the locator-less doc.Doc root the paper corpus depends on is missed, and RED if a zero-page loader produced that root, because the paired doc.Page count is then 0.",
+    "DOUBLE CONTRACT - STATED AND LOCKED. The test-local DocLoader impl (port at crates/hylla-doc/src/loader.rs:111-122) mirrors the real implementation on THREE axes and no others. (i) ACCEPT/REJECT: it returns Err for bytes that do not begin with the %PDF- header, mirroring the pure-Rust structural refusal the real loader raises as DocLoadError::Gate (crates/hylla-doc/src/loader.rs:68-73 raised through screen_then_parse at :185) - so the doubled pipeline FAILS an ingest exactly where the real one fails on non-PDF bytes, which is the axis round-one plan-QA showed the old double inverted. (ii) LAYER0: raw is a BlobRef obtained by storing the real bytes through the REAL FsBlobStore the pipeline passes in - never fabricated. (iii) PAGE FAN-OUT: at least one LoadedPage carrying non-empty Layer2 text so the page loop at crates/hylla-ingest/src/builder/docload.rs:157 runs and mints a doc.Page. THE LOCK IS THE ORACLE ITSELF: a zero-page double turns the paired doc.Page count to 0 and the named assertion RED, and a double accepting headerless bytes is refused by the guard below. STATED RESIDUAL, not claimed away: NO shared contract suite locks the DocLoader port - rg DocLoader over crates/hylla-test-support/src returns ZERO - so this double is faithful on those three axes ONLY. It does not screen hostile structure, Layer1 image fidelity and pdfium text extraction are explicitly OUT of scope, and if the structural gate moves up into ingest (roadmap RM22) this oracle stays green while real PDF ingest changes.",
     "GUARD: the doc.Doc row the assertion names was COMMITTED BY THE PIPELINE, never inserted by the test. The test performs no apply and constructs no Node - it runs the walker, router, runner and DocLoadBuilder path and then reads. A test that seeds rows directly disqualifies, because it would prove the read and nothing about the producer.",
-    "GUARD: the doubled surface is EXACTLY the DocLoader port at crates/hylla-doc/src/loader.rs:111-122 and nothing else. Storage is the real libsql adapter, the blob store is the real FsBlobStore, and every BlobRef in the returned LoadedDoc came from storing bytes through it. A double that fabricates a BlobRef, or any second doubled seam, disqualifies.",
-    "GUARD: no ignore attribute and no environment-variable gate anywhere in the new test file, and no file the test needs is absent from git. The test runs to a real verdict in hosted CI on a machine with no native pdfium library.",
-    "GUARD: zero production bytes change. crates/hylla-ingest/src/evict_inventory.rs and every other src file are untouched by this droplet.",
+    "GUARD: the doubled surface is EXACTLY the DocLoader port at crates/hylla-doc/src/loader.rs:111-122 and nothing else. Storage is the real libsql adapter, the blob store is the real FsBlobStore, and every BlobRef in the returned LoadedDoc came from storing bytes through it. A double that fabricates a BlobRef, a double that returns Ok for bytes lacking the %PDF- header, or any second doubled seam, disqualifies.",
+    "GUARD: no ignore attribute and no environment-variable gate anywhere in the new test file, and no file the test needs is absent from git - the PDF bytes are synthesized in-file. The test runs to a real verdict in hosted CI on a machine with no native pdfium library.",
+    "GUARD: ZERO NET production bytes change. crates/hylla-ingest/src/evict_inventory.rs is never edited by this droplet at all - if the T0-D2-e1r arm needs a change to see doc.Doc that is an e1r defect and the builder reports BLOCKED. The two falsifier targets listed in paths - crates/hylla-config/src/ingest.rs and crates/hylla-ingest/src/builder/docload.rs - are declared solely so the collision checker can see them; every mutation there is transient and RESTORED, and the droplet is not done until both are byte-identical to HEAD.",
     "GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code)."
   ],
   "context_blocks": [
@@ -124,6 +131,76 @@
       "kind": "code",
       "importance": "supporting",
       "label": "open_in_memory at 961 and open_local at 976 - this oracle takes open_local so the corpus is a real on-disk file"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs:249-292",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "minimal_pdf_bytes at 252 - the in-tree technique this fixture reuses to synthesize parseable PDF bytes carrying the %PDF- header"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:68-73",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "DocLoadError::Gate - the structural refusal the double mirrors on its accept/reject axis"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:185",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "screen_then_parse - hostile bytes die before pdfium; the axis a signature-only double inverts"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:146-163",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "doc_id from file_segment at 146-148 and the page loop at 157 pushing page_node at 163 - falsifier 3 target and why falsifier 2 does not die at setup"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1125-1129",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "MissingEmbeddingDeclaration - the declared setup precondition for this ingest"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:524",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "with_content_embedding - the builder method the oracle setup calls"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/testing.rs:85",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "content_embedding_runtime behind the test-doubles feature"
+    },
+    {
+      "ref": "crates/hylla-ingest/Cargo.toml:50",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "self dev-dependency turning test-doubles on for every test target - no manifest edit owed"
+    },
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:36-40",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "resolve_file_root_kinds errors only on an EMPTY inventory - why falsifier 1 reaches the assertion instead of dying at setup"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs:304-306",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "the ignore attribute itself - an ignored oracle selects and runs nothing at exit 0"
     }
   ],
   "sizing": {
@@ -134,14 +211,40 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest)",
-    "FALSIFIER - PRODUCTION mutation, must be RUN and go RED before the droplet is called done: drop the doc.Doc entry from INGEST_DEFAULTS_TOML at crates/hylla-config/src/ingest.rs:20. The paper root then falls out of the resolved declaration, the kind read never asks for it, and locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest goes RED. Restore, re-run GREEN. This is the discriminating direction: it proves the doc.Doc entry is DERIVED from the declaration rather than reached by some other route.",
-    "SECOND FALSIFIER - PRODUCTION mutation, RUN and RED: in doc_node at crates/hylla-ingest/src/builder/docload.rs:204 mint name from something other than file_segment - the page-style label form used at :229 will do. The doc.Doc entry then no longer equals the walked path, the WHOLE comparison fails and the same named assertion goes RED. Restore, re-run GREEN. This one exercises the spelling agreement the whole inventory rests on."
+    "FALSIFIER 1 - PRODUCTION mutation, must be RUN and go RED before the droplet is called done. MUTATION: drop the doc.Doc entry from INGEST_DEFAULTS_TOML at crates/hylla-config/src/ingest.rs:20. WHY IT MUST RED rather than die at setup: resolve_file_root_kinds errors only on an EMPTY inventory (crates/hylla-config/src/ingest.rs:36-40) so the remaining two kinds resolve and the ingest still runs; the kind read then never asks for doc.Doc and the literal pair diverges. OBSERVER: locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest at its single assert_eq. This is the discriminating direction - it proves the doc.Doc entry is DERIVED from the declaration rather than reached by some other route. Restore, re-run GREEN, and confirm crates/hylla-config/src/ingest.rs is byte-identical to HEAD. COLLATERAL, expected and out of this filter: T0-D2-a unit tests and the T0-D2-e1r oracle also red under this mutation, so this droplet must never be co-scheduled with T0-D2-a work or the e1r pair.",
+    "FALSIFIER 2 - PRODUCTION mutation, RUN and RED. MUTATION: in doc_node at crates/hylla-ingest/src/builder/docload.rs:204 mint name from something other than file_segment - the page-style label form at :229 will do. WHY IT MUST RED rather than die at setup: the NodeId is built from file_segment independently at crates/hylla-ingest/src/builder/docload.rs:146-148 so apply still succeeds and only the compared name diverges. OBSERVER: the same named assertion. Restore, re-run GREEN, and confirm the file is byte-identical to HEAD. This exercises the spelling agreement the whole inventory rests on.",
+    "FALSIFIER 3 - PRODUCTION mutation, RUN and RED, and this one is what locks the double against degeneracy. MUTATION: in crates/hylla-ingest/src/builder/docload.rs:163 stop pushing the page node inside the loop at :157. WHY IT MUST RED: the doc.Doc root is still minted at :155 so the kind-read half of the pair is unchanged, but the paired doc.Page count falls from 1 to 0. OBSERVER: the same named assertion, at the paired count. Restore, re-run GREEN. If this falsifier does NOT go red, the double returned no page and the oracle was never observing page fan-out at all."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T20:18:00Z",
+      "author": "planner",
+      "body": "ROUND 2 OF 2 REPAIR (DL-237 cap) against T0-D2-e1b-plan-qa-falsification (REFUTED) and -plan-qa-proof (SUPPORTED). Coordinates re-derived at HEAD: loader.rs:16-20 three layers, :68-73 DocLoadError::Gate, :87-100 LoadedDoc, :111-122 the port, :155 bind_at, :164 the only non-erroring impl, :185 screen_then_parse; docload.rs:146-148 doc_id from file_segment, :155 doc node push, :157 page loop, :163 page_node push, :198-213 doc_node with kind :203 name :204 locator :205, :223-229 page_node with the page-INDEX label at :229; builder_doc.rs:249-292 minimal_pdf_bytes with the %PDF-1.4 header at :254 and the ignore attribute at :304-306; config/ingest.rs:20 and :36-40; pipeline.rs:524 and :1125-1129; testing.rs:85; Cargo.toml:50; rg DocLoader over crates/hylla-test-support/src returns ZERO, so the unlocked-port finding is confirmed. FINDING TO CLAUSE. MAJOR 1 (falsifier targets outside paths blind the collision checker) - paths now list crates/hylla-config/src/ingest.rs and crates/hylla-ingest/src/builder/docload.rs alongside the new test, crates gains hylla-config, and acceptance[5] states the mutations are transient and restored byte-identical; check_nodes immediately surfaced the consequence and e1b is now blocked_by T0-D2-a-build-qa-proof, -proof-r2 and -falsification-r2, which was previously invisible. MAJOR 2 (oracle passes on a degenerate zero-page double) - the compared value is now ONE literal PAIR, the kind-read value paired with the count of doc.Page rows open at HEAD which must be 1, so a zero-page double goes RED; falsifier 3 mutates production at docload.rs:163 to prove that half fires, and if it does not go red the double never returned a page. MAJOR 3 (double unfaithful on accept/reject and locked by no contract suite) - acceptance[1] states the contract on three axes and no others: header accept/reject mirroring DocLoadError::Gate, real FsBlobStore Layer0 BlobRefs, at least one page with non-empty Layer2 text; the fixture switches from arbitrary bytes to hand-built minimal PDF bytes; acceptance[3] disqualifies a double returning Ok for headerless bytes; and the residual is stated - no shared contract suite locks DocLoader, Layer1 and pdfium extraction are out of scope, and RM22 moving the gate into ingest would leave this oracle green while real ingest changes. MINOR 4 (embedding precondition) - declared in acceptance[1] with the exact setup call. MINOR 5 (inherited visibility contract) - closed on e1r as its acceptance[8]. SIZING re-derived: 0/0/215/0. All three falsifiers are production mutations with a named observing assertion and a stated reason each reaches the assertion rather than dying at setup. No auto-mode / bypass-permissions / bare shell-I/O attachment appeared: ABSENT."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T20:05:00Z",
+      "by": "planner",
+      "basis": "Re-derived round two. Still zero NET production bytes - the two production files in paths carry transient restored falsifier mutations only. test_loc 170 to 215: the double now needs a header check plus a real-store Layer0 put plus one LoadedPage with text (about 25 lines), and the fixture now synthesizes minimal PDF bytes in-file rather than writing arbitrary bytes (about 40 lines, the technique at crates/hylla-ingest/tests/builder_doc.rs:252-292), against an unchanged single assert_eq.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 215,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 170,
+          "measured": 215
+        }
+      }
+    }
+  ]
 }

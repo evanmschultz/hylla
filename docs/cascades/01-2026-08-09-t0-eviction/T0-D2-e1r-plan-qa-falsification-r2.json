@@ -1,0 +1,31 @@
+{
+  "id": "T0-D2-e1r-plan-qa-falsification-r2",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "plan falsification for T0-D2-e1r",
+  "objective": "Grade T0-D2-e1r at the plan phase through the falsification lens.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-e1r",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

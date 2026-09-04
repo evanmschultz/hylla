@@ -17,9 +17,9 @@
     "T0-D2-plan-qa-proof-r2",
     "T0-D2-plan-qa-falsification-r2",
     "T0-D2-e1r-plan-qa-proof",
-    "T0-D2-e1r-plan-qa-falsification",
+    "T0-D2-e1r-plan-qa-falsification-r2",
     "T0-D2-e1b-plan-qa-proof",
-    "T0-D2-e1b-plan-qa-falsification"
+    "T0-D2-e1b-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],
