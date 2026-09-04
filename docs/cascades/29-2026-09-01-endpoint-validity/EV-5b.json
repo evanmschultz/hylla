@@ -7,7 +7,7 @@
   "lens": null,
   "title": "god_nodes documents scope-bounded candidacy and asserts degree explicitly",
   "objective": "SUCCESSOR TO EV-5 (kept work), from its falsification MAJOR and the proof's MINOR. The labels map is the open-node set at the pin AND IN THE QUERIED SCOPE: reads.rs ~:436-444 filters nodes on the exact scope triple while the edge drain filters on the EDGE's scope, and production mints cross-scope edges (hylla-concept submit.rs ~:550-562: an Artifact-scoped expresses edge whose target is a Corpus-scoped concept sense node minted at ~:518). god_nodes(scope=Artifact(A)) drains that edge, tallies degree for the corpus-scoped sense id, then drops it because labels cannot contain it - silent over-drop on the only production route (hylla-mcp tools/analytics.rs ~:296-307 always passes an artifact scope). ORCHESTRATOR RULING (execution): god_nodes ranks nodes open at the pin IN THE QUERIED SCOPE; a cross-scope endpoint is never a candidate for a scoped query by construction and its edge still counts toward the in-scope survivor's degree. Corpus-wide ranking is the caller's choice via a Corpus scope. TEST-ONLY plus docstrings. Also add the explicit degree assertion the proof lens found missing. Re-derive every line number.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
