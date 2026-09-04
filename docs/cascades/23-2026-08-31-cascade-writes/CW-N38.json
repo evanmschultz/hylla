@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:06:44Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA COMPLETE: proof SUPPORTED (self-recorded, ratified), falsification SUPPORTED with 2 MAJOR on detector coverage ('N out of N' spelling; no positive control on the ast branch). Residuals folded into CW-N40's scope by comment (same file, same lane)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
