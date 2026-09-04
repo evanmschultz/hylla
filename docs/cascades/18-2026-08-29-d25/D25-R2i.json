@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T02:00:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (2 MAJOR), OPUS FALLBACK, Sol pass owed. Work KEPT. MAJOR-1: the positive control (CONTROL_NAME, 22 bytes) never enters an overflow chain, so the sentinel is findable only because its offset inside its overflow chunk happens to leave 68 contiguous bytes; a column added ahead of upstream_env_names, a different filler width or a smaller page_size can straddle a chunk boundary and the lock stays GREEN over a real leak. MAJOR-2: the docstring declares one bound and reads as complete; the chunk-boundary split and the split-across-two-artifacts bounds are undeclared. MINOR-1: nothing in the test observes the secure_delete pragma. MINOR-2: this outcome's line numbers were pre-landing. Successor D25-R2j."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

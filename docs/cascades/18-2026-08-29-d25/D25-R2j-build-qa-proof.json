@@ -1,0 +1,35 @@
+{
+  "id": "D25-R2j-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R2j",
+  "objective": "Grade whether the positive control now proves a mid-overflow needle findable on every run, the executed mutant, and whether the docstring's bound list is complete and stated as bounds.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2j"
+  ],
+  "paths": [
+    "crates/hylla-settings/tests/routes_env_on_disk.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R2j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

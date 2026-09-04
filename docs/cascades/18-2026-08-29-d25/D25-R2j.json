@@ -1,0 +1,40 @@
+{
+  "id": "D25-R2j",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the on-disk scan's positive control proves a mid-overflow needle is findable",
+  "objective": "SUCCESSOR TO D25-R2i (falsification MAJOR-1, MAJOR-2, MINOR-1). crates/hylla-settings/tests/routes_env_on_disk.rs ONLY. SEAM: find_bytes matches a contiguous run inside one file, while SQLite cuts an overflow payload into page_size-minus-4 chunks on non-contiguous pages, so the refused sentinel is findable only when it lies wholly inside one chunk; the positive control today is a 22-byte leaf-cell name and never exercises that. (1) ORACLE, RED-FIRST: the ACCEPTED control write carries an overflow-length upstream_args element (upstream_args is stored verbatim and never content-screened, routes.rs ~:44-48) built by the same overflow_element shape with its OWN unique sentinel, and the test asserts that control sentinel IS found in settings.db; RED-FIRST by asserting it against the current short control (not found), GREEN once the control carries the overflow arg. MUTANT (executed, restored): shorten the control arg so it never overflows -> the control assertion RED by name. This makes the instrument prove, on every run, that a mid-overflow needle of SENTINEL_LEN is findable before the negative claim is trusted. (2) GUARDS: the module docstring lists EVERY bound the scan carries: secure_delete on this connection; a needle straddling an overflow chunk boundary (state the chunk arithmetic as a hazard the control now checks, not as a fact about offsets); a needle split across two artifacts, since each file is scanned independently; and that the pragma itself is not observed here. rg -n -F 'chunk' and 'two artifacts' on the file exit 0. Settings suite count unchanged, none removed; clippy --tests; fmt. Section 8; re-derive every line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2i"
+  ],
+  "paths": [
+    "crates/hylla-settings/tests/routes_env_on_disk.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the accepted control write carries an overflow-length upstream_args element whose unique sentinel the scan FINDS in settings.db on every run; MUTANT (executed, restored): control arg shortened below overflow -> that assertion RED by name. REFUTING OBSERVATION: the control still a leaf-cell value, the mutant green, or a removed test.",
+    "GUARDS, may only say NO: the module docstring names the secure_delete bound, the chunk-boundary hazard, the cross-artifact split and the unobserved pragma, each as a bound and none as closed; rg -F chunk and rg -F 'two artifacts' exit 0; settings suite count unchanged; clippy --tests and fmt clean. REFUTING OBSERVATION: a bound missing from the docstring or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; cargo clippy -p hylla-settings --tests -- -D warnings; cargo fmt --all -- --check. SERIALIZER: settings integration-test mutator, not linked by cli; may run beside cli readers; precedes D25-R1n on the settings suite."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
