@@ -29,7 +29,7 @@ use hylla_config::EnvVarName;
 use libsql::{Connection, Transaction, TransactionBehavior, Value};
 use serde_json::Value as JsonValue;
 
-use crate::{SettingsError, retry::execute_with_lock_retry, util};
+use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = 12;
@@ -674,16 +674,22 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 /// site because lock mode chosen per call is a habit: the next migration author
 /// inherits the driver's `DEFERRED` default by saying nothing.
 ///
-/// BUSY POSTURE = FAIL LOUD, no retry: a rival is refused rather than made to
-/// spin, and a lock is never overwrite authority.
+/// BUSY POSTURE = the shared budget, then FAIL LOUD. The lock is taken at
+/// `BEGIN`, so the acquisition itself contends; it goes through [`crate::retry`]'s
+/// shared budget rather than being refused outright, because a refused
+/// BEGIN opens nothing and so replays no partial work. Exhaustion is the typed
+/// [`SettingsError::LockRetryExhausted`], never `Backend`: a contended startup
+/// must stay distinguishable from a corrupt file. Nothing INSIDE the returned
+/// transaction is budgeted — a lock is never overwrite authority.
 ///
 /// # Errors
-/// Driver failures, incl. BUSY when another connection already holds the write
-/// lock.
-async fn begin_migration_tx(conn: &Connection) -> Result<Transaction, SettingsError> {
-    Ok(conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?)
+/// Driver failures, or [`SettingsError::LockRetryExhausted`] when another
+/// connection holds the write lock for the whole budget.
+pub(crate) async fn begin_migration_tx(conn: &Connection) -> Result<Transaction, SettingsError> {
+    retry::begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| {
+        std::future::ready(())
+    })
+    .await
 }
 
 /// Rebuilds `harness_profiles` into the v11 shape: `name` PK + ONE `argv`
@@ -706,10 +712,12 @@ async fn begin_migration_tx(conn: &Connection) -> Result<Transaction, SettingsEr
 ///    `docs/evidence/D2B_V11_PROBE.txt` LEG E). So an absent `prefix` plus a
 ///    present `harness_profiles_v11` RESUMES the rename.
 ///
-/// BUSY POSTURE = FAIL LOUD, no retry (DECIDED, not defaulted). A schema
-/// rebuild is not the create-only-INSERT case, so the
+/// BUSY POSTURE = FAIL LOUD, no retry (DECIDED, not defaulted) for the
+/// STATEMENTS: a schema rebuild is not the create-only-INSERT case, so the
 /// operator must quiesce, not have Hylla spin. A lock is not overwrite
-/// authority. `docs/evidence/D2B_V11_PROBE.txt` LEG D.
+/// authority. `docs/evidence/D2B_V11_PROBE.txt` LEG D. Only the ACQUISITION is
+/// budgeted, in [`begin_migration_tx`] — a refused BEGIN applied nothing, so
+/// retrying it cannot replay part-applied DDL.
 ///
 /// # Errors
 /// Driver failures (incl. BUSY), a divergent `headless_cmd`, a non-array
@@ -2810,7 +2818,7 @@ mod tests {
     #[test]
     fn every_transaction_opener_in_this_file_is_inside_the_helper() {
         const SRC: &str = include_str!("migrate.rs");
-        const HELPER: &str = "async fn begin_migration_tx";
+        const HELPER: &str = "pub(crate) async fn begin_migration_tx";
 
         let lines: Vec<&str> = SRC.lines().collect();
         let start = lines
@@ -2827,6 +2835,7 @@ mod tests {
         let openers = [
             concat!("transaction_with", "_behavior"),
             concat!(".transaction", "("),
+            concat!("begin_with", "_lock_retry"),
         ];
         let mut hits = 0_usize;
         for (index, line) in lines.iter().enumerate() {

@@ -7,12 +7,20 @@
 //! than none, so the bound, the classifier, the backoff and the executor are
 //! defined exactly once and imported by the write modules that use them.
 //!
+//! THREE exported shapes over that one core, differing only in what the
+//! statement answers: an affected-rows execute, a row-returning query, and a
+//! transaction BEGIN. The begin belongs here because an `IMMEDIATE` acquisition
+//! takes the write lock and therefore CONTENDS exactly as a write does —
+//! acquiring outside the budget would report a busy file as a server fault.
+//!
 //! Nothing here can make a module import it. The table in `budgeted_writes`
 //! below is the set this test DRIVES, not the set the executor covers — a
 //! budgeted fn may be absent from it, and a bare-execute fn is invisible to it,
 //! so a missing row is a reviewer's job, never a failing one.
 
 use std::{future::Future, time::Duration};
+
+use libsql::{Connection, Transaction, TransactionBehavior};
 
 use crate::SettingsError;
 
@@ -121,6 +129,47 @@ where
         on_retry,
     )
     .await
+}
+
+/// The BEGIN shape: an acquisition, not a statement, answering the open
+/// [`libsql::Transaction`].
+///
+/// `IMMEDIATE` takes the write lock at `BEGIN`, so a rival writer refuses the
+/// acquisition itself with the same busy/locked family every write here meets.
+/// Acquiring outside the budget would make a contended migration open
+/// indistinguishable from a corrupt file, because the raw driver error arrives
+/// as [`SettingsError::Backend`] — the variant reserved for server faults.
+///
+/// Re-running is safe in a way a multi-statement caller is not: a refused BEGIN
+/// opens nothing, so a retry replays no partial work. Nothing INSIDE the
+/// returned transaction is budgeted — the caller owns those statements, and the
+/// executor cannot replay a transaction whole.
+pub(crate) async fn begin_with_lock_retry<OnRetry, RetryFuture>(
+    conn: &Connection,
+    behavior: TransactionBehavior,
+    on_retry: OnRetry,
+) -> Result<Transaction, SettingsError>
+where
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    run_with_lock_retry(
+        || conn.transaction_with_behavior(respell(&behavior)),
+        on_retry,
+    )
+    .await
+}
+
+/// `TransactionBehavior` is neither `Copy` nor `Clone` and the executor re-runs
+/// its argument, so each attempt needs its own value. Exhaustive by choice: a
+/// new driver variant must fail to COMPILE rather than be silently remapped.
+fn respell(behavior: &TransactionBehavior) -> TransactionBehavior {
+    match behavior {
+        TransactionBehavior::Deferred => TransactionBehavior::Deferred,
+        TransactionBehavior::Immediate => TransactionBehavior::Immediate,
+        TransactionBehavior::Exclusive => TransactionBehavior::Exclusive,
+        TransactionBehavior::ReadOnly => TransactionBehavior::ReadOnly,
+    }
 }
 
 /// The ONE retry loop, generic over what the statement answers.
@@ -446,6 +495,13 @@ mod tests {
     /// the budget: the executor re-runs its argument WHOLE, and a transaction is
     /// not one re-runnable statement, so a budget there would replay part-applied
     /// DDL. Its busy stays loud, and an operator quiesces a schema rebuild.
+    ///
+    /// Its BEGIN is the exception, and it is a BUDGETED ACQUISITION: a refused
+    /// `BEGIN IMMEDIATE` opens nothing, so retrying it replays no work, and it
+    /// therefore goes through [`super::begin_with_lock_retry`]. It can never be
+    /// a row here either — the rows take an already-open `SettingsDb`, and this
+    /// acquisition happens on a raw connection inside migration. Its evidence is
+    /// `begin_lock_retry_exhausts_the_cap_under_a_held_lock`.
     fn budgeted_writes() -> Vec<(&'static str, ContendedWrite)> {
         vec![
             ("setting_set", |db| {
@@ -793,6 +849,100 @@ mod tests {
             row.get::<i64>(0).expect("generation"),
             2,
             "the row must carry the value the claim wrote"
+        );
+    }
+
+    /// An `IMMEDIATE` BEGIN takes the write lock, so a rival holder refuses the
+    /// ACQUISITION — and that refusal must arrive as the typed exhausted budget,
+    /// never [`SettingsError::Backend`]: every migration step opens one, so a
+    /// contended startup would otherwise read as a corrupt file.
+    ///
+    /// Asserted twice on ONE property: through the shape, and through
+    /// `migrate::begin_migration_tx`, the production route. The shape alone
+    /// cannot say the migration USES it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn begin_lock_retry_exhausts_the_cap_under_a_held_lock() {
+        for route in ["shape", "begin_migration_tx"] {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            hold_write_lock_forever(&holder).await;
+
+            let acquire = async {
+                match route {
+                    "shape" => {
+                        super::begin_with_lock_retry(
+                            contender.conn(),
+                            libsql::TransactionBehavior::Immediate,
+                            |_| std::future::ready(()),
+                        )
+                        .await
+                    }
+                    _ => crate::migrate::begin_migration_tx(contender.conn()).await,
+                }
+            };
+            let outcome = tokio::time::timeout(Duration::from_secs(5), acquire)
+                .await
+                .unwrap_or_else(|_| panic!("{route}: the contended begin must not hang"));
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code,
+                }) => {
+                    assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS, "{route}: the shared cap");
+                    assert!(
+                        matches!(primary_code, 5 | 6),
+                        "{route}: exhaustion must report the busy/locked family, got {primary_code}"
+                    );
+                }
+                Err(other) => panic!("{route}: expected LockRetryExhausted, got {other:?}"),
+                Ok(_) => panic!("{route}: expected LockRetryExhausted, got an open transaction"),
+            }
+        }
+    }
+
+    /// A REAL lock clearing INSIDE the budget yields the open transaction — the
+    /// arm a classifier that never recovered would still fail. The transaction is
+    /// USED, because an acquisition that answers a handle holding no lock would
+    /// satisfy an `is_ok` check while carrying nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn begin_lock_retry_opens_the_transaction_once_a_real_lock_clears() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        hold_write_lock_forever(&holder).await;
+
+        let retries = std::cell::Cell::new(0_u32);
+        let tx = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::begin_with_lock_retry(
+                contender.conn(),
+                libsql::TransactionBehavior::Immediate,
+                |attempt| {
+                    retries.set(attempt);
+                    let holder = &holder;
+                    async move {
+                        if attempt == 2 {
+                            release_write_lock(holder).await;
+                        }
+                    }
+                },
+            ),
+        )
+        .await
+        .expect("the contended begin must not hang")
+        .expect("a lock clearing inside the budget must open the transaction");
+
+        assert!(retries.get() >= 2, "the lock must really have been met");
+        tx.execute(
+            "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+             VALUES ('/tmp/begun', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("the returned transaction must hold a usable write lock");
+        tx.commit().await.expect("commit");
+
+        assert_eq!(
+            holder.trust_check("/tmp/begun").await.expect("read back"),
+            crate::TrustDecision::Trusted
         );
     }
 }
