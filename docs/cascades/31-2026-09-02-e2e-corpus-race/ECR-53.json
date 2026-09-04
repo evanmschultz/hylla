@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the filter docstring states the bound, not a universal over narrowings",
   "objective": "SUCCESSOR TO ECR-52 (falsification MAJOR-1, MINOR-1, MINOR-2). Comments only. (1) app/tests/e2e/console-collectors.ts ~:52-54: replace the sentence 'A narrowing that drops a console.error goes RED ...' with EXACTLY: 'A narrowing that drops one of the marker messages goes RED in console-errors.spec.ts's console + pageerror collector control; a narrowing that spares them is unranged there.' (backticks around the file name and describe title as the surrounding style uses). (2) app/tests/e2e/console-errors.spec.ts ~:17-19: delete the walker narration ('reads the *.ts files under this directory off disk'); keep only the WHY clause with the test title. (3) spec ~:12-13: 'Consumers assert emptiness' becomes 'Consumers assert emptiness or a filtered derivative' or is deleted; no cross-file universal. Bounds stay: collectors block <= 6 lines, spec header <= 10 lines. Section 8: no history. check-types only; NO Playwright.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-52"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Three comment-only edits (3/3 collectors, 6/7 spec). Collectors block :51-55 (5 lines) carries the lens's exact bounded sentence; spec header :11-19 (9 lines) states the WHY as a property of negative assertions with the two titles, the cross-file consumers clause DELETED rather than widened (the widening would still be a universal over 14 specs), 'The five' dropped, em dashes removed. Orchestrator re-ran: 'drops a console.error' exit 1; 'unranged there' one hit at :54; 'off disk' exit 1; non-comment filter over app empty. Builder: 'Consumers assert emptiness.' exit 1; the ten words absent from both blocks (17 file hits all outside :11-19); check-types exit 0. Attachment PRESENT, REFUSED. Playwright deferred to the proof."
+    ],
+    "ts": "2026-09-04T15:48:44Z"
+  }
 }

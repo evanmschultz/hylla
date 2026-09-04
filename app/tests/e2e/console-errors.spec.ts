@@ -9,14 +9,13 @@ import {
 } from "./console-collectors";
 
 /**
- * POSITIVE CONTROLS plus RANGING LOCK for `console-collectors.ts`. Consumers
- * assert emptiness, so a wrong event name or a filter matching nothing passes
- * such an assertion; the shared module is otherwise unfalsifiable.
- * The five controls in `console + pageerror collector control` fire for real.
+ * POSITIVE CONTROLS plus RANGING LOCK for `console-collectors.ts`. A negative
+ * assertion cannot tell a working listener from a broken one, since a wrong
+ * event name or a filter matching nothing passes it, so the controls in
+ * `console + pageerror collector control` fire the channels for real.
  *
- * `only console-collectors.ts registers browser error listeners` reads the
- * `*.ts` files under this directory off disk, because a spec defining its own
- * listeners is outside every control's reach.
+ * `only console-collectors.ts registers browser error listeners` exists because
+ * a spec defining its own listeners is outside every control's reach.
  */
 
 /** Unique literals, so a capture can be matched exactly rather than by substring. */

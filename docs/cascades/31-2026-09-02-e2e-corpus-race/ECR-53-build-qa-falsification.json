@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-53",
   "objective": "Grade the bounded sentence and the two deletions; every surviving sentence must be locked by the controls it names or be a WHY.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-53"

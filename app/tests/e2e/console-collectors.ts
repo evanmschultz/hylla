@@ -49,9 +49,9 @@ export interface ConsoleCollectorOptions {
 }
 
 /**
- * Type filter for the collectors below. A narrowing that drops a `console.error`
- * goes RED in `console-errors.spec.ts`'s positive controls, under
- * `console + pageerror collector control`.
+ * Type filter for the collectors below. A narrowing that drops one of the
+ * marker messages goes RED in `console-errors.spec.ts`'s `console + pageerror
+ * collector control`; a narrowing that spares them is unranged there.
  */
 function isConsoleError(message: ConsoleMessage): boolean {
   return message.type() === "error";
