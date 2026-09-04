@@ -1,0 +1,47 @@
+{
+  "id": "MV-R2s",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "clause 3 states its five geometry rules",
+  "objective": "SUCCESSOR TO MV-R2r (split). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via recut_e2_s.py, the MV-R2r falsification's six closes pasted: (1) a line is inside only when ALL its content lies within the gated item (content after the semicolon or closing brace is outside); (2) a column-0 cfg(test) attribute line is inside the span it opens, as is a blank between two adjacent column-0 gated items; (3) the span index is built over the same side the hunk numbers address; (4) a zero-length new side is a deletion owned by clause 2's deleted-line arm; (5) an omitted @@ new-side length is 1; (6) MV-R2r's guard count respelled as rg -F -o occurrences.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2r"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-R2r.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the R2r falsification's three geometry routes -- a closing brace at :2815 rewritten to carry a fn on the same line, a third column-0 gated module inserted after :1776 (attribute line at 1777), and a pure deletion -- are each judged correctly under the text as worded: the first is OUTSIDE (fires), the second is INSIDE (does not fire), the third is clause 2's. REFUTING OBSERVATION: any of the three judged the other way under the wording.",
+    "GUARD, may only say NO: rg -F 'FIVE GEOMETRY RULES' MV-B4-e2.json 1 occurrence; rg -F 'rg -F -o' MV-R2r.json 1 occurrence; the landing hunks inside the acceptance arrays; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing phrase, a hunk outside the array, or a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "git diff / git show on the landing; rg -F -o phrases; execute the clause commands. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2_s.py: one anchor in MV-B4-e2 acceptance[2] (appended after the bounding rule) and one in MV-R2r acceptance[1], each unique; the rule sentences are the lens's closes pasted. Lenses grade."
+    ],
+    "ts": "2026-09-04T07:11:16Z"
+  }
+}

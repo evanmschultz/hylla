@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2r",
   "objective": "Grade range-based span membership, the column-0 bounding rule and the filtered-index note; construct hunk shapes (pure insertion, pure deletion, replacement straddling a span edge) and judge each under the text as worded.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2r"
@@ -30,6 +30,26 @@
   "require_children_complete": false,
   "target_id": "MV-R2r",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T07:11:16Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification: every close is pasted verbatim into MV-R2s, and the guard-count spelling (MINOR-3) is the orchestrator's own, corrected on MV-R2r's guard."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (node not RISKY). Auto-mode shell-I/O attachment ABSENT. 0 BLOCKING 3 MEDIUM 3 MINOR, all tag (c) one-sentence close. R2r OWN ORACLE SURVIVES: the R2q pure-insertion route (-26,0 +27,N) is refuted by the new text, because after the insertion the item following the :26 attribute IS new line 27 (genuinely gated) and 28..27+N-1 lie outside every column-0 span; a hunk wholly inside :27 or inside 1779..2815 still does not fire.",
+      "MEDIUM-1 (ROUTE, clause-3-local -- clause 2 closes it, so not a laundering route through the contract as a whole): membership is stated in LINES ('ANY line OUTSIDE every COLUMN-0 ... span') while the bounding rule is CHARACTER-level ('an import line ends at its semicolon; a mod block at its closing brace'), and the clause never says how a PARTIALLY covered line is judged. Geometry, re-derived: crates/hylla-ingest/src/pipeline.rs:2815 is the lone brace closing mod tests and is the LAST line of the file (wc -l = 2815). A hunk @@ -2815 +2815 @@ rewriting it to a closing brace followed on the SAME LINE by pub fn leaked() has new-side range 2815..2815, inside 1779..2815 under the line reading, and ships a production fn. Same shape at :27 (after the semicolon of the gated import) and at :1776 (after the semicolon of the gated mod declaration) -- the only three boundary lines in the file where item-internal and post-item content can coexist, since everything else inside mod tests is production-inert by construction. Clause 2 catches it: a MODIFIED line lands as an unaccounted DELETED line and moves the numstat row off 51/10. cargo fmt --check and commit_fmt_guard.py break the spelling. CLOSE: 'a line counts as inside only when ALL of its content lies within the gated item; content after the semicolon or the closing brace is outside.'",
+      "MEDIUM-2 (false RED, no route): 'the region a column-0 attribute gates being exactly the item that follows it' places the ATTRIBUTE LINE ITSELF outside every span. Re-derived at HEAD by rg -n on the anchored pattern over crates/hylla-ingest/src/pipeline.rs = 26, 1775, 1778, and by Read of :22-33 and :1772-1783: the spans are exactly {27}, {1776} and 1779..2815, so lines 26, 1775, 1777 (blank) and 1778 are OUTSIDE every span. Question (4) seam, constructed: inserting a THIRD column-0 gated test module after :1776 renders as @@ -1776,0 +1777,2 @@ with new-side 1777 = the attribute and 1778 = the mod line, so line 1777 is outside every span and a purely test-only cfg(test)-gated addition REFUTES clause 3. The two already-adjacent column-0 gated items at 1775-1776 and 1778-1779 do NOT compose -- the seam is the second attribute line plus any blank between them. CLOSE: 'a column-0 cfg(test) attribute line is itself inside the span it opens.'",
+      "MEDIUM-3 (no route): clause 3 derives ONE span index from the WORKING-TREE path but applies it to TWO right-hand sides with different line numbering -- the committed disjunct new side is the HEAD blob (diff -U0 10c2262d..HEAD) and the working-tree disjunct new side is the tree. MV-R2r DECLARED exactly this blob-vs-tree reading as MINOR-3 for clause 2 PRESENCE index and left clause 3 SPAN index undeclared, though clause 3 is the one with two baselines. Harmless at this HEAD only because the six paths are clean: working-tree and 9f8aa2f2..HEAD numstat are byte-identical, both 51/10 + 1/0 + 4/0. CLOSE: 'the span index is built over the same side the hunk numbers address.'",
+      "MINOR-1: question (3), pure deletion. 'start through start+length-1' is degenerate at new-side length 0: @@ -100,5 +99,0 @@ yields 99..98, an INVERTED range, so a literal grader gets the empty set, no line is outside, and a production DELETION passes clause 3 silently. NOT a hole -- confirmed: crates/hylla-ingest/src/pipeline.rs IS one of clause 2 six paths, so a deletion lands in the post-landing diff and clause 2 'ANY deleted line ... outside 154dfdb2 ten' arm refutes; measured, that diff carries exactly 10 deleted lines, matching the enumeration, and the LANDING deletions are covered by Exception A. CLOSE: 'a hunk with new-side length 0 is a deletion and is not this clause observable; clause 2 deleted-line arm owns it.'",
+      "MINOR-2: the @@ header omits ',1' for a single-line side -- executed hunks read +2125, +2666, +2744, +2758, +1986 with NO length -- so 'start through start+length-1' needs the default stated or a grader has no length to subtract from. CLOSE: 'an omitted new-side length is 1.'",
+      "MINOR-3 (self-refuting-guard class, on MV-R2r OWN guard text): the guard says the phrase 'ANY line OUTSIDE every COLUMN-0' has 2 hits, but MV-B4-e2.json acceptance is ONE physical line, so the literal rg -F -c returns 1 and only rg -F -o piped to wc -l returns 2. A grader running the command as written reads its own guard as refuted. Same class as the predecessor MEDIUM-2. CLOSE: say '2 occurrences (rg -F -o)'.",
+      "SURVIVED, all EXECUTED at HEAD 217d0631 over landing cba7bfce, whose only hunks in the two graded records are MV-B4-e2.json line 37 = acceptance[2] and MV-R2n.json line 20 = acceptance[0] -- both inside the acceptance arrays, guard met. diff -U0 10c2262d..HEAD over src/pipeline.rs = 30 hunks, new-side starts 1961..2810, max range 2810..2812, every one inside 1779..2815. Working-tree form from 9f8aa2f2 = 11 hunks, starts 2125 2610 2655 2662 2666 2670 2680 2694 2744 2758 2810, all inside. Six-path by-name diff = 16 hunks. numstat both forms = the three pinned rows. cargo nextest list -p hylla-ingest under CARGO_TARGET_DIR=/private/tmp/hylla-gate = 345. R2n telemetry re-derived EXACT: census 18/1/8/18/24/5 = 74; indentation-FILTERED index 45/8/14/31/39/9; unfiltered 56/10/14/31/39/13. Question (5) resolved by executed probe, not memory: the anchored pattern is not end-anchored and DOES match an attribute carrying its item on the same line, so a same-line attribute is neither a false red nor a false green from the REGEX -- it collapses into MEDIUM-1. Every clause-2 and clause-3 command exits 0.",
+      "NOT A BLOCKER, recorded: working tree dirty at crates/hylla-fe-api/src/bin/devserver.rs, crates/hylla-settings/src/error.rs, crates/hylla-settings/src/harness.rs and docs/cascades/31-2026-09-02-e2e-corpus-race/ECR-47-build-qa-falsification.json -- none in MV-R2r paths nor in the six graded paths, so the working-tree disjuncts are unaffected and this is not BLOCKED-by-sibling-WIP."
+    ],
+    "ts": "2026-09-04T07:40:00Z"
+  }
 }

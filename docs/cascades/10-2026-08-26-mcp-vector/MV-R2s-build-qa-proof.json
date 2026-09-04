@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2s-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2s",
+  "objective": "Grade the five geometry rules by constructing hunk shapes at the three boundary lines and judging each under the wording; execute every clause command.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2s"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2s's acceptance is met. REFUTING OBSERVATION: a hunk shape at a boundary line that the wording judges wrongly."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

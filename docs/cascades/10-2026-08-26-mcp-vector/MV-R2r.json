@@ -19,7 +19,7 @@
   "crates": [],
   "acceptance": [
     "ORACLE: the R2q falsification's pure-insertion route -- N lines inserted after pipeline.rs:26, header -26,0 +27,N -- is REFUTED under the new text because lines 28..27+N-1 lie outside every column-0 span; and a hunk wholly inside :27 (or wholly inside 1779..2815) is still not the observable. REFUTING OBSERVATION: any wording under which that insertion's hunk is inside a span, or a hunk confined to :27 that fires.",
-    "GUARD, may only say NO: rg -F 'never by the start alone' MV-B4-e2.json 1 hit; rg -F 'ANY line OUTSIDE every COLUMN-0' 2 hits; rg -F 'exactly the item that follows it' 1 hit; rg -F 'indentation-FILTERED index' MV-R2n.json 1 hit; the landing hunks inside the acceptance arrays; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing phrase, a hunk outside the array, or a command error."
+    "GUARD, may only say NO: rg -F 'never by the start alone' MV-B4-e2.json 1 hit; rg -F -o 'ANY line OUTSIDE every COLUMN-0' piped to wc -l gives 2 occurrences (the acceptance element is one physical line, so rg -c reports 1); rg -F 'exactly the item that follows it' 1 hit; rg -F 'indentation-FILTERED index' MV-R2n.json 1 hit; the landing hunks inside the acceptance arrays; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing phrase, a hunk outside the array, or a command error."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:11:16Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on six (c) closes (own oracle survives). Applied as MV-R2s (recut_e2_s.py): five geometry rules appended to clause 3 -- whole-line containment, the attribute line and inter-item blank inside the span, index built over the addressed side, zero-length hunks owned by clause 2, omitted length is 1 -- and this node's guard count respelled as rg -F -o occurrences."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
