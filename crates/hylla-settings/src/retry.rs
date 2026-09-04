@@ -16,7 +16,11 @@ use std::{future::Future, time::Duration};
 
 use crate::SettingsError;
 
-/// Attempt ceiling for one atomic autocommit statement (HYLLA.md §9).
+/// Attempt ceiling for one atomic autocommit statement.
+///
+/// The figure is HYLLA.md §9's storage-boundary clause — "a bounded
+/// eight-execution budget, then fails loud" — not a number chosen here; §9 reads
+/// as the FE section, so the clause is named rather than left to the heading.
 ///
 /// Bounded so a genuinely stuck lock stays a LOUD failure; an unbounded loop
 /// would convert a visible error into a hang.
@@ -332,6 +336,86 @@ mod tests {
                 .await
                 .expect("read back")
                 .is_none()
+        );
+    }
+
+    /// `trust_acquire_first_write` runs its statements inside its OWN classify
+    /// loop, so a rival writer meets the FIRST of them; contention the caller did
+    /// not cause must still reach it as the typed exhausted budget.
+    ///
+    /// `Backend` here is the variant reserved for server faults, so a transport
+    /// above could not answer 503 for a lock that clears; `TrustReserveLost`
+    /// would be worse still — the classify loop reporting a rival binding for
+    /// what was only a busy file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        holder
+            .trust_set(
+                "/tmp/contended-acquire",
+                crate::TrustKind::Dir,
+                crate::TrustDecision::Trusted,
+            )
+            .await
+            .expect("seed the trusted root");
+        hold_write_lock_forever(&holder).await;
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            contender.trust_acquire_first_write("/tmp/contended-acquire", "art"),
+        )
+        .await
+        .expect("the contended acquire must not hang");
+
+        match outcome {
+            Err(SettingsError::LockRetryExhausted {
+                attempts,
+                primary_code,
+            }) => {
+                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
+                assert!(
+                    matches!(primary_code, 5 | 6),
+                    "exhaustion must report the busy/locked family, got {primary_code}"
+                );
+            }
+            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+            Ok(acquired) => {
+                panic!("expected LockRetryExhausted, got {acquired:?} out of a locked database")
+            }
+        }
+    }
+
+    /// A REAL lock that clears inside the budget yields the TOFU bind — the arm a
+    /// retry that classified correctly but never recovered would still fail.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trust_acquire_first_write_binds_once_a_real_lock_clears() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        holder
+            .trust_set(
+                "/tmp/clearing-acquire",
+                crate::TrustKind::Dir,
+                crate::TrustDecision::Trusted,
+            )
+            .await
+            .expect("seed the trusted root");
+
+        let acquired = race_a_real_second_connection_lock(&holder, contender, |db| async move {
+            db.trust_acquire_first_write("/tmp/clearing-acquire", "art")
+                .await
+        })
+        .await
+        .expect("the contended acquire must succeed once the holder commits");
+
+        assert!(acquired.first, "the winner takes the TOFU bind");
+        assert_eq!(
+            holder
+                .trust_binding("/tmp/clearing-acquire")
+                .await
+                .expect("read back"),
+            crate::TrustBinding::Trusted {
+                root: "/tmp/clearing-acquire".into(),
+                bound_artifact: Some("art".into()),
+            }
         );
     }
 

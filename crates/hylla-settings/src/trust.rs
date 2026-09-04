@@ -71,7 +71,7 @@ use libsql::{Row, Value};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -404,50 +404,66 @@ impl SettingsDb {
         artifact_id: &str,
     ) -> Result<Acquired, SettingsError> {
         let canon = normalize_abs_gated(path.as_ref())?;
-        // The two statements below are NOT under the shared lock retry: they
-        // already sit inside this bounded classify loop, and nesting the two
-        // bounds would make the worst-case execution count their PRODUCT. A
-        // busy lock here stays loud.
+        // The three statements below run through the shared lock retry: a rival
+        // writer on the FILE is contention, and must reach the caller as the
+        // bounded busy budget rather than as a fault or as a rival BINDING.
+        // WHAT IT COSTS: every budget sleeps, so a contended acquire in THIS
+        // LOOP can take up to ~3 s before answering (16 iterations × 3 budgets ×
+        // 63 ms of capped backoff) where a bare statement failed at once. That
+        // ceiling is the price of not losing a write to a lock that clears.
+        //
+        // Bound once and cloned per attempt: the executors re-run their
+        // statement, so the values must outlive a single call.
+        let claim_params = vec![
+            Value::Text(canon.to_string()),
+            Value::Text(artifact_id.to_string()),
+        ];
+        let classify_params = vec![Value::Text(canon.to_string())];
         for _ in 0..RESERVE_ACQUIRE_MAX_ATTEMPTS {
             // TOFU bind: claim the still-unbound trusted root (atomic CAS).
-            let bound = self
-                .conn()
-                .execute(
-                    "UPDATE trusted_paths SET artifact_id = ?2, reserve_refs = 1
-                     WHERE path = ?1 AND decision = 'trusted' AND artifact_id IS NULL",
-                    [
-                        Value::Text(canon.to_string()),
-                        Value::Text(artifact_id.to_string()),
-                    ],
-                )
-                .await?;
+            let bound = execute_with_lock_retry(
+                || {
+                    self.conn().execute(
+                        "UPDATE trusted_paths SET artifact_id = ?2, reserve_refs = 1
+                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id IS NULL",
+                        claim_params.clone(),
+                    )
+                },
+                |_| std::future::ready(()),
+            )
+            .await?;
             if bound == 1 {
                 return Ok(Acquired { first: true });
             }
             // Same-artifact co-holder: bump the in-flight refcount (atomic RMW).
-            let bumped = self
-                .conn()
-                .execute(
-                    "UPDATE trusted_paths SET reserve_refs = reserve_refs + 1
-                     WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2",
-                    [
-                        Value::Text(canon.to_string()),
-                        Value::Text(artifact_id.to_string()),
-                    ],
-                )
-                .await?;
+            let bumped = execute_with_lock_retry(
+                || {
+                    self.conn().execute(
+                        "UPDATE trusted_paths SET reserve_refs = reserve_refs + 1
+                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2",
+                        claim_params.clone(),
+                    )
+                },
+                |_| std::future::ready(()),
+            )
+            .await?;
             if bumped == 1 {
                 return Ok(Acquired { first: false });
             }
             // Both clauses missed → classify the row's LIVE decision + binding.
-            let mut rows = self
-                .conn()
-                .query(
-                    "SELECT decision, artifact_id FROM trusted_paths WHERE path = ?1",
-                    [Value::Text(canon.to_string())],
-                )
-                .await?;
-            match rows.next().await? {
+            // `path` is the table's PRIMARY KEY, so a second row cannot exist and
+            // the first-row shape is the whole answer.
+            let classified = query_first_row_with_lock_retry(
+                || {
+                    self.conn().query(
+                        "SELECT decision, artifact_id FROM trusted_paths WHERE path = ?1",
+                        classify_params.clone(),
+                    )
+                },
+                |_| std::future::ready(()),
+            )
+            .await?;
+            match classified {
                 Some(row) => {
                     let decision: String = row.get(0)?;
                     let artifact: Option<String> = row.get(1)?;
