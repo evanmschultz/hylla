@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "D25-R1m",
-    "D25-R2g"
+    "D25-R2g",
+    "D25-R1n"
   ],
   "paths": [
     "crates/hylla-settings/src/routes.rs",

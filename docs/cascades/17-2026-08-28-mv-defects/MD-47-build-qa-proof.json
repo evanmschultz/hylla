@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-47",
   "objective": "Grade the committed wedge test, the per-line lossy drain on both readers, the executed mutant, and the re-trued docstring.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-47"
@@ -32,5 +32,15 @@
   "target_id": "MD-47",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE SUPPORTED, executed. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast: Summary [1.157s] 3 tests run: 3 passed, 0 skipped (a_bad_utf8_stderr_line_does_not_silence_the_lines_after_it PASS 1.038s). Named re-run -E test(a_bad_utf8): Summary [1.044s] 1 test run: 1 passed, 1 skipped, PASS 1.044s. Test at lagom_compat.rs:178-219 drives the REAL readers: ServeIo::attach at :195 spawns both drain threads (common/mod.rs:110-137), recv_response at :202 takes Duration::from_secs(1) as a PARAMETER, no env read (rg env:: over lagom_compat.rs = zero; response_ceiling appears only at :25/:89/:176-doc, not in this test). Panic hook taken :199, silenced :200, restored :204 after catch_unwind returns on BOTH the panic and no-panic paths (only a process abort could skip it). Child killed :206, reaped :207, io.join() :208 joins both readers. Assertion :215-218 reads the ceiling-arm panic message, which interpolates stderr_so_far (common/mod.rs:196-202).",
+      "READ_LOSSY_LINE SUPPORTED. common/mod.rs:75-86 read_until(b newline) plus String::from_utf8_lossy, Ok(0)|Err(_) => None; used by BOTH readers, stdout :113 and stderr :132. rg -F map_while over common/mod.rs exits 1; rg -F lines() exits 1. std read_until retries ErrorKind::Interrupted internally, so Err reaching the arm is EOF-adjacent pipe failure; the docstring :73-74 states that bound and claims no more.",
+      "GUARDS SUPPORTED, re-run this lens. rg -F map_while exit 1; rg -F still gets to speak exit 1; cargo clippy -p hylla-cli --tests -- -D warnings exit 0; cargo fmt --all -- --check exit 0. rg -n from_secs|from_millis|sleep crates/hylla-cli/tests = common/mod.rs:22,:42,:56 (pre-existing) plus lagom_compat.rs:183,:186 (comments), :187 (probe exec sleep 30), :202 (ceiling parameter). Nothing else.",
+      "SCOPE + SIZING. git show f81f0b39 numstat = common/mod.rs 33/8, lagom_compat.rs 52/0, no other files; git diff --stat f81f0b39 HEAD -- crates/ empty; git status --short shows nothing under crates/. Re-derived sizing: prod_symbols 0, prod_loc 0, prod_files 0, test_loc 85 added / 8 removed vs planner test_loc 60 (drift +25, telemetry only, no finding). Section 8: every added comment is WHY (why per-line decoding, why 377, why exec, why the hook is silenced); no dates, no round or DL narrative, no restatement of the algorithm. The former false universal Every COMPLETE stderr line and its so-clause are GONE; stderr_so_far :147-153 now states what the sink holds plus a BOUND sentence with no assertion-away.",
+      "RESIDUALS HONESTLY BOUNDED. (a) The test lives only in lagom_compat.rs: search_after_cli_ingest compiles its own copy of mod common, so the property is locked at the SOURCE the second binary also uses, not by a second executed test. Correctly stated in the outcome. (b) sh plus printf octal dependence is real and stated; observed working on this host. (c) NOT-EXECUTED BY THIS LENS, no mutation authority: the read_to_end mutant RED is builder-reported. Reasoned support only: read_to_end publishes at EOF, the probe child is alive at the 1 s ceiling, so the sink would be empty and :215 would fail. Unlike MD-46 the lock is now COMMITTED and falsifiable by any later lens. Attachment: no auto-mode / bypass-permissions / cat-head-sed block appeared in any tool-result envelope. ABSENT."
+    ],
+    "ts": "2026-09-04T23:20:00Z"
+  }
 }

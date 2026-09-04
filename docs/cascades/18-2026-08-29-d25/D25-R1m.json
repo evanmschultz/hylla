@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "every exhausted contention budget in settings answers 503, not 500",
+  "title": "the retry helper's exhausted lock budget answers 503, not 500",
   "objective": "SUCCESSOR TO D25-R1l (falsification MAJOR-1, MAJOR-2, MINOR-1..5). crates/hylla-settings/src/{retry.rs,error.rs,harness.rs}, crates/hylla-fe-api/src/bin/devserver.rs. SEAM: an exhausted LOCK retry (retry.rs, LOCK_RETRY_MAX_ATTEMPTS) currently propagates the raw libsql busy/locked error and reaches devserver as SettingsError::Backend -> 500, while DeleteRaceExhausted -> 503; both are exhausted contention budgets the request did not cause. (1) ORACLE, RED-FIRST: retry.rs's exhaustion returns a typed SettingsError::LockRetryExhausted { attempts } (name yours; carry the attempt count and the primary code family, never the SQL); devserver maps it in the same 503 arm with Retry-After; a devserver test drives the real mapping and asserts 503 plus the header; MUTANT (executed, restored): route the new variant to the 500 group -> that test RED by name. cargo check --workspace --all-targets --all-features (the exhaustive SettingsError match). (2) GUARDS (prose, delete-only or citation-only): the 503 test docstring (devserver.rs ~:1403-1408, ~:1423) keeps only citations; harness.rs ~:280-282 consequence sentence deleted; devserver.rs ~:711-713 and ~:723 uncited sentences deleted, keeping 'exhausted contention budget -> 503 (RFC 9110 15.6.4)' and 'Retry-After: 1 because delay-seconds must be a nonzero integer to name a delay (RFC 9110 10.2.3)'. Section 8. Suites: settings and fe-api counts grow by the new tests, none removed; clippy; fmt.",
   "status": "complete",
   "risky": false,
@@ -45,6 +45,11 @@
       "ts": "2026-09-04T23:20:00Z",
       "author": "orchestrator",
       "body": "BLOCKED round 1, planner defect (paths under-cut), tree restored clean. execute_with_lock_retry (retry.rs:44) returns Result of libsql::Error and is shared by six modules; typing its exhaustion changes its return type, and exactly two test patterns break, both in settings.rs (:397 non-lock passthrough, :425 the cap test asserting SqliteFailure(5)). settings.rs added to paths; the re-cut is those two matches! patterns strengthened to the typed variant and Backend(SqliteFailure(19)) respectively, no removal. Attachment PRESENT, REFUSED by the builder."
+    },
+    {
+      "ts": "2026-09-05T00:20:00Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED on the acceptance (OPUS FALLBACK, Sol pass owed). Falsification MAJOR-1 refuted the TITLE's universal: nine write fns (settings.rs setting_set/setting_delete/:530, prompt.rs prompt_upsert/prompt_delete, workflow.rs workflow_upsert/workflow_delete, lsp.rs lsp_set/lsp_remove) carry no retry budget and answer 500 on a first-execute busy; four are client-reachable on the devserver router. Title rewritten to the lens's exact text. Successor D25-R1n routes the nine through execute_with_lock_retry and re-trues retry.rs:2-8's inherited universal."
     }
   ],
   "outcome": {

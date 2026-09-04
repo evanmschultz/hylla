@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the on-disk route env-name scan states its true bound and reaches an overflow page",
   "objective": "SUCCESSOR TO D25-R2h (proof MAJOR-1, falsification MAJOR-2, MAJOR-3). crates/hylla-settings/tests/routes_env_on_disk.rs ONLY. (1) ORACLE, RED-FIRST: the refused placeholder at position 1 becomes an OVERFLOW-LENGTH element, mirroring secret_on_disk.rs overflow_value (a unique sentinel between two 50000-byte fillers), so the scan covers overflow pages; the refusal still names column and position 1 and no sentinel byte lands in settings.db, -wal, -shm or -journal. MUTANT (executed, restored): remove the reject_non_name_env_names call in routes_set -> that test RED by name because the sentinel reaches the file. (2) GUARDS, prose: the module docstring (~:5-9) states the TRUE bound: SettingsDb's connection arms PRAGMA secure_delete=ON (migrate.rs enable_secure_delete, read-back-proven), so a freed cell is zeroed and this scan bounds never-written-OR-securely-erased on that connection; a screen after the insert with a compensating delete is invisible to it and is DECLARED, not claimed closed. The journal_mode docstrings (~:119-120, ~:216-218) say the mode is read on a FRESH connection and is per-connection for every mode but WAL, so the guard bounds the file header only. Section 8: no history, no DL narrative. Settings suite: same count, none removed; clippy --tests; fmt.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1m"
