@@ -15,6 +15,8 @@
 //! by the `no_legacy_debrief_aliases` test below (a `#[cfg(test)]` item, so it
 //! cannot be an intra-doc link target).
 
+use std::collections::BTreeMap;
+
 /// The AUTHORITY class of a tool — which lagom-pinned authority domain it acts
 /// in, and therefore which per-spawn pin dimensions its future enforcing
 /// handler (G14-B/C) must hold FIXED as tool args (SPEC §3.1.3, HYLLA.md §1/
@@ -462,6 +464,60 @@ pub fn find(wire_name: &str) -> Option<&'static ToolSpec> {
     REGISTRY.iter().find(|t| t.wire_name == wire_name)
 }
 
+/// Opens the span of a wire description that is a SAFETY CONTROL rather than a
+/// convenience — the caller-facing half of a hazard nothing in the code gates,
+/// so it has to reach the point of use intact.
+const WARNING_MARKER: &str = "WARNING:";
+
+/// Routed tools whose catalogue summary drops part of the warning their wire
+/// description carries, each mapped to the span that went missing.
+///
+/// Empty is the only healthy value: the summary is what the generated
+/// agent-facing docs render, so a warning that survives on the wire and not in
+/// the catalogue is a control that stops reaching half its readers.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ParityReport {
+    /// Wire name -> the complete warning span its summary fails to carry.
+    pub missing_warning: BTreeMap<String, String>,
+}
+
+/// Reports every routed tool whose registry summary fails to carry the COMPLETE
+/// warning its wire description carries.
+///
+/// Takes the ROUTER rather than a tool list because the enumeration stage is
+/// where coverage is lost: a check fed an already-enumerated set cannot observe
+/// a tool the enumeration itself never yielded, so it would pass for a tool it
+/// has never seen. Takes the registry as a SLICE so a caller can present an
+/// extended surface without this body knowing.
+///
+/// A wire name that resolves to no entry is passed over here rather than
+/// reported; the loud-failure path for an unresolved name is a separate
+/// property with its own control.
+pub fn tool_doc_parity(
+    router: &rmcp::handler::server::router::tool::ToolRouter<crate::HyllaServer>,
+    registry: &[ToolSpec],
+) -> ParityReport {
+    let mut missing_warning = BTreeMap::new();
+
+    for tool in router.list_all() {
+        let Some(description) = tool.description.as_deref() else {
+            continue;
+        };
+        let Some(marker_at) = description.find(WARNING_MARKER) else {
+            continue;
+        };
+        let warning = description[marker_at..].trim();
+        let Some(spec) = registry.iter().find(|s| s.wire_name == tool.name.as_ref()) else {
+            continue;
+        };
+        if !spec.summary.contains(warning) {
+            missing_warning.insert(tool.name.to_string(), warning.to_string());
+        }
+    }
+
+    ParityReport { missing_warning }
+}
+
 // HYLLA_DOC_SCAN_END — lib.rs checks this file's wire-name prose against the
 // registry down to here; inferring the stop from the module below is inexact.
 
@@ -733,5 +789,102 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A wire name no registry ships and no router routes, so nothing that
+    /// enumerates today's surface can hold an entry for it.
+    const SYNTHETIC_WIRE_NAME: &str = "hylla_synthetic_control_tool";
+
+    /// The whole warning, both sentences: the marked sentence states the
+    /// hazard and the imperative sentence is what a reader is meant to DO, so a
+    /// summary keeping only the first has dropped the operative half.
+    const SYNTHETIC_WARNING: &str = "WARNING: this tool runs code from its input. \
+                                     Feed it only trusted input.";
+
+    /// The routed side of the control: carries the marker and BOTH sentences.
+    const SYNTHETIC_DESCRIPTION: &str = "Synthetic control tool. \
+                                         WARNING: this tool runs code from its input. \
+                                         Feed it only trusted input.";
+
+    /// The catalogue side of the control: identical up to and including the
+    /// marked sentence, dropping ONLY the imperative one.
+    const SYNTHETIC_SUMMARY: &str =
+        "Synthetic control tool. WARNING: this tool runs code from its input.";
+
+    /// The routed description and the catalogue summary of every tool the
+    /// dispatch router yields must agree on the COMPLETE warning, and a tool
+    /// the check has never seen must be judged the moment it is routed.
+    ///
+    /// EXTRACTION RULE: find the warning marker IN THE DESCRIPTION, take
+    /// everything from it to the end of the description, and require the
+    /// summary to CONTAIN that span. The anchor is therefore the claim itself,
+    /// carried by the text under test, and never a position.
+    ///
+    /// WHY NOT A LEADING SUBSTRING: an anchor that only requires the summary to
+    /// open with some prefix of the description lets the trailing imperative
+    /// sentence be deleted from the summary alone while this stays green — the
+    /// exact loss the lock exists to catch, since that summary is what the
+    /// generated agent-facing docs render.
+    ///
+    /// WHY NOT BYTE EQUALITY: a summary is a catalogue line and a description
+    /// is the full wire contract, so they differ by design for most tools;
+    /// equality would be green only where the two happen to coincide and would
+    /// force real contract text out of the wire to stay green.
+    ///
+    /// WHY THE CONTROL IS A ROUTE INJECTED INTO THE REAL ROUTER: any construct
+    /// whose length grows per tool — a phrase table, a name array, a match arm,
+    /// an expected count — has no entry for a route it has never seen, examines
+    /// nothing, and reports no violation, so the control arm reds. The same
+    /// arm reds for a marker-only or leading-sentence rule, because the
+    /// synthetic summary drops exactly the imperative sentence.
+    #[test]
+    fn tool_doc_parity_carries_each_routed_warning_whole_into_its_summary() {
+        use std::sync::Arc;
+
+        use rmcp::handler::server::router::tool::ToolRoute;
+        use rmcp::model::{CallToolResult, JsonObject, Tool};
+
+        let mut router = crate::HyllaServer::combined_tool_router();
+
+        assert_eq!(
+            tool_doc_parity(&router, REGISTRY).missing_warning,
+            BTreeMap::new(),
+            "a routed tool's warning is missing from its registry summary"
+        );
+
+        router.add_route(ToolRoute::new_dyn(
+            Tool::new(
+                SYNTHETIC_WIRE_NAME,
+                SYNTHETIC_DESCRIPTION,
+                Arc::new(JsonObject::default()),
+            ),
+            |_ctx| Box::pin(async { Ok(CallToolResult::default()) }),
+        ));
+
+        let mut extended = REGISTRY.to_vec();
+        extended.push(ToolSpec {
+            wire_name: SYNTHETIC_WIRE_NAME,
+            summary: SYNTHETIC_SUMMARY,
+            category: ToolCategory::Ingest,
+            mutating: true,
+            authority: AuthorityClass::P,
+            planned: false,
+        });
+
+        let report = tool_doc_parity(&router, &extended);
+
+        assert_eq!(
+            report.missing_warning.keys().cloned().collect::<Vec<_>>(),
+            vec![SYNTHETIC_WIRE_NAME.to_string()],
+            "the injected route's dropped warning is the only violation expected"
+        );
+        assert_eq!(
+            report
+                .missing_warning
+                .get(SYNTHETIC_WIRE_NAME)
+                .map(String::as_str),
+            Some(SYNTHETIC_WARNING),
+            "the reported span must be the COMPLETE warning, not the marked sentence alone"
+        );
     }
 }
