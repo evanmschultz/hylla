@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-A2j",
   "objective": "Grade the shipped bytes of D25-A2j against its own acceptance. Range the universal-word sweep over the WHOLE of each of the six files, not the hunks; re-derive every cite against SPEC.md's lettered sections.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-A2j"
@@ -31,5 +31,11 @@
   "target_id": "D25-A2j",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS declared (Sol usage-limited; node not RISKY). Attachment ABSENT. Executed nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped exit 0; ORACLE rg exit 1. REFUTED 0 BLOCKING 2 MAJOR 6 MINOR, byte-verified by orchestrator. M1 engine.rs:1241-1243 (new sentence): 'returned_audit_run_id yields Some on success and on a terminal promoted failure' is false on success -- Ok(AgentOutcome { audit_run_id: None }) at :387 yields None (the default shape the crate's harnesses return :1521/:3054/:3194; AgentOutcome docstring :350-351 says None => no promotion); the pre-diff wording 'per spawn RETURN that carries an audit run id' (a7416948^ :1240) was correct. M2 migrate.rs:127-129 and :178-179 still carry the admit description D25-A2i's lens refuted (equality on three columns plus membership) -- repaired only in model.rs:202-205; both hold only on the Unique arm. MINOR: audit lib.rs:1-4 INV-213 establishes 'never the corpus graph', not THIRD database nor distinctness from settings.db; model.rs:205 'Absent and Ambiguous arms refuse without reading a column' -- Ambiguous destructures workflow_run_ids read from the workflow_run_id column and renders them; model.rs:198-199 / migrate.rs:124 'persisted BEFORE its first spawn' names no establishing site (mint_and_record_root admission.rs:114); migrate.rs:153 'sole writer mint_root_admission' is the sole MINTER, the SQL writers are record_admission lib.rs:835-844 and the v4 rebuild INSERT migrate.rs:379; lineage.rs:8 'shaped to be persisted' silent about the u32/Vec vs i64/String width mismatch with AdmissionRecord; orphan reflow fragments audit lib.rs:1-2 and engine.rs:349. SURVIVED: all five INV ids correct and in section M; SpawnLineage enumeration complete (15 hits in four buckets); exactly three admit arms, depth read on none; one definition_ancestry assignment; the renamed test asserts u32::MAX and 1024; four scan patterns; cache-hit return at :1179; audit_agent.rs:1167 inclusive inside validate."
+    ],
+    "ts": "2026-09-04T05:00:42Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R5",
   "objective": "Grade MV-R5: the three sentences are gone or scoped with their site in-sentence; sweep the whole block for any new universal.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R5"

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The CLI ingest declaration comment states only what the code does at that line",
   "objective": "SUCCESSOR TO MV-R4 (its falsification found three pre-existing false universals in the same block; see MV-R4-build-qa-falsification's evidence). PROSE ONLY, crates/hylla-cli/src/cmd/ingest.rs ~:261-273 (re-derive). (1) 'before a byte is written' is false on the filesystem axis -- common.rs:282-305 (create_dir_all, open_local, ensure_schema) runs at ~:246 before the resolve at ~:276; say 'before any graph row is written' or delete. (2) 'Anything wrong with a PRESENT declaration still fails loud here' -- content_runtime.rs:305-353 validates route, width, dim match, key env var set, client build and guard deps; an unreachable base_url or unknown wire_model fails at request time mid-ingest. Name what the resolve checks, in the same sentence, and drop 'anything'. (3) ~:261-263 'cannot answer a declaration question differently from serve' contradicts 'unlike serve' below; scope it to a PRESENT declaration or delete it. HARD RULE: a touched sentence carries a universal only if it names its establishing site in-sentence; otherwise state the specific case. Section 8. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R4"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat crates/hylla-cli/src/cmd/ingest.rs 10/5 only; orchestrator re-ran the ORACLE rg (exit 1), the comment-only filter (empty) and fmt --check (0). Block :261-278 rewritten: the PRESENT-declaration sentence scoped to the shared resolve_content_embedding_runtime call serve makes at serve.rs:145; absence stays the pipeline guard's call with the WHY; the MV-R4 lines byte-identical at :270-271; 'Anything wrong' replaced by the enumerated checks the resolve performs (content_runtime.rs:305-353: route, declared width, corpus match, key env var, embedder build, guard deps) named in-sentence; 'before a byte is written' replaced by 'before any graph row is written, though the corpus file and its schema already exist by then (common.rs:285-321, run at :246)'; the request-time failures (unreachable base_url, rejected wire model) stated as the specific case. Builder: nextest -p hylla-cli -E test(ingest) 31 passed 112 skipped exit 0; cargo check 0; DL rg over :255-280 exit 1. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T05:00:42Z"
+  }
 }

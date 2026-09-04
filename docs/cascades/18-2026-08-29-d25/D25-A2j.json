@@ -42,7 +42,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:00:42Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (2 MAJOR: a NEW false sentence at engine.rs:1241-1243 minted by this round; the refuted admit description surviving in migrate.rs). Work KEPT (a7416948). SEVENTH round on this prose: successor D25-A2k is DELETE-ONLY, mirroring D25-S8-SETTINGS3."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
