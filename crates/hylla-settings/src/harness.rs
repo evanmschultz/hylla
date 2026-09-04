@@ -460,8 +460,10 @@ fn opt_text(v: Option<String>) -> Value {
 }
 
 /// Reconstructs a [`HarnessProfile`] from a [`PROFILE_COLUMNS`]-shaped row.
-/// `env` is never selected (see [`PROFILE_COLUMNS`]) — always reconstructed
-/// EMPTY, so no stored bytes can surface as an env VALUE through this API.
+/// `env` is not among those columns and is reconstructed as an empty map;
+/// `mcp_seed` is returned as stored, so an `env` table inside a seed reaches
+/// the caller verbatim. Refusal of env VALUES lives on the WRITE path
+/// ([`reject_env_values`], walking a seed via [`collect_declared_env_names`]).
 fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
     let name: String = row.get(0)?;
     let argv_json: String = row.get(1)?;
@@ -534,10 +536,12 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // `--bare` (hence API-key auth) edits this user-customizable tuple
         // themselves. Distinct from the agents Hylla LAUNCHES ITSELF, which it
         // deliberately DOES constrain (RunDir cwd, pinned MCP, tool floor).
-        // COST, stated plainly: without `--bare` this seed suppresses none of
-        // the settings/hooks/skills/plugin/`.mcp.json`/`CLAUDE.md`/`~/.claude`
-        // inheritance that flag suppresses. An equivalent suppression is OWED
-        // and needs a real-binary canary.
+        // COST, stated plainly: what this seed isolates is the harness's own
+        // configuration root (`config_dir`) plus a clean MCP seed
+        // (`mcp_seed: None`). It does not reach the
+        // settings/hooks/skills/plugin/`.mcp.json`/`CLAUDE.md`/`~/.claude`
+        // inheritance that `--bare` suppresses. An equivalent suppression is
+        // OWED and needs a real-binary canary.
         // NOT `--setting-sources`: its empty-string form is undocumented.
         HarnessProfile {
             name: "claude".into(),
@@ -1120,10 +1124,12 @@ mod tests {
             cols.push(row.get::<String>(1).expect("col name"));
         }
         assert!(cols.contains(&"api_key_env_var".to_string()));
-        // `env` is FIRST-CLASS in this list: it is the one column that would
-        // actually persist plaintext secret VALUES, and the destructure above
-        // spells `env: _`, so omitting it here leaves the test vacuous on
-        // exactly the column that matters most.
+        // `env` belongs in this list because the write path refuses its VALUES
+        // by variable NAME (`reject_env_values`), and the destructure above
+        // spells `env: _`, so omitting it here leaves the test vacuous on a
+        // field that screen already covers. `argv` is stored as declared
+        // (`tests/argv_on_disk.rs`), so a column-NAME denylist settles nothing
+        // about what a column CONTAINS.
         for forbidden in [
             "env",
             "api_key",

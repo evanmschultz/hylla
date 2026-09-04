@@ -45,12 +45,15 @@ pub const SCHEMA_VERSION: i64 = 11;
 /// - `harness_profiles`: the harness tuple; `cwd` NULL = per-run tmp dir;
 ///   `api_key_env_var` holds a variable *NAME*, its value read from the
 ///   environment at spawn time. The `env` column here is the plaintext one the
-///   v10 step drops. The write path screens THREE fields before serialization —
-///   the env MAP by variable NAME, an `env` table at ANY depth inside
-///   `mcp_seed` by variable NAME, and `api_key_env_var` by name SHAPE (through
-///   `EnvVarName::parse`). The declared command line is the FOURTH case and is
-///   screened by NOTHING: `args` here, `argv` from v11, stored exactly as
-///   declared (HYLLA.md §12). `timeout_ms` `CHECK(> 0)`.
+///   v10 step drops. The SECRET-BEARING screens the write path runs before
+///   serialization are the env MAP by variable NAME and an `env` table at ANY
+///   depth inside `mcp_seed` by variable NAME (both `reject_env_values`, the
+///   depth arm through the recursive `collect_declared_env_names`), plus
+///   `api_key_env_var` by name SHAPE (`reject_non_name_key_var`, through
+///   `EnvVarName::parse`). A zero `timeout_ms` is refused ahead of both, for
+///   validity rather than secrecy. The declared command line is screened by
+///   neither kind: `args` here, `argv` from v11, stored exactly as declared
+///   (HYLLA.md §12). `timeout_ms` `CHECK(> 0)`.
 /// - `prompt_templates`: per node-TYPE × ACTION template, composite PK, NO
 ///   generic-fallback row (missing key = fail-loud in the repo).
 /// - `workflow_defs`: declarative DAG envelope; `definition` JSON gated by
@@ -320,7 +323,8 @@ CREATE TABLE IF NOT EXISTS usage_skills (
 /// [`enable_secure_delete`], never from this ALTER.
 ///
 /// NOT self-idempotent — the bare replay measures as
-/// `no such column: "env"` (M5), so a crash between this DDL and its `user_version`
+/// `no such column: "env"` (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5), so a
+/// crash between this DDL and its `user_version`
 /// stamp would hard-fail the db FOREVER. [`migrate`] therefore guards it with
 /// the same [`column_exists`] probe as v5/v6/v8. FROZEN once shipped.
 const DDL_V10_DROP_ENV: &str = r#"
@@ -514,11 +518,11 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
 ///
 /// [`migrate`]'s v10 arm calls this UNCONDITIONALLY, OUTSIDE the
 /// [`column_exists`] DROP guard, for FORWARD-SAFETY ONLY — **not** to close a
-/// crash window. The shipped mode is `journal_mode=delete` (measured M1;
-/// nothing in this crate issues `PRAGMA journal_mode`), where the pragma is a
-/// safe no-op: one row, `busy=0 log=-1 checkpointed=-1`, no error (M2) — hence
-/// no mode branch to rot. On that path the dropped secret is ALREADY gone
-/// BEFORE the checkpoint (M3: `point=2 found=false`); `secure_delete=ON` is the
+/// crash window. The shipped mode is `journal_mode=delete` (measured; nothing
+/// in this crate issues `PRAGMA journal_mode`), where the pragma is a safe
+/// no-op: one row, `busy=0 log=-1 checkpointed=-1`, no error — hence no mode
+/// branch to rot. On that path the dropped secret is ALREADY gone BEFORE the
+/// checkpoint (`point=2 found=false`); `secure_delete=ON` is the
 /// load-bearing element, this call is not. It becomes load-bearing only if a
 /// future build enables WAL, where the WAL probe measured the secret still
 /// readable pre-checkpoint. Evidence:
@@ -537,9 +541,8 @@ async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
     })?;
     let busy: i64 = row.get(0)?;
     if busy != 0 {
-        // Typed fail-loud. `CorruptRow` rather than a dedicated variant because
-        // `error.rs` is outside this change's scope; it is the same treatment
-        // the other pragma anomalies in this module already get.
+        // Typed fail-loud. `CorruptRow` rather than a dedicated variant — the
+        // same treatment the other pragma anomalies in this module get.
         return Err(SettingsError::CorruptRow(format!(
             "PRAGMA wal_checkpoint(TRUNCATE) returned busy={busy}; WAL frames not retired"
         )));
@@ -608,18 +611,19 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 ///    present `harness_profiles_v11` RESUMES the rename.
 ///
 /// BUSY POSTURE = FAIL LOUD, no retry (DECIDED, not defaulted). `settings.db`
-/// is multi-process, and LEG D reproduced `database is locked` at `CREATE
-/// TABLE` with ZERO mutation whenever another connection held an UNDRAINED
-/// cursor. A schema rebuild is not the create-only-INSERT case: a rival
-/// connection that survives the swap holds a STALE schema (LEG D measured `no
-/// such column: name` on it), so the operator must quiesce, not have Hylla
-/// spin. A lock NEVER becomes overwrite authority.
+/// is multi-process, and `database is locked` at `CREATE TABLE` with ZERO
+/// mutation reproduces whenever another connection holds an UNDRAINED cursor
+/// (`docs/evidence/D2B_V11_PROBE.txt` LEG D). A schema rebuild is not the
+/// create-only-INSERT case: a rival connection that survives the swap holds a
+/// STALE schema — the same probe read `no such column: name` on it — so the
+/// operator must quiesce, not have Hylla spin. A lock is not overwrite
+/// authority.
 ///
 /// # Errors
 /// Driver failures (incl. BUSY), a divergent `headless_cmd`, a non-array
 /// `args`, or an argv update that fails to touch exactly its row — all
-/// [`SettingsError::CorruptRow`] (`error.rs` is outside this change's scope,
-/// matching [`checkpoint_truncate`]). Messages name ROWS and COLUMNS only; the
+/// [`SettingsError::CorruptRow`], matching [`checkpoint_truncate`]. Messages
+/// name ROWS and COLUMNS rather than stored content; the
 /// `args` decode is untyped (`JsonValue`) with the serde error DISCARDED, since
 /// a type-mismatch `Display` quotes stored content verbatim.
 async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsError> {
@@ -800,8 +804,9 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                     conn.execute_batch(DDL_V10_DROP_ENV).await?;
                 }
                 // OUTSIDE the guard, unconditional: a no-op in the shipped
-                // delete mode (M2), forward-safety if a future build enables
-                // WAL. See `checkpoint_truncate` — NOT a crash-window fix.
+                // delete mode (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2),
+                // forward-safety if a future build enables WAL. See
+                // `checkpoint_truncate` — NOT a crash-window fix.
                 checkpoint_truncate(conn).await?;
             }
             10 => {
@@ -1501,7 +1506,8 @@ mod tests {
     }
 
     /// On a real FILE-backed db the checkpoint
-    /// returns `busy == 0` (M2), and a second call is a clean no-op.
+    /// returns `busy == 0` (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2), and a
+    /// second call is a clean no-op.
     #[tokio::test]
     async fn checkpoint_truncate_is_not_busy_and_replays_clean() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1517,7 +1523,8 @@ mod tests {
     /// The whole v10 sequence — `secure_delete ON` ->
     /// guarded DROP -> unconditional checkpoint — completes with no error in
     /// the EFFECTIVE production journal mode, which is asserted here rather
-    /// than assumed (M1: `journal_mode=delete` through real `SettingsDb::open`;
+    /// than assumed (`docs/evidence/D2A_V10_DELETE_MODE.txt` M1:
+    /// `journal_mode=delete` through real `SettingsDb::open`;
     /// nothing in this crate sets it, so a libsql default flip would silently
     /// change what the checkpoint means).
     #[tokio::test]
