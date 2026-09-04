@@ -20,7 +20,20 @@
 //!   `[dependencies]` is SILENT — `does_not_flag_a_dependency_named_for_the_dev_table`.
 //!   Telling the name from the table needs the value's shape (does the
 //!   component open a table OF dependencies, or hold one dependency's spec?),
-//!   which a reader of quoted strings and keys does not have.
+//!   which a reader of quoted strings and keys does not have. The rule cuts
+//!   BOTH ways: `dependencies = { features = ["test-doubles"] }` under
+//!   `[dev-dependencies]` reads as production and is FLAGGED —
+//!   `flags_a_dependency_named_for_the_production_table`. Bounded in either
+//!   direction: neither shape is a writable Cargo dependency spec, since a
+//!   dependency named for a kind still needs a `path`, `version` or `git` to
+//!   resolve.
+//!
+//! - At most ONE violation per LINE: the report quotes the line, so a second
+//!   enabling array on it would only repeat the same text. A line enabling
+//!   under `dependencies` AND `build-dependencies` reports one row, labelled by
+//!   the first arm that decided —
+//!   `reports_one_row_for_a_line_enabling_two_production_kinds`. What is lost is
+//!   the second COORDINATE, never the verdict: the manifest still fails.
 //!
 //! The manifest set is WALKED, never listed, so a new member, a nested
 //! manifest or a workspace exclusion is swept the day it lands rather than
@@ -438,7 +451,9 @@ fn feature_key_values(line: &str) -> Vec<&str> {
 struct FeatureArray<'a> {
     /// The inline-table keys the array sits under, outermost first, or `None`
     /// for an array a PREVIOUS line opened — the caller's carried key names
-    /// that one, since this line's own key reads the element and the bracket.
+    /// that one. Where such a line closes the array and starts a FURTHER field,
+    /// its own key reads the element plus the `]`, per
+    /// `flags_a_headerless_dotted_dependency_closing_with_a_trailing_field`.
     nested: Option<Vec<String>>,
     /// The quoted elements of THIS array.
     values: Vec<&'a str>,
@@ -1152,6 +1167,45 @@ mod tests {
         assert!(sweep(dir.path()).is_empty());
     }
 
+    /// The enabling array LAST, under a kind different from the line's FIRST
+    /// array: resolution is per array in both directions, so the trailing
+    /// production arm is flagged under its own kind. Resolving every array
+    /// against the line's first one reads this enable as dev and loses it.
+    #[test]
+    fn flags_the_trailing_production_array_after_a_dev_array_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "target.'cfg(unix)' = { dev-dependencies = { a = { features = [\"serde\"] } }, dependencies = { b = { features = [\"test-doubles\"] } } }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 1);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// The declared per-LINE limit, asserted rather than assumed: two enabling
+    /// arrays under DIFFERENT production kinds on one line report ONE row,
+    /// labelled by the arm that decided first. The second kind's coordinate is
+    /// what is lost — the manifest still fails.
+    #[test]
+    fn reports_one_row_for_a_line_enabling_two_production_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "target.'cfg(unix)' = { dependencies = { b = { features = [\"test-doubles\"] } }, build-dependencies = { c = { features = [\"test-doubles\"] } } }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 1);
+        assert_eq!(violations[0].section, "[dependencies]");
+        assert!(check(dir.path()).is_err());
+    }
+
     /// A `dependencies` component nested in the VALUE under a
     /// `[dev-dependencies]` header: the innermost kind decides, and the label
     /// names that component rather than the header it overrode, so the verdict
@@ -1185,6 +1239,25 @@ mod tests {
         );
 
         assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// The mirror of the limit above, and the reason it is a LIMIT rather than
+    /// a leniency: a dependency named for a PRODUCTION kind reads as that kind
+    /// under a dev header and is flagged. Neither direction is a writable Cargo
+    /// dependency spec, which is what bounds the shape.
+    #[test]
+    fn flags_a_dependency_named_for_the_production_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dev-dependencies]\ndependencies = { features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
     }
 
     /// A continuation line may close one entry's array and open a sibling's on
