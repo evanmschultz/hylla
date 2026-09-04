@@ -49,5 +49,32 @@
       "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed pipe; every gate re-run here): settings 187/187 (187 before, net 0: one row-landed-only test deleted from retry::tests, one observer test added to harness::tests), clippy --all-features 0, fmt 0, numstat harness.rs 73/3, retry.rs 0/74, section 8 filter empty; the phrases 'this makes it an observable', race_a_real_second_connection_lock and harness_delete_survives are gone from crates/ (rg exit 1). harness.rs: pub harness_delete (~:255) keeps its signature as a no-op-defaulted wrapper over private harness_delete_with_retry_observer (~:263-276, OnRetry: FnMut + Clone because delete_with_race_retry re-runs the whole attempt, so each attempt takes a clone and the observed state lives behind it); harness_delete_attempt threads on_retry into the budgeted execute_with_lock_retry; delete_with_race_retry unmodified; four hunks only, none touching the HS-4 contract locks or the DL-164 secret-name tests. Test harness_delete_retries_a_real_second_connection_lock (~:1193-1233) uses the ONE shared cfg(test) contention rig (retry::contention), holder takes the lock forever, contender releases from inside on_retry on attempt 1, asserts retries == 1 plus removed and a harness_get is_none read-back; RED (E0599) then GREEN. FALSIFIER: bare conn.execute in place of execute_with_lock_retry in the delete path -> RED with Backend(SqliteFailure(5, database is locked)); restored. retry.rs: the false-guarantee test and docstring deleted, race_a_real_second_connection_lock deleted as its only user, two consequently-unused imports removed. Attachment PRESENT, REFUSED."
     ],
     "ts": "2026-09-04T22:46:39Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:05:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show 39215541 -U0: harness.rs hunks +256,17 / +287,9 / +301,1 = 27 prod added (3 removed), +783,3 and +1193,43 = 46 test added; retry.rs 0/74 is entirely inside its cfg(test) mod so it is test_loc removed, not prod. One new symbol: harness_delete_with_retry_observer. Planner said 1/15/30/2; prod_loc and test_loc drift upward, prod_files is 1 because retry.rs is test-only.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 27,
+        "test_loc": 46,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 15,
+          "measured": 27
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 46
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

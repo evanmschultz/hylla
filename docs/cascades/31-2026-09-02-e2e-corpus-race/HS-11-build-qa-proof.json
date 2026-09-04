@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: HS-11",
   "objective": "Grade HS-11: harness_delete's contention test asserts an observed retry via the existing observer pattern; falsifier RED; harness.rs contract locks untouched.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "HS-11"
@@ -29,5 +29,17 @@
   "target_id": "HS-11",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE VERIFIED by re-derivation + execution. harness.rs:255 pub async fn harness_delete(&self, name: &str) -> Result<bool, SettingsError> is byte-identical to parent (diff hunk -256 replaces the BODY only), delegating to private harness_delete_with_retry_observer at :263-273; shape mirrors harness_upsert_with_retry_observer :157-165 (private, no-op-defaulted wrapper). Clone bound at :269 is REQUIRED: delete_with_race_retry :481-488 takes Attempt: FnMut() -> AttemptFuture and re-runs the WHOLE attempt in its 0..DELETE_RACE_MAX_ATTEMPTS loop (:489-503), so :272 hands each attempt on_retry.clone() while the observed Cell lives outside. harness_delete_attempt :287-303 threads on_retry into execute_with_lock_retry, replacing the former |_| std::future::ready(()).",
+      "TEST harness.rs:1199-1234. open_contending_pair (retry.rs:251) mints two INDEPENDENT file-backed handles; hold_write_lock_forever (:261-272) takes RESERVED via BEGIN IMMEDIATE + a DELETE and never releases; the ONLY release is release_write_lock(holder) called from INSIDE on_retry at :1218 gated on attempt == 1. CANNOT PASS WITHOUT SQLITE_BUSY: run_with_lock_retry (retry.rs:210-227) invokes on_retry(attempt) at :214 ONLY on the arm guarded by is_retryable_lock(&error) (:42-48, primary code & 0xff in {5,6}); every other error returns Backend or LockRetryExhausted without touching the observer. So retries==0 at zero contention and assert_eq!(retries.get(), 1) at :1226 fails; and with no release inside the budget the delete exhausts and the .expect at :1223 fails. The row-landed assertions at :1225/:1227-1233 are now subordinate, not the oracle.",
+      "FALSIFIER TRACED STATICALLY (this lane is read-only, holds no Edit; builder reports the RED and I verify the path is real): swapping execute_with_lock_retry at harness.rs:296 for a bare self.conn().execute yields Result<u64, libsql::Error>; ? converts via SettingsError::Backend(#[from] libsql::Error) (error.rs:328) into Backend(SqliteFailure(5, database is locked)), which propagates out of harness_delete_attempt through delete_with_race_retry :490 attempt().await? to the test .expect at harness.rs:1223 => panic. retries would additionally be 0, failing :1226.",
+      "DELETIONS CONFIRMED: rg -n 'this makes it an observable|race_a_real_second_connection_lock|harness_delete_survives' crates/ exits 1, zero hits (rg, not ugrep; stderr NOT suppressed). retry.rs diff is 0/74, entirely inside mod tests: the false-guarantee test, its docstring, the race_a_real_second_connection_lock rig fn (its only user), and the two consequently-unused imports std::sync::Arc and tokio::sync::Barrier. ONE rig remains: open_contending_pair/hold_write_lock_forever/release_write_lock are each defined exactly once, in retry::contention (retry.rs:239-307); five modules consume it (retry.rs itself + trust.rs, harness.rs, skills.rs, event_log.rs).",
+      "GUARDS. Four harness.rs hunks, old-line ranges 256 / 271 / 277 / 758,0 / 1165,0 (git show -U0) - none reach profile_columns_index_contract (:903), no_secret_value_field (:1400), upsert_rejects_env_values (:814), read_path_yields_empty_env_after_v10_drop (:862), seed_guard_rejects_env_values (:1281), upsert_rejects_env_values_declared_in_the_mcp_seed (:1304), seed_guard_ranges_over_env_tables_at_any_depth (:1336) or seed_defaults_pass_env_guard_and_still_write (:1361); all unchanged bytes. No new pub item. SECTION 8: the added comments are WHY-only; a scan of every added comment line for dates, DL refs, was/now/formerly/round-N narrative returns empty.",
+      "GATES RUN IN THIS LANE, pasted. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast => 'Summary [1.711s] 187 tests run: 187 passed, 0 skipped' (187 before, net 0: one retry::tests test deleted, one harness::tests test added). New test run 3x standalone: PASS 0.018s / 0.019s / 0.019s, no flake. cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings => Finished, zero diagnostics. cargo fmt -p hylla-settings -- --check => clean, exit 0.",
+      "SIZING re-derived and recorded on HS-11 via node.py sizing: 1 prod_symbol / 27 prod_loc / 46 test_loc / 1 prod_file vs planner 1/15/30/2. DRIFT prod_loc 15->27, test_loc 30->46, prod_files 2->1 (retry.rs is test-only). Telemetry, not a finding (DL-241). Attachment: no 'While auto mode is active', 'bypass permissions' or bare shell-I/O block was delivered in this session - ABSENT."
+    ],
+    "ts": "2026-09-04T23:06:00Z"
+  }
 }
