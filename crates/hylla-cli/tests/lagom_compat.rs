@@ -16,6 +16,7 @@
 
 use std::collections::HashSet;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -164,4 +165,55 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
     );
 
     io.join();
+}
+
+/// Locks the stderr drain against an undecodable line. A child's diagnosis is
+/// the ONLY evidence available in the alive-but-wedged arm, so a decode error
+/// on one line may not end the drain: doing so silences every later line and
+/// stops emptying the pipe, which at 64 KiB wedges the child for real.
+///
+/// Drives the ceiling directly with a `Duration` rather than
+/// [`response_ceiling`] — a test that set the env var would decide the value
+/// for every other test sharing the process.
+#[test]
+fn a_bad_utf8_stderr_line_does_not_silence_the_lines_after_it() {
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            // `\377` is never valid UTF-8. The sleep outlives the ceiling
+            // below so the child is still ALIVE when the sink is read; `exec`
+            // makes it the SAME pid, so the kill below closes the pipes
+            // instead of leaving a sleeper holding them past the test.
+            "printf 'first\\377line\\nSECOND-PLAIN-LINE\\n' >&2; exec sleep 30",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn stderr probe child");
+
+    let io = ServeIo::attach(&mut child);
+
+    // The ceiling panic is the EXPECTED outcome here, so its default report
+    // would be noise indistinguishable from a real failure.
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        io.recv_response(&mut child, Duration::from_secs(1));
+    }));
+    std::panic::set_hook(previous_hook);
+
+    child.kill().expect("kill stderr probe child");
+    child.wait().expect("reap stderr probe child");
+    io.join();
+
+    let payload = caught.expect_err("the wedged child should have hit the response ceiling");
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .expect("ceiling panic payload is a formatted String");
+    assert!(
+        message.contains("SECOND-PLAIN-LINE"),
+        "the line after the undecodable one never reached the ceiling panic: {message}"
+    );
 }

@@ -65,6 +65,26 @@ pub fn send_line(stdin: &mut impl Write, msg: &Value) {
     stdin.flush().expect("flush stdin");
 }
 
+/// Reads one newline-terminated chunk, rendering undecodable bytes LOSSILY.
+///
+/// Decoding per line rather than iterating `BufRead::lines` is what keeps the
+/// drain alive: `lines` surfaces invalid UTF-8 as an `Err`, and a reader that
+/// stops there loses every LATER line and stops emptying the pipe, which at
+/// 64 KiB wedges the child the drain exists to keep talking. `None` is the end
+/// of the drain — EOF, or an I/O error on a pipe that has nothing more to give.
+fn read_lossy_line(reader: &mut impl BufRead, raw: &mut Vec<u8>) -> Option<String> {
+    raw.clear();
+    match reader.read_until(b'\n', raw) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(
+            String::from_utf8_lossy(raw)
+                .trim_end_matches('\n')
+                .trim_end_matches('\r')
+                .to_string(),
+        ),
+    }
+}
+
 /// Owns the two reader threads draining a spawned `hylla serve`'s stdout and
 /// stderr.
 ///
@@ -88,8 +108,9 @@ impl ServeIo {
 
         let (tx, rx) = mpsc::channel::<String>();
         let stdout_reader = std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
+            let mut reader = BufReader::new(stdout);
+            let mut raw = Vec::new();
+            while let Some(line) = read_lossy_line(&mut reader, &mut raw) {
                 if line.trim().is_empty() {
                     continue;
                 }
@@ -106,8 +127,9 @@ impl ServeIo {
         // a child ALIVE but wedged — would print an empty stderr precisely
         // because the child is still running.
         let stderr_reader = std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
+            let mut reader = BufReader::new(stderr);
+            let mut raw = Vec::new();
+            while let Some(line) = read_lossy_line(&mut reader, &mut raw) {
                 let mut sink = sink_for_thread.lock().expect("stderr sink");
                 sink.push_str(&line);
                 sink.push('\n');
@@ -122,10 +144,13 @@ impl ServeIo {
         }
     }
 
-    /// Every COMPLETE stderr line the child has written and the reader thread
-    /// has been scheduled to observe, rendered for a panic message. A trailing
-    /// partial line stays in the reader's buffer until its newline arrives or
-    /// the pipe closes, so a child that is still alive still gets to speak.
+    /// The newline-terminated stderr lines the reader thread has been
+    /// scheduled to observe, rendered for a panic message; undecodable bytes
+    /// appear lossily rather than ending the drain.
+    ///
+    /// BOUND: a trailing partial line is held in the reader's buffer until its
+    /// newline arrives or the pipe closes, so while the child is alive that
+    /// line is NOT visible here.
     fn stderr_so_far(&self) -> String {
         let seen = self.stderr.lock().expect("stderr sink");
         if seen.trim().is_empty() {
