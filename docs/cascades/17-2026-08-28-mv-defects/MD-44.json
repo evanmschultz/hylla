@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:31:25Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED. Declared residuals (3 MINOR): the nonempty-hit oracle is weaker than the per-eligible-node invariant (ingest.rs:820-823); the k rationale at :746-748 is vacuous; hardcoded pipeline.rs line citations at :737 and :266-279 will drift (the SE-B15 anchor rule does not reach source comments)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

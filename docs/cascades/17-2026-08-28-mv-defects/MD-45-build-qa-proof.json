@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-45",
   "objective": "Grade the shared liveness wait, the backstop below the harness kill, the loud zero, and the drained stderr.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-45"
@@ -31,5 +31,23 @@
   "target_id": "MD-45",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "GRAPHIFY-FIRST: graph_stats 18751 nodes / 48534 edges; query_graph 'hylla-cli test harness devserver liveness wait ceiling' returned 371 nodes, NONE covering tests/common/mod.rs \u2014 graph stale for the new module, so all four items were verified by bytes",
+      "ITEM 1 SHARED LIVENESS WAIT, both binaries: crates/hylla-cli/tests/common/mod.rs:137-177 ServeIo::recv_response, LIVENESS_SLICE 250ms at :22, re-asking child.try_wait at :146 and :158. Both declare it \u2014 lagom_compat.rs:22,:24 and search_after_cli_ingest.rs:22,:24; call sites lagom_compat.rs:86,:88 and search_after_cli_ingest.rs:95,:96. EXECUTED rg for the fixed ten-second recv_timeout over crates/hylla-cli/tests: EXIT 1, zero hits. rg for from_secs, sleep, Instant::now over that dir hits ONLY common/mod.rs:42, :56, :138 \u2014 no sleep anywhere",
+      "ITEM 2 CEILING BELOW THE HARNESS KILL: default 30s at common/mod.rs:42; the WHY docstring :32-39 cites .config/nextest.toml:19, re-derived: slow-timeout period 45s with terminate-after 2 at :19, ci mirror at :24, so SIGKILL lands at 90s. 30 < 90, the named backstop can fire. MD-26 falsification MAJOR a, the dead 120s backstop, is ANSWERED",
+      "ITEM 3 CEILING ZERO REFUSED LOUDLY \u2014 RE-EXECUTED BY THIS LENS, not traced. HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=0 with CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat: FAIL 0.009s, panicked at crates/hylla-cli/tests/common/mod.rs:51:5, message 'HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=0 is not a ceiling: the wait polls in 250ms slices, so 0 cannot be honoured. Declare a positive second count, or unset the variable.' Not quantised to one slice. MINOR c ANSWERED",
+      "ITEM 4 STDERR REACHES THE PANIC: common/mod.rs:104-111 read_to_end sink thread, which also removes the 64KiB full-pipe wedge MD-26 MINOR b named; stderr_so_far at :123-130 is appended to ALL THREE panic arms \u2014 :143-148 Disconnected, :159-163 exited, :165-171 ceiling. Both spawns pipe fd2: lagom_compat.rs:76, search_after_cli_ingest.rs:90. MINOR b ANSWERED",
+      "ITEM 5 CHANNEL DRAINED BEFORE THE EXIT CHECK: common/mod.rs:155-157 try_recv breaks the loop ahead of the child.try_wait judgement at :158, WHY at :150-154. MINOR d, the write-then-exit false RED, ANSWERED",
+      "GATE RE-RUN BY THIS LENS THREE TIMES, CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast: run1 2 passed 0 skipped, summary 1.176s, lagom 1.131s search 1.176s; run2 summary 1.113s, 1.056 / 1.113; run3 summary 1.123s, 1.075 / 1.123. Builder reported 1.130 / 1.121 / 1.114 \u2014 same band, no drift. Clippy and fmt deliberately NOT run here: orchestrator cargo xtask ci row, METHODOLOGY 5.1",
+      "SIZING re-derived from git show --stat 19e80a20: prod_symbols 0, prod_loc 0, prod_files 0. test_loc = 188 new common/mod.rs plus 14 added / 96 deleted in lagom_compat.rs plus 8 added / 33 deleted in search_after_cli_ingest.rs, so 210 added and net +81. Planner stated test_loc 60. DRIFT REPORTED, not a finding per DL-241 \u2014 the deletions are the duplication the shared module replaces, one seam one oracle",
+      "SECTION 8 ON THE NEW MODULE: common/mod.rs comments are WHY-only \u2014 no 'was 10 s', no date, no round, no DL, no prior-version narrative. The 9.94s figure at :37 is a current measurement justifying the constant, not history. rg for the four probe leftovers over crates/hylla-cli/tests: EXIT 1, all restored; git status --short clean",
+      "NIT, evidence fidelity only, no code defect, two sites in the MD-45 outcome: the quoted panic reads 'hylla serve stdout closed' where the bytes at common/mod.rs:144 read 'hylla serve''s stdout closed'; and 'refused before any spawn' is byte-false \u2014 the spawn precedes response_ceiling, lagom_compat.rs:72 vs :88 and search_after_cli_ingest.rs:86 vs :96. The refusal is still loud and pre-handshake, so acceptance is unaffected",
+      "TRACED, NOT RE-EXECUTED, each needing a source mutation this read-only persona cannot make: probe 1 the /usr/bin/false child, probe 3 the stderr-then-exit-3 child, probe 4 the write-then-exit accept-vs-control. Each corroborated by code-read of the arm it exercises plus the restoration rg. Probe 2, ceiling zero, was independently re-executed above",
+      "RESIDUAL, pre-existing and outside MD-45 acceptance: teardown is still unbounded \u2014 child.wait at lagom_compat.rs:159 and search_after_cli_ingest.rs:180, io.join at :166 and :183 \u2014 a serve ignoring stdin EOF still rides to the 90s nextest kill. MD-26 falsification already logged this as a residual",
+      "SHELL-I/O PREFERENCE ATTACHMENT: ABSENT for this lens; no auto-mode, bypass-permissions or bare block arrived in any tool-result envelope. This persona holds neither Edit nor Write, the documented reason it cannot be delivered"
+    ],
+    "ts": "2026-09-04T21:05:00Z"
+  }
 }
