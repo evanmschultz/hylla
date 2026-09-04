@@ -196,13 +196,13 @@ pub struct Contribution {
 }
 
 /// One workflow's durable spawn-lineage record — one row of
-/// `workflow_admissions`, persisted BEFORE its first spawn. Without it a fresh
+/// `workflow_admissions`. Without it a fresh
 /// child PROCESS has no ancestry to recover and starts at depth 0. With it, that
 /// process can look the row up by `capability_hash`, which is what
 /// `hylla-runtime`'s `admit` does. On the `Unique` arm it then compares
 /// `artifact_id`, `branch` and `snapshot` for EQUALITY and decodes
 /// `definition_ancestry` to test MEMBERSHIP of the requested definition id; the
-/// `Absent` and `Ambiguous` arms refuse without reading a column. The chain ids
+/// `Absent` and `Ambiguous` arms refuse. The chain ids
 /// — `root_workflow_run_id` and the two parents — are stored and returned to the
 /// caller, not compared there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

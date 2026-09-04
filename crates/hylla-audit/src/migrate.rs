@@ -121,13 +121,10 @@ ALTER TABLE contributions_rebuilt RENAME TO contributions;
 COMMIT;
 "#;
 
-/// v3: `workflow_admissions` — the spawn-lineage row persisted BEFORE a
-/// workflow's first spawn. Without it a fresh child PROCESS reaches a
-/// workflow-start surface with no ancestry to recover and starts at depth 0.
-/// With it, `hylla-runtime`'s `admit` looks the row up by `capability_hash` and
-/// compares `artifact_id`, `branch` and `snapshot` for EQUALITY plus
-/// `definition_ancestry` for MEMBERSHIP of the requested definition id; the
-/// chain ids are read and returned, not compared. `docs/MVP_DECISIONS_LOG.md`
+/// v3: `workflow_admissions` — the spawn-lineage row. Without it a fresh child
+/// PROCESS reaches a workflow-start surface with no ancestry to recover and
+/// starts at depth 0. See [`crate::AdmissionRecord`] in `model.rs`.
+/// `docs/MVP_DECISIONS_LOG.md`
 /// DL-171 rules the fail-closed typed rejection and DEFERS the cross-process
 /// budget accounting — this table is lineage storage, not that ledger.
 ///
@@ -150,7 +147,7 @@ COMMIT;
 ///   bounds one loop's iterations, and neither counts spawns across processes.
 /// - `definition_ancestry` = JSON array of definition ids. The intended
 ///   discipline is one append per workflow admission, UNENFORCED AT HEAD: the
-///   sole writer, `hylla-runtime`'s `mint_root_admission` (admission.rs:65-83),
+///   sole minter, `hylla-runtime`'s `mint_root_admission` (admission.rs:65-83),
 ///   serializes a one-element array and no site appends to the column. The
 ///   `json_valid` CHECK rejects malformed text at the storage layer, so a reader
 ///   need not trust the column's shape.
@@ -175,10 +172,8 @@ CREATE TABLE IF NOT EXISTS workflow_admissions (
 "#;
 
 /// v4: pins the GRAPH SCOPE a capability was minted for — `artifact_id`,
-/// `branch`, `snapshot`, all `NOT NULL`. `hylla-runtime`'s `admit` compares all
-/// three against the request by EQUALITY, so a nullable column would let a row
-/// exist whose scope that comparison has nothing to disagree with; `NOT NULL` is
-/// what keeps the three comparisons meaningful. `branch` mirrors
+/// `branch`, `snapshot`, all `NOT NULL`. See [`crate::AdmissionRecord`] in
+/// `model.rs`. `branch` mirrors
 /// `ArtifactRef`'s mandatory-non-empty contract (HYLLA §1) — emptiness is
 /// refused at the write boundary, which the schema cannot express.
 ///

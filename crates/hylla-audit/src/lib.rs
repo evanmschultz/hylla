@@ -1,7 +1,5 @@
-//! `audit.db` — Hylla's THIRD database (SPEC INV-213, the durable audit
-//! store): the durable
-//! tool-call audit stream for every hylla-spawned agent, distinct from the
-//! corpus `hylla.db` and `settings.db`. Ground truth for honesty checks —
+//! `audit.db` — the durable audit store (SPEC INV-213): the tool-call audit
+//! stream for every hylla-spawned agent. Ground truth for honesty checks —
 //! a rundir transcript promotes here on run completion, then queried per
 //! workflow / agent / run, and aged out by a settable retention window.
 //!

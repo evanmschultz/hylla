@@ -346,8 +346,8 @@ pub struct AgentOutcome {
     /// The child audit run id the HARNESS minted (UUIDv7 per RunMeta) and
     /// promoted its transcript under (SPEC INV-213). The workflow TRANSPORTS this
     /// id and does not substitute the workflow run id, which many steps share.
-    /// `Some` ⇒ the engine
-    /// emits one [`EventName::AgentPromotedToAudit`]; `None` ⇒ no promotion.
+    /// `Some` ⇒ the engine emits one [`EventName::AgentPromotedToAudit`];
+    /// `None` ⇒ no promotion.
     pub audit_run_id: Option<String>,
 }
 
@@ -1238,11 +1238,10 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
         drop(_permit);
 
-        // Transport the harness-returned promotion (SPEC INV-213). This `if let`
-        // is the emit site: `returned_audit_run_id` yields `Some` on success and
-        // on a terminal promoted failure, so a spawn return carrying an audit run
-        // id emits one `agent_promoted_to_audit` here. A cache hit returns before
-        // the spawn above and does not reach this line (AC3).
+        // Transport the harness-returned promotion (SPEC INV-213): exactly ONE
+        // `agent_promoted_to_audit` per spawn RETURN that carries an audit run id
+        // — success OR a terminal promoted failure. A cache hit returns earlier
+        // (no spawn), so it can never reach here ⇒ NONE for cache hits (AC3).
         if let Some(audit_run_id) = returned_audit_run_id(&res) {
             ctx.emit(
                 EventName::AgentPromotedToAudit,

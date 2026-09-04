@@ -5,8 +5,7 @@
 //! gets a FRESH PROCESS with a fresh `RunSpec`, so a spawner-side guard admits it
 //! as a NEW TOP-LEVEL RUN at depth 0 — unbounded recursion by construction. The
 //! containment hole closes only if lineage crosses the process boundary, hence
-//! the serde derives: the type is shaped to be persisted and moved between
-//! processes rather than rebuilt from process-local state.
+//! the serde derives.
 //!
 //! UNENFORCED AT HEAD: the uses of [`SpawnLineage`] are this definition, the
 //! `hylla-workflow` re-export, the [`crate::EngineError::MissingSpawnLineage`]
@@ -46,7 +45,7 @@ pub struct SpawnLineage {
     pub depth: u32,
     /// Definition ids entered, root-first. The intended discipline is one append
     /// per workflow ADMISSION rather than per agent spawn, reentry being a
-    /// property of workflow entry; UNENFORCED AT HEAD, since the sole writer of
+    /// property of workflow entry; UNENFORCED AT HEAD, since the sole minter of
     /// the persisted counterpart — `hylla-runtime`'s `mint_root_admission`,
     /// admission.rs:65-66 — serializes a one-element array and no site appends
     /// to it.
