@@ -1,0 +1,34 @@
+{
+  "id": "D25-R1t-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for D25-R1t",
+  "objective": "Attack whether a second retry policy crept in and whether the exhaustion is the begin's, not a later statement's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1t",
+    "D25-R1t-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

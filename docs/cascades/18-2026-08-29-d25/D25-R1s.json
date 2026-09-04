@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "D25-R1b-build-qa-proof",
-    "D25-R1b-build-qa-falsification"
+    "D25-R1b-build-qa-falsification",
+    "D25-R1t-build-qa-proof",
+    "D25-R1t-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs"

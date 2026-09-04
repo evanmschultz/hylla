@@ -7,9 +7,11 @@
   "lens": null,
   "title": "a migration transaction's BEGIN contends through the shared lock budget",
   "objective": "PREDECESSOR TO D25-R1s (BLOCKED). crates/hylla-settings/src/retry.rs: run_with_lock_retry (~:131, re-derive) is generic over the answer but private, and the two exported shapes fix Answer to u64 and Option<Row>; migrate.rs's begin_migration_tx is retry-free, so once every migration step opens a transaction (D25-R1s) a contended SettingsDb::open on a real pre-v12 file returns Backend(SqliteFailure 5) instead of the typed LockRetryExhausted that retry.rs ~:575-583 requires. THE SEAM: a third exported shape begin_with_lock_retry(conn, behavior, on_retry) -> Result<libsql::Transaction, SettingsError> over the SAME core (no second loop, no second policy - retry.rs ~:126-130); migrate.rs's begin_migration_tx acquires through it. WHY only in comments; the retry.rs module docstring's shape list gains the third shape.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-R1b-build-qa-proof"
+  ],
   "paths": [
     "crates/hylla-settings/src/retry.rs",
     "crates/hylla-settings/src/migrate.rs"

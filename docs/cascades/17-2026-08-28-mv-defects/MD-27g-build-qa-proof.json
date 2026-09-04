@@ -1,0 +1,33 @@
+{
+  "id": "MD-27g-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for MD-27g",
+  "objective": "Verify the working-band refusal's remedy reaches its operator on this surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27g"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
