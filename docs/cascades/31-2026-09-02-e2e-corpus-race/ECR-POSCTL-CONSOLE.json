@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every zero-console-errors clause in the FE suite rests on a listener nothing ever proves fires",
   "objective": "A REPO-WIDE FINDING, not a single-file one. A survey for the detector-asserted-only-negatively class measured that across ALL of app/tests/e2e and app/src there are ZERO assertions in the FIRING direction on any console-error or page-error array - no not-toEqual, no toBeGreaterThan, no toHaveLength of a non-zero count, no toContain. SEVEN named collector helpers plus several inline copies feed roughly twenty-five assertions, every one of them toHaveLength zero. A uniform stub returning an empty array passes all of them, and so would a listener wired to the wrong event name, a type filter that never matches, or a page reference that was never attached. EVERY zero-console-errors acceptance clause in the FE suite - which HYLLA section 9 makes a standing bar - therefore rests on machinery nothing proves works. THE SHARPEST INSTANCE SHOWS THE SHAPE OF THE PROBLEM: one call site deliberately STOPS THE BACKEND, so the error array is genuinely non-empty at runtime, and the only assertion filters those expected errors out and checks the remainder is empty. The suite MANUFACTURES A WITNESS AND THEN DISCARDS IT. THE FIX IS ONE SHARED POSITIVE CONTROL, NOT SEVEN REPAIRS: land a single spec that attaches the collector to a page, provokes a REAL console error and a REAL page error from the page itself, and asserts each is CAPTURED with its text. That one test makes the listener wiring falsifiable for every consumer at once. DO NOT rewrite the seven call sites; their absence assertions are correct and stay. RE-DERIVE ALL COORDINATES - the survey's line numbers were taken while sibling agents were editing this directory and are explicitly flagged as possibly stale.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -37,5 +37,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: app/tests/e2e/console-errors.spec.ts NEW (63 lines), one test attaching the suite's two collector shapes, provoking a real console.error and a real uncaught Error from the page (page.evaluate + setTimeout), asserting each captured entry via expect.poll(...).toContain(MARKER) (element equality). No existing collector or consumer touched. Attachment PRESENT (headed, MCP-instructions envelope) and REFUSED.",
+      "tsc --noEmit -p tsconfig.e2e.json exit 0; playwright console-errors.spec.ts 3 passed (1 per project) 0 skipped on the real backend; FALSIFIER (page.on console -> consolemessage, line 21): 3 failed, count unchanged, zero tracebacks, RED 'Expected value: HYLLA_POSCTL_CONSOLE_ERROR_9f21 / Received array: []' -- docs/evidence/ECR_POSCTL_CONSOLE_FALSIFIER.txt; restored, rg consolemessage exit 1. The six specs holding the seven named helpers: 61 passed 20 skipped 0 failed (search.spec 12 skips: hylla@main absent from the seed corpus; graph.spec 8: viewport-agnostic tests on non-owning projects). pnpm lint exit 0 (one pre-existing kanban.spec.ts:214 warning). docs/evidence/ECR_POSCTL_CONSOLE_BASELINE.txt taken last."
+    ],
+    "ts": "2026-09-04T01:13:07Z"
+  }
 }

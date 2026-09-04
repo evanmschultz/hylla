@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for ECR-POSCTL-CONSOLE",
   "objective": "DL-213 droplet QA. Grade ECR-POSCTL-CONSOLE at the bytes. The droplet lands ONE shared positive control for the console-error and page-error collectors, because every existing assertion on those arrays is in the ABSENT direction and a stub returning an empty array satisfies all of them. Verify the control provokes REAL errors FROM THE PAGE rather than synthesising an array in the test, and asserts each is CAPTURED WITH ITS TEXT. Verify the seven existing collectors are unchanged -- this droplet adds a control and rewrites no consumer.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-POSCTL-CONSOLE"

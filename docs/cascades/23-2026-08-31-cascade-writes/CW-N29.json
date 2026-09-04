@@ -9,7 +9,9 @@
   "objective": "FOUND BY A DOC-QA LENS GRADING DL-288 AND VERIFIED AT THE BYTES: .claude/hooks/agent_audit.py git_mutates (near :95-118 - RE-DERIVE) splits the command on whitespace and requires a token equal to git or ending in /git, so the two EXECUTED gate bypasses - 'case x in x)git apply --check /dev/null;; esac' and 'if true;then(git apply --check /dev/null);fi', both in .claude/agent-audits/agent-abab35efddb35010e.toon rows 23-24 - carry NO git_mut flag and the stream's git_mutations table lists only the two spaced controls. The audit is a BOUNDARY (HYLLA.md section 6, DL-288) where the gate is not, so this flag must range over shell word boundaries rather than whitespace. Make the tokenizer break on whitespace AND the shell metacharacters ; ( ) | & < > and newline before matching git, and add the two executed spellings plus the spaced control as fixtures so the digest flags all three. Do NOT touch subagent_gate.py (queued, DL-288). Also state, in the module doc, the 77-character command truncation near :169-170 as a declared limit of the DIGEST, not of the calls rows. ONE SERIALIZER, NAMED: this hook EXECUTES on every agent completion (PostToolUse), so it is edited only on a quiesced tree with no agent in flight - the orchestrator dispatches it alone. Report the shell-I/O attachment as refused or ABSENT.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-SEAL"
+  ],
   "paths": [
     ".claude/hooks/agent_audit.py"
   ],

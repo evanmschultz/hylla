@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for ECR-POSCTL-CONSOLE",
   "objective": "DL-213 droplet QA. Attack ECR-POSCTL-CONSOLE at HEAD. Break the listener wiring in the control -- change the event name, make the type filter match nothing, drop the page attachment -- and confirm it goes RED for each. If any break leaves it green, the control is itself a fake oracle and the finding it was minted to close is still open. Then attack coverage: does the control exercise the SAME helper the seven consumers use, or a private copy that proves nothing about them. A control over a different code path is a positive control on the wrong thing.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-POSCTL-CONSOLE",

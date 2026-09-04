@@ -1,0 +1,39 @@
+{
+  "id": "MV-R1b-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MV-R1b build-QA falsification",
+  "objective": "Grade MV-R1b against its record; falsification constructs further manifest shapes (see MV-R1-build-qa-falsification's evidence for the seven already tried) and confirms the ci.yml step form.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1b"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs",
+    "xtask/src/main.rs",
+    ".github/workflows/ci.yml"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask; cargo xtask test-doubles-guard"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

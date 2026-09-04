@@ -131,6 +131,11 @@
       "ts": "2026-09-04T01:10:18Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (3/3 clauses; nextest -p xtask 47 passed exit 0; cargo xtask test-doubles-guard TASK_EXIT=0; attachment ABSENT), self-landed and checked against its report. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:12:20Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED (root Cargo.toml [workspace.dependencies] unswept; [features] forwarding unseen; task not in any gate that runs before a push). Node terminal complete; work KEPT (the scanner, the wiring, 47 green). Successor MV-R1b owns F1-F6; HYLLA.md section 2 ci-order line and the section 2.1 step are the orchestrator's doc edits."
     }
   ],
   "outcome": {
