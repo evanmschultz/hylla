@@ -105,12 +105,25 @@ pub fn to_harness_profile(declared: &DeclaredProfile) -> Result<HarnessProfile, 
 /// silently turning a sealed allowlist into an open one. `hylla-harness` stays on `lagom-core` by
 /// layering ruling (`gate.rs` boundary note), so the load belongs above it — here.
 ///
+/// A `Keep` default is REFUSED BY NAME, never returned. Parsing alone does not make a document a
+/// ceiling: zero bytes, comments only, or a document that simply omits `default-presence` are all
+/// valid TOML lowering to passthrough, so a truncated or half-written projection would install an
+/// OPEN sandbox as the boundary an overlay may only narrow.
+///
 /// # Errors
-/// [`RuntimeError::Policy`] carrying `lagom_config::ConfigError`, which names the offending PATH.
-/// A missing or malformed projection is a refusal, NEVER an empty `Policy` — empty under the
-/// `Keep` default is an open sandbox.
+/// [`RuntimeError::Policy`] carrying `lagom_config::ConfigError`, which names the offending PATH;
+/// [`RuntimeError::UnsealedBasePolicy`] when the document parses but its default keeps everything.
 pub fn load_base_policy(path: impl AsRef<Path>) -> Result<Policy, RuntimeError> {
-    Ok(lagom_config::load(path)?)
+    let path = path.as_ref();
+    let policy = lagom_config::load(path)?;
+    // `Presence` is not nameable here (only `Policy` crosses via `hylla-harness`), so the sealed
+    // presence is taken from the constructor that defines it.
+    if policy.default_presence != Policy::sealed().default_presence {
+        return Err(RuntimeError::UnsealedBasePolicy {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(policy)
 }
 
 #[cfg(test)]
@@ -299,6 +312,9 @@ mod tests {
         let policy = load_base_policy(enrichment_toml()).expect("shipped projection loads");
 
         assert_eq!(policy.default_presence, drop);
+        // The ceiling SET, not a subset: a sixth keep tool added to the shipped projection is a
+        // WIDENING of the shipped authority boundary, and the per-key lookups below cannot see it.
+        assert_eq!(policy.tools.len(), 5, "shipped ceiling changed size");
         for tool in [
             "hylla_enrichment_context",
             "hylla_submit_summary",
@@ -311,6 +327,51 @@ mod tests {
                 .get(tool)
                 .unwrap_or_else(|| panic!("{tool} missing from the loaded ceiling"));
             assert_eq!(declared_tool.presence, Some(keep), "{tool}");
+        }
+    }
+
+    /// THE ORACLE: a projection that PARSES but leaves the default presence at `Keep` is an open
+    /// ceiling, and is refused by name. Three shapes reach it — zero bytes, comments only, and a
+    /// document declaring a tool but no default — all VALID TOML, all lowering to passthrough, so
+    /// a truncated or half-written projection can never become the authority boundary.
+    ///
+    /// The control arm is the shipped sealed projection, which must still load: a refusal that
+    /// fires on everything would pass the negative half vacuously.
+    #[test]
+    fn an_open_base_projection_is_refused_by_name_never_installed_as_the_ceiling() {
+        let sealed = Policy::sealed().default_presence;
+        let dir = tempfile::tempdir().expect("temp dir");
+
+        // Control: the shipped projection is still accepted and still sealed.
+        let shipped = load_base_policy(enrichment_toml()).expect("shipped projection loads");
+        assert_eq!(shipped.default_presence, sealed);
+
+        for (name, body) in [
+            ("zero-byte.toml", ""),
+            ("comment-only.toml", "# nothing declared here\n"),
+            (
+                "no-default-presence.toml",
+                "[tools.hylla_search]\npresence = \"keep\"\n",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).expect("write projection");
+
+            let err = load_base_policy(&path).expect_err("an open ceiling must refuse");
+
+            let rendered = format!("{err}");
+            assert!(
+                rendered.contains(name),
+                "refusal omits the path: {rendered}"
+            );
+            assert!(
+                rendered.contains("open") || rendered.contains("unsealed"),
+                "refusal does not say the ceiling is open: {rendered}"
+            );
+            match err {
+                RuntimeError::UnsealedBasePolicy { path: named } => assert_eq!(named, path),
+                other => panic!("expected UnsealedBasePolicy for {name}, got {other:?}"),
+            }
         }
     }
 

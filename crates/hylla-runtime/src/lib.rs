@@ -264,6 +264,18 @@ pub enum RuntimeError {
     /// was refused, or the environment holds nothing usable under it. Carries the NAME only.
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
+    /// The loaded lagom base projection is an OPEN ceiling: its default presence keeps every tool
+    /// it does not name. A zero-byte, comment-only, or default-presence-less document is VALID
+    /// TOML that lowers to exactly that, so a truncated or half-written projection would otherwise
+    /// install passthrough as the authority boundary an overlay may only narrow — and there is
+    /// nothing to narrow. Carries the PATH only; a projection body may pin secrets.
+    #[error(
+        "lagom base projection {path:?} is unsealed: its default presence leaves the ceiling open"
+    )]
+    UnsealedBasePolicy {
+        /// Projection that was loaded — a path, never its content.
+        path: std::path::PathBuf,
+    },
     /// Declared `argv` was empty — no program to exec, so no split can be produced.
     #[error("harness profile {name:?}: declared argv is empty")]
     EmptyArgv {
