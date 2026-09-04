@@ -1,0 +1,33 @@
+{
+  "id": "EV-5-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: EV-5",
+  "objective": "Grade EV-5: god_nodes ranks only ids present in the drained labels map on both opt-in routes; fallback deleted with its docstring; degree over every edge; three falsifiers RED; one nodes drain.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
