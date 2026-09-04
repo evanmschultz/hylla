@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-41",
   "objective": "Grade ECR-41's shipped bytes: the ranging lock must fail by name on a planted private collector, every universal in the two files must name it, and the widening falsifier must have been executed with a consumer going RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-41"
