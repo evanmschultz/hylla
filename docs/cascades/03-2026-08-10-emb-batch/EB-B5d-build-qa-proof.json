@@ -1,0 +1,33 @@
+{
+  "id": "EB-B5d-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: EB-B5d",
+  "objective": "Grade EB-B5d: typed evidence anywhere in the body outranks per-item prose; the four-tier order is documented and locked; falsifier RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B5d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
