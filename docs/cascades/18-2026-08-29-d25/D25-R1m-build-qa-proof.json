@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1m",
   "objective": "Grade the typed lock-exhaustion variant, its 503 mapping and executed mutant, and the citation-only prose.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1m"
