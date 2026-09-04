@@ -13,8 +13,7 @@
 //! quoted strings, table headers and dotted keys, not TOML, so a manifest
 //! spelling outside those shapes is outside the gate.
 //!
-//! Declared limits, each locked by a test naming it, or marked ACCEPTED where
-//! no manifest set expresses it:
+//! Declared limits, each locked by a test naming it, or marked ACCEPTED:
 //!
 //! - The OUTERMOST kind-named component decides — the header's kind where the
 //!   header names one, else the first kind-named component of the value path.
@@ -39,16 +38,15 @@
 //!   because that table cannot say which members inherit the edge under which
 //!   kind — `flags_a_workspace_dependencies_entry_in_the_root_manifest`. Where
 //!   every member inherits it only under `[dev-dependencies]` the refusal is a
-//!   false NO: ACCEPTED, with no test of its own, since the flag fires on that
-//!   one table and no member manifest can express the exemption.
+//!   false NO: ACCEPTED, locked as a verdict by
+//!   `flags_a_workspace_dependency_inherited_only_under_dev`.
 //!
 //! - A violation is labelled by the component that DECIDED: the header's OWN
 //!   spelling where the header's kind decided —
 //!   `labels_a_target_header_violation_with_the_headers_own_spelling`,
-//!   `flags_a_quoted_dependencies_header` — else the bare `[kind]`, a spelling
-//!   a headerless manifest does not contain
+//!   `flags_a_quoted_dependencies_header` — else the bare `[kind]`
 //!   (`flags_a_nested_inline_dependencies_table`). The label names the deciding
-//!   kind, never a location: `file:line` is what locates the violation.
+//!   kind: `file:line` is what locates the violation.
 //!
 //! - At most ONE violation per LINE: the report quotes the line, so a second
 //!   enabling array on it would only repeat the same text. A line enabling
@@ -681,7 +679,8 @@ mod tests {
     /// ships the feature, and the table itself cannot say which members do. A
     /// DECLARED LIMIT rides on that: where every member inherits the edge only
     /// under `[dev-dependencies]`, the refusal is a false NO, accepted rather
-    /// than resolved — the sweep already reads every member; resolving it needs
+    /// than resolved — [`manifests`] already reads every member under the
+    /// workspace root; resolving it needs
     /// each member's inheritance KIND correlated back to this table, which the
     /// per-manifest scan does not do.
     #[test]
@@ -697,6 +696,32 @@ mod tests {
         assert_eq!(violations[0].line, 5);
         assert_eq!(violations[0].section, "[workspace.dependencies]");
         assert_eq!(violations[0].file, PathBuf::from("Cargo.toml"));
+    }
+
+    /// The ACCEPTED false NO, locked as a verdict: dev-only inheritance — the
+    /// root table plus `{ workspace = true }` under the member's
+    /// `[dev-dependencies]` — still reports the root table. The
+    /// per-manifest scan never correlates the member's kind back, so the count
+    /// is one, not zero.
+    #[test]
+    fn flags_a_workspace_dependency_inherited_only_under_dev() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            &dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/y\"]\n\n[workspace.dependencies]\nx = { path = \"crates/x\", features = [\"test-doubles\"] }\n",
+        );
+        write_manifest(dir.path(), "x", "[package]\nname = \"x\"\n");
+        write_manifest(
+            dir.path(),
+            "y",
+            "[package]\nname = \"y\"\n\n[dev-dependencies]\nx = { workspace = true }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].file, PathBuf::from("Cargo.toml"));
+        assert_eq!(violations[0].line, 5);
+        assert_eq!(violations[0].section, "[workspace.dependencies]");
     }
 
     /// The gate's own manifest is swept too — a workspace member is a member.
