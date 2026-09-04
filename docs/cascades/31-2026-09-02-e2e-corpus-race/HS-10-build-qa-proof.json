@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for HS-10",
   "objective": "Verify the query executor docstring names only tests that enter it.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "HS-10"
@@ -29,5 +29,35 @@
   "target_id": "HS-10",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET. rg -n 'whole path' crates/hylla-settings/src/retry.rs exit 1 (re-derived). Docstring block retry.rs:73-102 above pub(crate) async fn query_first_row_with_lock_retry at :103.",
+      "EXECUTION-EVIDENCE NAMES ONLY ENTERING TESTS. retry.rs:94 query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update -> body :725, calls super::query_first_row_with_lock_retry at :732 under hold_write_lock_forever :728, asserts LockRetryExhausted :741. retry.rs:96 query_first_row_lock_retry_returns_the_row_once_a_real_lock_clears -> body :765, calls the executor at :773, releases at :780, reads row.get::<i64>(0)==2 at :792. Both claims in the docstring are true of the bodies.",
+      "TRUST SENTENCE TRUE (retry.rs:99-102). trust.rs trust_acquire_first_write :401; first budgeted statement is execute_with_lock_retry at :424 with .await? at :434, inside the loop opened at :422; query_first_row_with_lock_retry is at :456, strictly after. Under a held write lock the TOFU-bind UPDATE busies, the shared cap exhausts, ? propagates, and :456 is never evaluated. The test at retry.rs:360 drives exactly that via contender.trust_acquire_first_write :374 under hold_write_lock_forever :370.",
+      "PRIMARY-KEY SENTENCE TRUE OF EVERY PRODUCTION CALLER. Executor is pub(crate); rg over crates/hylla-settings/src gives production callers trust.rs:456 (SELECT ... WHERE path = ?1; trusted_paths.path TEXT PRIMARY KEY, migrate.rs:112) and session.rs:165 (UPDATE gdd_sessions ... WHERE artifact_id=?1 AND branch=?2 AND band=?3 ... RETURNING; PRIMARY KEY (artifact_id,branch,band), migrate.rs:275). The two in-crate tests at retry.rs:646/:674 pass closures issuing no statement, which is why PRODUCTION scoping is correct.",
+      "GUARDS. git show bdb0bb46 --numstat = crates/hylla-settings/src/retry.rs 11 6, sole file. Filter of changed lines for any non-doc-comment line returns empty (exit 1) => zero executable change. cargo nextest run -p hylla-settings --no-fail-fast: Summary [1.874s] 181 tests run: 181 passed, 0 skipped. cargo clippy -p hylla-settings --all-targets -- -D warnings exit 0. cargo fmt --all -- --check exit 0. HYLLA.md section 8: no date, DL, round, or prior-wording narrative in the 11 added lines.",
+      "SIZING re-derived: prod_symbols 0, prod_loc 0, test_loc 0, prod_files 1 - matches planner exactly; 11 added / 6 removed doc-comment lines. Auto-mode / bypass-permissions / bare shell-I/O attachment: ABSENT this session. DECLARED RESIDUAL carried forward, not a finding here: the hard-coded test names in the docstring have no oracle, so a rename or deletion of either named test leaves the docstring silently stale."
+    ],
+    "ts": "2026-09-04T21:12:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T21:10:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show bdb0bb46 --numstat: retry.rs 11/6, every changed line a doc-comment line (filter for non-doc changed lines empty); zero executable lines; matches planner 0/0/0/1",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
