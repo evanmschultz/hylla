@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T23:14:01Z",
+      "author": "orchestrator",
+      "body": "DISPOSITION after the falsification (REFUTED, work kept). BLOCKING-2 stands: InitializeContent runs at Scope::Corpus and no production writer can create a corpus-scope GDD working-band node row (advance.rs require_artifact_scope refuses Corpus; the only production node-row writers are apply.rs write_batch and advance.rs insert_working_row), so the ConceptSubmit refusal is UNREACHABLE today and the oracle manufactured its state with test-only seed_raw. The premise came from MD-27c's site inventory, a planner defect. RULING: the variant and routing stay as defence in depth (a clobber refusal must name a remedy however the row got there), and its docstring must say the state is unreachable through production writers - taken by the next apply.rs droplet. MAJOR-3 (submit.rs converged_after_drift is band-blind) and MAJOR-4 (three remedy-less same-intent arms) fire only on that same unreachable state and are DECLARED RESIDUALS, not droplets. BLOCKING-1 is the real defect and is NOT specific to this variant: hylla-mcp tools/concepts.rs ~:235-240 renders every SubmitConceptsError::Storage as the fixed literal 'concept submission failed' with data None, discarding the storage detail, and ~:1456-1465 test-locks the discard. Successor MD-27i owns that surface."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

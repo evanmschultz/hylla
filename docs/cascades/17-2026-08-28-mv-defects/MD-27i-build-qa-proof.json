@@ -1,0 +1,33 @@
+{
+  "id": "MD-27i-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MD-27i",
+  "objective": "Grade MD-27i: the concept-submit MCP surface carries the storage refusal detail; no fixed literal; falsifier RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27i"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
