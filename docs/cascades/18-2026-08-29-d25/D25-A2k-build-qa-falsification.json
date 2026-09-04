@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-A2k",
   "objective": "Grade D25-A2k's diff: the eight flagged sentences are gone or restored verbatim (rg oracle exits 1), and NO + line carries a new claim. Sweep every + line.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2k"

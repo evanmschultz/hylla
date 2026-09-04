@@ -47,6 +47,11 @@
       "ts": "2026-09-04T05:21:46Z",
       "author": "orchestrator",
       "body": "EVIDENCE ACCUMULATING WHILE THIS WAITS FOR THE SETTINGS WINDOW: two settings-harness.spec.ts flakes this wave under three concurrent projects on the shared per-run e2e-settings.db, both green in isolation -- ECR-40 proof: :274 a 500 on a harness route (contention); ECR-41 proof: :228 a harness row not visible after page.reload (the pre-reload read passed). Both are the read-path-under-a-rival-writer class ECR-34 named. Dispatch after D25-R1's twins land (hylla-settings mutator)."
+    },
+    {
+      "ts": "2026-09-04T05:31:10Z",
+      "author": "orchestrator",
+      "body": "THIRD settings-harness.spec.ts flake this wave: ECR-42 builder's full run, :228 desktop harness row not visible after reload, 3 passed in isolation (docs/evidence/ECR42_HARNESS_RERUN.txt). Same class as the two already recorded."
     }
   ],
   "outcome": null

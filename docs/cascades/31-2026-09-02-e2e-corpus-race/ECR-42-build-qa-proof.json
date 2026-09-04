@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-42",
   "objective": "Grade ECR-42: the wrapped-registration plant is red under the whole-file scan and green under the per-line mutant (derive; builder executed), the limits are declared, every universal in the two files names its lock or control in-sentence.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-42"

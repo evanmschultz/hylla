@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The ranging lock scans whole files and its docstrings claim only what a mutant shows",
   "objective": "SUCCESSOR TO ECR-41 (split; see ECR-41-build-qa-falsification's evidence). app/tests/e2e/console-errors.spec.ts and app/tests/e2e/console-collectors.ts ONLY. (1) The lock scans per LINE (~:63-67), so a formatter-wrapped registration page.on(NEWLINE \"console\", ...) is invisible: scan the whole file text with a pattern whose inner whitespace class includes newlines, and report file:line from the match offset; keep the exclusion as exact POSIX-relative path equality. (2) DECLARE in the lock's docstring, as limits not coverage: computed event names, bracket access (page[\"on\"]), .call/Reflect.apply, concatenated or template channel strings, page.waitForEvent -- the lock is a textual guard over the spelled literal. (3) DELETE the false universals: console-collectors.ts ~:28-29 'widening or narrowing it goes RED in the positive control' (widening is caught by the CONSUMER specs' toHaveLength(0), not by the toContain controls -- say exactly that); console-errors.spec.ts ~:17-18 'a break in any of the three goes RED' and 'one per exported collector' (two tests, three collectors); the repeats at console-collectors.ts ~:6-7, console-errors.spec.ts ~:21-22, ~:58 ('each registration' -- one line with two registrations emits one entry, or make it emit one per match, which the whole-text scan does); ~:33 'the one module allowed' names the lock in-sentence or goes. (4) State the scope in-sentence at console-collectors.ts ~:4-5: sole registration site UNDER app/tests/e2e as the lock ranges (playwright.config.ts and anything outside are not scanned). Every remaining universal names the lock or a control in the same sentence. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-41"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat console-collectors.ts 17/11, console-errors.spec.ts 42/24, smoke.spec.ts restored (0/0); no other file. registrationsOutsideCollectors scans whole file text with an exec loop over the /g pattern whose inner \\s* spans newlines, file:line from match.index, one entry per match; exclusion exact POSIX-relative equality. Limits declared in the pattern docstring (computed names, page[\"on\"], .call/Reflect.apply, concatenated/template channels, waitForEvent) as MISSES. False universals deleted (header 'one per exported collector / a break in any of the three', 'the one module allowed' -> names the lock, 'Any ... on any receiver' -> limits list, collectors 'widening or narrowing goes RED' -> narrowing RED in controls, widening caught by consumers' toHaveLength(0)); scope in-sentence: sole registration site UNDER app/tests/e2e as far as the lock ranges. ORACLE executed both directions: wrapped plant at smoke.spec.ts:118 -> PLANT_EXIT=1, 3 failed naming smoke.spec.ts:118 (docs/evidence/ECR42_PLANT_RED.txt); per-line mutant + same plant -> MUTANT_EXIT=0, 3 passed (ECR42_MUTANT_GREEN.txt); both restored, smoke.spec.ts diff empty. check-types 0, lint 0. test:e2e 170/1/72 (ECR42_E2E.txt): the one failure settings-harness.spec.ts:228 desktop, outside paths, 3 passed alone (ECR42_HARNESS_RERUN.txt) -- third settings-harness contention flake this wave, routed to ECR-36; all three console-errors tests passed in the full run. Attachment PRESENT (headed, MCP-instructions block) and REFUSED; captures written by shell redirect of command stdout (accepted: command output, not file authoring)."
+    ],
+    "ts": "2026-09-04T05:31:10Z"
+  }
 }

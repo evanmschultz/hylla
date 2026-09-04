@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The refuted lineage and audit sentences are deleted or restored, not reworded",
   "objective": "SUCCESSOR TO D25-A2j (split; see D25-A2j-build-qa-falsification's evidence, byte-verified). DELETE-OR-RESTORE ONLY; this round adds NO new claim. Paths: crates/hylla-workflow/src/{engine.rs,lineage.rs}, crates/hylla-audit/src/{lib.rs,model.rs,migrate.rs}. Re-derive every line. (1) engine.rs ~:1241-1243: RESTORE the pre-a7416948 sentence verbatim from git show a7416948^:crates/hylla-workflow/src/engine.rs (the line reading 'per spawn RETURN that carries an audit run id') in place of the false 'yields Some on success' sentence; keep the if-let/returned_audit_run_id emit-site naming only if it makes no further claim. (2) migrate.rs ~:127-129 and ~:178-179: DELETE the admit comparison descriptions; leave a bare pointer 'see AdmissionRecord in model.rs' (no claim). (3) audit lib.rs ~:1-4: delete 'THIRD database' and the settings.db distinctness clause; keep 'the durable audit store (SPEC INV-213)'; reflow the orphan fragment at :1-2. (4) model.rs ~:205: delete the clause 'without reading a column'. (5) model.rs ~:198-199 and migrate.rs ~:124: delete 'persisted BEFORE its first spawn' or append ', by mint_and_record_root (hylla-runtime/src/admission.rs, persist-then-return)' in the same sentence -- choose delete unless the anchor is byte-verified. (6) migrate.rs ~:153: 'sole writer' -> 'sole minter'. (7) lineage.rs ~:8: delete 'the type is shaped to be persisted'. (8) engine.rs ~:349: reflow the orphan fragment. No other line changes; nothing added beyond the quoted replacement phrases and bare pointers. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2j"
@@ -44,5 +44,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: orchestrator re-ran the ORACLE rg over the five paths -> exit 1; non-comment changed-line filter -> empty (exit 1); numstat lib.rs 2/4, migrate.rs 7/12, model.rs 2/2, engine.rs 6/7, lineage.rs 2/3; fmt --all --check 0. Builder: nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped exit 0; clippy 0. Eight items delete-or-restore: engine.rs pre-a7416948 sentence restored verbatim (INV-213 cite kept where old text said 14.5); admit descriptions in migrate.rs v3/v4 replaced by bare pointer to crate::AdmissionRecord; THIRD database + distinctness clause deleted; 'without reading a column' deleted; 'persisted BEFORE' deleted (anchor not byte-verified so delete chosen); sole writer -> sole minter at migrate.rs AND lineage.rs:49 (declared deviation: the oracle ranges five paths and lineage.rs carried the phrase too -- same quoted replacement, no new claim); lineage.rs 'shaped to be persisted' deleted; engine.rs:349 reflowed. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T05:31:10Z"
+  }
 }
