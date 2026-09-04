@@ -1,0 +1,42 @@
+{
+  "id": "MV-R1f",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A continuation line that closes the features array cannot shadow the carried key",
+  "objective": "SUCCESSOR TO MV-R1e (split; see MV-R1e-build-qa-falsification's evidence, byte-verified at :206). xtask/src/test_doubles_guard.rs ONLY. (1) scan_manifest ~:206 passes line_key.as_deref().or(open_key.as_deref()) to production_section; on a continuation line that closes the array and carries a further field (dependencies.foo = { features = [ NEWLINE \"test-doubles\" ], package = \"bar\" }) the line key is garbage and wins, kind_of returns None, and the production enable is SILENT. Select the key by was_open (the carried key while the array was open at line start; the line key otherwise). Add the failing test for exactly that shape (headerless dotted, element and closing bracket plus a trailing field on one line) and the headered sibling. (2) Delete the false universals at ~:169-171 and ~:239-240 ('a continuation line carries no key of its own') and the pre-existing one at ~:297; state the specific case (the key of the line that OPENED the array is the section's key while it stays open). (3) check's docstring ~:45-47 and the test name the_swept_set_equals_every_tracked_manifest contradict the subset-only assertion: rename the test to every_tracked_manifest_is_swept and make the docstring say subset, with extras reported. (4) The sweep test's assertion message names both causes of a MISS (a tracked manifest deleted but unstaged; a tracked manifest under SKIPPED_DIRS) so a red is attributed correctly. (5) Delete the unobservable reset at ~:193-194 or give it a firing test; say which in the report. HYLLA.md section 8 for every comment; every universal names its establishing site in the same sentence. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused; a denied shell read is a finding, do not issue one.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1e"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE: a [dependencies]-headerless dotted entry whose continuation line reads '\"test-doubles\" ], package = \"bar\" }' is reported as a violation in [dependencies] on that line; with the key selection reverted to line-first (temporary mutation, restored) that test is RED by name. REFUTING OBSERVATION: the shape is silent, or the reverted mutant ships green.",
+    "GUARD, may only say NO: all 79 prior tests present by name (one renamed, named in the report) and green; cargo xtask test-doubles-guard exits 0 naming 29 manifests; no universal in the touched docstrings lacks its establishing site in the same sentence; the sweep-test message names both miss causes. REFUTING OBSERVATION: a removed test, a changed guard verdict, an unanchored universal, or a message naming one cause."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 10,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (full count); cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard. xtask is standalone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

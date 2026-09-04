@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1f-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R1f",
+  "objective": "Grade MV-R1f: the closing-line-with-trailing-field shape is flagged, the line-first mutant is red by name (derive), the universals are gone, the sweep test is renamed and its message names both miss causes.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1f"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1f's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a continuation-line shape that still shadows the carried key, or a surviving universal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T04:51:20Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (MAJOR: the carried key loses to a garbage line key on a continuation line that closes the array and carries a further field -- a production enable escapes; the added comments assert the false universal that justified it). Work KEPT (e4cd947b). Successor MV-R1f minted."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

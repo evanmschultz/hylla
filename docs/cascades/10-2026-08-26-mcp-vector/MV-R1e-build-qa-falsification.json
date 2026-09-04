@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1e",
   "objective": "Grade MV-R1e's shipped bytes: the carry-to-0 mutant must be red by name (derive the trace; the builder executed it), the sweep test must not rest on untracked state, every touched universal must name its site.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R1e"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1e",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS declared (Sol usage-limited; node not RISKY). Attachment ABSENT. Executed nextest -p xtask 79 passed exit 0; guard 29 exit 0; ls-files 29 exact basenames, none under target/node_modules. Clauses 1 and 2 SURVIVE (carry-to-0 reds three tests by trace; is_key_char oracle genuinely fires; back-to-back arrays, ]-in-string, header-after-open-array, dropped .or all traced without a hole). Clause 3 REFUTED. MAJOR-1 (orchestrator byte-verified :206): production_section receives line_key.as_deref().or(open_key.as_deref()) -- line key FIRST -- and a continuation line DOES carry a dotted_key whenever the closing line holds a further field (top_level_eq :311 accepts an = after ] drove depth to -1). Counterexample, valid TOML, headerless dotted: dependencies.foo = { features = [ NEWLINE \"test-doubles\" ], package = \"bar\" } -> line 2 dep_values = [test-doubles], dotted_key = garbage, kind_of no match -> None -> NO VIOLATION; the headered spelling is saved by :245. Fix: choose by was_open, not .or. No test distinguishes. MAJOR-2: newly added universals :169-171 'a continuation line carries no key of its own' and :239-240 are false and unanchored -- and they are the reasoning behind MAJOR-1. MAJOR-3: check's docstring :45-47 'the swept set EQUALS every tracked manifest is asserted in the TEST tier' and the test name the_swept_set_equals_every_tracked_manifest contradict the new subset-only assertion. MINOR-1 :193-194 reset is unobservable (every open re-assigns). MINOR-2 close-and-reopen on one line keeps the outer key (no misclassification today, invariant false). MINOR-3 the sweep test still rests on unowned state in the MISSED direction: a tracked manifest deleted but unstaged, or a force-tracked target/**/Cargo.toml, reddens the whole xtask suite; message should name both causes. MINOR-4 contrived garbage-key false positive on a dotted dev entry. INFO: is_manifest promotion behaviour-preserving (directory named Cargo.toml descended; symlink-to-file followed); an element line spelled exactly [\"dependencies\"] parses as a header (pre-existing)."
+    ],
+    "ts": "2026-09-04T04:51:20Z"
+  }
 }
