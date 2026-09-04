@@ -13,11 +13,12 @@ import {
  *
  * Consumers assert emptiness, so a listener wired to the wrong event or a filter
  * matching nothing passes such an assertion: the shared module is otherwise
- * unfalsifiable. Three controls here fire the channels for real against the live
+ * unfalsifiable. Four controls here fire the channels for real against the live
  * app and assert the capture — `collectConsoleErrors` with `collectPageErrors`
  * in the first, `collectBrowserErrors` in the second, `collectConsoleErrors`
  * under `{ withSource: true }` in `prefixes a captured console error with its
- * source when withSource is set` — so a dropped attach, or a narrowing that
+ * source when withSource is set` and in `falls back to <console> when the
+ * message carries no source url` — so a dropped attach, or a narrowing that
  * drops a plain page-evaluated `console.error`, goes RED, and so does a skipped
  * `withSource` branch. They sample only that message shape: a narrowing still
  * admitting it stays GREEN here. A WIDENED filter is monotone under their
@@ -35,6 +36,7 @@ const PAGE_ERROR_MARKER = "HYLLA_POSCTL_PAGE_ERROR_9f21";
 const MERGED_CONSOLE_MARKER = "HYLLA_POSCTL_MERGED_CONSOLE_9f21";
 const MERGED_PAGE_MARKER = "HYLLA_POSCTL_MERGED_PAGE_9f21";
 const SOURCED_CONSOLE_MARKER = "HYLLA_POSCTL_SOURCED_CONSOLE_9f21";
+const FALLBACK_CONSOLE_MARKER = "HYLLA_POSCTL_FALLBACK_CONSOLE_9f21";
 
 const SPEC_DIR = import.meta.dirname;
 
@@ -44,8 +46,10 @@ const COLLECTOR_MODULE = "console-collectors.ts";
 /**
  * Textual guard over the SPELLED literal: a receiver, a dot, an event-emitter
  * method, then a quoted `console` or `pageerror`. `\s*` spans newlines, so a
- * formatter-wrapped call is matched too, and a copy hiding behind `context`,
- * `addListener` or `once` is matched by the method alternation.
+ * formatter-wrapped call is matched too, and `addListener` or `once` is reached
+ * by the method alternation. There is no receiver component, so a copy on a
+ * receiver other than `page` is reached whatever that receiver is named — the
+ * `non-page receiver` fixture row is what says NO about that.
  *
  * A plain backtick literal is in the quote class, so only a SUBSTITUTION
  * template escapes. DECLARED LIMITS, each of them a MISS this guard does not
@@ -259,6 +263,29 @@ test.describe("console + pageerror collector control", () => {
         ),
       )
       .toHaveLength(1);
+  });
+
+  test("falls back to <console> when the message carries no source url", async ({
+    page,
+  }) => {
+    const sourced = collectConsoleErrors(page, { withSource: true });
+
+    // Evaluated before any document script, so no module owns the frame and the
+    // message carries no url: of a Worker, a blob:/data: script, a javascript:
+    // URL and this, it is the only main-frame origin measured to leave
+    // `location().url` empty and so the only way to provoke the fallback arm.
+    await page.addInitScript((marker) => {
+      console.error(marker);
+    }, FALLBACK_CONSOLE_MARKER);
+
+    await page.goto("/");
+    await expect(page.locator("#root")).toBeAttached();
+
+    // The WHOLE entry by element equality, so the literal `<console>` prefix is
+    // asserted rather than the terminator its sibling control settles for.
+    await expect
+      .poll(() => sourced)
+      .toContain(`<console>: ${FALLBACK_CONSOLE_MARKER}`);
   });
 
   /**

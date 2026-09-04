@@ -14,9 +14,9 @@ import type { ConsoleMessage, Page } from "@playwright/test";
  * assertion cannot tell a working listener from a broken one — a wrong event
  * name or a filter matching nothing passes it. The positive controls in
  * `console-errors.spec.ts` fire the channels for real, so they are what can say
- * NO about this module: the first two cover the DEFAULT option set (only the
- * first fires `pageerror`), and `prefixes a captured console error with its
- * source when withSource is set` covers the `withSource` branch below.
+ * NO about this module: the first two cover the DEFAULT option set (the third
+ * fires console only), and `prefixes a captured console error with its source
+ * when withSource is set` covers the `withSource` branch below.
  *
  * Listeners attach on call, so collect BEFORE navigation.
  */
@@ -30,9 +30,15 @@ export interface ConsoleCollectorOptions {
    * Skipping the prefix goes RED in `console-errors.spec.ts`'s `prefixes a
    * captured console error with its source when withSource is set`, which
    * asserts the `: ` terminator and not the prefix VALUE — so a changed url
-   * shape is invisible to it. That control runs the URL-TRUTHY arm: Vite's
-   * client patches `console`, so a page-side error reports that module's url
-   * rather than an empty one. The `<console>` fallback has no control at all.
+   * shape is invisible to it. That control runs the URL-TRUTHY arm because
+   * under the dev server Vite's client patches `console`, so a page-side error
+   * reports that module's url rather than an empty one; a built target ships no
+   * such client and nothing here bounds it.
+   *
+   * The `<console>` fallback is covered by `falls back to <console> when the
+   * message carries no source url`, which fires from an init script evaluated
+   * before any document script — measured the one origin of four leaving
+   * `location().url` empty in the main frame.
    */
   readonly withSource?: boolean;
 }
