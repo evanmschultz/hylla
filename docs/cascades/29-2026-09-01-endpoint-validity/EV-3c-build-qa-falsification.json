@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-3c",
   "objective": "Attack whether the helper still diverges from get_node at any pin shape.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3c",

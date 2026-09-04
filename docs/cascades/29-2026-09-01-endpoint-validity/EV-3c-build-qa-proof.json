@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EV-3c",
   "objective": "Verify the open-node helper's working-band skip is decided by the pin's band.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3c"
@@ -29,5 +29,20 @@
   "target_id": "EV-3c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PREDICATE VERIFIED at endpoint.rs:53, skip_working = matches!(at, Some(SnapshotPredicate::At(v)) if v.is_committed()); WHY comment :47-52 names push_committed_only and the working-At half-open resolution. Storage re-derived: reads.rs:645-690 At arm, :648 if v.is_committed(), :684 push_exclude_working_band, :685-690 else branch pushes plain (version_end IS NULL OR version_end > ?); inequalities :692-711 each end in push_committed_only (:695,:700,:705,:710). Definitions: push_committed_only reads.rs:723-726, push_exclude_working_band :740-744. Snapshot::is_committed hylla-model/src/snapshot.rs:168-170 (seq()==0).",
+      "DOCSTRING VERIFIED endpoint.rs:30-35: states the band rule (COMMITTED At drops working rows, WORKING At counts them, HEAD counts them); the presence-based wording was removed in the diff (-'A committed pin (Some) drops working-band rows'). No presence inference remains.",
+      "ORACLE VERIFIED endpoint.rs:84-134, one test a_working_row_is_present_at_a_working_pin_and_absent_at_a_committed_pin: real LibsqlStorage::open_in_memory :86, working row opened through production advance_working_set(WorkingSetOp::Open) :106-109, arm 1 asserts contains at At(working(1,1)) :118-121, arm 2 asserts !contains at At(committed(2)) :130-133. hylla-storage-libsql is dev-dependencies only (crates/hylla-search/Cargo.toml:21,24).",
+      "RUNS (CARGO_TARGET_DIR=/private/tmp/hylla-gate): cargo nextest run -p hylla-search --no-fail-fast -> Summary [0.120s] 72 tests run: 72 passed, 0 skipped (matches the expected 72). Named test alone: 1 passed, 71 skipped. cargo clippy -p hylla-search --all-targets --all-features -- -D warnings -> Finished dev profile, zero diagnostics. cargo fmt --all -- --check -> fmt_exit=0.",
+      "FALSIFIER TRACED, NOT RUN: restoring skip_working = at.is_some() makes the working pin skip its own overlay row, so at_working is empty and the FAILING ASSERTION IS endpoint.rs:118-121 (assert! at_working.contains). The committed arm :130-133 stays GREEN because reads.rs:684 push_exclude_working_band already excludes the working version_start in SQL, so that arm is inert with respect to this Rust-side predicate - the working arm is the only discriminator, matching EV-3's ruling.",
+      "GUARDS: git show --numstat 8796fa91 = 79/5 on crates/hylla-search/src/analytics/endpoint.rs ONLY, so no EV-3 test was modified and no second node-stream drain was added (the pre-existing drains at analytics/stats.rs:61, concept_group.rs:108, god_nodes.rs:222 are untouched and predate this commit).",
+      "FINDING MAJOR (documentation, non-blocking for this acceptance): endpoint.rs:33-34 cites hylla-skill node_exists_at as already applying the working-pin-counts rule. IT DOES NOT. The production impl crates/hylla-mcp/src/tools/skill.rs:124 is still let skip_working = at.is_some(); with its comment at :122-123 asserting the presence-based rule, and the trait docstring crates/hylla-skill/src/group.rs:66-68 says the same. crates/hylla-mcp/src/tools/search.rs:195 read_node_at skips working rows unconditionally at ANY pin. get_node (crates/hylla-storage-libsql/src/reads.rs:58-77) is HEAD-only (version_end IS NULL) and carries no pin at all, so it cannot be authority for the working-At arm either. The citation therefore overstates cross-crate parity and would stop a reader finding the identical at.is_some() conflation still live in hylla-skill's production path. ROUTED UPWARD as a successor droplet candidate (skill.rs:124 + group.rs:66-68); no bytes changed here.",
+      "SIZING re-derived from the real diff vs planner 0/6/40/1: prod_symbols 0 (no new production symbol; one expression changed), prod_files 1, prod added lines 13 (6 docstring + 6 WHY comment + 1 code) with 5 removed (4 doc + 1 code), test added lines 66 (module attr through closing brace, endpoint.rs:71-135). test_loc drift 40 planned vs 66 actual; reported as telemetry only (DL-241), not a finding.",
+      "HYLLA.md section 8 on added lines: no date, no DL number as narrative, no was-X-now-Y. The WHY comment names the rejected at.is_some() inference, which is the narrow load-bearing carve-out (stop an agent re-introducing it), not decision history. MINOR record hygiene, not mine to edit: EV-3c.json outcome ts is 2026-09-06T02:00:00Z while the landed commit 8796fa91 is dated 2026-09-04.",
+      "SHELL-I/O ATTACHMENT: ABSENT (no auto-mode, bypass-permissions or bare shell-I/O block delivered in this session). SELF-DISCLOSURE: I issued one stray python3 -B -c no-op prefix in a bash call; the subagent gate REFUSED it, it executed nothing, and no further interpreter spelling was attempted."
+    ],
+    "ts": "2026-09-04T21:35:00Z"
+  }
 }
