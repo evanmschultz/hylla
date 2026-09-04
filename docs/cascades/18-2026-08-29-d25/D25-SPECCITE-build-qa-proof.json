@@ -1,0 +1,35 @@
+{
+  "id": "D25-SPECCITE-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "D25-SPECCITE build-QA proof",
+  "objective": "Grade D25-SPECCITE: oracle rg exit 1, every replacement heading exists in SPEC.md, comment-only per file, WHY preserved at each site.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-SPECCITE"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the oracle rg; rg headings in SPEC.md; cargo fmt --all -- --check"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-SPECCITE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

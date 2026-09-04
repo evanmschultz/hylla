@@ -7,7 +7,7 @@
   "lens": null,
   "title": "regen_twins' proof-lens prefix has an oracle and the byte clause is labelled a guard",
   "objective": "FROM CW-N35's falsification (byte-verified). node_test.py only; regen_twins.py and node.py byte-unchanged. (1) node_test.py:1627-1628 (RE-DERIVE) docstring claims byte identity and count are two ways the narrowing shows; the rewrite is idempotent so bytes never move -- reword: the COUNT is the discriminator, byte identity is a guard that can only say NO. (2) regen_twins.py:72 picks base = PROOF for lens proof, FALS otherwise; the suite never reads PROOF, so base = FALS for every proof twin stays 122/122. Add a conforming PROOF-lens fixture twin whose objective is _regen_const('PROOF') + ' TARGET OBJECTIVE: ' + target objective, and assert at the refresh case that the refreshed proof twin's objective startswith _regen_const('PROOF') (and the falsification one startswith _regen_const('FALS')). Prove with a private-copy mutant of the WHOLE .claude/skills/cascade dir (preserve depth so REPO = HERE.parents[2] resolves; mutate the copy's :72 to base = FALS): the new assertion RED by name, GREEN at HEAD. Section 8 prose. Report attachment PRESENT/ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N35"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited: node_test.py 55/6; regen_twins.py and node.py absent from numstat. Docstring now states the COUNT discriminates and byte identity is a guard. Added CONFORMING_PROOF_TWIN built from _regen_const('PROOF'), startswith(PROOF) on the refreshed stale proof twin and startswith(FALS) on the falsification twin in the refresh case, one new conforming-proof case. HEAD 123/123 exit 0 (+1). Mutant (whole cascade dir copied at preserved depth, gate planted, base = FALS): 122/123 exit 1, exactly one RED by name (the refresh case's PROOF assertion), no collateral. Honest limits recorded: the reverse mutant base = PROOF is not discriminated (needs a STALE falsification fixture twin; out of scope); the conforming-proof case is a guard. Attachment PRESENT (headed) and REFUSED."
+    ],
+    "ts": "2026-09-04T01:53:21Z"
+  }
 }

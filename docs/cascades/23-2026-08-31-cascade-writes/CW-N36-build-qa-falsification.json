@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "CW-N36 build-QA falsification",
   "objective": "Grade CW-N36: proof-prefix assertion present and derivable-RED under base = FALS; docstring corrected; regen_twins.py unchanged.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N36"

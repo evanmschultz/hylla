@@ -1528,6 +1528,7 @@ REGEN = HERE / "regen_twins.py"
 REGEN_DEFAULT = pathlib.Path("docs/cascades/14-2026-08-28-temporal-proof")
 STALE_TWIN = "PC-plan-qa-proof"
 CONFORMING_TWIN = "PC-plan-qa-falsification"
+CONFORMING_PROOF_TWIN = "PC-build-qa-proof"
 
 
 def _regen_const(name: str) -> str:
@@ -1543,14 +1544,18 @@ def _regen_const(name: str) -> str:
 
 
 def _regen_fixture(root):
-    """One twin stale against its target, one already conforming.
+    """One twin stale against its target; one conforming per LENS.
 
     A fixture holding only the stale twin cannot see a predicate that refreshes everything.
 
-    The conforming twin carries the REAL emitted objective — base prefix, then the target's —
-    so it ENDS WITH the target's objective without EQUALLING it. Handing it the target's
+    The conforming twins carry the REAL emitted objective — base prefix, then the target's —
+    so each ENDS WITH the target's objective without EQUALLING it. Handing one the target's
     objective verbatim, as a bare default does, is satisfied by equality: the suffix compare
     could be narrowed to one and nothing here would move.
+
+    Both lenses need a conforming exemplar. With only the falsification one, a predicate that
+    rewrote every PROOF twin regardless of conformance moves no graded byte and the run still
+    reports one refresh.
     """
     dst = root / REGEN_DEFAULT
     build_fixture(dst)
@@ -1563,6 +1568,11 @@ def _regen_fixture(root):
         id=CONFORMING_TWIN, kind="qa-falsification", lens="falsification", target_id="PC",
         qa_phase="plan", title="Plan-QA falsification of the fixture",
         objective=f"{_regen_const('FALS')} TARGET OBJECTIVE: "
+                  f"{FIXTURE['cascade']['objective']}"), indent=2) + "\n")
+    (dst / f"{CONFORMING_PROOF_TWIN}.json").write_text(json.dumps(_rec(
+        id=CONFORMING_PROOF_TWIN, kind="qa-proof", lens="proof", target_id="PC",
+        qa_phase="build", title="Build-QA proof of the fixture",
+        objective=f"{_regen_const('PROOF')} TARGET OBJECTIVE: "
                   f"{FIXTURE['cascade']['objective']}"), indent=2) + "\n")
     return dst
 
@@ -1598,6 +1608,10 @@ def regen_twins_refreshes_the_named_directory() -> bool:
 
     The conforming twin is graded byte-identical beside the refreshed one: a predicate that
     rewrote every twin would satisfy the refresh assertion alone.
+
+    The refreshed objective's PREAMBLE is graded too, against the producer's own literal. The
+    lens picks that preamble, so a twin handed the other lens's instructions grades the wrong
+    contract while still ending with the target's objective and still counting as one refresh.
     """
     label = "regen_twins given the directory refreshes the stale twin and names the dir"
     with tempfile.TemporaryDirectory() as tmp:
@@ -1609,14 +1623,18 @@ def regen_twins_refreshes_the_named_directory() -> bool:
         out = (r.stdout + r.stderr).strip()
         # The target is the cascade root; its record is filed under its structural stem.
         twin, target = node(dst, STALE_TWIN), node(dst, "cascade")
+        fals = node(dst, CONFORMING_TWIN)["objective"]
         ok = (not r.returncode and str(dst) in out
               and twin["acceptance"] == target["acceptance"]
               and twin["objective"].endswith(target["objective"])
+              and twin["objective"].startswith(_regen_const("PROOF"))
+              and fals.startswith(_regen_const("FALS"))
               and "refreshed 1 unrun twins" in out
               and digest(dst)[keep] == was)
     print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
     if not ok:
-        print(f"        rc={r.returncode} objective={twin['objective'][-60:]!r}\n"
+        print(f"        rc={r.returncode} preamble={twin['objective'][:60]!r}\n"
+              f"        objective={twin['objective'][-60:]!r}\n"
               f"        {out[:300]}")
     return ok
 
@@ -1624,8 +1642,9 @@ def regen_twins_refreshes_the_named_directory() -> bool:
 def regen_twins_leaves_a_prefixed_conforming_twin_alone() -> bool:
     """THE SUFFIX HALF. A conforming twin's objective ENDS WITH the target's, never equals it.
 
-    A predicate narrowed to equality calls this twin stale and rewrites it, so the byte
-    identity and the count are two ways the narrowing shows.
+    A predicate narrowed to equality calls this twin stale and rewrites it. The COUNT is the
+    discriminator: the rewrite is idempotent, so a regraded twin can land on its own bytes and
+    the digest never moves. Byte identity is a guard here — it can only say NO.
     """
     label = "regen_twins leaves a prefixed conforming twin byte-identical and unrefreshed"
     with tempfile.TemporaryDirectory() as tmp:
@@ -1635,6 +1654,35 @@ def regen_twins_leaves_a_prefixed_conforming_twin_alone() -> bool:
         # Suffix, NOT equality — the property the case exists to grade must hold going in.
         target_obj = node(dst, "cascade")["objective"]
         distinct = obj.endswith(target_obj) and obj != target_obj
+        r = subprocess.run([sys.executable, "-B", str(REGEN), str(dst)],
+                           capture_output=True, text=True)
+        out = (r.stdout + r.stderr).strip()
+        rewritten = digest(dst)[keep] != was
+        ok = distinct and not r.returncode and not rewritten \
+            and "refreshed 1 unrun twins" in out
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+    if not ok:
+        print(f"        distinct={distinct} rc={r.returncode} rewritten={rewritten}\n"
+              f"        {out[:300]}")
+    return ok
+
+
+def regen_twins_leaves_a_conforming_proof_twin_alone() -> bool:
+    """THE PROOF LENS'S conformance arm. Skipping is decided per twin, not per lens.
+
+    The refresh case grades a proof twin that IS stale. Without a conforming one beside it, a
+    predicate that rewrote proof twins unconditionally regrades a current contract and reports
+    the same one refresh.
+    """
+    label = "regen_twins leaves a conforming PROOF-lens twin byte-identical and unrefreshed"
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = _regen_fixture(pathlib.Path(tmp))
+        keep = f"{CONFORMING_PROOF_TWIN}.json"
+        was, obj = digest(dst)[keep], node(dst, CONFORMING_PROOF_TWIN)["objective"]
+        target_obj = node(dst, "cascade")["objective"]
+        # The graded shape must hold going in: proof preamble, target's objective, not equal.
+        distinct = (obj.startswith(_regen_const("PROOF")) and obj.endswith(target_obj)
+                    and obj != target_obj)
         r = subprocess.run([sys.executable, "-B", str(REGEN), str(dst)],
                            capture_output=True, text=True)
         out = (r.stdout + r.stderr).strip()
@@ -2111,6 +2159,7 @@ R = [
     regen_twins_refuses_a_bare_invocation(),
     regen_twins_refreshes_the_named_directory(),
     regen_twins_leaves_a_prefixed_conforming_twin_alone(),
+    regen_twins_leaves_a_conforming_proof_twin_alone(),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "MV-R2d build-QA proof",
   "objective": "Grade MV-R2d: exact per-file test-attribute counts, equality refuter, both fn pipeline callers, r3 twins re-quoting. Falsification: try to delete a migrated test without changing any recorded count.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2d"
@@ -33,5 +33,14 @@
   "target_id": "MV-R2d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 SUPPORTED. rg -c '#\\[(tokio::)?test\\]' at HEAD equals every number e2 clause 2 records, EXACTLY: crates/hylla-ingest/src/pipeline.rs=18 (variant split re-derived: 3 plain #[test] + 15 #[tokio::test]), tests/pipeline.rs=8, tests/xfile_ingest.rs=18, tests/xfile_references.rs=24, tests/embedding_pipeline.rs=5; sum 73. Refuter reads 'DIFFERENT from the number recorded here, in EITHER direction' -- equality, no floor word anywhere in the clause. IGNORES re-derived: zero #[ignore] ATTRIBUTES in the five (tests/pipeline.rs:50 is a docstring mention, verified); crate-wide exactly three attributes, crossref.rs:230, openalex.rs:125, builder_doc.rs:304, all three named in the clause.",
+      "CLAUSE 1 (clause-4 half) SUPPORTED. rg -n 'IngestPipeline(::<[^>]*>)?::new' crates/hylla-ingest = 20 hits; e2 clause 4's two lists are an EXACT by-name partition, every hit in exactly one list, checked coordinate by coordinate. BEARING 11 = embedding_pipeline.rs:148,223,278,335; tests/pipeline.rs:41; xfile_references.rs:65; xfile_ingest.rs:49; src/pipeline.rs:2134,:2753; src/testing.rs:164; vector_apply_retry_tests.rs:143 -- each chain line re-derived present (:149,:224,:279,:336,:42,:66,:50,:2135,:2754,:165,:144). LESS 9 = src/pipeline.rs:1958,:2293,:2646,:2688,:2796; tests/pipeline.rs:262,:301,:411; embedding_pipeline.rs:104. No hit unnamed, none double-listed, none in the wrong half. BOTH CALLERS of fn pipeline NAMED: rg -n '\\bpipeline\\(' crates/hylla-ingest/src/pipeline.rs returns exactly :1954 (def, span :1954-1959 read), :1967 (bearing, chains .with_content_embedding on that line), :2249 (runtime-less) -- clause 4 names :1967 and :2249; no 'sole caller' wording survives.",
+      "CLAUSE 2 (guard) SUPPORTED. Clause 3 scoping re-derived in bytes: src/pipeline.rs:1775 #[cfg(test)], :1776 mod vector_apply_retry_tests;, :1778 #[cfg(test)], :1779 mod tests { -- TWO test modules as the clause states; the tests/*.rs integration exemption is stated so the disjunct no longer fires on the correct diff; test-support carve-out named out of scope with crates/hylla-test-support/src/fixtures.rs:141 pub fn embed_content_declaration confirmed ungated (read :130-145; the r3 falsifier's :115 is stale). CLAUSES 1/5 BYTE-UNCHANGED: git diff 2afd371e~1 HEAD -- MV-B4-e2.json shows hunk @@ -33,9 +33,9 @@ with exactly three changed acceptance lines (36/37/38 = clauses 2/3/4); acceptance[0] and acceptance[4] untouched. MV-B4-e1.json cumulative diff EMPTY.",
+      "CLAUSE 2 (twins) SUPPORTED, checked mechanically at HEAD (6acb4af6) not by eye: jq contains over each of e2's five final acceptance clauses vs each twin objective = [true,true,true,true,true] for BOTH MV-B4-e2-build-qa-proof-r3 and -falsification-r3; the proof twin's acceptance COPY indexes all five final clauses (5/5); the falsification twin carries no copy (single generic clause), which the guard's 'if they carry a copy' permits. check_nodes docs/cascades/10-2026-08-26-mcp-vector: RED (165 problems), but ZERO problems about clause content -- rows naming e2/twins/MV-R2c/MV-R2d are the pre-existing shared-writer class plus the UNRUN rows for MV-R2d's own two twins (this node, in flight). MV-R2d's edits changed only acceptance/objective/comment/outcome fields, never paths or blocked_by, so it minted no shared-writer row. ADVISORY (not a finding, pre-existing): MV-R2d's own objective cites bare 'src/pipeline.rs:1954' which resolves nowhere; qualify to crates/hylla-ingest/src/pipeline.rs:1954-1959. No cargo run (per brief). Shell-I/O system-reminder: ABSENT, all three shapes."
+    ],
+    "ts": "2026-09-03T21:05:00Z"
+  }
 }
