@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:55:18Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (2 MINOR), falsification REFUTED (3 MAJOR: 'whatever that pass measures is the answer' fails under an exhausted budget; 'a 500 would name a condition no retry can address' is false of the 500 group's other members; 'sends the client straight back into the same contention' is a consequence claim). Fifth consecutive prose round on this path. Work kept at ae5aa436. Successor D25-R1l is DELETE-ONLY: every sentence in the delete path and the 503 arm that is not a citation of a code line or an RFC section is removed; nothing is reworded."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

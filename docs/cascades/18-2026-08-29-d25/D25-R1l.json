@@ -1,0 +1,41 @@
+{
+  "id": "D25-R1l",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the delete path's comments are citations, not claims",
+  "objective": "SUCCESSOR TO D25-R1k (falsification MAJOR a/b/c, proof MINOR 1-2). crates/hylla-settings/src/harness.rs and crates/hylla-fe-api/src/bin/devserver.rs, comments only, DELETE-ONLY. Rule: in the delete path (harness_delete, harness_delete_attempt, PROFILE_DELETE_SQL, PROFILE_DELETE_CLASSIFY_SQL, DeleteOutcome, classify_delete, DELETE_RACE_MAX_ATTEMPTS, delete_with_race_retry, their tests) and in devserver's 503 arm and Retry-After, a comment sentence SURVIVES only if it is (i) a citation: names a code item, a SQL clause, or an RFC section and states the fact that item makes true, or (ii) a WHY of the form 'because <cited fact>'. Every other sentence -- consequence, prediction, client behaviour, what a schedule would do, 'the answer', 'settles', 'no retry can address', 'straight back into' -- is DELETED, not reworded. Specifically delete: harness.rs ~:429-430 'whatever that pass measures is the answer'; devserver.rs ~:713-715 the 500 sentence; ~:727-728 the 'straight back into the same contention' clause (keep 'RFC 9110 10.2.3: 1 is the smallest nonzero delay-seconds'). Re-derive lines. Report every deletion. Both suites unchanged (168, 65); fmt; clippy.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1k"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the twins read every surviving sentence): each is a citation (names the code item, SQL clause or RFC section that makes it true) or a 'because <cited fact>' WHY. REFUTING OBSERVATION: a surviving sentence with no cited referent, or one a schedule falsifies.",
+    "GUARDS: rg -n -F 'is the answer' harness.rs exits 1; rg -n -F 'no retry can address' devserver.rs exits 1; rg -n -F 'same contention' devserver.rs exits 1; diff is deletions and line-rewraps only (no new sentence: every + line's words are a subset of a - line's words); suites 168 and 65; fmt and clippy clean. REFUTING OBSERVATION: a new sentence, any hit, or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "the rg guards; the twins' reading; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast and -p hylla-fe-api --all-features; clippy; fmt. SERIALIZER: hylla-settings mutator; before D25-R2."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

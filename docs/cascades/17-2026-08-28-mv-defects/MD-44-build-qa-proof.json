@@ -1,0 +1,35 @@
+{
+  "id": "MD-44-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MD-44",
+  "objective": "Grade the row-reading control, the executed no-op-embedder mutant, and the rustdoc's agreement with the pipeline guard.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-44"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MD-44's acceptance is met. REFUTING OBSERVATION: a control still satisfied by a report counter, or a docstring claiming the CLI rejects what the pipeline decides."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-44",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

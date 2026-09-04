@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1l-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R1l",
+  "objective": "Read every surviving sentence in the delete path and the 503 arm; each must cite the code, SQL or RFC that makes it true.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1l"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1l's acceptance is met. REFUTING OBSERVATION: a surviving uncited claim, or a new sentence in the diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

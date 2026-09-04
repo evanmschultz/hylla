@@ -46,6 +46,11 @@
       "ts": "2026-09-04T15:54:05Z",
       "author": "orchestrator",
       "body": "CORRECTION: site 1 (ingest.rs:268-276) was closed by 7d3f520b per blame, not de8c4a4c. Proof SUPPORTED; falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T15:55:18Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (BLOCKING: 'this surface rejects a missing declaration BEFORE publication' is unconditioned and false -- the pipeline guard at pipeline.rs:1125-1130 fires only when eligible_nodes > 0, a contentless undeclared ingest publishes, and :266-273 in the same file says the CLI defers to that guard; MAJOR: the control asserts embedded() > 0, a report counter, never rows). Work kept at 68979763. Successor MD-44."
     }
   ],
   "outcome": {
