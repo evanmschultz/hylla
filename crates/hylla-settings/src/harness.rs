@@ -278,8 +278,7 @@ impl SettingsDb {
         )
         .await?;
         // A removed row needs no classification: PROFILE_DELETE_SQL's NOT
-        // EXISTS arm already decided presence and references atomically, so the
-        // read could only re-observe a row this call just deleted.
+        // EXISTS arm already decided presence and references atomically.
         if affected > 0 {
             return Ok(DeleteOutcome::Removed);
         }

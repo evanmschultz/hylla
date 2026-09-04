@@ -714,12 +714,11 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::StoredApiKeyEnvVarInvalid { .. } => {
                         StatusCode::INTERNAL_SERVER_ERROR
                     }
-                    // The delete spent its whole contention budget without
-                    // observing a settled state. The request is well-formed and
-                    // no resource state refuses it, so neither 4xx group fits;
-                    // what refused it is transient load from a rival writer,
-                    // which is 503's criterion (RFC 9110 15.6.4).
-                    SettingsError::DeleteRaceExhausted { .. } => {
+                    // Exhausted contention budget -> 503 (RFC 9110 15.6.4):
+                    // the delete's race budget, or a write statement that met
+                    // a rival connection's lock on every retry.
+                    SettingsError::DeleteRaceExhausted { .. }
+                    | SettingsError::LockRetryExhausted { .. } => {
                         StatusCode::SERVICE_UNAVAILABLE
                     }
                 };
@@ -728,9 +727,8 @@ impl IntoResponse for SettingsHttpError {
         };
         let mut response = (status, Json(serde_json::json!({ "error": msg }))).into_response();
         if status == StatusCode::SERVICE_UNAVAILABLE {
-            // The request is well-formed and only a rival writer refused it.
-            // 1 is the smallest NONZERO delay-seconds: RFC 9110 10.2.3
-            // permits 0.
+            // Retry-After: 1 because delay-seconds must be a nonzero integer to
+            // name a delay (RFC 9110 10.2.3).
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
@@ -1408,12 +1406,10 @@ mod tests {
         );
     }
 
-    /// An exhausted delete-race budget answers 503 with `Retry-After`, not 500:
-    /// the request is well-formed and what refused it is transient contention a
-    /// later attempt settles, so the client must be told to retry. A 500 states
-    /// the opposite and is what this locks against. Driven through the real
-    /// `IntoResponse` — the mapping the FE actually sees — because a
-    /// `SettingsError`-level check passes whatever the transport does.
+    /// An exhausted delete-race budget answers 503 with `Retry-After`
+    /// (RFC 9110 15.6.4, 10.2.3). Driven through the real `IntoResponse` — the
+    /// mapping the FE actually sees — because a `SettingsError`-level check
+    /// passes whatever the transport does.
     #[test]
     fn delete_race_exhaustion_is_a_retryable_503() {
         let response = SettingsHttpError::Settings(SettingsError::DeleteRaceExhausted {
@@ -1428,7 +1424,30 @@ mod tests {
                 .get(header::RETRY_AFTER)
                 .map(|v| v.to_str().expect("Retry-After is ASCII")),
             Some("1"),
-            "a 503 without Retry-After leaves the client guessing"
+            "delay-seconds names the retry delay (RFC 9110 10.2.3)"
+        );
+    }
+
+    /// An exhausted settings-write lock budget answers 503 with `Retry-After`
+    /// (RFC 9110 15.6.4, 10.2.3), the same arm as the delete race: both are
+    /// contention budgets, not server faults. Driven through the real
+    /// `IntoResponse` — the mapping the FE actually sees — because a
+    /// `SettingsError`-level check passes whatever the transport does.
+    #[test]
+    fn lock_retry_exhaustion_is_a_retryable_503() {
+        let response = SettingsHttpError::Settings(SettingsError::LockRetryExhausted {
+            attempts: 8,
+            primary_code: 5,
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(|v| v.to_str().expect("Retry-After is ASCII")),
+            Some("1"),
+            "delay-seconds names the retry delay (RFC 9110 10.2.3)"
         );
     }
 

@@ -394,7 +394,10 @@ mod tests {
         .expect_err("a non-lock failure must return immediately");
 
         assert!(
-            matches!(error, libsql::Error::SqliteFailure(19, _)),
+            matches!(
+                error,
+                SettingsError::Backend(libsql::Error::SqliteFailure(19, _))
+            ),
             "got {error:?}"
         );
         assert_eq!(execute_count, 1);
@@ -422,7 +425,13 @@ mod tests {
         .expect_err("a persistent lock must fail loud at the retry bound");
 
         assert!(
-            matches!(error, libsql::Error::SqliteFailure(5, _)),
+            matches!(
+                error,
+                SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code: 5,
+                } if attempts == SETTING_CREATE_LOCK_MAX_ATTEMPTS
+            ),
             "got {error:?}"
         );
         assert_eq!(execute_count, SETTING_CREATE_LOCK_MAX_ATTEMPTS);

@@ -9,6 +9,8 @@
 
 use std::{future::Future, time::Duration};
 
+use crate::SettingsError;
+
 /// Attempt ceiling for one atomic autocommit statement (HYLLA.md §9).
 ///
 /// Bounded so a genuinely stuck lock stays a LOUD failure; an unbounded loop
@@ -41,10 +43,15 @@ async fn cooperative_lock_backoff(retry_number: u32) {
 ///
 /// `execute` MUST be one atomic statement: this re-runs it whole, so a
 /// multi-statement caller would replay partial work.
+///
+/// Exhaustion is [`SettingsError::LockRetryExhausted`], not the raw driver
+/// error: a caller — and every transport above it — must be able to tell an
+/// exhausted contention budget from a server fault, and `Backend` is the
+/// variant reserved for the latter.
 pub(crate) async fn execute_with_lock_retry<Execute, ExecuteFuture, OnRetry, RetryFuture>(
     mut execute: Execute,
     mut on_retry: OnRetry,
-) -> Result<u64, libsql::Error>
+) -> Result<u64, SettingsError>
 where
     Execute: FnMut() -> ExecuteFuture,
     ExecuteFuture: Future<Output = Result<u64, libsql::Error>>,
@@ -58,7 +65,16 @@ where
                 on_retry(attempt).await;
                 cooperative_lock_backoff(attempt).await;
             }
-            Err(error) => return Err(error),
+            Err(error) if is_retryable_lock(&error) => {
+                let libsql::Error::SqliteFailure(code, _) = error else {
+                    unreachable!("is_retryable_lock admits only SqliteFailure")
+                };
+                return Err(SettingsError::LockRetryExhausted {
+                    attempts: attempt,
+                    primary_code: code & 0xff,
+                });
+            }
+            Err(error) => return Err(SettingsError::Backend(error)),
         }
     }
     unreachable!("the bounded lock-retry loop always returns")

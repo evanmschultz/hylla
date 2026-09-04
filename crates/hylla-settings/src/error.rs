@@ -304,6 +304,24 @@ pub enum SettingsError {
         attempts: usize,
     },
 
+    /// One atomic write statement met SQLite's busy/locked family on every one
+    /// of `retry::LOCK_RETRY_MAX_ATTEMPTS` runs. SQLite admits one
+    /// writer, so a rival connection held the write lock for the whole budget:
+    /// contention no caller supplied and none can repair, which a later attempt
+    /// settles. Typed rather than the raw driver error so a caller can branch
+    /// on "retry me" instead of reading it as a server fault.
+    /// `primary_code` is the masked primary result code (5 `SQLITE_BUSY` or 6
+    /// `SQLITE_LOCKED`) — the family, never the driver's message, which carries
+    /// SQL text.
+    #[error("settings.db write stayed locked for {attempts} attempts (SQLite code {primary_code})")]
+    LockRetryExhausted {
+        /// Attempts actually spent — the cap, since exhaustion is the only way
+        /// here.
+        attempts: u32,
+        /// Masked primary result code of the last refusal: 5 or 6.
+        primary_code: i32,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     #[error("settings.db backend error: {0}")]
