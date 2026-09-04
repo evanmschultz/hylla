@@ -14,9 +14,10 @@ import type { ConsoleMessage, Page } from "@playwright/test";
  * assertion cannot tell a working listener from a broken one — a wrong event
  * name or a filter matching nothing passes it. The positive controls in
  * `console-errors.spec.ts` fire the channels for real, so they are what can say
- * NO about this module: the first two cover the DEFAULT option set (the third
- * fires console only), and `prefixes a captured console error with its source
- * when withSource is set` covers the `withSource` branch below.
+ * NO about this module: the first two cover the DEFAULT option set, the
+ * remaining three cover the `withSource` branch below — its url-truthy arm and
+ * both measured origins of its `<console>` fallback. Only the first two fire
+ * the page-error channel; those three fire console alone.
  *
  * Listeners attach on call, so collect BEFORE navigation.
  */
@@ -35,10 +36,11 @@ export interface ConsoleCollectorOptions {
    * reports that module's url rather than an empty one; a built target ships no
    * such client and nothing here bounds it.
    *
-   * The `<console>` fallback is covered by `falls back to <console> when the
-   * message carries no source url`, which fires from an init script evaluated
-   * before any document script — measured the one origin of four leaving
-   * `location().url` empty in the main frame.
+   * The `<console>` fallback is covered TWICE, because two origins were
+   * measured to leave `location().url` empty: an init script evaluated before
+   * any document script, the only such MAIN-FRAME origin of the four tried, and
+   * a `javascript:` child frame, which reaches the same sink because the filter
+   * below has no frame component.
    */
   readonly withSource?: boolean;
 }
@@ -46,8 +48,9 @@ export interface ConsoleCollectorOptions {
 /**
  * Type filter for the collectors below. A narrowing that drops a plain
  * page-evaluated `console.error` goes RED in `console-errors.spec.ts`'s positive
- * controls. That one shape is the whole of what they sample, so a narrowing
- * still admitting it — one excluding `Failed to load resource` texts, say —
+ * controls, as does one growing a frame component. Those two shapes are the
+ * whole of what they sample, so a narrowing still admitting them — one
+ * excluding `Failed to load resource` texts, say —
  * stays GREEN there and is caught by nothing in this suite. Widening is
  * invisible to those controls, their `toContain` being monotone under extra
  * entries, and reaches the consumer specs' `toHaveLength(0)` only for traffic

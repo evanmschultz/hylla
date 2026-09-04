@@ -13,19 +13,20 @@ import {
  *
  * Consumers assert emptiness, so a listener wired to the wrong event or a filter
  * matching nothing passes such an assertion: the shared module is otherwise
- * unfalsifiable. Four controls here fire the channels for real against the live
+ * unfalsifiable. Five controls here fire the channels for real against the live
  * app and assert the capture — `collectConsoleErrors` with `collectPageErrors`
- * in the first, `collectBrowserErrors` in the second, `collectConsoleErrors`
- * under `{ withSource: true }` in `prefixes a captured console error with its
- * source when withSource is set` and in `falls back to <console> when the
- * message carries no source url` — so a dropped attach, or a narrowing that
- * drops a plain page-evaluated `console.error`, goes RED, and so does a skipped
- * `withSource` branch. They sample only that message shape: a narrowing still
- * admitting it stays GREEN here. A WIDENED filter is monotone under their
- * `toContain` and reaches the consumer specs only for traffic those specs do not
- * themselves filter out.
+ * in the first, `collectBrowserErrors` in the second, and `collectConsoleErrors`
+ * under `{ withSource: true }` in the remaining three, which range the option's
+ * url-truthy arm and both measured origins of its `<console>` fallback — so a
+ * dropped attach, or a narrowing that drops a plain page-evaluated
+ * `console.error`, goes RED, and so does a skipped `withSource` branch. The
+ * first four sample only a main-frame `console.error`, so a narrowing still
+ * admitting that shape stays GREEN across them; the fifth adds a child-frame
+ * message, so a narrowing that grew a frame component goes RED. A WIDENED
+ * filter is monotone under their `toContain` and reaches the consumer specs only
+ * for traffic those specs do not themselves filter out.
  *
- * A spec defining its own listeners is outside both controls' reach, so
+ * A spec defining its own listeners is outside every control's reach, so
  * `only console-collectors.ts registers browser error listeners` reads the `*.ts`
  * files under this directory off disk and names the sites it finds.
  */
@@ -37,6 +38,7 @@ const MERGED_CONSOLE_MARKER = "HYLLA_POSCTL_MERGED_CONSOLE_9f21";
 const MERGED_PAGE_MARKER = "HYLLA_POSCTL_MERGED_PAGE_9f21";
 const SOURCED_CONSOLE_MARKER = "HYLLA_POSCTL_SOURCED_CONSOLE_9f21";
 const FALLBACK_CONSOLE_MARKER = "HYLLA_POSCTL_FALLBACK_CONSOLE_9f21";
+const CHILD_FRAME_MARKER = "HYLLA_POSCTL_CHILDFRAME_CONSOLE_9f21";
 
 const SPEC_DIR = import.meta.dirname;
 
@@ -268,12 +270,19 @@ test.describe("console + pageerror collector control", () => {
   test("falls back to <console> when the message carries no source url", async ({
     page,
   }) => {
+    // Runs in every project for the same reason as the sibling above: the
+    // option is the axis, not the viewport, so a skip would only narrow what
+    // can go RED.
     const sourced = collectConsoleErrors(page, { withSource: true });
 
     // Evaluated before any document script, so no module owns the frame and the
     // message carries no url: of a Worker, a blob:/data: script, a javascript:
-    // URL and this, it is the only main-frame origin measured to leave
-    // `location().url` empty and so the only way to provoke the fallback arm.
+    // URL and this, the only MAIN-FRAME origin measured to leave
+    // `location().url` empty. A javascript: iframe leaves it empty too and is
+    // CAPTURED — `attachConsole` filters on message type alone with no frame
+    // component, so a child-frame message reaches the same sink;
+    // `docs/evidence/ECR47_ATTEMPT_3.txt` is that capture. That second origin
+    // is CONTROLLED, by the sibling below, so neither path is claimed unique.
     await page.addInitScript((marker) => {
       console.error(marker);
     }, FALLBACK_CONSOLE_MARKER);
@@ -286,6 +295,34 @@ test.describe("console + pageerror collector control", () => {
     await expect
       .poll(() => sourced)
       .toContain(`<console>: ${FALLBACK_CONSOLE_MARKER}`);
+  });
+
+  test("falls back to <console> for a child-frame message with no source url", async ({
+    page,
+  }) => {
+    // The fallback arm's SECOND origin, so its sibling above cannot claim to be
+    // the only one: `attachConsole` carries no frame component, so a message
+    // from a `javascript:` frame — which owns no module and reports an empty
+    // `location().url` — reaches the page-level sink and takes the same arm.
+    // Runs in every project on its sibling's reason.
+    const sourced = collectConsoleErrors(page, { withSource: true });
+
+    await page.goto("/");
+    await expect(page.locator("#root")).toBeAttached();
+
+    // Appended to the LIVE app document rather than a synthesized one, so the
+    // frame inherits a real origin and the arm is not reached via `about:blank`.
+    await page.evaluate((marker) => {
+      const frame = document.createElement("iframe");
+      frame.src = `javascript:console.error(${JSON.stringify(marker)})`;
+      document.body.appendChild(frame);
+    }, CHILD_FRAME_MARKER);
+
+    // Whole entry by element equality, as its sibling asserts: the `<console>`
+    // prefix is the arm, and a longer neighbouring entry cannot satisfy it.
+    await expect
+      .poll(() => sourced)
+      .toContain(`<console>: ${CHILD_FRAME_MARKER}`);
   });
 
   /**
