@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B5c",
   "objective": "Grade EB-B5c: the typed aggregate code is reached through code or type and whether or not the outer envelope parses; per-item never lowered; falsifiers RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5c"

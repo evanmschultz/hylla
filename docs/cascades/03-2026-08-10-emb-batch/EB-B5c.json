@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the aggregate-cap classifier reaches the typed code in every captured envelope shape",
   "objective": "SUCCESSOR TO EB-B5b (kept work), from its falsification (2 MAJOR). crates/hylla-llm/src/guard.rs: (1) ProviderErrorBody (~:300-306) deserializes code and message only - NO type field - so the OpenAI-canonical shape (code null, discriminant in type = max_tokens_per_request) takes code None, message Some, falls into the message arm and classifies None; (2) the message arm (~:388-390) RETURNS UNCONDITIONALLY, so the raw-scan aggregate fallback (~:395) is unreachable for any body that parses as an envelope and carries a message - a relay identical to the EB_P1 capture but with a STRING outer code (which parses) classifies None despite carrying the typed code twice. FIX, one seam: read type alongside code (typed discriminant = code OR type); and make the message arm fall through to the aggregate scan rather than returning, so a nested typed code is found whether the outer envelope parses or not. Re-derive every line number. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (llm 63 passed 2 env-gated skips, 62 -> 63; clippy --all-features 0; fmt 0; numstat 120/17 guard.rs; section 8 filter empty). ProviderErrorBody (~:303) gains an optional type field (serde rename); classify_length_fault (~:378) iterates [code, type] typed-first (LENGTH_CODES -> Item before the aggregate code); the message arm returns Item only on a per-item marker and otherwise falls through to the raw aggregate scan (~:410-414), so a nested typed code is found whether or not the outer envelope parsed. Oracle typed_per_request_code_reaches_aggregate_in_every_envelope_shape (~:801): (a) relay body with a STRING outer code -> Aggregate (RED then GREEN); (b) type-only canonical shape -> Aggregate; (c) per-item code -> Item; (d) prose-only -> None; guard: per-item code with aggregate prose -> Item (safe direction). BUILDER FINDING recorded: the briefed arm (b) was satisfied by the raw scan alone and could not falsify the type read; the builder added type_outranks_message_marker (~:831, message carries the per-item marker so only a discriminant read from type outranks it), which is the arm that reddens. FALSIFIERS executed: type read reverted -> RED at ~:833; unconditional return restored -> RED at ~:807; restored. EB-B5 and EB-B5b tests unmodified. Attachment PRESENT, REFUSED; no denied calls."
+    ],
+    "ts": "2026-09-04T23:51:23Z"
+  }
 }
