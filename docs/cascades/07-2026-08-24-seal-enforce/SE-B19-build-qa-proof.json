@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for SE-B19",
   "objective": "Grade SE-B19 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A MALFORMED RECORD IS REPORTED AS A PROBLEM AND THE SWEEP CONTINUES, still printing problems= and RESULT: RED. REFUTING OBSERVATION: any of the four shapes producing a traceback with no RESULT: line -- all four do so today.\n  2. GUARD, may only say NO: a well-formed tree produces byte-identical output to today. REFUTING OBSERVATION: any change to the problems= or RESULT: line on a clean directory.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B19"

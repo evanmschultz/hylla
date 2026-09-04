@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a record that cites bytes without anchoring them passes the anchor check vacuously",
   "objective": "The anchor-resolution rules validate anchor_state only INSIDE context_blocks entries. A node with an EMPTY context_blocks array therefore has nothing to validate and passes silently, however many concrete file:line and symbol citations its objective and acceptance carry. Measured across the whole tree: six cascades have ZERO nodes carrying anchor_state, including temporal-proof at 0 of 361 and mcp-vector at 0 of 213. The anchor check has never run on most of the tree. This is not hypothetical -- it is the mechanism behind concrete false anchors already found by an external lens, where a cited line resolved to a non-production fallback whose own rustdoc says production does not go through it. Close the vacuum: a build or plan node whose objective or acceptance cites a path, a file:line, or a code symbol MUST carry a context_block anchoring it, and a node that cites and anchors nothing FAILS.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B14",
@@ -50,7 +50,18 @@
       "ts": "2026-08-29T00:00:00Z",
       "author": "orchestrator",
       "body": "PREMISE CORRECTED BEFORE THIS EVER DISPATCHED, and the correction is why it must not be built as originally written. I framed this as a checker gap -- a node with empty context_blocks passing the anchor rules vacuously. That was true but was not the cause. The cause is that node.py could not WRITE the field at all: it was hardcoded to an empty list at create and absent from the settable set. A checker rule demanding anchors would therefore have failed essentially every node in the tree while offering no way to satisfy it, which is worse than the vacuum it replaced. The tool is now fixed -- create takes a repeatable --context-block and an anchor subcommand adds or replaces blocks afterwards, with anchor_state constrained to existing or new and a missing ref refused. So this droplet is now VIABLE and its acceptance stands, with one addition: it must report the per-directory backlog rather than merely firing, because the existing corpus of unanchored nodes is large and a wall of identical failures would make the checker unusable during the backfill. Sequence it AFTER SE-B14, which is editing the same file now."
+    },
+    {
+      "ts": "2026-09-04T16:07:10Z",
+      "author": "orchestrator",
+      "body": "THE BACKLOG IS THE FINDING: 336 nodes carry 1323 citations no context_block anchors. Every cascade directory now reports RED on this rule until backfilled. The backfill is a records task (anchor subcommand per node), owed to HANDOFF section 0-START as a named debt with the per-directory table; it is NOT this droplet's scope and must not be done by editing rules."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "check_nodes.py: one gating rule -- a build or plan node (not failed) citing a RESOLVABLE file:line in objective or acceptance with no context_blocks ref naming that file FAILS, reported as ONE aggregated per-directory problems entry (N nodes, M citations, 8 listed, remainder counted, CASCADE_ANCHOR_ALL=1 lists all); _cite_key normalises filesystem identity; reuses PROSE_REF/_resolve so a dotted non-path is structurally unable to fire; unresolvable refs excluded (the prose rule already reds them). Scope file:line only; match on file not line. check_nodes_test.py 139 -> 151 (12 cases; five pre-existing prose fixtures re-anchored via a cited() helper); orchestrator re-ran 151/151 and the d25 sweep (problems 1159, RESULT RED with the aggregated entry). FALSIFIER 1 RED-first on a scratch copy: a bare file:line in a passing node's objective was GREEN pre-change, RED post-change naming the citation; anchoring clears it. FALSIFIER 2 stays GREEN: hylla.db, 10:30, 2.24x, node.py, check_nodes.py without a line do not fire. Full-tree sweep 32 directories: +1 problem in each of 28 firing directories (siblings writing records concurrently moved four totals; attributable delta +28). BACKLOG measured: 336 nodes / 1323 unanchored citations; largest 10-mcp-vector 49/323, 19-embed-split 33/181, 17-mv-defects 32/70, 28-prompt-templates 32/88, 18-d25 30/174. 14 firings sampled by an independent path: 14/14 genuine (D25-R3, TR-CLOSE-C, ES-DECL-B anchor files other than the ones they cite -- the false-anchor class the rule exists for). Fixed in scope: check_nodes.py:473 rebound d, shadowing the cascade directory from :24; renamed _dep, regression-locked and positive-controlled (150/151 with the shadow restored). numstat 82/5 and 102/6. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-04T16:07:10Z"
+  }
 }

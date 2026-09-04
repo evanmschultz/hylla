@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification for SE-B19",
   "objective": "Attack SE-B19 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A MALFORMED RECORD IS REPORTED AS A PROBLEM AND THE SWEEP CONTINUES, still printing problems= and RESULT: RED. REFUTING OBSERVATION: any of the four shapes producing a traceback with no RESULT: line -- all four do so today.\n  2. GUARD, may only say NO: a well-formed tree produces byte-identical output to today. REFUTING OBSERVATION: any change to the problems= or RESULT: line on a clean directory.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B19"

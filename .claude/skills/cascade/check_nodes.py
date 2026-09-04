@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-import re, sys, pathlib, re, functools
+import os, re, sys, pathlib, re, functools
 
 REQUIRED = ["id","cascade","structural_type","kind","title","objective","status",
             "blocked_by","acceptance","unknowns"]
@@ -470,12 +470,14 @@ for nid, n in nodes.items():
     if n.get("status") not in ("complete",):
         continue
     for dep in n.get("blocked_by", []):
-        d = nodes.get(dep)
-        if d is not None and d.get("status") not in _STARTED and d.get("status") != "failed":
-            ran = "recorded no outcome" if not d.get("outcome") else "never passed"
+        # NOT `d`: that name holds the cascade DIRECTORY, and any rule below that reports where it
+        # looked reads it, so rebinding here makes one of them name a record instead of a path.
+        _dep = nodes.get(dep)
+        if _dep is not None and _dep.get("status") not in _STARTED and _dep.get("status") != "failed":
+            ran = "recorded no outcome" if not _dep.get("outcome") else "never passed"
             problems.append(
                 f"{nid}: is COMPLETE while blocked_by {dep!r}, which is still "
-                f"{d.get('status')!r} and {ran} — the edge did not order anything. On a SEAL "
+                f"{_dep.get('status')!r} and {ran} — the edge did not order anything. On a SEAL "
                 f"blocker this is the DL-212 barrier: no builder may complete before the seal "
                 f"passes")
 
@@ -1008,6 +1010,81 @@ for nid, n in nodes.items():
                 f"{nid}: context_block ref={ref!r} is anchor_state 'new' yet carries anchor_text — "
                 f"a not-yet-written symbol has no bytes to match, so the field is never compared. "
                 f"Drop anchor_text, or set anchor_state 'existing' if those lines already exist")
+
+# A CITATION NOTHING ANCHORS IS A POINTER NOBODY RE-DERIVES. Every rule above validates
+# anchor_state INSIDE context_blocks, so a record whose blocks are EMPTY has nothing to validate
+# and passes however many lines its objective and acceptance cite. That vacuum is the mechanism
+# behind a false anchor: a cited line resolves and sits in range while pointing at code the record
+# never touched, and with no block naming the file nothing in this run re-derives it.
+#
+# SCOPED TO file:line, the one citation class this file can RESOLVE. A dotted bare word is prose
+# far more often than a path, and a rule that cannot tell the two apart is worse than no rule.
+# Unresolvable refs are excluded: the prose loop above already reports them, and one cause must
+# not produce two lines.
+#
+# Matched on the FILE, never the line. Whether a cited line sits inside the anchored range is a
+# second, differently-failing question; this one asks only whether the record points at the file
+# it cites.
+_ANCHOR_SHOWN = 8
+
+
+@functools.lru_cache(maxsize=None)
+def _cite_key(name: str) -> str:
+    """Filesystem identity of <name>, so a bare basename and its qualified path are ONE file.
+
+    A string compare would call `apply.rs` and `crates/.../apply.rs` different files and
+    demand an anchor the record already carries.
+    """
+    p = REPO / name
+    if p.is_file():
+        return str(p.resolve())
+    if "/" not in name:
+        c = [x for x in REPO.rglob(name)
+             if x.is_file() and ".git" not in x.parts and "target" not in x.parts]
+        if len(c) == 1:
+            return str(c[0].resolve())
+    return name
+
+
+_backlog, _cites = [], 0
+for nid, n in sorted(nodes.items()):
+    # `plan` and `build` are the kinds whose text BINDS execution. A failed droplet is terminal
+    # and can never be re-anchored, so the duty is unpayable there.
+    if n.get("kind") not in ("build", "plan") or n.get("status") == "failed":
+        continue
+    anchored = {_cite_key(CB_REF.match(cb["ref"].strip()).group(1))
+                for cb in n.get("context_blocks") or []
+                if isinstance(cb.get("ref"), str) and cb["ref"].strip()}
+    loose = set()
+    _prose = [("objective", n.get("objective") or "")]
+    _prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
+    for field, text in _prose:
+        for m in PROSE_REF.finditer(text):
+            if not _token_head(text, m.start()):
+                continue
+            if _resolve(m.group(1))[0] != "ok":
+                continue
+            if _cite_key(m.group(1)) not in anchored:
+                loose.add((field, f"{m.group(1)}:{m.group(2)}"))
+    if loose:
+        _backlog.append((nid, sorted(loose)))
+        _cites += len(loose)
+
+if _backlog:
+    # ONE ENTRY PER DIRECTORY, so the backlog is a number a reader acts on. Per-node lines put
+    # thousands of near-identical failures in front of every other verdict in the run, and a
+    # report nobody reads enforces nothing. Truncation is EXPLICIT and its remainder counted —
+    # a silent cap here would hide exactly the size this entry exists to state.
+    _show = len(_backlog) if os.environ.get("CASCADE_ANCHOR_ALL") else _ANCHOR_SHOWN
+    _lines = [f"      {nid}: {field} cites '{ref}'"
+              for nid, loose in _backlog[:_show] for field, ref in loose]
+    _rest = len(_backlog) - min(_show, len(_backlog))
+    problems.append(
+        f"UNANCHORED CITATIONS in {d}: {len(_backlog)} node(s), {_cites} citation(s) cite bytes "
+        f"with NO context_block naming that file, so nothing re-derives them and every anchor "
+        f"rule skips the record. Anchor each with `node.py anchor`:\n" + "\n".join(_lines)
+        + (f"\n      +{_rest} further node(s) not listed — CASCADE_ANCHOR_ALL=1 lists every one"
+           if _rest else ""))
 
 # A SPLIT VERDICT IS NOT A PASS. Measured: two oracles were closed with proof SUPPORTED and
 # falsification REFUTED on the same contract, and an executed mutant later proved both defective —

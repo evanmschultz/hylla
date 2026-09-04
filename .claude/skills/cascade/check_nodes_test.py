@@ -266,6 +266,16 @@ def prose(name, text):
     return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
 
 
+def cited(name, text, ref):
+    """Append a prose citation TOGETHER with the whole-file block anchoring it.
+
+    A resolvable citation the record does not anchor is its own RED, so a case about
+    resolution must anchor what it cites or it measures two rules at once. Whole-file,
+    never a range: a line ref would drag bounds-checking into a fixture about prose.
+    """
+    return lambda d: (prose(name, text)(d), anchor(name, ref)(d)) and None
+
+
 def repo_via_symlink(name, line):
     """Cite SPEC.md through a symlink to REPO placed OUTSIDE it.
 
@@ -281,7 +291,7 @@ def repo_via_symlink(name, line):
         link.symlink_to(REPO)
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(link)):
             raise AssertionError(f"scratch root {link} is unreachable by PROSE_REF")
-        prose(name, f"see {link}/SPEC.md:{line}")(d)
+        cited(name, f"see {link}/SPEC.md:{line}", f"{link}/SPEC.md")(d)
     return mutate
 
 
@@ -582,8 +592,9 @@ RESULTS = [
     case("prose cites an ambiguous bare basename", "RED",
          prose("PC-B1.json", "the predicate at apply.rs:1613")),
     case("prose cites a qualified, in-range line", "GREEN",
-         prose("PC-B1.json",
-               "the predicate at crates/hylla-storage-libsql/src/apply.rs:1613")),
+         cited("PC-B1.json",
+               "the predicate at crates/hylla-storage-libsql/src/apply.rs:1613",
+               "crates/hylla-storage-libsql/src/apply.rs")),
     # A left boundary wide enough for a dot-directory is also wide enough for `..`,
     # so the escape case is measured beside the cases that motivate the widening.
     case("[RB/GA] prose cites an in-range path under a dot-directory", "GREEN",
@@ -599,7 +610,8 @@ RESULTS = [
          prose("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:999999"),
          needle="stale prose anchor"),
     case("[GG] repo-relative './' path in range is legitimate", "GREEN",
-         prose("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:880")),
+         cited("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:880",
+               "docs/CASCADE_METHODOLOGY.md")),
     # Out-and-back: `../main/SPEC.md` leaves the repo and returns to it, so it is an
     # ANCHOR, and 999999 is past EOF. It was GREEN only while nothing captured a leading `..`.
     case("[RB/GA] leading '../' resolving back inside is bounds-checked, not exempt", "RED",
@@ -635,14 +647,14 @@ RESULTS = [
                f"see {str(REPO.parent).lower()}/GROUNDING_MOMENTS.md:5"),
          needle="GROUNDING_MOMENTS.md:5' — ESCAPES THE REPOSITORY"),
     case("[GG] absolute in-repo path in range is GREEN", "GREEN",
-         prose("PC-B1.json", f"see {REPO}/SPEC.md:5")),
+         cited("PC-B1.json", f"see {REPO}/SPEC.md:5", "SPEC.md")),
     # A leading `../` is guarded by the regex, but the body class admits `.` and `/`
     # throughout, so an INTERIOR `..` reaches _resolve and read a file outside the repo.
     case("[RB/GA] interior '..' escaping the repo is named as an escape", "RED",
          prose("PC-B1.json", "see .claude/../../GROUNDING_MOMENTS.md:5"),
          needle="'.claude/../../GROUNDING_MOMENTS.md:5' — ESCAPES THE REPOSITORY"),
     case("[GG] interior '..' that stays inside the repo is still an anchor", "GREEN",
-         prose("PC-B1.json", "see docs/../SPEC.md:5")),
+         cited("PC-B1.json", "see docs/../SPEC.md:5", "docs/../SPEC.md")),
     # A capture glued to a longer run is a PARTIAL path. Past-EOF is what makes the case
     # discriminating: the RED it used to produce could only come from binding the tail to
     # the real in-repo SPEC.md, so GREEN here is the wrong bind being gone, not absence.
@@ -966,6 +978,90 @@ RESULTS = [
     case("[SE-B19] acceptance as a bare string is reported, and the sweep still ends", "RED",
          lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("acceptance", "one clause")),
          needle=["'acceptance' is str", "RESULT: RED"]),
+
+    # --- A CITATION NOTHING ANCHORS. Every anchor rule above reads context_blocks, so an EMPTY
+    # array had nothing to validate and the record passed however many lines it cited. The
+    # controls matter more than the firing case: this rule sees the whole corpus, and one that
+    # cannot tell prose from a path would red every directory at once. ---
+    case("[SE-B15] a cited file:line with EMPTY context_blocks is RED, naming the citation",
+         "RED",
+         lambda d: edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The predicate at crates/hylla-model/src/ids.rs:10 changes here.")),
+         needle=["UNANCHORED CITATIONS in",
+                 "PC-B2: objective cites 'crates/hylla-model/src/ids.rs:10'"]),
+    case("[SE-B15] the same citation ANCHORED clears it", "GREEN",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The predicate at crates/hylla-model/src/ids.rs:10 changes here.")),
+             anchor("PC-B2.json", "crates/hylla-model/src/ids.rs:10")(d)),
+         absent="UNANCHORED CITATIONS"),
+    # A whole-FILE anchor discharges a line citation: the question this rule asks is whether the
+    # record points at the file it cites. Whether the LINE sits inside an anchored range is a
+    # second question that fails differently, and answering both here would be two oracles.
+    case("[SE-B15] a whole-file anchor discharges a line citation", "GREEN",
+         cited("PC-B2.json", "see crates/hylla-model/src/ids.rs:10",
+               "crates/hylla-model/src/ids.rs"),
+         absent="UNANCHORED CITATIONS"),
+    # Identity, never string equality: a bare basename and its qualified path are one file, and
+    # a compare that misses this demands an anchor the record already carries.
+    case("[SE-B15] a bare-basename citation is anchored by its qualified path", "GREEN",
+         cited("PC-B2.json", "the checker at check_nodes.py:1",
+               ".claude/skills/cascade/check_nodes.py"),
+         absent="UNANCHORED CITATIONS"),
+    # THE GUARD, AND THE ONE THAT DECIDES WHETHER THE RULE IS USABLE AT ALL. Dotted prose,
+    # a clock time and two real filenames carrying no line — none of it is a citation.
+    case("[SE-B15] dotted prose that is not a path does not fire", "GREEN",
+         lambda d: edit(d, "PC-B3.json", lambda n: n.__setitem__(
+             "objective", "Corpus lives in hylla.db, the run began at 10:30, deps grew 2.24x, "
+                          "and node.py names check_nodes.py without any line at all.")),
+         absent="UNANCHORED CITATIONS"),
+    case("[SE-B15] a node citing nothing concrete still passes", "GREEN",
+         lambda _d: None, absent="UNANCHORED CITATIONS"),
+    # ONE CAUSE, ONE LINE. An unresolvable ref is already the prose rule's RED; counting it here
+    # too would report the same defect twice and inflate the backlog with work already named.
+    case("[SE-B15] an unresolvable citation is reported once, by the resolution rule", "RED",
+         lambda d: edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The predicate at crates/hylla-nope/src/ghost.rs:12 changes here.")),
+         needle="NO SUCH FILE", absent="UNANCHORED CITATIONS"),
+    # A failed droplet can never be re-anchored, so the duty is unpayable — the same exemption
+    # the falsifier and crate-reachability rules already apply.
+    case("[SE-B15] a failed droplet is exempt", "GREEN",
+         lambda d: edit(d, "PC-B4.json", lambda n: (
+             n.__setitem__("status", "failed"),
+             n.__setitem__("objective",
+                           "Cites crates/hylla-model/src/ids.rs:10 and never will be built."))),
+         absent="UNANCHORED CITATIONS"),
+    # THE ENTRY NAMES WHERE IT LOOKED. The directory is module-level state any rule may rebind,
+    # and a rebinding puts a whole node dict where the path belongs. Only a run tripping BOTH
+    # rules can see it, so both are tripped here.
+    case("[SE-B15] the entry names the DIRECTORY, never a record", "RED",
+         lambda d: (complete("PC-C1.json")(d),
+                    edit(d, "PC-B2.json", lambda n: n.__setitem__(
+                        "objective", "At crates/hylla-model/src/ids.rs:10 it changes."))),
+         needle=["is COMPLETE while blocked_by 'PC-SEAL'", "UNANCHORED CITATIONS in /"],
+         absent="UNANCHORED CITATIONS in {"),
+    # THE BACKLOG IS A NUMBER, NOT A WALL. Per-node problems put thousands of near-identical
+    # failures ahead of every other verdict in the run; the counts are what a reader acts on.
+    case("[SE-B15] the entry reports per-directory node and citation counts", "RED",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "At crates/hylla-model/src/ids.rs:10 the predicate changes.")),
+             edit(d, "PC-B3.json", lambda n: n.__setitem__(
+                 "acceptance", ["docs/CASCADE_METHODOLOGY.md:880 and SPEC.md:5 both hold."]))),
+         needle="2 node(s), 3 citation(s)"),
+    # TRUNCATION IS EXPLICIT AND ITS REMAINDER COUNTED. A silent cap would hide exactly the
+    # size the entry exists to state, and the six-node control is what proves the cap is a cap.
+    case("[SE-B15] six firing nodes are listed whole, with no remainder line", "RED",
+         every_builder(lambda n: n.__setitem__(
+             "objective", "At crates/hylla-model/src/ids.rs:10 the predicate changes.")),
+         needle="6 node(s), 6 citation(s)", absent="further node(s) not listed"),
+    case("[SE-B15] past the cap the unlisted remainder is counted, never dropped", "RED",
+         lambda d: (every_builder(lambda n: n.__setitem__(
+             "objective", "At crates/hylla-model/src/ids.rs:10 the predicate changes."))(d),
+             [(d / f"PC-B{i}.json").write_text(json.dumps(
+                 _rec(id=f"PC-B{i}", parent="PC", structural_type="droplet", kind="build",
+                      blocked_by=["PC-SEAL"], title=f"Fixture builder {i}",
+                      objective="At crates/hylla-model/src/ids.rs:10 it changes."),
+                 indent=2)) for i in range(7, 11)]),
+         needle=["10 node(s), 10 citation(s)", "+2 further node(s) not listed"]),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
