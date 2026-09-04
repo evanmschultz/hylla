@@ -21,10 +21,14 @@
 //!   payload into per-page chunks it need not place in order — so a needle
 //!   straddling a chunk boundary is unfindable, and a written element could be
 //!   missed. Whether a [`SENTINEL_LEN`] needle falls wholly inside one chunk is a
-//!   hazard of the layout, never a fixed offset to reason from; the overflow
-//!   control is what re-checks it on every run.
+//!   hazard of the layout, never a fixed offset to reason from.
 //! - Each artifact is read and searched on its own, never concatenated, so a
 //!   needle split across two artifacts is unfindable.
+//! - The overflow control rides `upstream_args`; the refused element rides
+//!   `upstream_env_names` one column later, so the two needles sit at
+//!   DIFFERENT record offsets and the control re-checks the straddle hazard
+//!   for ITS own placement, never for the refused element's. What forecloses a
+//!   silent pass at the refused offset is the `expect_err`, not this scan.
 //!
 //! WHY A POSITIVE CONTROL: "absent" is worthless until the same search is shown
 //! to find something. TWO controls, because they answer different questions: an
@@ -155,8 +159,9 @@ fn sentinel(tag: &str) -> String {
 /// An overflow-length element: ≥100 KB with `sentinel` embedded MID-element, so
 /// it cannot sit in whatever page a scrub happens to touch — 50 000 filler bytes
 /// each side push it into overflow pages. A short fixture passes for the wrong
-/// reason. Used for BOTH needles, so the control's needle sits where the refused
-/// one would. Mirrors `tests/secret_on_disk.rs` `overflow_value`.
+/// reason. Used for BOTH needles, so the control's needle sits MID-ELEMENT as the
+/// refused one would, at its own record offset and never the refused element's.
+/// Mirrors `tests/secret_on_disk.rs` `overflow_value`.
 fn overflow_element(sentinel: &str) -> String {
     let filler = "f".repeat(50_000);
     format!("{filler}{sentinel}{filler}")
@@ -238,6 +243,12 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
     assert!(
         !refused.iter().any(|s| s.placeholder),
         "refused element reached disk: {refused_rendered}"
+    );
+    // Nothing accepted has been written yet, so a control byte here is a partial
+    // write of the refused vector's element 0 — the one thing this scan can catch.
+    assert!(
+        !refused.iter().any(|s| s.control),
+        "control byte present before any accepted write: {refused_rendered}"
     );
 
     let err = outcome.expect_err("a non-name element must be refused");
