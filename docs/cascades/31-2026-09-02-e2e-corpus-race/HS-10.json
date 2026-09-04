@@ -12,8 +12,7 @@
   "blocked_by": [
     "HS-9",
     "HS-9-build-qa-proof",
-    "HS-6-build-qa-proof",
-    "ECR-SEAL"
+    "HS-6-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/retry.rs"
