@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the admit contract is stated once and every other site points at it without restating",
   "objective": "SUCCESSOR TO D25-A2l (both lenses SUPPORTED; falsification MAJOR-1/2, MINOR-1/3). Paths: crates/hylla-audit/src/{model.rs,migrate.rs,lib.rs,error.rs}, crates/hylla-workflow/src/lineage.rs, crates/hylla-runtime/src/admission.rs (docstring only). TENTH round on this prose; the fix is STRUCTURAL not another qualifier. (1) admission.rs: admit's docstring (~:197-216, re-derive) becomes the ONE canonical statement of the three arms -- Unique compares artifact_id/branch/snapshot by equality and definition_ancestry by membership and refuses ScopeMismatch/AncestryNotDecodable/DefinitionNotInAncestry; Absent refuses NotAdmitted reading no row; Ambiguous reads workflow_run_ids from the rows and refuses AmbiguousLineage -- each clause anchored to the line that does it (re-derive :239-276). Only edit it if it does not already say exactly this. (2) Every other site that describes admit behaviour -- model.rs ~:202-207, ~:225-227, ~:242-244; migrate.rs ~:333-336; lib.rs ~:857-860, ~:2515, ~:2525; error.rs ~:157-161 -- is REPLACED by a pointer with NO restatement: 'what admit compares and on which arm: hylla-runtime/src/admission.rs, admit's docstring' (hylla-audit cannot intra-doc-link hylla-runtime, which depends on it; a plain path pointer is the form). Keep only the WHY each site carries that is about ITS OWN column or row (e.g. why NOT NULL, why the empty scope pins nothing), stripped of any admit-behaviour claim. (3) lineage.rs ~:5: delete 'a spawner-side guard admits it as a NEW TOP-LEVEL RUN' (no such guard exists). (4) No code line changes. Report every touched line before/after. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2l"
@@ -45,5 +45,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat names only admission.rs (+14/-0), model.rs, migrate.rs, lib.rs, error.rs, lineage.rs; non-comment changed-line filter empty across all six; rg 'spawner-side guard' exit 1; fmt --all --check 0. Canonical statement inserted in admit's docstring (admission.rs :197-210) naming all three arms with in-file line anchors re-derived post-edit (Unique :253, artifact_id :256, branch :260, snapshot :262, decode :266, AncestryNotDecodable :270, membership :273-276, DefinitionNotInAncestry :280, Absent :286, Ambiguous :287-288). Seven restatements replaced by the pointer 'What admit compares and on which arm: hylla-runtime/src/admission.rs, admit's docstring' (model.rs x3, migrate.rs, lib.rs x2, error.rs), each site's own-column WHY kept and listed in the builder table; lib.rs:2523 'a comparison can use' dropped; lineage.rs:5-6 nonexistent spawner-side guard clause gone with the depth-0 WHY kept. Builder: nextest -p hylla-workflow -p hylla-audit -p hylla-runtime 297 passed 1 skipped exit 0; clippy 0; cargo doc -p hylla-runtime --no-deps zero warnings. Acceptance regex over audit+workflow: 6 hits, admit-describing subset EMPTY (hooks.rs:1424, audit_agent.rs Absent arm of a different enum, lib.rs:470, selector.rs:30). HAZARD for the lens: the canonical docstring carries in-file line anchors that drift on any later edit to admission.rs. Attachment PRESENT (bare/headed, MCP-instructions block) and REFUSED; one stray sed -n in a probe denied by the hook (conduct note)."
+    ],
+    "ts": "2026-09-04T06:02:49Z"
+  }
 }

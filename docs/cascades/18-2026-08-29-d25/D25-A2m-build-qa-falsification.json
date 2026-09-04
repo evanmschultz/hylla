@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-A2m",
   "objective": "Grade D25-A2m by RANGING over both crates: no admit-behaviour restatement survives outside admission.rs; every pointer resolves; the canonical docstring's anchors resolve; comment-only; counts unchanged; no column WHY lost.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2m"
