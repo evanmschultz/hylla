@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EB-B5b",
   "objective": "Attack the classifier boundary with bodies carrying mixed codes and prose.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B5b",
@@ -30,5 +30,13 @@
   "target_id": "EB-B5b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (codex/Sol usage-limited) - NOT the DL-140 sanctioned falsification family. EB-B5b is risky=false, so this is permitted, but the independent lens was not obtained.",
+      "ACCEPTANCE SURVIVES; THE BROADER CLAIM IS REFUTED. Both written clauses hold and were re-derived by execution: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast = 62 passed, 2 skipped (61->62, none removed). The prose-only body classifies None on BOTH arms (guard.rs:729-751), the captured body still classifies Aggregate (:768-776), the output-length negative now asserts classify_length_fault == None (:659-663), EB-B5 two tests unmodified.",
+      "MAJOR (VERIFIED by control flow, executed sibling arm) guard.rs:388-390 - the message arm RETURNS UNCONDITIONALLY, so the raw-scan aggregate fallback at :395 is UNREACHABLE for any body that parses as an envelope and carries a message. COUNTEREXAMPLE, a body that DOES carry the typed code and classifies None: {\"error\":{\"message\":\"HTTP 400: {\\\"error\\\":{\\\"message\\\":\\\"Requested 8359489 tokens, max 300000 tokens per request\\\",\\\"type\\\":\\\"max_tokens_per_request\\\",\\\"code\\\":\\\"max_tokens_per_request\\\"}}\",\"code\":\"upstream_error\"}} - identical to EB_P1_AGGREGATE_400_BODY except the OUTER code is a STRING rather than integer 400. Envelope parses; code \"upstream_error\" is not in LENGTH_CODES and marks_aggregate_request(\"upstream_error\") is false; message is Some so :389 returns marks_input_length(nested).then_some(Item), and the nested message matches none of the five markers at :349-355 -> None. Aggregate is LOST although the typed code appears TWICE in the body. Same arm proven live by per_request_prose_without_the_typed_code_never_classifies_aggregate at :729-738, which asserts None on exactly this path. Consequence: still Err at :285, but the batch-fatal Aggregate arm at :248-260 never fires, so the loud basis=aggregate_request_cap \"declared batch budget is wrong or stale\" diagnostic (SPEC 6.3.2 / 1.1.22 NO SILENT CAPS) is silently lost, and the operator sees an unclassified 400. The whole classification hinges on a PARSE FAILURE (integer outer code) as its mechanism, which :392-394 admits; one gateway version emitting a string code collapses it. NO TEST covers an enveloped body whose message NESTS the typed code."
+    ],
+    "ts": "2026-09-04T23:58:00Z"
+  }
 }
