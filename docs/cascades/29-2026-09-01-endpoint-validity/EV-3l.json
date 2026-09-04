@@ -1,0 +1,41 @@
+{
+  "id": "EV-3l",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "under an inequality pin each imports edge hydrates its endpoints at that edge's own start",
+  "objective": "SUCCESSOR TO EV-3k (kept work), from its falsification MAJOR-1: a production-reachable defect. imports_find (crates/hylla-search/src/imports.rs ~:75) threads the caller's SnapshotPredicate unchanged into hydrate_endpoint (~:151), which drains a NodeQuery stream and returns the FIRST row whose id matches. For At(pin) the stream holds one row per id. For the four inequality variants (Before/AtOrBefore/After/AtOrAfter, hylla-model query.rs ~:50-57, version_start comparisons) the stream holds EVERY historical row of that id (reads.rs ~:624-627 says so), ordered only by node_id, so the hit is an unspecified pick among all versions and the HEAD row is a candidate - the exact rename leak the docstring at ~:39-43 forbids. Reachable: fe-api api.rs ~:462-478 passes SearchQuery.snapshot unchanged into search_weighted; keyword.rs ~:53-62 selects the imports facet on the query string and threads the pin to imports_find. ORCHESTRATOR RULING (execution, consistent with the edge stream's own multiplicity): under an inequality pin, each yielded EDGE hydrates its two endpoints At(committed(edge.version_start)) - the rows open when that edge opened - so a query ranging over history returns one hit per historical edge with the endpoints as they were, never a HEAD leak and never an unspecified pick. At(pin) and None keep their current single-row behaviour. If an edge's version_start is a working-band value, hydrate At(that exact value) (the working overlay resolves in storage). Also clean keyword.rs ~:45/:60/:463 unit-reference narrative (G14-B1) while in the crate. Re-derive every line number.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-search/src/imports.rs",
+    "crates/hylla-search/src/keyword.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ORACLE: a named test over the EV-3k rename fixture (package renamed glamour -> glamour2, importer early.rs/code.File -> early2.rs/code.Module at band 2, edges opened at band 1 and band 2) queries imports_find with AtOrBefore(committed(2)) and asserts EXACTLY: the band-1 edge's hit carries (early.rs, code.File) under the band-1 package name and the band-2 edge's hit carries (early2.rs, code.Module) under the band-2 name; and a second arm with Before(committed(2)) yields only the band-1 hit. REFUTING OBSERVATION, executed by the builder BEFORE the fix: with the current code the same query returns at least one hit whose name/kind is the HEAD spelling on a band-1 edge, or the assertion is order-dependent; record the observed wrong output verbatim.",
+    "GUARDS: At(pin) and None paths unchanged - all 83 existing tests pass unmodified; the docstring at ~:34-52 states the per-edge rule for inequality pins and names the locking test; keyword.rs G14-B1 narrative removed; no new pub item; clippy, fmt clean; cargo check --workspace --all-targets --all-features clean (fe-api and mcp consume this fn)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search --no-fail-fast (83 -> 84); cargo clippy -p hylla-search --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: revert hydration to the caller's predicate for inequality pins; the oracle reddens (or is order-dependent - run it three times). SERIALIZER: hylla-search mutated (production); no agent may run search, mcp, fe-api or cli suites meanwhile; no builder may mutate storage-libsql."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
