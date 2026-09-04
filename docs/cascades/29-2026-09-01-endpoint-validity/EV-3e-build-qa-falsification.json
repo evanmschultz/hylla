@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-3e",
   "objective": "Attack whether any pin shape still makes the helper and the storage read disagree.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3e",

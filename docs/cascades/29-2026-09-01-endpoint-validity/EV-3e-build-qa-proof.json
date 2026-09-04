@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EV-3e",
   "objective": "Verify the helper carries no band predicate and matches the storage read on legacy, working and committed rows.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3e"
