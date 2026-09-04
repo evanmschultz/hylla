@@ -43,6 +43,7 @@ FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuou
         "acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; "
         "a crate whose acceptance names an unreachable surface. Re-derive the measured counts and "
         "REPORT them, but never refute on a count alone.")
+KINDS = {"qa-proof": PROOF, "qa-falsification": FALS}
 
 
 def write(nid: str, verb: str, *rest: str) -> None:
@@ -69,9 +70,19 @@ for nid, path in sorted(recs.items()):
         continue
     t = json.loads(tgt_path.read_text())
     want_acc = t.get("acceptance") or ["(target declared none - that is itself a finding)"]
-    base = PROOF if r["lens"] == "proof" else FALS
+    # KIND, never lens: check_nodes.py validates kind against the id suffix and validates lens
+    # against nothing, and lens is null on most live proof twins — keying on it hands a twin
+    # that never declared one the OTHER lens's instructions, silently.
+    if r["kind"] not in KINDS:
+        raise SystemExit(f"regen_twins.py: {nid} carries kind {r['kind']!r}; "
+                         f"a QA twin is one of {sorted(KINDS)}")
+    base = KINDS[r["kind"]]
     want_obj = f"{base} TARGET OBJECTIVE: {t['objective']}"
-    if r.get("acceptance") == want_acc and r.get("objective", "").endswith(t["objective"]):
+    obj = r.get("objective", "")
+    # Preamble drift is its own staleness: a twin carrying the wrong lens's instructions with
+    # an acceptance that happens to match is skipped forever by an acceptance-only compare,
+    # and the run prints success over it.
+    if r.get("acceptance") == want_acc and obj.endswith(t["objective"]) and obj.startswith(base):
         continue
     # A twin that already RAN graded the old contract; its verdict is now historical, and the
     # replacement rerun is what regrades. Never silently rewrite a recorded verdict's basis.
