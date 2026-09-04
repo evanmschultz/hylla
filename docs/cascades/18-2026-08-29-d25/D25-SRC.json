@@ -57,6 +57,11 @@
       "ts": "2026-09-02",
       "author": "orchestrator",
       "body": "Ordered behind D25-ARGV: both build crates/hylla-settings/src/harness.rs with no blocker between them, so they could dispatch concurrently onto the same bytes. The order among these three is a SCHEDULING choice, not a semantic dependency - D25-ARGV, D25-SRC and SRC-7 all mutate that one file and are serialized ARGV to SRC to SRC-7, with D25-R3h behind SRC-7. Only these three were live; the other flagged pairs (D25-CRED-PROBE, D25-SEED-FIX, D25-SEED, D25-REDACT, D25-S-P2) are already complete, where pending-behind-complete is a no-op. D25-SRC also touches crates/hylla-runtime/src/lib.rs, a second contention axis to check before it dispatches."
+    },
+    {
+      "ts": "2026-09-04T00:31:22Z",
+      "author": "orchestrator",
+      "body": "SRC-6 and SRC-7 ROUND-ONE REPAIRS LANDED (plan-repair agent, audited: node.py writes only, no cargo). SRC-7 now blocked_by SRC-6 (fe-api overlap ordered, discharging this node's :44 instruction). The SRC-7 escalation is reshaped for the developer as three options with costs: (1) shape-scan command argv - foreclosed by DL-289 unless superseded; (2) document as user responsibility, add nothing - consistent with DL-289; (3) refuse command sources at the settings layer - value-free but a compiled restriction in tension with this node's :32 guard. Orchestrator recommendation: (2), with the warning placed at the point of declaration (tool doc and CLI help), because DL-289 already decided the principle. Round-two twins for both segments minted, added to the seal, dispatched. NO ROUND THREE."
     }
   ],
   "outcome": null

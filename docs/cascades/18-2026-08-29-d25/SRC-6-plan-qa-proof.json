@@ -1,7 +1,7 @@
 {
   "id": "SRC-6-plan-qa-proof",
   "cascade": "18-2026-08-29-d25",
-  "parent": null,
+  "parent": "D25-SRC",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,9 +9,7 @@
   "objective": "Grade the SRC-6 segment (provider single-NAME key declaration to a CHAIN: crates/hylla-config/src/providers.rs ProviderConfig, crates/hylla-ingest/src/content_runtime.rs second secret consumer, default TOML fixtures, devserver, hylla-test-support fixtures) as a PLAN, round ONE. Byte-verify every cited path and symbol; confirm the hard-break recommendation's premise (the config layer flattens arrays as atomic leaves so an env override of the array key fails loud) at hylla-config's bytes; confirm the segment names the seams it will split into and that each is a distinct oracle; re-derive sizing via node.py sizing.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [
-    "SRC-6"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

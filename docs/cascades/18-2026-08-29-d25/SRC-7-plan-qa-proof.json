@@ -1,7 +1,7 @@
 {
   "id": "SRC-7-plan-qa-proof",
   "cascade": "18-2026-08-29-d25",
-  "parent": null,
+  "parent": "D25-SRC",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,9 +9,7 @@
   "objective": "Grade the SRC-7 segment (persist the DECLARED chain for harness profiles: v12 replacing migration, PROFILE_COLUMNS, row decoder, HarnessProfile, defaults/seed, four adapters, runtime routes, fe-api, Tauri settings commands) as a PLAN, round ONE. Byte-verify every cited site incl. the column-list locks and the journal-mode assertion in tests/secret_on_disk.rs; confirm the replacing-migration recommendation names its cost inventory completely; confirm the guard narrowing (no VALUE via a secret-source declaration; the whole-record claim is false per DL-289) is stated exactly; re-derive sizing via node.py sizing.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [
-    "SRC-7"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

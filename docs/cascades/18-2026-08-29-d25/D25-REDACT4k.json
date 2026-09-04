@@ -1,0 +1,44 @@
+{
+  "id": "D25-REDACT4k",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no gate.rs test docstring states an unfixtured consequence, and the negative leg has a mutation proof",
+  "objective": "SUCCESSOR TO D25-REDACT4j (complete). Both 4j lenses left the same out-of-region class standing in crates/hylla-harness/src/gate.rs test module: three docstrings (near :1825-1827, :1936, :1945 - RE-DERIVE) state in the INDICATIVE that a value admitted under another arg's name reaches mint.json verbatim. At HEAD it does not: admits is an exact (tool,arg) lookup, so the value is a free-form site and reject_free_form_values refuses before File::create. The only on-disk fixture (authority_arg_name_alone_admits_nothing_to_disk) covers the cross-TOOL and wrong-VALUE shapes, not cross-ARG. RULE, same as 4j: delete each consequence sentence or back it with a fixture; if you add the cross-ARG on-disk fixture, it is the one new assertion and it must be RED under a production mutation that admits by (arg,value) ignoring the tool. SECOND ITEM, a validation gap not a code change: the cross-tool NEGATIVE leg of each_tools_pins_are_harvested_under_its_own_tool (a pin refused on every other tool) has no mutation proof - add a falsifier that files every pin under every tool key (production from_overlay) and observe RED at that leg's message. THIRD: the guard rg must match the backticked spelling (mint.json inside backticks) - use a pattern with an optional backtick. FOURTH: the \u00a78 history at :2642-2643 (before WFAUTH-3 ...) is D25-S8-GATE's; leave it, but do not add any. Zero production bytes. NEVER print a credential. Captures taken after the last edit, opening with git diff -U0 and ending with numstat. Report the shell-I/O attachment as refused or ABSENT.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT4j-build-qa-proof",
+    "D25-REDACT4j-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/gate.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "ORACLE (unchanged): each_tools_pins_are_harvested_under_its_own_tool; NEW mutation proof: filing every pin under every tool key in from_overlay is RED at the cross-tool negative leg's message, full 211 count. REFUTING OBSERVATION: green.",
+    "GUARD, may only say NO: rg -n 'mint\\.json.? verbatim|reaches .mint\\.json|admitted for a tool|written .* verbatim' crates/hylla-harness/src/gate.rs exits 1 OR every survivor is inside a test that demonstrates it (name the test). REFUTING OBSERVATION: an indicative consequence sentence with no fixture.",
+    "GUARD: zero production bytes; suite 211 (or 212 if the cross-ARG fixture is added, by name); no new \u00a78 history; universal sweep reported."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --no-fail-fast by name; captures D25_REDACT4K_{BASELINE,FALSIFIER_EVERY_KEY[,FALSIFIER_ARG_VALUE_ONLY]}.txt in the session scratchpad; clippy and fmt exit codes on their own lines. SERIALIZER: sole mutator of hylla-harness; 4b/4c/S8-GATE follow this droplet's twins."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

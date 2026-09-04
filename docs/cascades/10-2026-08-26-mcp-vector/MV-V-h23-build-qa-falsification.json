@@ -1,0 +1,55 @@
+{
+  "id": "MV-V-h23-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification twin for MV-V-h23",
+  "objective": "Grade MV-V-h23 per its record: READ_AS_UNIVERSAL gone (rg exit 1); BTreeSet set-equality between SPELLED_IN_PROSE words and VOCABULARY with duplicate refusal on each side; reading loop kept with exact Option equality; residual sentence states the by-construction case and nothing more; zero seam or production bytes; 493 by name; three captures docs/evidence/MV_V_H23_FALSIFIER_{VOCABULARY_ADDED,TABLE_ROW_ADDED,VOCABULARY_DELETED}.txt each opening with the mutation diff and ending with numstat, RED at the equality with full count. Declare the Opus fallback first. Hunt: a duplicate that BTreeSet collapses but the len guard misses (it should not); a sentence read for another reason; the residual sentence itself overclaiming; a mutation captured before the last edit (numstat vs tree); any new universal in docstrings or messages.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h23"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Verdict first line; findings file:line + DL-139 severity."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; only cargo command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h23",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK declared, Sol limited to 2026-09-06; same family as builder, DL-140 independence NOT obtained; unit risky:false",
+      "h22 BLOCKING CLOSED. Set equality lib.rs:2670-2673 reddens add-to-VOCABULARY-only and row-only. The add-to-BOTH multi-word case dies at the reading loop :2674-2680 by construction: any sentence spelling at all times contains all bounded by spaces per contains_word :2409-2415, all precedes an appended entry in VOCABULARY :2419-2429, so .find at :2460-2463 returns all and the assert against Some at-all-times cannot pass whatever sentence is written. The reading is exercised; the sentence choice cannot rescue it. VERIFIED BY INSPECTION of the pure predicate, not executed - read-only persona",
+      "h22 MAJOR CLOSED: the :2628 universal each spelling is read out of a sentence written here is now locked by the set equality, no longer a nine-row sample",
+      "b: no row reads for a foreign reason. Walked .find order over all nine; A row always holds would return all if the boundary check at :2413 were lost, so that row is a live guard on contains_word; casing handled by to_lowercase :2459",
+      "c MINOR lib.rs:2659-2669: the len-vs-set guards detect only byte-exact repeats. A case or whitespace variant such as All beside all passes both len guards and the set equality. Not a green hole - the reading loop reddens, since the predicate lowercases and can only return the lowercase entry. Both messages are accurate for what they detect",
+      "d: the residual sentence :2638-2640 holds under every single-spelling delete-both enumerated over all nine entries - no surviving row depends on a deleted entry, so the two sides stay equal and green. Honest negative, not an unfalsified universal",
+      "e: nothing ties the table to the seam guard behaviour on seam text, and the diff claims none; the pre-existing honesty note is at :2759-2766, naming quantifier_outside_backticks as floored by nothing in the seam call. Table is purely about the predicate, stated honestly",
+      "f: three captures each open with git diff -U0 confining the mutation to ONE list, run the full 493 with 492 passed 1 failed, fail at :2671 :2671 :2669 naming the disagreement, and close with numstat 29/19, 29/19, 28/20 against the tree 28/19. No residue at HEAD 237907b1; rg READ_AS_UNIVERSAL crates/ exits 1",
+      "g: seam markers at lib.rs:1938 and :2273; lowest changed line is 2628, so the seam is untouched",
+      "h: no HYLLA section 8 history in the touched comments - no date, DL number, round or prior-version narrative",
+      "MINOR record defect, not a diff defect: MV-V-h23.json:9 calls VOCABULARY production; it is lib.rs:2419 inside the cfg-test mod tests opened at :764-765, so zero production bytes change is trivially true - the whole guard is test-only",
+      "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast: 493 run, 493 passed, 0 skipped",
+      "shell-I/O attachment preferring cat/sed/heredoc: ABSENT this session"
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
+}

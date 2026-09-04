@@ -2628,25 +2628,21 @@ mod tests {
     /// Each spelling the guard treats as universal is read out of a sentence
     /// written here as literal prose.
     ///
-    /// The reading is driven by `SPELLED_IN_PROSE`, whose sentences are
-    /// written out rather than built from a list: text built from the list
-    /// under test moves whenever that list does. The equality restates
-    /// [`VOCABULARY`] beside it, so an edit to one side and not the other
-    /// fails.
+    /// The sentences are written out rather than built from [`VOCABULARY`]:
+    /// text built from the list under test moves whenever that list does. The
+    /// set equality is order-insensitive and refuses a repeated spelling on
+    /// either side, so a spelling added to [`VOCABULARY`] without a sentence
+    /// reddens, a sentence added without a spelling reddens, and a spelling
+    /// deleted from [`VOCABULARY`] alone reddens.
+    ///
+    /// RESIDUAL, by construction: a spelling deleted from [`VOCABULARY`]
+    /// together with its sentence leaves the two sides equal, so this test
+    /// cannot distinguish that vocabulary change from an intended one.
     #[test]
     fn each_universal_spelling_is_read_as_a_quantifier() {
-        const READ_AS_UNIVERSAL: &[&str] = &[
-            "every",
-            "all",
-            "any",
-            "always",
-            "none",
-            "never",
-            "specifies",
-            "specified",
-            "specification",
-        ];
-        /// The sentence each spelling is read out of, written as prose.
+        /// The sentence each spelling is read out of, written as prose. A
+        /// multi-word spelling's sentence must be the one that shows which
+        /// word [`quantifier_outside_backticks`] returns for it.
         const SPELLED_IN_PROSE: &[(&str, &str)] = &[
             ("every", "Every row holds."),
             ("all", "All rows hold."),
@@ -2658,9 +2654,22 @@ mod tests {
             ("specified", "The rows are specified."),
             ("specification", "The specification names the rows."),
         ];
+        let spelled: std::collections::BTreeSet<&str> =
+            SPELLED_IN_PROSE.iter().map(|(word, _)| *word).collect();
         assert_eq!(
-            VOCABULARY, READ_AS_UNIVERSAL,
-            "`VOCABULARY` and this enumeration were edited apart"
+            spelled.len(),
+            SPELLED_IN_PROSE.len(),
+            "a spelling is written twice in this table"
+        );
+        let vocabulary: std::collections::BTreeSet<&str> = VOCABULARY.iter().copied().collect();
+        assert_eq!(
+            vocabulary.len(),
+            VOCABULARY.len(),
+            "a spelling is written twice in `VOCABULARY`"
+        );
+        assert_eq!(
+            spelled, vocabulary,
+            "this table and `VOCABULARY` disagree about which spellings exist"
         );
         for (word, sentence) in SPELLED_IN_PROSE {
             assert_eq!(

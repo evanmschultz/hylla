@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the harvest oracle carries no claim about its consequence that no fixture shows",
   "objective": "SUCCESSOR TO D25-REDACT4i (failed split, oracle kept). FOUR ROUNDS RUNNING ON THIS SEAM (4f, 4g, 4h, 4i) THE ORACLE WAS RIGHT AND A SENTENCE ABOUT IT WAS WRONG. This round makes NO new factual claim about what a harvest defect would cause. THREE EDITS in crates/hylla-harness/src/gate.rs test module, zero production bytes. (1) DELETE the docstring sentence near :1738-1739 (RE-DERIVE) that says a lost or misfiled pin is a scope value admitted for a tool and written to mint.json verbatim - the falsification lens showed a lost pin FAILS CLOSED (free_form_text_sites -> reject_free_form_values -> GateError::FreeFormValuesNotPersistable before File::create) and a misfiled pin in production also over-refuses, because one compile pins one scope. Do not replace it with a corrected consequence sentence; if a consequence is worth stating it is worth a fixture, and this seam has none - say only what the oracle observes: pins are harvested under the tool that declared them. (2) The DISJOINT claim on scope_other near :1693-1695 is a convention: scope_other(5) would collide with scope_snap(5) on version_pin and the shared-arg control cannot see it because the pair tool never pins version_pin. Either assert in-body that every AUTHORITY_REQUIRED arg both tools pin differs in value (so the version_pin leg does not rest on an absent arg), or state in one sentence that the version_pin cross-tool negative rests on absence and is not a different-value leg. (3) Evidence hygiene: captures are taken LAST, after the final edit; each capture's diff stat must equal git diff --numstat at report time; filenames as promoted (upper-case). Re-run and re-save the BASELINE and both falsifiers on the final bytes. NEVER print or persist a real credential value. Cite panic sites by message. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-REDACT4i-build-qa-proof"
@@ -39,6 +39,19 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T00:26:31Z",
+      "author": "orchestrator",
+      "body": "BUILDER RETURNED (audited: edits only gate.rs test module, writes only to the scratchpad, cargo only -p hylla-harness, git read-only). numstat 18/9, three hunks all past mod tests (:1175). Consequence sentence DELETED, replaced by what the oracle observes only. version_pin leg STATED as resting on absence with the reason: the Pair shape (pair_upstream) declares no version_pin so the producer cannot pin it on two tools; the in-body shared control still covers artifact_id and branch. Two unasserted DISJOINT universals removed. BASELINE captured LAST on final bytes, numstat 18/9 equals the tree; falsifier one (take(1)) and two (first key) RED, 211 run 210 passed 1 failed each, panic messages quoted; promoted to docs/evidence/D25_REDACT4J_{BASELINE,FALSIFIER_ONE_TAKE1,FALSIFIER_TWO_FIRST_KEY}.txt. Guard rg exit 1; clippy 0; fmt 0; leaky count absent (stated). Sweep seven survivors each grounded. Attachment PRESENT and REFUSED. BUILDER OBSERVATION routed to the twins: the sibling docstring near :1816 (a_value_pinned_for_one_authority_arg_is_refused_on_every_other) says such a value 'reaches mint.json verbatim under another arg's name' - same consequence class, outside this droplet's region and outside the guard rg's match set (backticks). Twins dispatched."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "both lenses supported (proof 1 MINOR self-recorded; falsification 3 MINOR + 1 observation, all outside the graded region); consequence sentence deleted; version_pin leg stated on absence with the producer reason; captures taken last with numstat equal to the tree; 211/211",
+      "carried to D25-REDACT4k: the three indicative consequence sentences (:1825, :1936, :1945), the guard spelling with backticks, a mutation proof for the negative leg, \u00a78 history at :2642"
+    ],
+    "ts": "2026-09-04T00:32:54Z"
+  }
 }

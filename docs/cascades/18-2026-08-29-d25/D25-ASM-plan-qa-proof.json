@@ -1,7 +1,7 @@
 {
   "id": "D25-ASM-plan-qa-proof",
   "cascade": "18-2026-08-29-d25",
-  "parent": null,
+  "parent": "D25-N",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,9 +9,7 @@
   "objective": "Grade the D25-ASM drop (crates/hylla-runtime/src/route_table.rs; children D25-ASM1, D25-ASM2) as a PLAN, round ONE under DL-237 (this planner never received plan-QA; DL-287 forbids rounds beyond two, not the cap). Byte-verify every path, symbol and line the record and its children cite (with_resolved_api_key call sites under cfg(test), routes.rs to_harness_profile, WorkflowAgentSpawner::new signature, AgentRoute's crate); confirm each child is ONE seam with ONE named oracle and its guards only say NO; confirm the children's acceptance composes into the drop's; confirm anchor_state fields resolve; re-derive sizing through node.py sizing.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [
-    "D25-ASM"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

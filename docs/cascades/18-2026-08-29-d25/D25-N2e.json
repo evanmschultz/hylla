@@ -26,7 +26,7 @@
   "acceptance": [
     "THE ORACLE: a declared single-agent workflow read out of a real settings.db runs through the real Engine and the real WorkflowAgentSpawner, and the child audit run id carried in AgentOutcome is READ BACK out of a real on-disk audit.db by that id. The row is the evidence; a returned RunReport is not.",
     "GUARD: an Ok RunReport whose status is Failed stays Ok. crates/hylla-workflow/src/engine.rs:431-459 reserves Err for infra failures and returns a failed run as an Ok disposition, and collapsing the two loses a distinction the engine deliberately maintains.",
-    "GUARD: the entry point takes, and constructs NONE of, FIVE things - the D25-N2d proof type, the D25-N2a declaration, the D25-N2c run identities, the ROUTE TABLE the D25-R3 resolver produced (crates/hylla-harness/src/workflow.rs:235 WorkflowAgentSpawner::new takes routes as its first argument, so a table built inside this entry point would be a compiled route surface), and the CancelToken crates/hylla-workflow/src/engine.rs:689 Engine::run requires. A parameter list shorter than five is the falsifier for this clause."
+    "GUARD: the entry point takes, and constructs NONE of, FIVE things - the D25-N2d proof type, the D25-N2a declaration, the D25-N2c run identities, THE OPAQUE hylla_runtime::RouteTable D25-ASM1 PRODUCES, taken BY VALUE, and the CancelToken crates/hylla-workflow/src/engine.rs:689 Engine::run requires. THE PARAMETER IS THE OPAQUE TABLE AND NOT A HashMap of String to AgentRoute: AgentRoute is declared in hylla-harness (crates/hylla-harness/src/workflow.rs:88) and crates/hylla-cli carries neither hylla-harness nor lagom-core, so a raw-map parameter is UNPASSABLE from D25-W2 and would strand it; the table is unwrapped into the map that crates/hylla-harness/src/workflow.rs:235 WorkflowAgentSpawner::new takes INSIDE hylla-runtime. A table built inside this entry point would be a compiled route surface HYLLA.md section 1 forbids. FALSIFIERS FOR THIS CLAUSE, BOTH: a parameter list shorter than five, AND any call to the D25-ASM1 builder inside this file -- instrument, exit code reported, rg -n route_table::build crates/hylla-runtime/src/run.rs and rg -n RouteTable::build crates/hylla-runtime/src/run.rs, both required to exit 1."
   ],
   "context_blocks": [
     {
@@ -65,6 +65,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T02:06:00Z",
+      "author": "plan-repair-round-two",
+      "body": "ACCEPTANCE[2] EDITED BY THE D25-ASM PLAN-REPAIR AGENT UNDER EXPLICIT ORCHESTRATOR DIRECTION (round-one falsification finding M3, which recorded the owed edit as never applied and cited this record still naming the HashMap). I do not own this node; the other two clauses were re-issued VERBATIM because node.py replace rewrites the whole list. BEFORE, clause 3 fragment: the ROUTE TABLE the D25-R3 resolver produced (crates/hylla-harness/src/workflow.rs:235 WorkflowAgentSpawner::new takes routes as its first argument, so a table built inside this entry point would be a compiled route surface). AFTER: THE OPAQUE hylla_runtime::RouteTable D25-ASM1 PRODUCES, taken BY VALUE, with the reason -- AgentRoute is declared in hylla-harness at crates/hylla-harness/src/workflow.rs:88 (re-derived at HEAD) and crates/hylla-cli carries neither hylla-harness nor lagom-core, so a raw HashMap of String to AgentRoute parameter is UNPASSABLE from D25-W2 and would strand it; the table is unwrapped into the map WorkflowAgentSpawner::new takes INSIDE hylla-runtime. A SECOND falsifier was added beside the arity one, because arity alone is satisfied by a five-parameter entry point that builds the table in its body: any call to the D25-ASM1 builder inside run.rs, instrumented by rg -n route_table::build and rg -n RouteTable::build over crates/hylla-runtime/src/run.rs, both required to exit 1. That instrument is the oracle half of D25-ASM acceptance[1], so the two records now observe the same property from both sides."
+    }
+  ],
   "outcome": null
 }

@@ -30,7 +30,13 @@
     "SRC-6-plan-qa-proof",
     "SRC-6-plan-qa-falsification",
     "SRC-7-plan-qa-proof",
-    "SRC-7-plan-qa-falsification"
+    "SRC-7-plan-qa-falsification",
+    "D25-ASM-plan-qa-proof-r2",
+    "D25-ASM-plan-qa-falsification-r2",
+    "SRC-6-plan-qa-proof-r2",
+    "SRC-6-plan-qa-falsification-r2",
+    "SRC-7-plan-qa-proof-r2",
+    "SRC-7-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],

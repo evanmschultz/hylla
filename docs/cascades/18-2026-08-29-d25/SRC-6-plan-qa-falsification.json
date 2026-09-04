@@ -1,7 +1,7 @@
 {
   "id": "SRC-6-plan-qa-falsification",
   "cascade": "18-2026-08-29-d25",
-  "parent": null,
+  "parent": "D25-SRC",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,9 +9,7 @@
   "objective": "Attack SRC-6 as a PLAN, round ONE. Declare the Opus fallback first. Hunt: a consumer of the provider key the plan does not list (rg for key_env_var / api_key_env_var / resolve_secret_from_env across crates/ and app/src-tauri with exit codes); a legacy single-name field surviving as a silent lowering; a default chain synthesized for a config that declared none (the guard's refuting observation); a fixture that carries a VALUE; an env-override path that coerces rather than fails.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [
-    "SRC-6"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

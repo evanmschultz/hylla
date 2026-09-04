@@ -1690,9 +1690,14 @@ mod tests {
         ]
     }
 
-    /// A second spawn scope whose identity fields are DISJOINT from
-    /// [`scope_snap`]'s, so a value pinned under one is a value the other never
-    /// fixed. Synthetic identifiers; never a credential.
+    /// A second spawn scope. `artifact_id` and `branch` differ from
+    /// [`scope_snap`]'s at every `n`, and those are the two args both producer
+    /// shapes pin, so
+    /// [`each_tools_pins_are_harvested_under_its_own_tool`] asserts the
+    /// difference in-body rather than resting on this docstring. `snapshot`
+    /// reaches an overlay only as `version_pin`, which the Pair shape leaves
+    /// unpinned, so an `n` shared with [`scope_snap`] is off the cross-tool
+    /// axis. Synthetic identifiers; never a credential.
     fn scope_other(n: i64) -> SpawnScope {
         SpawnScope {
             workflow_id: "wf-2".into(),
@@ -1702,13 +1707,14 @@ mod tests {
         }
     }
 
-    /// An overlay carrying TWO tools with DISJOINT pinned values, each half
-    /// emitted by [`compile_authority_overlay`] rather than restated.
+    /// An overlay carrying TWO tools, each half emitted by
+    /// [`compile_authority_overlay`] rather than restated.
     ///
     /// One compile pins ONE scope, so every tool a single call emits carries the
     /// same values and a harvest that ignored the tool key answers such a fixture
     /// correctly. Two compiles under two scopes, unioned, make the key
-    /// load-bearing: each tool's value is one the other tool never pinned. The
+    /// load-bearing on the args both shapes pin — which
+    /// [`each_tools_pins_are_harvested_under_its_own_tool`] asserts in-body. The
     /// union is the test's; both [`ToolPolicy`] values are the producer's.
     fn multi_tool_overlay() -> Policy {
         let full =
@@ -1735,13 +1741,16 @@ mod tests {
     /// the first tool and filing every entry under the first tool's name both
     /// reproduce the correct harvest exactly. The sibling cross-tool oracle varies
     /// the tool on the PRESENTING side, downstream of this, so it cannot see
-    /// either. A pin lost or misfiled here is a scope value admitted for a tool
-    /// its overlay left unpinned, written to `mint.json` verbatim.
+    /// either. What this oracle observes is the harvest itself: pins land under
+    /// the tool that declared them.
     ///
     /// CONTROLS in the same body, so a vacuous fixture cannot satisfy it: a second
     /// tool exists, each tool declares a pin to range over, and the tools pin a
     /// COMMON arg to DIFFERENT values — without that last one, cross-tool refusal
-    /// would rest on an ABSENT arg and a tool-blind harvest would still pass.
+    /// would rest on an ABSENT arg and a tool-blind harvest would still pass. That
+    /// last control ranges over the SHARED args; `version_pin` is pinned by the
+    /// Full shape alone, so its cross-tool negative rests on absence and is not a
+    /// different-value leg.
     #[test]
     fn each_tools_pins_are_harvested_under_its_own_tool() {
         let overlay = multi_tool_overlay();

@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the route table: one opaque value, built from the declaration, that a crate which cannot name AgentRoute may still carry",
-  "objective": "D25-N2e guard three requires the run entry point to TAKE a route table and construct NONE of it. D25-W2 is the CLI handler that calls that entry point. crates/hylla-cli/Cargo.toml carries hylla-runtime at :34 and carries NEITHER hylla-harness NOR lagom-core, and crates/hylla-harness/src/workflow.rs:88 declares AgentRoute in hylla-harness, so hylla-cli cannot NAME the HashMap of String to AgentRoute that crates/hylla-harness/src/workflow.rs:235-236 WorkflowAgentSpawner::new requires. Nothing in the cascade produces that value and nothing may. THIS DROPLET IS THAT PRODUCER, AND NOTHING ELSE. It adds crates/hylla-runtime/src/route_table.rs holding an OPAQUE RouteTable newtype over the map, a build function that walks the agent_type of every crates/hylla-workflow/src/def.rs:104 Node::Agent in a DECLARED WorkflowDefinition and resolves each through the D25-R3 resolver, and one accessor returning declared tool NAMES as Strings so a crate that cannot name ToolDef still has an observation channel. THE OPACITY IS THE POINT AND IS NOT DECORATION: a public constructor taking routes would let hylla-cli hand-build a compiled route surface, which is what D25-R3g guard 2 and D25-N2e guard 3 both exist to forbid and what HYLLA.md section 1 forbids outright. SCOPE HELD DELIBERATELY NARROW: this droplet does not resolve secrets (D25-ASM2), does not compose a run (D25-N2e), does not dispatch a command (D25-W2), and does not source a tool inventory (D25-R3f and D25-R3g) -- the inventory arrives as the argument D25-R3e makes the resolver take, and is passed straight through. RE-DERIVE EVERY COORDINATE; the line numbers here are hints. NOTE THAT crates/hylla-runtime/src/run.rs DOES NOT EXIST YET: run is an INLINE module at crates/hylla-runtime/src/lib.rs:39, so the only lib.rs change owed here is the new mod declaration, and D25-N2a owns that file before this node runs.",
+  "objective": "D25-N2e guard three requires the run entry point to TAKE a route table and construct NONE of it. D25-W2 is the CLI handler that calls that entry point. crates/hylla-cli/Cargo.toml carries hylla-runtime at :34 and carries NEITHER hylla-harness NOR lagom-core, and crates/hylla-harness/src/workflow.rs:88 declares AgentRoute in hylla-harness, so hylla-cli cannot NAME the HashMap of String to AgentRoute that crates/hylla-harness/src/workflow.rs:235-236 WorkflowAgentSpawner::new requires. Nothing in the cascade produces that value and nothing may. THIS DROPLET IS THAT PRODUCER, AND NOTHING ELSE. It adds crates/hylla-runtime/src/route_table.rs holding an OPAQUE RouteTable newtype over the map, a build function that walks EVERY Node::Agent in a DECLARED WorkflowDefinition and resolves each through the D25-R3 resolver, and accessors returning Strings so a crate that cannot name AgentRoute or ToolDef still has an observation channel. THE WALK MUST RECURSE, AND THAT IS WHY THE FIXTURE IS NESTED: crates/hylla-workflow/src/def.rs:58-64 Graph.nodes is ONE SCOPE, and nesting is a node owning a child Graph -- Parallel body :134, Pipeline body :141, Loop body :164, Conditional arms :156 with Arm.body at :92 -- so a walk over the root nodes alone silently misses declared agents. THE DISCRIMINATOR IS ROW-SOURCED, DELIBERATELY: the oracle keys on model, one of the eight columns D25-R0 fixed, because pin_tools and task_text are ARGUMENTS the resolver is HANDED and passes through, so two routes cannot differ in them and no names accessor can distinguish two rows. WHOSE ARGUMENT: task_text is supplied per invocation by the CALLER at the resolver call site -- the channel D25-R3b mints and this droplet threads through unchanged -- and the tool inventory likewise arrives as the argument D25-R3e makes the resolver take, sourced by D25-R3f and wired by D25-R3g. THE OPACITY IS THE POINT AND IS NOT DECORATION: a public constructor taking routes would let hylla-cli hand-build a compiled route surface, which D25-R3g guard 2 and D25-N2e guard 3 both exist to forbid and which HYLLA.md section 1 forbids outright. SCOPE HELD NARROW: this droplet does not resolve secrets (D25-ASM2), does not compose a run (D25-N2e), does not dispatch a command (D25-W2), and does not source a tool inventory (D25-R3f, D25-R3g). TWO PREMISES THAT ARE NOT SETTLED AND MUST NOT BE READ AS SETTLED -- unknowns is create-only on node.py, so they are stated here and repeated verbatim in an OWED NON-WRITABLE FIELD EDIT comment: (1) D25-R3 is status pending and its acceptance[0] carries an unapplied orchestrator replacement (D25-R3.json:97) narrowing the ELEVEN-declared-values claim to six-from-row, two arguments, three derived, so THE RESOLVER SIGNATURE THIS BUILD CALLS IS NOT FROZEN; re-derive it at the bytes and report BLOCKED rather than inventing one. (2) extra_seed_files is classified a FORK WITH NO SOURCE by D25-R0 and no node owns it, so this build neither populates it nor asserts anything about it. RE-DERIVE EVERY COORDINATE; the line numbers here are hints. NOTE THAT crates/hylla-runtime/src/run.rs DOES NOT EXIST YET: run is an INLINE module at crates/hylla-runtime/src/lib.rs:39, so the only lib.rs change owed here is the new mod declaration, and D25-N2a owns that file before this node runs.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -25,39 +25,41 @@
     "hylla-workflow"
   ],
   "acceptance": [
-    "THE ORACLE, ONE OBSERVATION, AND IT RANGES OVER THE DECLARED SET RATHER THAN SAMPLING IT: against a real on-disk settings.db holding a declared route row for EACH agent_type named by a DECLARED two-agent WorkflowDefinition, building the table for that definition yields a table that ANSWERS for every agent_type the definition declares -- asserted by ITERATING the definition own Node::Agent agent_type values and requiring a hit for each, never by naming the two literally, so a builder that resolves only the first node or stops at the first miss fails. DELETING ONE of those two rows and rebuilding the SAME definition against the SAME database returns a typed RuntimeError naming THAT agent_type and NO table at all. Same database, same definition, one row removed: the success half proves every declared type is read, the deletion half proves there is no compiled default route and no partial table, and the pair is ONE observation of one build result. REFUTING OBSERVATION: a rebuild after the deletion returning Ok, a table missing an entry for a declared agent_type while the build still succeeded, an assertion that names the two agent_types as literals rather than reading them off the definition, or a definition whose two agent_types are declared with rows that are byte-identical -- identical rows make a table that answers everything with the same route indistinguishable from a correct one, so the two declared rows MUST differ in a field the accessor can see.",
-    "GUARD, may only say NO: a RouteTable can be obtained ONLY from the build function. REFUTING OBSERVATION: a pub field, a pub tuple-struct constructor, a pub new or From taking a map or a route, a Default impl, or any other public path by which crates outside hylla-runtime could assemble one. This is what keeps a hand-built compiled route surface out of hylla-cli, and it is a NO only -- it asserts no behaviour of its own."
+    "THE ORACLE, ONE OBSERVATION, RANGING OVER THE DECLARED SET AND DISCRIMINATING ON A ROW-SOURCED FIELD. FIXTURE: one THREE-agent WorkflowDefinition whose Node::Agent steps sit in THREE DIFFERENT SCOPES -- one in the root Graph nodes (crates/hylla-workflow/src/def.rs:58-60), one inside a Node::Parallel body Graph (:130-135), and one inside a Node::Conditional arm body Graph (:144-157, arm body at :92) -- plus a real on-disk settings.db holding one declared agent_routes row per agent_type, EACH ROW DECLARING A DIFFERENT model VALUE. model is the discriminator because it is ROW-SOURCED: D25-R0 fixed the column set to agent_type, kind, profile_name, model, base_policy_ref, upstream_command, upstream_args, upstream_env_names, whereas pin_tools and task_text are ARGUMENTS the resolver is handed and passes through, so two routes CANNOT differ in them and a tool-names accessor discriminates nothing. ASSERTION: for EACH of the three declared (agent_type, model) pairs the fixture itself used to build BOTH the definition AND the rows, the built table answers for that agent_type with THAT pair declared model, and the table holds EXACTLY three entries. THE EXPECTATION MUST COME FROM THE FIXTURE LIST AND NEVER FROM RE-WALKING THE DEFINITION WITH THE PRODUCTION WALKER -- a walker that misses a nested scope would otherwise supply its own expectation and pass itself. REFUTING OBSERVATION: a build returning Ok whose table answers for fewer than three declared agent_types; two agent_types answering with the SAME model; an entry count other than three; an expectation derived by calling the production walk; or declared rows that do not differ in model, since identical rows make a table mapping every key to one route indistinguishable from a correct one.",
+    "GUARD, may only say NO: there is no compiled default route and no partial table. DELETING ONE of the three declared rows and rebuilding the SAME definition against the SAME open database returns a typed RuntimeError naming THAT agent_type and returns NO table at all. REFUTING OBSERVATION: the rebuild returning Ok, a table returned beside the error, or an error naming an agent_type other than the deleted one. It asserts no behaviour of its own; it can only refuse.",
+    "GUARD, may only say NO: a RouteTable can be obtained ONLY from the build function. REFUTING OBSERVATION: a pub field, a pub tuple-struct constructor, a pub new or From taking a map or a route, a Default impl, or any other public path by which a crate outside hylla-runtime could assemble one. INERT AT HEAD, KEPT ANYWAY, AND ITS SCOPE STATED HONESTLY: no crate that cannot name AgentRoute constructs one TODAY because crates/hylla-cli/Cargo.toml carries neither hylla-harness nor lagom-core and the compiler already refuses. INSTRUMENT, exit codes reported: rg -n AgentRoute over crates/hylla-cli/src and rg -n hylla-harness over crates/hylla-cli/Cargo.toml, both required to exit 1. The guard exists to keep that true once this droplet hands hylla-cli a nameable table.",
+    "GUARD, may only say NO, AND IT IS THE FIRST RULE OF HYLLA.md section 1: nothing in crates/hylla-runtime/src/route_table.rs determines which tools may be pinned. The inventory arrives as the argument D25-R3e makes the resolver take and is passed straight through. REFUTING OBSERVATION: any string literal, const, array or match arm on the PRODUCTION lines of that file -- the span above its cfg(test) module -- that names a tool, names a tool-name list, or otherwise determines which tools may be pinned. This mirrors the D25-R3e guard at D25-R3e.json:24 and the DL-286 phrasing; a compiled inventory a user cannot override by declaration violates the first rule even when its VALUE is the one we want. INSTRUMENT, exit code reported: rg -n over the production span for double-quoted literals, and rg -n for ToolDef and pin_tools showing the inventory only as a parameter and a pass-through."
   ],
   "context_blocks": [
     {
       "ref": "crates/hylla-harness/src/workflow.rs:235",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "WorkflowAgentSpawner::new - routes as a HashMap of String to AgentRoute is its first argument"
+      "label": "WorkflowAgentSpawner::new -- routes as a HashMap of String to AgentRoute is its first argument"
     },
     {
       "ref": "crates/hylla-harness/src/workflow.rs:88",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "AgentRoute - declared in hylla-harness which hylla-cli does not depend on"
+      "label": "AgentRoute -- declared in hylla-harness which hylla-cli does not depend on; its model field at :97 is ROW-SOURCED and is the oracle discriminator, while pin_tools at :105 and task_text at :95 are pass-through arguments"
     },
     {
       "ref": "crates/hylla-workflow/src/def.rs:104",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "Node::Agent with agent_type at :108 - the declared set the build must range over"
+      "label": "Node::Agent with agent_type at :108 -- the declared set the build must range over"
     },
     {
-      "ref": "crates/hylla-workflow/src/def.rs:60",
+      "ref": "crates/hylla-workflow/src/def.rs:58-64",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "WorkflowDefinition nodes - the vector the build walks"
+      "label": "Graph with nodes at :60 -- the vector of ONE SCOPE ONLY. Nesting is a node owning a child Graph: Parallel body :134, Pipeline body :141, Loop body :164, and Conditional arms :156 whose Arm.body is :92. A walk over the root nodes alone MISSES an Agent in any of them"
     },
     {
       "ref": "crates/hylla-runtime/src/routes.rs:52",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "to_harness_profile - the lowering half that already exists beside where the resolver lands"
+      "label": "to_harness_profile -- the lowering half that already exists beside where the resolver lands"
     },
     {
       "ref": "crates/hylla-cli/Cargo.toml:34",
@@ -66,10 +68,10 @@
       "label": "hylla-runtime is a hylla-cli dependency while hylla-harness and lagom-core are not"
     },
     {
-      "ref": "crates/hylla-settings/src/harness.rs:250",
+      "ref": "crates/hylla-settings/src/harness.rs:266",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "seed_default_harness_profiles - an explicitly called method the fixture must invoke itself"
+      "label": "seed_default_harness_profiles -- an explicitly called method the fixture must invoke itself; re-derived at HEAD, the earlier :250 citation was drift"
     },
     {
       "ref": "crates/hylla-runtime/src/route_table.rs",
@@ -86,12 +88,14 @@
   },
   "validation_plan": [
     "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E test(route_table). Report the SELECTED test names AND the count. nextest test() is a SUBSTRING match on the full test name and selects nothing SILENTLY, so a zero-selection run is a FAILED run and never a pass.",
-    "SERIALIZER, NAMED, and it is the CRATE SUITE rather than the file: -p hylla-runtime is also run by D25-R3, D25-R3b, D25-R3c, D25-R3d, D25-R3e and by all six D25-N2 children under the ONE standing /private/tmp/hylla-gate target dir, where concurrent Cargo blocks on .cargo-lock. This node is blocked_by D25-R3e, which is the must-exist-first edge because the resolver signature it calls does not take an inventory until R3e lands, and blocked_by D25-N2d, which is the tail of the N2 chain and therefore also orders this node behind D25-N2a, the other writer of crates/hylla-runtime/src/lib.rs. D25-N2e is OWED a blocked_by naming this node, since it CONSUMES the type declared here.",
-    "FIXTURE PRECONDITION, and the oracle is vacuous without it: the two declared route rows MUST DIFFER in a field the accessor can observe, and the harness rows they name MUST exist -- the test itself calls crates/hylla-settings/src/harness.rs:250 seed_default_harness_profiles, because no migration and no crates/hylla-cli/src/cmd/common.rs open_settings_db invokes it. Report the two declared agent_types and the field that distinguishes them.",
-    "FALSIFIER 1, RUN IT AND OBSERVE RED. MUTATION: make the build function resolve only the FIRST Node::Agent it encounters and return the table. STATE IT LEAVES: a table that answers for one declared agent_type and not the other, from a build that SUCCEEDED. OBSERVING ASSERTION: the per-declared-type iteration of the success half, which is REACHED because the build returns Ok and the loop runs over the definition own nodes. STAYS GREEN: the deletion half, because deleting a row the mutated builder never reads still leaves the first type resolvable -- and THAT is the demonstration that a success-plus-deletion pair without the ranging is blind. Revert before reporting.",
-    "FALSIFIER 2, RUN IT AND OBSERVE RED. MUTATION: make the build function SKIP an agent_type whose row is missing rather than refusing, returning a partial table. STATE IT LEAVES: the post-deletion rebuild returns Ok with one entry instead of a typed error. OBSERVING ASSERTION: the deletion half, asserting a typed RuntimeError naming the deleted agent_type and no table; REACHED because the test deletes the row and calls the same builder on the same open database. STAYS GREEN: the success half, untouched, and the opacity guard, which is a source and API property. Revert before reporting.",
-    "GUARD INSTRUMENT, RUN AND REPORTED, because a guard whose instrument nothing runs is not a guard: a doctest or trybuild-style compile_fail case in this crate rustdoc showing that RouteTable cannot be constructed from outside hylla-runtime, plus rg over crates/hylla-runtime/src/route_table.rs reporting every pub item. NOTE THAT nextest DOES NOT RUN DOCTESTS -- if the instrument is a doctest, ALSO run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test --doc -p hylla-runtime and report it, or the seal never executes.",
-    "NO MANIFEST EDIT IS EXPECTED: crates/hylla-runtime/Cargo.toml already carries hylla-harness at :20, hylla-settings at :22, hylla-workflow at :18 and hylla-config at :29. A Cargo.toml hunk under this node is a finding, not a step. Run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features before reporting green."
+    "SERIALIZER, NAMED, and it is the CRATE SUITE rather than the file: -p hylla-runtime is also run by D25-R3, D25-R3b, D25-R3c, D25-R3d, D25-R3e and by all six D25-N2 children under the ONE standing /private/tmp/hylla-gate target dir, where concurrent Cargo blocks on .cargo-lock. This node is blocked_by D25-R3e, the must-exist-first edge because the resolver signature it calls does not take an inventory until R3e lands, and blocked_by D25-N2d, the tail of the N2 chain, which also orders this node behind D25-N2a, the other writer of crates/hylla-runtime/src/lib.rs. D25-N2e carries blocked_by D25-ASM1 at HEAD, since it CONSUMES the type declared here.",
+    "FIXTURE PRECONDITION, and the oracle is vacuous without it. (a) THREE declared agent_routes rows, one per agent_type, each declaring a DIFFERENT model value -- report the three (agent_type, model) pairs. (b) The definition places its three Node::Agent steps in three DIFFERENT SCOPES: root Graph nodes, a Parallel body Graph, and a Conditional arm body Graph. (c) The harness_profiles rows the route rows reference MUST exist: the test itself calls crates/hylla-settings/src/harness.rs:266 seed_default_harness_profiles -- re-derived at HEAD, the earlier :250 citation was drift -- because no migration and no crates/hylla-cli/src/cmd/common.rs open_settings_db invokes it. (d) The expected set is the fixture literal list of (agent_type, model) pairs, the SAME list that built the definition and the rows; it is NEVER obtained by calling the production walker, which would let a non-recursive walker grade itself.",
+    "FALSIFIER 1, RUN IT AND OBSERVE RED. MUTATION: make the build walk ONLY definition.graph.nodes and never descend into a Node body Graph or a Conditional arm body. STATE IT LEAVES: a table with ONE entry, for the root-scope agent only, from a build that SUCCEEDED. OBSERVING ASSERTION: the per-declared-pair loop and the exactly-three-entries count of the oracle, REACHED because the build returns Ok and the loop runs over the fixture list. STAYS GREEN: the deletion guard, if the deleted row is one the mutated walk never reads -- and THAT is why the nested fixture and the count assertion are both in the oracle. Revert before reporting.",
+    "FALSIFIER 2, RUN IT AND OBSERVE RED. MUTATION: resolve the FIRST Node::Agent found and insert that ONE route under EVERY declared agent_type key, so the table still answers for all three. STATE IT LEAVES: three entries, all carrying the first agent declared model. OBSERVING ASSERTION: the per-pair model comparison, REACHED because the build returns Ok and every key answers. STAYS GREEN: the entry count, which is three under this mutation -- which is exactly why a presence-only oracle keyed on a pass-through field could not catch it and why the discriminator must be ROW-SOURCED. Revert before reporting.",
+    "FALSIFIER 3, RUN IT AND OBSERVE RED. MUTATION: make the build SKIP an agent_type whose row is missing rather than refusing, returning a partial table. STATE IT LEAVES: the post-deletion rebuild returns Ok with two entries instead of a typed error. OBSERVING ASSERTION: the deletion guard, asserting a typed RuntimeError naming the deleted agent_type and no table; REACHED because the test deletes the row and calls the same builder on the same open database. STAYS GREEN: the whole success oracle, untouched. Revert before reporting.",
+    "OPACITY GUARD INSTRUMENT, RUN AND REPORTED, WITH AN ERROR-CODE PIN AND A POSITIVE CONTROL, because a compile_fail case that fails for the wrong reason proves nothing. Write a rustdoc compile_fail doctest that attempts to construct a RouteTable from OUTSIDE hylla-runtime and pin the expected code -- compile_fail,E0603 for a private path, E0616 for a private field -- and beside it a MUST-COMPILE positive control doctest that obtains a table through the build function, so the pair discriminates a genuine refusal from a doctest that never compiled anything. nextest DOES NOT RUN DOCTESTS, so ALSO run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test --doc -p hylla-runtime and report it, or the seal never executes. Additionally rg -n over crates/hylla-runtime/src/route_table.rs reporting every pub item.",
+    "HARDCODES-NOTHING GUARD INSTRUMENT, RUN AND REPORTED, exit codes on their own lines: rg -n for double-quoted string literals over the PRODUCTION span of crates/hylla-runtime/src/route_table.rs (above the cfg(test) module) and justify every hit; rg -n ToolDef and rg -n pin_tools over the same file, which must show the inventory only as a parameter and a pass-through. Use rg and NEVER grep -- grep here is ugrep, it REJECTS --no-ignore, the rejection goes to stderr, and a suppressed search prints nothing and reads exactly like a clean zero-hit result.",
+    "NO MANIFEST EDIT IS EXPECTED: crates/hylla-runtime/Cargo.toml already carries hylla-harness at :20, hylla-settings at :22, hylla-workflow at :18 and hylla-config at :29. A Cargo.toml hunk under this node is a finding, not a step. Run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features before reporting green, with NOTHING after the command on the line -- a trailing echo reports the echo status and has already produced a false green on this repository."
   ],
   "unknowns": [],
   "seams": [],
@@ -99,5 +103,32 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T02:00:00Z",
+      "by": "plan-repair-round-two",
+      "basis": "Repair widened the scope: the walk must RECURSE through Parallel/Pipeline/Loop bodies and Conditional arm bodies (def.rs:130-168, :92), and the oracle keys on a ROW-SOURCED model accessor, so the public surface is RouteTable, build, the model accessor and the declared-tool-names accessor -- four symbols, not three. Test LOC rises for the three-scope nested fixture, three declared rows with distinct models, three falsifiers, and the compile_fail doctest plus its must-compile positive control. Telemetry, never a veto.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 95,
+        "test_loc": 190,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 75,
+          "measured": 95
+        },
+        "test_loc": {
+          "recorded": 130,
+          "measured": 190
+        }
+      }
+    }
+  ]
 }

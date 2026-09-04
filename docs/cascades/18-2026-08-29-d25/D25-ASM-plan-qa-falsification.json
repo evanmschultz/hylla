@@ -1,17 +1,15 @@
 {
   "id": "D25-ASM-plan-qa-falsification",
   "cascade": "18-2026-08-29-d25",
-  "parent": null,
+  "parent": "D25-N",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Plan-falsification: can D25-ASM's plan be satisfied by an inert or wrong assembly?",
   "objective": "Attack the D25-ASM drop and its children D25-ASM1/ASM2 as a PLAN, round ONE. Declare the Opus fallback first (Sol limited to 2026-09-06). Hunt: an acceptance an inert change satisfies; a route table minted inside the run entry point that still passes; a type problem the plan calls a wiring problem or vice versa; a secret VALUE reachable on the assembly path the guards would not observe; a child whose falsifier mutates a test rather than production; blocked_by edges that do not order what they claim (D25-CRED, D25-R3e, D25-N2d); a claim about zero production callers that a cfg(test)-only search would miss.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": true,
-  "blocked_by": [
-    "D25-ASM"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -33,5 +31,17 @@
   "target_id": "D25-ASM",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK on a RISKY plan node; cross-family lens NOT obtained",
+      "B1 ASM1 acceptance[0]/validation_plan[2]: the two declared rows must DIFFER in a field the sole accessor can see, but tool NAMES come from pin_tools which is an ARGUMENT (R3.json:97, R3e.json:23) passed straight through - no row difference is observable, so the clause degenerates to 'both keys present', satisfied by mapping both agent_types to the same route",
+      "B2 ASM1 acceptance[0]: a build walking only definition.graph.nodes misses an Agent inside a parallel child Graph (def.rs:50-64); the flat two-agent fixture is green; falsifier 1 does not catch non-recursion; context_blocks mislabels def.rs:60 as WorkflowDefinition nodes (it is Graph.nodes)",
+      "B3 ASM acceptance[0]'s refuting observation 'a table assembled inside the N2e entry point' has no oracle: ASM1 acceptance[1] is scoped to crates OUTSIDE hylla-runtime and N2e's run.rs is the same crate; N2e acceptance[2] falsifies on arity only - a five-parameter run that builds the table inside passes everything",
+      "B4 no HARDCODES-NOTHING guard on route_table.rs: R3d makes an empty pin list a refusal so the build must hold a non-empty inventory, and a const TOOLS list inside the new file passes both ASM1 clauses (R3e's literal guard runs before the file exists)",
+      "B5 ASM validation_plan[2] cannot run at closeout (run.rs does not exist when ASM1/ASM2 complete) - the edge to N2e the proof lens owed has been APPLIED by the orchestrator, which resolves the ordering half; the acceptance[0] text 'and is accepted by it, delivered by D25-ASM1' remains false",
+      "M1 the AgentRoute-unnameable conjunct is inert-satisfied by the compiler at HEAD (construction only in two harness live tests; cli has no harness dep); M2 compile_fail guard has no error-code pin or positive control; M3 the owed N2e guard-3 text edit was never applied (N2e.json:29 still names the HashMap); M4 task_text has no named source and R3 is pending with an unruled extra_seed_files fork; m1 the field-access rationale in the Option-3 comment is wrong though the pick survives; m2 ASM2 scans settings.db bytes only, not the run tree (re-derived: no leak at HEAD); m3 ASM.paths omits lib.rs which ASM1 writes. VERIFIED: zero production callers incl. app/src-tauri; D25-WIRE's outcome matches; ordering ASM1<-N2d<-...<-N2a real; all child falsifiers mutate production; coordinates correct"
+    ],
+    "ts": "2026-09-04T00:21:08Z"
+  }
 }

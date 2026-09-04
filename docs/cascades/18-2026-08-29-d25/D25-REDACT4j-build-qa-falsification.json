@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "falsification twin for D25-REDACT4j",
   "objective": "Grade D25-REDACT4j per its record: the consequence sentence is DELETED not reworded (rg guard exits 1); the version_pin leg is asserted or stated; captures taken after the final edit with diff stats equal to the tree; suite 211 by name; zero production bytes. Declare the Opus fallback first. Hunt a consequence claim under another spelling, a DISJOINT universal, a capture stat that disagrees with the tree, a fixture value that is credential-shaped.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-REDACT4j"
@@ -33,5 +33,13 @@
   "target_id": "D25-REDACT4j",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK declared on a RISKY unit",
+      "guard rg exit 1 on tree, exit 0 on the HEAD pre-image (falsifiable); arg-cross value at HEAD is refused before File::create (admits :365-368 exact lookup -> free_form_text_sites :405 -> FreeFormValuesNotPersistable :454 before :521); version_pin-by-Full-alone asserted at :2323/:2654 and classify_authority is wildcard-free; scope_other literals n-independent; snapshot reaches overlays only via scope_version_pin :1025-1032; captures: BASELINE index equals tree, numstat 18 9; F1 19 10 and F2 20 10 both production, RED by message, NEXTEST_EXIT 100; no residue; no credential-shaped values; no \u00a78 history in touched comments; 211/211",
+      "MINOR (out of region): :1825-1826, :1936, :1945 state the cross-ARG-reaches-disk consequence in the indicative with no fixture (authority_arg_name_alone_admits_nothing_to_disk :2029 covers cross-TOOL and wrong-VALUE only); the guard alternative 'mint.json verbatim' cannot match the backticked spelling; both falsifiers fire on the positive leg, the cross-tool negative leg :1809-1812 has no mutation proof; \u00a78 history at :2642-2643"
+    ],
+    "ts": "2026-09-04T00:32:54Z"
+  }
 }

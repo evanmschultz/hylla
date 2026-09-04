@@ -1,7 +1,7 @@
 {
   "id": "SRC-7-plan-qa-falsification",
   "cascade": "18-2026-08-29-d25",
-  "parent": null,
+  "parent": "D25-SRC",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,9 +9,7 @@
   "objective": "Attack SRC-7 as a PLAN, round ONE. Declare the Opus fallback first. Hunt: an additive-vs-replacing choice a droplet could pick silently; a PROFILE_COLUMNS consumer the inventory misses (rg the constant and the positional decoder's callers with exit codes); a provenance surfacing that renders a VALUE; a lowering path that reads the environment at persist time rather than spawn time; a blocked_by edge (SRC-4, SRC-5, D25-SRC, D25-R1b, D25-S8-SETTINGS) that does not order the seam it claims.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [
-    "SRC-7"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

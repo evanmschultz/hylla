@@ -1,0 +1,35 @@
+{
+  "id": "SRC-6-plan-qa-proof-r2",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25-SRC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA round TWO (proof): SRC-6 after the round-one repair",
+  "objective": "ROUND TWO OF TWO under DL-237 - the last plan-QA round; open items after this are fixed during build. Grade SRC-6 as repaired by its plan-repair comments. Every round-one finding (SRC-6-plan-qa-proof.json and SRC-6-plan-qa-falsification.json outcomes) must be dispositioned CLOSED in the graded field (quote the clause) or OPEN. Byte-verify the repair's new coordinates and claims with commands and exit codes. ",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Per-finding disposition table; verdict first line (supported | refuted); new findings with field + DL-139 severity."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; NO cargo. Git read-only. Never print a credential. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SRC-6",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
