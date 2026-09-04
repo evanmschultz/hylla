@@ -1,0 +1,35 @@
+{
+  "id": "ECR-41-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for ECR-41",
+  "objective": "Grade ECR-41's shipped bytes: the ranging lock must fail by name on a planted private collector, every universal in the two files must name it, and the widening falsifier must have been executed with a consumer going RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-41"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-41's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a lock that passes on a planted collector, an unanchored universal, or a widening mutation that reddens no consumer."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-41",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -13,7 +13,11 @@
     "ECR-SEAL"
   ],
   "paths": [
-    "app/tests/e2e"
+    "app/tests/e2e/graph-canvas.spec.ts",
+    "app/tests/e2e/graph-nav-breakpoints.spec.ts",
+    "app/tests/e2e/graph-scale.spec.ts",
+    "app/tests/e2e/graph.spec.ts",
+    "app/tests/e2e/hover-sweep.ts"
   ],
   "crates": [
     "app"

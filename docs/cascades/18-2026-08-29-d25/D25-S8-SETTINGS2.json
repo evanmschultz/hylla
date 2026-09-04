@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no sentence in hylla-settings carries a universal its own sentence does not fixture",
   "objective": "SUCCESSOR TO D25-S8-SETTINGS (split; see D25-S8-SETTINGS-build-qa-falsification's evidence, byte-verified). PROSE ONLY, crates/hylla-settings/src/{harness.rs,lib.rs,migrate.rs}. Sites (re-derive): (1) harness.rs:463-464 -- say only what row_to_profile does: env is reconstructed empty; mcp_seed is returned verbatim, so a seed's env table can surface and the write path is what refuses it (collect_declared_env_names). (2) harness.rs:1123-1124 -- 'the one column that would persist plaintext values' is false (argv does, tests/argv_on_disk.rs); say why env is first-class in THIS denylist (it is the column whose values the write path refuses by name). (3) migrate.rs:48 -- 'screens THREE fields' -> name the secret-bearing screens as such and note timeout_ms is refused too (harness.rs:166-170), or drop the count. (4) harness.rs:537-539 vs :525-526 -- reconcile: what the seed isolates (config_dir + clean MCP seed) and what it does not suppress (host inheritance); no 'none'. (5) migrate.rs:611, :614, :621, :541, :803, :1443 -- probe-round ids and 'outside this change's scope' narrative removed or replaced by an evidence-file pointer in the same sentence. HARD RULE for every touched sentence: a universal (never/only/one/none/all/no/every/always) appears ONLY if the same sentence names the fixture, test or destructure that establishes it; otherwise write the specific case. Section 8. Report attachment PRESENT/ABSENT; never print a credential or the sentinel.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-S8-SETTINGS"
@@ -41,5 +41,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat harness.rs 16/10, migrate.rs 34/27, lib.rs untouched (no site there); orchestrator re-ran the non-comment filter over git diff -U0 -- crates/hylla-settings: exit 1 (comment-only). Sites: (1) harness.rs:462-466 guarantee clause DELETED -- env reconstructed empty, mcp_seed returned as stored, refusal on the WRITE path via reject_env_values / collect_declared_env_names; (2) harness.rs:1127-1132 'the one column' DELETED -- env is in the denylist because the write path refuses its VALUES by NAME, argv stored as declared (tests/argv_on_disk.rs) so a column-NAME denylist settles nothing about contents; (3) migrate.rs:47-56 count dropped, the secret-bearing screens named with their anchors, timeout_ms refused ahead of both for validity; (4) harness.rs:539-544 seed isolates config_dir + clean MCP seed and does not reach the inheritance --bare suppresses, 'none' gone; (5) probe ids at migrate.rs:322/:326/:529/:807/:1448/:1509/:1526 now carry docs/evidence/D2A_V10_DELETE_MODE.txt or D2B_V11_PROBE.txt in the same sentence; bare (M1)/(M2)/(M3) removed at :517-521. Touched-universal list with anchors reported (five entries, each anchored in-sentence or deleted). nextest -p hylla-settings 153 run 153 passed 0 skipped exit 0; clippy 0; fmt 0. GUARD RG exit 0 with 9 survivors: seven prose lines each carrying an evidence pointer in the same sentence; two are assertion-message literals (migrate.rs:1517 'M2 busy=0', :1536 'M1: shipped mode') which are CODE lines clause 3 forbids touching -- clause 2 is read as ranging over prose; the doc comment directly above each names the evidence file. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T02:09:48Z"
+  }
 }

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-R1c"
+    "MV-R1c",
+    "MV-R1"
   ],
   "paths": [
     "xtask/src/test_doubles_guard.rs"

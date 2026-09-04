@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "MV-R2e build-QA proof",
   "objective": "Grade MV-R2e: named-set membership observable; cfg-gated clause 3 over six paths; untouched clauses and e1 byte-identical; twins re-quoted.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2e"
@@ -33,5 +33,11 @@
   "target_id": "MV-R2e",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 2 MEDIUM 1 MINOR. Attachment ABSENT. Named set verified both directions: rg over the six paths yields 18/1/8/18/24/5 = 74 with attribute count equal to fn count per file; every recorded name found in bytes; cargo nextest list -p hylla-ingest (345 listed) corroborates; ignore inventory 3 crate-wide, none in the six paths; tests/pipeline.rs:50 correctly a non-member. Clauses 1/4/5 and e1 unchanged (90a4d5f7 numstat 2 2, single hunk @@ -36,2 +36,2; e1 last touched a480a275). pipeline.rs:1775-1779 cfg(test) declarations as cited; six paths enumerated; library-build refuter. Both twins quote the final array. MEDIUM 1 (owed field edit, orchestrator): the instrument 'cargo nextest run -p hylla-ingest --list' is unexecutable as spelled (nextest rejects --list on run); the verb is 'cargo nextest list -p hylla-ingest' -- fix in MV-B4-e2 clause 2 and both twin objectives after the falsification lens returns. MEDIUM 2: proof-r3 carries the pre-MV-R2d acceptance text and an outcome graded against the MV-R2c contract while its objective quotes the final array; MV-B4-e2:141 records the supersession; add an in-file pointer. MINOR: MV-R2e's comment says no cargo ran while clause 2 names the nextest instrument -- closed by this pass's executed listing."
+    ],
+    "ts": "2026-09-04T02:09:19Z"
+  }
 }

@@ -1,0 +1,45 @@
+{
+  "id": "MV-R2f",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2's migrated-test clause names full listed ids and an observable a gutted body fails",
+  "objective": "RECORDS-ONLY SUCCESSOR TO MV-R2e (split; see MV-R2e-build-qa-falsification's evidence, byte-verified). Edits via node.py replace only (whole arrays; quote the unchanged clauses verbatim from the record). On MV-B4-e2: (clause 2) instrument becomes 'CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest list -p hylla-ingest' (run it; nextest rejects --list on run); the set is recorded as FULL listed ids -- binary and module path included, e.g. 'hylla-ingest::xfile_references macro_expanded_reexport_binds_own_decl_gap' and 'hylla-ingest pipeline::tests::<name>' -- matched exactly, never on a final segment; and add the observable a gutted body fails: identify the migration's landing commit (git log --follow on the six paths; the tests moved from their pre-migration files) and state that for every one of the 74 the fn body at HEAD is byte-equal, modulo leading indentation, to the same-named body in the pre-migration blob (git show <pre-commit>:<old path>), with the pre-commit SHA and each old path written into the clause; refuter: one body that differs, one id absent from the listing, one new #[ignore]. (clause 3) replace the LIBRARY-build refuter with the instrument that actually discriminates: git diff -U0 <pre-commit>..HEAD -- crates/hylla-ingest/src/pipeline.rs, every hunk's line range inside the cfg(test) spans (mod tests at :1779 and the cfg(test) mod vector_apply_retry_tests declaration at :1775-1776 -- re-derive); refuter: a hunk outside those spans. (validation_plan) add --all-features to the hylla-fe-api run per HYLLA.md section 2.1 and the git diff command above. Clauses 1/4/5 and MV-B4-e1 byte-unchanged. Then on MV-B4-e2-build-qa-proof-r3 and -falsification-r4 add a COMMENT each (never edit their objective/outcome again): their verdicts graded the MV-R2d array; 90a4d5f7 rewrote their objectives after the fact; the orchestrator reruns fresh twins against the final array. Do NOT run cargo nextest run; the list verb and git are enough. Report attachment PRESENT/ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2e",
+    "MV-R2c-build-qa-proof",
+    "MV-R2d-build-qa-proof",
+    "MV-R2e-build-qa-proof"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-proof-r3.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-falsification-r4.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: gutting any one of the 74 migrated tests (body replaced by {}) is caught BY NAME by clause 2's body-equality observable against the recorded pre-migration blob, and deleting one and re-adding a same-named empty test in another file is caught by the full-id match. REFUTING OBSERVATION: a gutted or relocated test with every MV-B4-e2 clause green.",
+    "GUARD, may only say NO: the instrument named in clause 2 executes (cargo nextest list -p hylla-ingest lists all 74 full ids); clause 3 names git diff -U0 hunk attribution with the pre-commit SHA; validation_plan carries --all-features; clauses 1/4/5 and e1 byte-unchanged; r3/r4 objectives and outcomes untouched, one comment each. REFUTING OBSERVATION: a nonexistent command, a missing SHA, a diff in 1/4/5 or e1, or a further edit to a closed twin's objective."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest list -p hylla-ingest; git show 90a4d5f7 -- docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector (lines naming e2/its twins must not grow)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

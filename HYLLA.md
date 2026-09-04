@@ -332,11 +332,11 @@ CodeMirror 6, Tailwind v4, shadcn, Zustand)** · Playwright e2e · rquickjs work
 ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-tracked cascade).
 
 ```bash
-cargo xtask ci      # merge gate, in the order xtask/src/main.rs:71-92 runs them:
+cargo xtask ci      # merge gate, in the order xtask/src/main.rs:74-102 runs them:
                     #   env-guard · test-doubles-guard · doc-counts · fmt --check · clippy -D warnings ·
                     #   test + coverage (70% floor) · doctests · size regression tripwire
                     #   Coverage floor is NOT hard — degrades to a REPORTED SKIP when
-                    #   cargo-llvm-cov is absent, xtask/src/main.rs:150-157. Nightly
+                    #   cargo-llvm-cov is absent, xtask/src/main.rs:157-164. Nightly
                     #   .github/workflows/coverage.yml IS blocking where it runs.
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
@@ -490,7 +490,7 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 **⚠ HOSTED CI IS STRICTLY WEAKER THAN THIS GATE, SO A GREEN CI CONFIRMS ONLY PART OF IT.** Re-derived
 from `.github/workflows/ci.yml`: root CI runs **three jobs — `lint`, `test`, `frontend-static`**.
-`lint` + `test` are the five Rust commands: `xtask env-guard`, `cargo fmt --all -- --check`, `cargo
+`lint` + `test` are the six Rust commands: `xtask env-guard`, `xtask test-doubles-guard`, `cargo fmt --all -- --check`, `cargo
 clippy --all-targets --all-features --workspace -D warnings`, `cargo nextest run --no-run`, and
 `cargo nextest run --no-fail-fast`. `frontend-static` adds `tsc --noEmit -p tsconfig.e2e.json` and
 `biome lint ./src ./tests`, both invoked from `node_modules/.bin` — **never through a `pnpm` script,
@@ -864,7 +864,7 @@ crates[27]{crate,role,invariants_gotchas}:
   hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","third db; retention default 30d settable, 'forever' allowed (OQ7); rundir transcript promotes on completion before GC"
   hylla-blob-fs,"content-addressed BlobStore filesystem impl","split out of hylla-doc; lossless doc bytes"
   hylla-skill,"graph-pull/graph-nav primitive (Sk1 rename landed)","wire names hylla_skill_run/hylla_skill_list; types SkillDef (skilldef.rs:56) / SkillResult (lib.rs:177) — both correct. ⚠ BUILTIN_SKILLS is NOT in this crate: it is hylla-mcp/src/tools/skill.rs:469. Contract per §1 skill bullet"
-  xtask,"gate runner: ci, size (Q3), reclaim (report-only gate-dir sizing, §11), env-guard (denies std::env::var outside hylla-config)","never silently skip measurement/review; explicit measured rebaseline follows DL-111. ⚠ THE 70% COVERAGE FLOOR IS NOT HARD (DL-196): `fn coverage()` main.rs:149, skip branch :150-157 — when cargo-llvm-cov is absent it prints a notice, runs the tests, and returns Ok(()). It is a REPORTED SKIP by design, but §2 advertises the floor as '(hard)' and that word is wrong on any machine without the tool"
+  xtask,"gate runner: ci, size (Q3), reclaim (report-only gate-dir sizing, §11), env-guard (denies std::env::var outside hylla-config), test-doubles-guard (denies any non-dev dependency edge enabling the `test-doubles` feature), doc-counts","never silently skip measurement/review; explicit measured rebaseline follows DL-111. ⚠ THE 70% COVERAGE FLOOR IS NOT HARD (DL-196): `fn coverage()` main.rs:156, skip branch :157-164 — when cargo-llvm-cov is absent it prints a notice, runs the tests, and returns Ok(()). It is a REPORTED SKIP by design, but §2 advertises the floor as '(hard)' and that word is wrong on any machine without the tool"
   app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit regression goals stay subject to DL-111"
 ```
 

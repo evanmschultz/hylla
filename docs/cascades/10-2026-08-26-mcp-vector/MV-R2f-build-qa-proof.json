@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2f-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2f",
+  "objective": "Grade MV-R2f's record edits against its own acceptance: execute the list verb, construct the gut and the relocate attacks on paper against clause 2's final text, and check the pre-commit SHA and old paths resolve with git show.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2f"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2f's acceptance is met by the record bytes. REFUTING OBSERVATION: a gutted or relocated test that every clause still admits, or an instrument that does not execute."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

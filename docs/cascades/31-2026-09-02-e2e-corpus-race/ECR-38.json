@@ -26,7 +26,8 @@
     "app/tests/e2e/graph-nav-breakpoints.spec.ts",
     "app/tests/e2e/graph-scale.spec.ts",
     "app/tests/e2e/graph-data.spec.ts",
-    "app/tests/e2e/kanban.spec.ts"
+    "app/tests/e2e/kanban.spec.ts",
+    "app/tests/e2e/settled-summary.spec.ts"
   ],
   "crates": [],
   "acceptance": [
@@ -54,6 +55,11 @@
       "ts": "2026-09-04T02:02:15Z",
       "author": "orchestrator",
       "body": "RANGING SURVIVORS outside paths, minted as ECR-40: graph-canvas.spec.ts (7 collector pairs), artifacts.spec.ts, smoke.spec.ts, trust-gate.spec.ts (1 each) still hold private page.on collectors the shared control cannot see."
+    },
+    {
+      "ts": "2026-09-04T02:12:39Z",
+      "author": "orchestrator",
+      "body": "OWED FIELD EDIT APPLIED: paths now names app/tests/e2e/settled-summary.spec.ts (the LEDGER row the total-over-directory check required). Build-QA: falsification SUPPORTED (Opus fallback, suite not run in the settings-mutator window; 1 MAJOR docstring universals false until ECR-40 lands -> ECR-41 minted with a ranging LOCK so the sentences name their fixture; 1 MINOR the narrowing falsifier cannot prove consumer reach -> the widening mutation goes into ECR-41's oracle). Proof twin still owed with the Playwright run."
     }
   ],
   "outcome": {

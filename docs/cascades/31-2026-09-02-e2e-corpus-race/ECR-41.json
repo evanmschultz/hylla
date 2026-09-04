@@ -1,0 +1,42 @@
+{
+  "id": "ECR-41",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The console-collector universals are locked by a ranging test and name it",
+  "objective": "SUCCESSOR TO ECR-38 (its falsification lens found five docstring universals false at HEAD and a narrowing-only falsifier). (1) In app/tests/e2e/console-errors.spec.ts add a RANGING LOCK test: read every *.ts under app/tests/e2e (fs, no Playwright page needed) and assert that page.on('console') / page.on('pageerror') / addListener('console'|'pageerror') registrations occur ONLY in console-collectors.ts; RED by name when a private collector reappears anywhere. (2) Rewrite the universals at console-collectors.ts (~:4 'ONE definition', ~:8-10 'puts all of them behind console-errors.spec.ts', ~:24 'the type filter every console assertion rests on', ~:65 'the only one in the suite') and console-errors.spec.ts (~:5-6 'which every toHaveLength(0) assertion now runs through') so each sentence NAMES the ranging lock test in the same sentence, or state the specific case. (3) Add the WIDENING falsifier as an executed check in your report: mutate isConsoleError to return true, run three repointed consumer specs (settings-prompts, graph-data, kanban) and show at least one goes RED on console noise; restore; the narrowing 'erro' mutation proves only the control. Do NOT edit any other spec. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-40"
+  ],
+  "paths": [
+    "app/tests/e2e/console-errors.spec.ts",
+    "app/tests/e2e/console-collectors.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: with a private page.on('console') listener temporarily added to any other spec, the ranging lock test in console-errors.spec.ts fails BY NAME naming that file; restored, it passes. REFUTING OBSERVATION: a private collector anywhere under app/tests/e2e with the lock green.",
+    "GUARD, may only say NO: every universal token (one|only|every|all) in the two files names the ranging lock test in the same sentence or is replaced by the specific case. REFUTING OBSERVATION: an unanchored universal in either file.",
+    "GUARD, may only say NO: the widening mutation (isConsoleError returns true) turns at least one repointed consumer RED, restored green; pnpm test:e2e three projects exit 0 with counts in full and the LEDGER unchanged. REFUTING OBSERVATION: every consumer green under the widening mutation, or a suite failure."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 25,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm test:e2e (three projects, counts in full). SERIALIZER: holds the single Playwright slot (port 4952)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
