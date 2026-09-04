@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T12:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE BUILD FALSIFICATION LENS (Opus fallback): the name-based mechanism survives in a test docstring at evict_inventory.rs ~:254-261 that my oracle's regex did not cover, and the two rewritten docstrings over-claim universality over the declaration (a user may declare a build-surface kind as a file root; the sentence must say 'under the shipped default declaration'). DECLARED RESIDUAL after two prose rounds on this file: both corrections are carried as a binding clause onto T0-D2-e3, the next droplet touching evict_inventory.rs. e2b stays complete."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

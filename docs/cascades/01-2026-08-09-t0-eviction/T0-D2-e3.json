@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Union of both arms minus the paths this walk still saw, restricted to the walked root",
   "objective": "SUPERSEDES the second half of T0-D2-b2. Composes the two arms into the vanished list. Signature takes the two arm outputs, the WALKED ROOT, and the set of paths THIS WALK STILL SAW - built plus skipped, never built alone, because a skipped file is present on disk and retiring it would be a false eviction. Restriction to the walked root comes FIRST: an artifact-wide union minus the walked set is FK-1 arm d, which DL-228 killed, and T0-P2 measured 17 nodes of a non-walked sibling subtree surviving OPEN under one shared --artifact-id at docs/evidence/T0_PARTIAL_INGEST_BASELINE.txt. CARRIED UNKNOWN, not assumed away: the stored spelling is the path AS WALKED (crates/hylla-ingest/src/parser.rs:195, crates/hylla-ingest/src/walker.rs:40-42), which is repo-relative under a relative --repo and ABSOLUTE under an absolute one - so the same file ingested twice under different --repo spellings is stored under two different names and the difference would then be wrong. The builder RE-DERIVES the prefix relation against real bytes and reports what it found; a mismatch is escalated, never papered over with a normalisation nobody ruled.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "T0-D2-e2",
@@ -83,6 +83,11 @@
       "ts": "2026-09-06T09:30:00Z",
       "author": "orchestrator",
       "body": "BINDING RE-POINT from T0-D2-e2's build falsification (MAJOR 2), a planner defect on the orchestrator's side: the located arm (T0-D2-e2) emits Cargo.lock and .github/workflows/ci.yml, but the walker's built+skipped set (walker.rs, re-derive the skip rules near ~:78 and ~:86) keeps exactly those files out, so a still-seen set derived from the walker would classify live build surfaces as unseen and evict them. Before this node builds, its objective and oracle must include the build-surface inputs in the still-seen set (the surfaces' own input paths, the same files the surfaces read), and its oracle must include a lockfile and a workflow that are still present and assert they are NOT evicted, alongside the removed file that is. Sizing and validation re-derived by the builder against the corrected clause; the falsifier that makes the still-seen set walker-only must go RED on the live-lockfile assertion. Serial after T0-D2-e2b (same file)."
+    },
+    {
+      "ts": "2026-09-06T12:01:00Z",
+      "author": "orchestrator",
+      "body": "BINDING, carried from T0-D2-e2b's falsification: while in evict_inventory.rs, (1) reword the test docstring near ~:254-261 that still says build surfaces are named by a package or workflow identity rather than the walked path - the true mechanism is the declared-kind filter, as the module docstring now says; (2) qualify the module and located_file_paths docstrings so the kind claim holds 'under the shipped default declaration' rather than universally, since file_root_kinds is user data. Doc lines only for these two items; the checker for this node grades them alongside the eviction oracle."
     }
   ],
   "outcome": null
