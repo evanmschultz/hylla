@@ -664,35 +664,70 @@ pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
     v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
 }
 
-/// AF7(h) plain-apply CLOBBER guard (DL-62 P2/P3, DL-70 item b): rejects LOUD if
-/// `open_start` is a LIVE GDD working open row about to be closed by a COMMITTED
-/// `apply`/eviction/structural-CAS write. `apply` mints only committed rows
+/// What the refused writer can actually do next — supplied BY the caller,
+/// because only the call site knows whose write was stopped, and each of them
+/// holds different authority over the live GDD session. Typed, so a remedy the
+/// receiving operator has no power to carry out is unrepresentable; a free-form
+/// string would let any call site render any sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClobberRemedy {
+    /// Ingest-facing committed writes. The operator driving the ingest owns the
+    /// session, so they alone can decide between keeping and discarding the
+    /// in-flight work — Hylla will not clear the residue on their behalf.
+    Ingest,
+    /// The live GDD session's own graph leg. Its identity moved into the
+    /// working band under it, so resolving "the session" is self-referential:
+    /// what it can do is write through the band that owns the row.
+    GddSession,
+    /// An enrichment agent submitting a summary. It holds no session authority
+    /// and cannot ingest; its grounding anchors are stale the moment an overlay
+    /// lands, so the only sound retry is a fresh context.
+    EnrichmentSubmit,
+}
+
+impl std::fmt::Display for ClobberRemedy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ingest => f.write_str("commit the GDD session, or abandon it, then re-ingest"),
+            Self::GddSession => f.write_str(
+                "edit this identity through the session's working overlay (advance_working), or \
+                 promote the session before writing it in the committed band",
+            ),
+            Self::EnrichmentSubmit => f.write_str(
+                "re-request enrichment context once the GDD session has promoted, then resubmit \
+                 against the fresh anchors",
+            ),
+        }
+    }
+}
+
+/// Rejects LOUD when `open_start` is a LIVE GDD working open row that a
+/// COMMITTED write is about to close. `apply` mints only committed rows
 /// ([`reject_working_band`] rules working-band batch rows out up front), so an
-/// EXISTING working open row for a batched/evicted identity is a mid-session GDD
-/// edit — closing it into the committed band would DESTROY the in-flight overlay
-/// with no history (the same TOCTOU resurrection the anchored VeracityWrite loop
-/// forbids, here on the non-CAS node/edge close + evict + structural paths). A
-/// committed write MUST NOT touch a live working open row; `advance_working`/
-/// `promote_working` own that band. Surfaced as [`LibsqlError::CasDrift`] naming
-/// `id` — the existing typed-variant space (DL-70 lane-2 note), matching the
-/// VeracityWrite precedent above rather than adding a variant to the sibling
-/// lane's `error.rs`. `id_raw` is the stored node id (or edge `from` id) of the
-/// offending open row; `kind` labels the write path for the reason. Node and
-/// edge close sites all hold the id as a raw column string, so this parses it
-/// (via [`crate::reads::parse_node_id`]) only on the reject path.
+/// existing working open row for a batched, evicted or CAS-anchored identity is
+/// a mid-session GDD edit: closing it into the committed band DESTROYS the
+/// in-flight overlay with no history, since working rows carry none.
+/// `advance_working`/`promote_working` own that band.
 ///
-/// The detail states BOTH remedies — commit the session or abandon it, then
-/// re-ingest — because only a human can choose between keeping and discarding
-/// in-flight work, and Hylla will not clear the residue on their behalf.
-fn reject_working_clobber(id_raw: &str, open_start: i64, kind: &str) -> Result<(), LibsqlError> {
+/// Surfaced as [`LibsqlError::CasDrift`] naming `id` — the existing typed
+/// variant, matching the VeracityWrite precedent above rather than widening the
+/// sibling lane's error space. `id_raw` is the stored node id (or edge `from`
+/// id): every close site holds it as a raw column string, so it is parsed only
+/// on the reject path. `kind` labels the write path, `remedy` is the caller's
+/// (see [`ClobberRemedy`]) — the guard cannot know it.
+fn reject_working_clobber(
+    id_raw: &str,
+    open_start: i64,
+    kind: &str,
+    remedy: ClobberRemedy,
+) -> Result<(), LibsqlError> {
     if is_gdd_working_band(Snapshot::new(open_start)) {
         return Err(LibsqlError::CasDrift {
             id: crate::reads::parse_node_id(id_raw)?,
             detail: format!(
                 "{kind} would close a LIVE GDD working open row (version_start {open_start}) into \
                  the committed band — a committed apply must not clobber an in-flight edit \
-                 (advance_working/promote_working own the working band). To \
-                 proceed: commit the GDD session, or abandon it, then re-ingest."
+                 (advance_working/promote_working own the working band). To proceed: {remedy}."
             ),
         });
     }
@@ -1767,7 +1802,7 @@ async fn evict_paths(
             // AF7(h) evict path (DL-70 item b): an eviction (a committed write)
             // must not close a LIVE working open row into the committed band —
             // a mid-session GDD edit under an evicted path is advance_working's.
-            reject_working_clobber(&node_id, open_start, "evict")?;
+            reject_working_clobber(&node_id, open_start, "evict", ClobberRemedy::Ingest)?;
             if readded_open.contains(node_id.as_str()) {
                 // apply_node owns closing this identity's prior NODE window at its
                 // OWN new version (closing here at the batch MAX would open the
@@ -2106,7 +2141,12 @@ async fn close_incident_edges(
     for (from_id, to_id, edge_family, relation_kind, open_start, close_at) in targets {
         // AF7(h) incident-edge evict (DL-70 item b): never close a LIVE working
         // open incident edge into the committed band; `from_id` names the reject.
-        reject_working_clobber(&from_id, open_start, "evict incident edge")?;
+        reject_working_clobber(
+            &from_id,
+            open_start,
+            "evict incident edge",
+            ClobberRemedy::Ingest,
+        )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
         tx.execute(
             "UPDATE edges SET version_end = ?1
@@ -2390,7 +2430,12 @@ async fn cas_gate(
             // working open row's start would PASS and the structural write would
             // close a LIVE working row into the committed band. Reject the working
             // open row LOUD first — a structural CAS targets a committed row.
-            reject_working_clobber(expect.node_id.as_str(), row.version_start, "structural CAS")?;
+            reject_working_clobber(
+                expect.node_id.as_str(),
+                row.version_start,
+                "structural CAS",
+                ClobberRemedy::GddSession,
+            )?;
             if row.version_start != expect.expected_version_start.value() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
@@ -2574,6 +2619,7 @@ async fn cas_gate(
                 expect.node_id.as_str(),
                 row.version_start,
                 "enrichment submit CAS",
+                ClobberRemedy::EnrichmentSubmit,
             )?;
             if row.version_start != expect.expected_version_start.value() {
                 return Err(LibsqlError::CasDrift {
@@ -2669,6 +2715,7 @@ async fn cas_gate(
                     child_id.as_str(),
                     child.version_start,
                     "enrichment submit CAS child",
+                    ClobberRemedy::EnrichmentSubmit,
                 )?;
                 if child.version_start != anchor.expected_version_start.value() {
                     return Err(LibsqlError::CasDrift {
@@ -3479,7 +3526,12 @@ async fn close_open_node_window(
     // AF7(h): a committed apply must not close a LIVE working open row into the
     // committed band (DL-70 item b) — that is a mid-session GDD edit only
     // advance_working/promote_working may move.
-    reject_working_clobber(node_id, open_start, "committed node apply")?;
+    reject_working_clobber(
+        node_id,
+        open_start,
+        "committed node apply",
+        ClobberRemedy::Ingest,
+    )?;
 
     if open_start == new_start {
         // SAME `version_start`: no separate close runs here — the caller's
@@ -3561,7 +3613,12 @@ async fn close_open_edge_window(
 
     // AF7(h) edge counterpart (DL-70 item b): a committed apply must not close a
     // LIVE working open EDGE row into the committed band. `from_id` names it.
-    reject_working_clobber(from_id, open_start, "committed edge apply")?;
+    reject_working_clobber(
+        from_id,
+        open_start,
+        "committed edge apply",
+        ClobberRemedy::Ingest,
+    )?;
 
     if open_start == new_start {
         // Mirror of `close_open_node_window`: a same-start row carrying a
@@ -7800,6 +7857,85 @@ mod tests {
                 "the rendered refusal must state the remedy {remedy:?}, got {rendered}"
             );
         }
+    }
+
+    /// A remedy is only actionable by whoever receives it. The ingest operator
+    /// owns the session and can resolve it; an enrichment agent submitting a
+    /// summary owns nothing and cannot re-ingest anything, so telling it to
+    /// would send it at work it has no authority to do. Both arms drive REAL
+    /// production surfaces into the one guard, because a remedy chosen by the
+    /// guard rather than the caller is invisible from any single arm.
+    #[tokio::test]
+    async fn working_clobber_remedy_tracks_the_caller() {
+        let main = artifact();
+
+        // INGEST ARM: eviction closes a live working row.
+        let ingest_store = store().await;
+        let working = Snapshot::committed(1).unwrap().value() + 7;
+        let live = kinded_node(&main, "src/tracks", "code.File", working);
+        ingest_store
+            .seed_raw(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![live],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed live working file node raw");
+        let ingest_rendered = ingest_store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: vec!["src/tracks".into()],
+                nodes: vec![plain_node(
+                    "tracks-post",
+                    Snapshot::committed(2).unwrap().value(),
+                )],
+                edges: Vec::new(),
+            })
+            .await
+            .expect_err("eviction over a live GDD working row must be rejected")
+            .to_string();
+        assert!(
+            ingest_rendered.contains("commit the GDD session, or abandon it, then re-ingest"),
+            "the ingest caller keeps the session-resolving remedy, got {ingest_rendered}"
+        );
+
+        // ENRICHMENT ARM: a submit whose grounding child moved into the band.
+        let submit_store = store().await;
+        let committed = Snapshot::committed(1).unwrap().value();
+        let (parent, child, edge) = enrichment_seed(committed);
+        submit_store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed parent+child+contains");
+        let mut working_child = child.clone();
+        working_child.version = SnapshotWindow::open(Snapshot::new(committed + 4));
+        submit_store
+            .seed_raw(changeset_with(vec![working_child.clone()]))
+            .await
+            .expect("move the grounding child into a live working band");
+        let submit_rendered = submit_store
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "grounded summary")),
+                enrichment_expectation(&parent, &working_child, None),
+            )
+            .await
+            .expect_err("a submit grounded on a live working child must be rejected")
+            .to_string();
+        assert!(
+            !submit_rendered.contains("re-ingest"),
+            "an enrichment agent cannot re-ingest, so the remedy must not ask it to, got \
+             {submit_rendered}"
+        );
+        assert!(
+            submit_rendered.contains("resubmit"),
+            "the remedy must name the action this caller CAN take, got {submit_rendered}"
+        );
     }
 
     // ---- E4C-1B1E unit A: atomic enrichment-submit CAS ----------------------
