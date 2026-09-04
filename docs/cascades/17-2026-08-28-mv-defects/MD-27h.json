@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the retraction report renders working-band refusals to the operator",
   "objective": "SUCCESSOR from MD-27g's falsification BLOCKING: RetractionApplyReport::working_band_refused (hylla-ingest retraction/apply.rs, entries with doi, node_id, detail) has ZERO readers outside its own test - crates/hylla-cli/src/cmd/retraction.rs (~:203-267) maps forward_blocked and retry_exhausted into the typed Report but not the new field - and MD-27g's arm now diverts those refusals away from the entries that used to name the DOI, so the operator surface got strictly worse. THE SEAM: the cli retraction Report (typed seam, --json and human rendering) carries every working_band_refused entry with its doi, node_id and the detail (which contains To proceed: and the remedy), and the human rendering prints them under their own heading. Re-derive every line number. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed; gates re-run here): cli 144 passed 1 skipped (143 -> 144), clippy 0, fmt 0, workspace check --all-targets --all-features 0, numstat retraction.rs 44/1, report.rs 74/1, plus the accepted insta snapshot gaining working_band_refused: [] (generated artifact of an in-scope test, declared); section 8 filter empty. cmd/retraction.rs: RetractionWorkingBandRefusalReport { doi, node_id, detail } (~:126, Serialize) with the secrets WHY; RetractionReport::working_band_refused (~:210) beside working_band_blocked; from_apply widened to pub(crate) so report.rs's oracle drives the real seam, mapping the detail verbatim (~:262-273). report.rs: summary-line count and an own-heading line per entry (~:303-313). Oracle working_band_refusal_reaches_json_and_the_human_line_with_its_remedy (report.rs ~:582): RED (compile, then left Null vs the DOI), GREEN; FALSIFIER (mapping replaced by Vec::new) RED on the same discriminator; restored. SECRETS: all reachable reject_working_clobber call sites pass compiled kind literals, a stored id column, an i64 and a ClobberRemedy Display literal; hylla-ingest moves the String unchanged - no caller-supplied text reaches the field. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-04T23:39:41Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-27h",
   "objective": "Grade MD-27h: working-band refusals reach the cli report in --json and human form with doi, node_id and verbatim detail; falsifier RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27h"
