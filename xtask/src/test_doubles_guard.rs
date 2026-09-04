@@ -13,6 +13,15 @@
 //! quoted strings, table headers and dotted keys, not TOML, so a manifest
 //! spelling outside those shapes is outside the gate.
 //!
+//! Declared limits, each locked by a test naming it:
+//!
+//! - A dependency literally NAMED for a dependency kind is read as that kind,
+//!   so `dev-dependencies = { features = ["test-doubles"] }` under
+//!   `[dependencies]` is SILENT — `does_not_flag_a_dependency_named_for_the_dev_table`.
+//!   Telling the name from the table needs the value's shape (does the
+//!   component open a table OF dependencies, or hold one dependency's spec?),
+//!   which a reader of quoted strings and keys does not have.
+//!
 //! The manifest set is WALKED, never listed, so a new member, a nested
 //! manifest or a workspace exclusion is swept the day it lands rather than
 //! the day someone remembers to edit this file. Keyed on the FEATURE NAME,
@@ -192,19 +201,7 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         // Scanned on EVERY line, used on some: the carried depth is only right
         // if every line advances it.
         let was_open = open_features > 0;
-        let mut nested = Vec::new();
-        let dep_values = feature_values(line, &mut open_features, &mut nested);
-        // The path DOWN to the array, not merely the key left of the first
-        // `=`: an inline table may spell the dependency table inside the VALUE
-        // — see `flags_a_nested_inline_dependencies_table`.
-        let line_path = match &line_key {
-            Some(key) => Some(key.iter().cloned().chain(nested).collect::<Vec<String>>()),
-            None if !nested.is_empty() => Some(nested),
-            None => None,
-        };
-        if !was_open && open_features > 0 {
-            open_key = line_path.clone();
-        }
+        let arrays = feature_values(line, &mut open_features);
         // A line inside an open array may still carry a key of its own —
         // closing the array and starting a further field puts a top-level `=`
         // on it, and `dotted_key` then reads the element plus the `]` as the
@@ -213,7 +210,29 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         // A line that closes one array and opens a SECOND keeps the first
         // opener's key, which sits under the same top-level table there, per
         // `flags_a_second_array_opened_on_the_line_that_closed_the_first`.
-        let section_key = if was_open { &open_key } else { &line_path };
+        let base = if was_open {
+            open_key.clone()
+        } else {
+            line_key.clone()
+        };
+        // Per ARRAY, not per line: two `features` arrays on one line may sit
+        // under different dependency kinds, and pooling them attributes both to
+        // whichever the walk saw last — see
+        // `flags_only_the_production_array_of_two_kinds_on_one_line`.
+        let paths: Vec<Option<Vec<String>>> = arrays
+            .iter()
+            .map(|a| match &a.nested {
+                None => open_key.clone(),
+                Some(nested) => match &base {
+                    Some(b) => Some(b.iter().chain(nested).cloned().collect()),
+                    None if !nested.is_empty() => Some(nested.clone()),
+                    None => None,
+                },
+            })
+            .collect();
+        if open_features > 0 {
+            open_key = paths.last().cloned().flatten();
+        }
 
         let section = match feature_key.as_deref() {
             // The same-name passthrough IS the declaration of the feature;
@@ -221,10 +240,13 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
             Some(key) => (key != FEATURE
                 && feature_key_values(line).into_iter().any(names_feature))
             .then(|| features_section(header.as_ref())),
-            None if dep_values.into_iter().any(names_feature) => {
-                production_section(header.as_ref(), section_key.as_deref())
-            }
-            None => None,
+            // At most one violation per LINE: the report quotes the line, so a
+            // second enabling array on it would repeat the same text.
+            None => arrays
+                .iter()
+                .zip(&paths)
+                .filter(|(a, _)| a.values.iter().copied().any(names_feature))
+                .find_map(|(_, path)| production_section(header.as_ref(), path.as_deref())),
         };
 
         if let Some(section) = section {
@@ -255,24 +277,27 @@ fn parse_header(trimmed: &str) -> Option<Header> {
 /// The production dependency table a line belongs to, if any. A DOTTED key
 /// carries its own table path (`dependencies.x = …` before any header names
 /// the table a `[dependencies]` header would), so it is appended before the
-/// classification. `key` is the path down to the line's `features` array — its
-/// own dotted key plus any inline-table keys the array sits under — or, while
-/// an array an earlier line left open is still open, the path of the line that
-/// opened it.
+/// classification. `key` is the path down to ONE `features` array — its own
+/// dotted key plus the inline-table keys that array sits under — or, for an
+/// array an earlier line left open, the path of the line that opened it.
+///
+/// The label names the component that DECIDED: a header whose own kind was
+/// overridden by a deeper one would otherwise print a section contradicting the
+/// verdict, per `flags_a_dependencies_component_nested_under_a_dev_header`.
 fn production_section(header: Option<&Header>, key: Option<&[String]>) -> Option<String> {
     let mut parts: Vec<String> = header.map(|h| h.parts.clone()).unwrap_or_default();
-    let named_by_header = kind_of(&parts).is_some();
+    let header_len = parts.len();
     if let Some(key) = key
         && (key.len() > 1 || header.is_none())
     {
         parts.extend(key.iter().cloned());
     }
-    let kind = kind_of(&parts)?;
+    let (at, kind) = kind_at(&parts)?;
     if kind == ALLOWED_SECTION {
         return None;
     }
     Some(match header {
-        Some(h) if named_by_header => h.raw.clone(),
+        Some(h) if at < header_len => h.raw.clone(),
         _ => format!("[{kind}]"),
     })
 }
@@ -299,19 +324,24 @@ fn features_section(header: Option<&Header>) -> String {
     }
 }
 
-/// Which dependency table a dotted path names. `[patch.*]` and `[replace]` are
-/// top-level only and are matched at the ROOT of the path, so a dependency
-/// NAMED `patch` under the dev table does not read as one; otherwise the LAST
-/// matching component decides, so `target.'cfg(unix)'.dev-dependencies.foo`
-/// reads as dev.
-fn kind_of(parts: &[String]) -> Option<&str> {
+/// Which dependency table a dotted path names, and WHERE that component sits so
+/// the caller can label the decision by its own source. `[patch.*]` and
+/// `[replace]` are top-level only and are matched at the ROOT of the path, so a
+/// dependency NAMED `patch` under the dev table does not read as one; otherwise
+/// the INNERMOST matching component decides, so
+/// `target.'cfg(unix)'.dev-dependencies.foo` reads as dev.
+fn kind_at(parts: &[String]) -> Option<(usize, &str)> {
     if let Some(root @ ("patch" | "replace")) = parts.first().map(String::as_str) {
-        return Some(root);
+        return Some((0, root));
     }
-    parts.iter().rev().find_map(|p| match p.as_str() {
-        kind @ ("dependencies" | "dev-dependencies" | "build-dependencies") => Some(kind),
-        _ => None,
-    })
+    parts
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, p)| match p.as_str() {
+            kind @ ("dependencies" | "dev-dependencies" | "build-dependencies") => Some((i, kind)),
+            _ => None,
+        })
 }
 
 /// The dotted key path left of a line's first top-level `=`, unquoted, or
@@ -403,21 +433,36 @@ fn feature_key_values(line: &str) -> Vec<&str> {
     }
 }
 
-/// The feature names a DEPENDENCY line enables: the elements of a
-/// `features = [...]` value and nothing else. Only that list can turn a
+/// One `features = [...]` value found on a line, kept apart from its siblings
+/// so each resolves against the table IT sits under.
+struct FeatureArray<'a> {
+    /// The inline-table keys the array sits under, outermost first, or `None`
+    /// for an array a PREVIOUS line opened — the caller's carried key names
+    /// that one, since this line's own key reads the element and the bracket.
+    nested: Option<Vec<String>>,
+    /// The quoted elements of THIS array.
+    values: Vec<&'a str>,
+}
+
+/// The feature names a DEPENDENCY line enables: the elements of every
+/// `features = [...]` value on it and nothing else. Only that list can turn a
 /// feature on, while a `path`, `git`, `package` or `registry` value may spell
 /// one and enable nothing (`path = "../test-doubles"`). `open` carries the
 /// bracket depth of an array a previous line left unterminated.
 ///
-/// `nested` is written with the INLINE-TABLE keys the opened array sits under,
-/// below the line's own key: a dependency table spelled inside the VALUE
-/// (`x = { dependencies = { b = { features = [`) is named by nothing left of
-/// the first `=`, so without it that shape classifies as no table at all —
-/// see `flags_a_nested_inline_dependencies_table`.
-fn feature_values<'a>(line: &'a str, open: &mut i32, nested: &mut Vec<String>) -> Vec<&'a str> {
+/// Each array carries the INLINE-TABLE keys it sits under: a dependency table
+/// spelled inside the VALUE (`x = { dependencies = { b = { features = [`) is
+/// named by nothing left of the first `=`, so without them that shape
+/// classifies as no table at all — see `flags_a_nested_inline_dependencies_table`.
+fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<FeatureArray<'a>> {
     let cs: Vec<(usize, char)> = line.char_indices().collect();
-    let mut out = Vec::new();
+    let mut out: Vec<FeatureArray<'a>> = Vec::new();
     let mut depth = *open;
+    // The array elements land in: `Some` exactly while `depth > 0`.
+    let mut current: Option<FeatureArray<'a>> = (depth > 0).then(|| FeatureArray {
+        nested: None,
+        values: Vec::new(),
+    });
     // What an `=` would assign to; only `features` opens a value list.
     let mut key: Option<&str> = None;
     // The key each still-open inline table was assigned to, outermost first.
@@ -432,8 +477,8 @@ fn feature_values<'a>(line: &'a str, open: &mut i32, nested: &mut Vec<String>) -
                 j += 1;
             }
             let s = &line[start..cs.get(j).map_or(line.len(), |&(b, _)| b)];
-            if depth > 0 {
-                out.push(s);
+            if let Some(array) = current.as_mut() {
+                array.values.push(s);
             }
             key = Some(s);
             i = j + 1;
@@ -444,6 +489,11 @@ fn feature_values<'a>(line: &'a str, open: &mut i32, nested: &mut Vec<String>) -
                 '[' | '{' => depth += 1,
                 ']' | '}' => depth -= 1,
                 _ => {}
+            }
+            if depth == 0
+                && let Some(array) = current.take()
+            {
+                out.push(array);
             }
             i += 1;
             continue;
@@ -458,10 +508,10 @@ fn feature_values<'a>(line: &'a str, open: &mut i32, nested: &mut Vec<String>) -
                 && cs[v].1 == '['
             {
                 depth = 1;
-                nested.clear();
-                // The outermost brace repeats the key `dotted_key` already
-                // returns, so only the ones below it are new information.
-                nested.extend(braces.iter().skip(1).flatten().map(|k| k.to_string()));
+                current = Some(FeatureArray {
+                    nested: Some(braces.iter().flatten().map(|k| k.to_string()).collect()),
+                    values: Vec::new(),
+                });
                 key = None;
                 i = v + 1;
                 continue;
@@ -500,6 +550,9 @@ fn feature_values<'a>(line: &'a str, open: &mut i32, nested: &mut Vec<String>) -
         i += 1;
     }
     *open = depth;
+    // An array left open runs on to the next line; its elements from THIS line
+    // are still elements of it.
+    out.extend(current);
     out
 }
 
@@ -1047,8 +1100,11 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies]");
     }
 
-    /// …and the walk classifies as precisely as a header does, so it is no
-    /// blanket flag: the dev spelling of that nested shape stays exempt.
+    /// Locks the EXEMPTION the walk reaches: the dev spelling of that nested
+    /// shape is silent, so the walk is not a blanket flag of any nested
+    /// `features` array. It cannot show the walk RUNS — deleting the walk
+    /// leaves this line silent too, and
+    /// `flags_a_nested_inline_dependencies_table` is what dies then.
     #[test]
     fn does_not_flag_a_nested_inline_dev_dependencies_table() {
         let dir = tempfile::tempdir().unwrap();
@@ -1056,6 +1112,76 @@ mod tests {
             dir.path(),
             "hylla-fake",
             "target.'cfg(unix)' = { dev-dependencies = { b = { features = [\"test-doubles\"] } } }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// Two `features` arrays on ONE line under DIFFERENT dependency kinds: the
+    /// production one carries the feature and is reported under its own kind.
+    /// Pooling the line's elements and resolving them against whichever array
+    /// the walk saw LAST loses this enable entirely.
+    #[test]
+    fn flags_only_the_production_array_of_two_kinds_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "target.'cfg(unix)' = { dependencies = { b = { features = [\"test-doubles\"] } }, dev-dependencies = { a = { features = [\"serde\"] } } }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 1);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// The same line with the arms swapped — dev carries the feature, the
+    /// production entry carries something else — is a legitimate dev enable and
+    /// must stay silent. A guard may only say NO: resolving the line against
+    /// its LAST array reports this one as `[dependencies]`.
+    #[test]
+    fn does_not_flag_a_dev_array_beside_a_production_array_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "target.'cfg(unix)' = { dev-dependencies = { a = { features = [\"test-doubles\"] } }, dependencies = { b = { features = [\"serde\"] } } }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// A `dependencies` component nested in the VALUE under a
+    /// `[dev-dependencies]` header: the innermost kind decides, and the label
+    /// names that component rather than the header it overrode, so the verdict
+    /// and the section agree.
+    #[test]
+    fn flags_a_dependencies_component_nested_under_a_dev_header() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dev-dependencies]\nx = { dependencies = { b = { features = [\"test-doubles\"] } } }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// The declared limit in the module doc, asserted rather than assumed: a
+    /// dependency literally NAMED for the dev table reads as that table and is
+    /// silent, because nothing textual separates a kind's table from a
+    /// dependency wearing its name.
+    #[test]
+    fn does_not_flag_a_dependency_named_for_the_dev_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\ndev-dependencies = { features = [\"test-doubles\"] }\n",
         );
 
         assert!(sweep(dir.path()).is_empty());
