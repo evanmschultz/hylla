@@ -1614,12 +1614,13 @@ def suite_total_literals_stay_out_of_this_files_own_prose() -> bool:
         rg -n -i "(all|these|those|the|first|last) (one|two|three|four|five|six)" \
             .claude/skills/cascade
     IT FAILS IN BOTH DIRECTIONS AND THE READER OWES BOTH. Most hits are innocent prose — noise the
-    reader discards. The misses are silent: any word standing between the determiner and the
-    number (`the last remaining two`, `all but one of the four`), any count carried by a
-    determiner or number word the alternation does not list, a count carried with
-    NO determiner at all (`three further shapes`), and punctuation rather than a word between the
-    determiner and the number. `-i` is load-bearing: without it a sentence-initial spelling is
-    invisible.
+    reader discards. The misses are silent, and THIS LIST IS DECLARED, NOT MACHINE-CHECKED: any
+    word standing between the determiner and the number (`the last remaining two`, `all but one
+    of the four`), any count carried by a determiner or number word the alternation does not
+    list, a count carried with NO determiner at all (`three further shapes`), punctuation rather
+    than a word between the determiner and the number, and a determiner and a number split by a
+    line wrap, by multiple spaces, or by a U+00A0 — none of which the single-line rg sees.
+    `-i` is load-bearing: without it a sentence-initial spelling is invisible.
 
     FALSE POSITIVES are a declared class too, because a guard that fires on innocent prose gets
     disabled: `\\w+` admits DIGITS, so an ordinal beside a count — `step N of the M` — matches

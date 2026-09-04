@@ -51,7 +51,9 @@ def _rec(**kw):
 
 
 def build_fixture(dst):
-    """Write the reference cascade: GREEN, all-pending, six builders behind a seal.
+    """Write the reference cascade: GREEN, all-pending, builders behind a seal.
+
+    One builder per index in the `range(1, 7)` below, so the prose cannot drift from the loop.
 
     Shapes the cases read off it: PC-P0 is deliberately OUTSIDE the seal's downstream
     set, PC-C1 is inside it, and PC-B1 alone carries a context_block — the multi-hop
@@ -807,7 +809,8 @@ RESULTS = [
     # --- PRESENCE IS NOT TYPE. Every consumer reads a schema list as `or []`, so a non-list
     # collapses to empty and each rule keyed on the field is skipped over a record that
     # validated. Measured GREEN with problems=0 on unknowns, acceptance and context_blocks
-    # null; further ranged shapes killed the run with NO verdict printed. ---
+    # null; each field/value pair at A CRASH IS NOT A RED SUITE below killed the run with NO
+    # verdict printed. ---
     *[case(f"[NEW] {field} is null, not a list", "RED",
            lambda d, f=field: edit(d, "PC-B1.json", lambda n: n.__setitem__(f, None)),
            needle=f"PC-B1: '{field}' is NoneType, not a list")
@@ -831,9 +834,8 @@ RESULTS = [
                         lambda n: n.__setitem__("paths", "crates/hylla-model/src/lib.rs")),
          needle="PC-B1: 'paths' is str, not a list",
          absent="both build 'c' with NO blocker"),
-    # A CRASH IS NOT A RED SUITE. Every field/value pair ranged below killed the checker mid-run,
-    # printing no verdict line at all while still exiting non-zero — every OTHER record's
-    # problems lost.
+    # A CRASH IS NOT A RED SUITE. The mid-run kill named above: no verdict line printed at all
+    # while still exiting non-zero — every OTHER record's problems lost.
     # The needle is the summary line, which only a run that REACHED THE END can emit.
     # Nulling blocked_by also strands the builder off the seal, so the count is 2 — the
     # quarantine is what lets that SECOND, unrelated verdict survive at all.
@@ -948,9 +950,8 @@ RESULTS = [
          needle="PC-B2: validation_plan names no falsifier",
          absent="PC-B1: validation_plan names no falsifier"),
 
-    # A DUTY-SHAPED CLAUSE CANNOT FAIL. Each duty-shaped clause below is verbatim from a record
-    # that shipped in this tree and was later refuted; the suppressor cases beside them are
-    # constructed.
+    # A DUTY-SHAPED CLAUSE CANNOT FAIL. Each clause below is duty-shaped; the suppressor cases
+    # sit beside them.
     case("[NEW] duty clause: work declared in scope", "GREEN",
          acceptance("PC-B1.json",
                     ["Caller wiring is in scope, or the declaration cannot reach the writer"]),
@@ -975,6 +976,7 @@ RESULTS = [
     case("[NEW] a clause SETTLING the question is not advised", "GREEN",
          acceptance("PC-B1.json", ["The shape is not decided explicitly here; TP-2-B owns it"]),
          absent="DUTY-SHAPED"),
+    # Reworded from docs/cascades/14-2026-08-28-temporal-proof/TP-2-A.json:38.
     case("[NEW] an ordinary outcome clause is not advised", "GREEN",
          acceptance("PC-B1.json", ["Two ingests under different declarations write "
                                    "different review_due rows"]),
