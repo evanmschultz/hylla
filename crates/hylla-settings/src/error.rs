@@ -207,7 +207,7 @@ pub enum SettingsError {
     /// `PRAGMA foreign_keys=ON` was issued but read back as something other
     /// than `1`. The pragma is per-connection and silently a NO-OP inside an
     /// open transaction, so a connection can hold references nothing enforces
-    /// while every write still succeeds. `routes.profile_name` -> `harness_profiles`
+    /// while every write still succeeds. `agent_routes.profile_name` -> `harness_profiles`
     /// is the live case: unenforced, a route names a profile that does not
     /// exist and the assembly path resolves nothing at spawn time. Declaring it
     /// at open rather than inheriting the driver default turns a future default
@@ -236,6 +236,23 @@ pub enum SettingsError {
     InvalidRouteKey {
         /// Which half of the rule the key broke.
         reason: &'static str,
+    },
+
+    /// `harness_delete` targeted a profile that `agent_routes` rows still name.
+    /// Deleting it would strand every one of those declarations with a referent
+    /// the assembly path cannot resolve at spawn time, so the delete is refused
+    /// and the caller is told exactly which routes to retire first — the driver's
+    /// bare foreign-key failure surfaced as [`SettingsError::Backend`], which a
+    /// caller can neither branch on nor act on.
+    /// `agent_types` carries the referencing KEYS only. Every other route column
+    /// is the user's declaration (`upstream_args` verbatim, `upstream_env_names`,
+    /// the sealed policy ref), and a diagnostic is no place to reproduce it.
+    #[error("harness profile {name:?} is still named by agent routes {agent_types:?}")]
+    ProfileInUse {
+        /// The profile the delete targeted (v11 PK).
+        name: String,
+        /// `agent_routes.agent_type` of every referencing route, ascending.
+        agent_types: Vec<String>,
     },
 
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint

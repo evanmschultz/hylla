@@ -654,7 +654,14 @@ impl IntoResponse for SettingsHttpError {
                     // key → rejected caller input. The variant carries a
                     // `&'static str` rule name and never the offending string,
                     // so `e.to_string()` echoes nothing the client supplied.
-                    | SettingsError::InvalidRouteKey { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidRouteKey { .. }
+                    // Client asked to delete a profile its own agent_routes
+                    // declarations still name → a precondition the caller states
+                    // and the caller clears by retiring those routes, so it is
+                    // rejected INPUT rather than the 409 group's concurrent-state
+                    // race. The variant carries the referencing keys only, so
+                    // `e.to_string()` echoes no other declared column.
+                    | SettingsError::ProfileInUse { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // Refcounted trust-reserve CAS races (F2): a rival artifact

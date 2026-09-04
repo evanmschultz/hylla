@@ -221,20 +221,66 @@ impl SettingsDb {
 
     /// Deletes a profile; returns `true` if a row was removed.
     ///
+    /// A profile an `agent_routes` row still names is refused with
+    /// [`SettingsError::ProfileInUse`] naming the referencing keys, so the caller
+    /// can retire those declarations rather than read a bare foreign-key
+    /// `Backend` failure it cannot branch on.
+    ///
+    /// The guard rides INSIDE the `DELETE` ([`PROFILE_DELETE_SQL`]) rather than
+    /// running as a preceding `SELECT`: `settings.db` is ONE `Arc`-shared
+    /// [`libsql::Connection`] with a single open-transaction slot, so a
+    /// `BEGIN IMMEDIATE` here would deadlock any CONCURRENT call on the same
+    /// connection (the constraint `trust_acquire_first_write` documents), and an
+    /// unguarded check-then-delete would let a rival writer add a route in the
+    /// window and strand it. One statement is atomic, so the referent can never
+    /// go while a live reference exists. The key listing runs only AFTER a
+    /// zero-row delete, purely to name the routes; a rival that retires the last
+    /// one in that window yields `Ok(false)`, which is exactly true — this call
+    /// removed no row.
+    ///
     /// # Errors
-    /// Driver failures.
+    /// [`SettingsError::ProfileInUse`] when a route still names the profile;
+    /// driver failures.
     pub async fn harness_delete(&self, name: &str) -> Result<bool, SettingsError> {
         let affected = execute_with_lock_retry(
             || {
-                self.conn().execute(
-                    "DELETE FROM harness_profiles WHERE name = ?1",
-                    [Value::Text(name.to_string())],
-                )
+                self.conn()
+                    .execute(PROFILE_DELETE_SQL, [Value::Text(name.to_string())])
             },
             |_| std::future::ready(()),
         )
         .await?;
-        Ok(affected > 0)
+        if affected > 0 {
+            return Ok(true);
+        }
+        let agent_types = self.routes_naming_profile(name).await?;
+        if agent_types.is_empty() {
+            return Ok(false);
+        }
+        Err(SettingsError::ProfileInUse {
+            name: name.to_owned(),
+            agent_types,
+        })
+    }
+
+    /// `agent_routes.agent_type` of every route naming `profile`, ascending.
+    ///
+    /// Selects the KEY column alone: the caller is a diagnostic, and no other
+    /// column of a route belongs in one.
+    async fn routes_naming_profile(&self, profile: &str) -> Result<Vec<String>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT agent_type FROM agent_routes WHERE profile_name = ?1 \
+                 ORDER BY agent_type",
+                [Value::Text(profile.to_string())],
+            )
+            .await?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await? {
+            out.push(row.get(0)?);
+        }
+        Ok(out)
     }
 
     /// Lists profiles ordered by name (drain / reported-truncation per
@@ -320,6 +366,13 @@ const PROFILE_UPSERT_SQL: &str = "INSERT INTO harness_profiles (
         api_auth_mode = excluded.api_auth_mode,
         api_key_env_var = excluded.api_key_env_var,
         api_base_url = excluded.api_base_url, updated_at = excluded.updated_at";
+
+/// The `NOT EXISTS` arm makes the reference check and the delete ONE atomic
+/// statement, so no rival writer can declare a route against a profile this call
+/// is removing. Zero rows affected therefore means EITHER no such profile OR a
+/// live reference, and [`SettingsDb::harness_delete`] distinguishes them.
+const PROFILE_DELETE_SQL: &str = "DELETE FROM harness_profiles WHERE name = ?1
+     AND NOT EXISTS (SELECT 1 FROM agent_routes WHERE profile_name = ?1)";
 
 /// Seeding's collision decision is `DO NOTHING`, so a replayed attempt observes
 /// the durable row rather than clobbering it.
@@ -593,6 +646,7 @@ fn default_profiles() -> Vec<HarnessProfile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AgentRouteRow;
     use serde_json::json;
 
     fn sample(name: &str, timeout_ms: u64) -> HarnessProfile {
@@ -740,6 +794,69 @@ mod tests {
         for (i, name) in expected.iter().enumerate() {
             assert_eq!(row.column_name(i as i32), Some(*name), "column {i} drifted");
         }
+    }
+
+    /// Deleting a profile an `agent_routes` row still names is refused with the
+    /// referencing KEYS, the referent survives, and clearing the route makes the
+    /// same delete succeed — so the refusal is the reference and not a broken
+    /// delete door. The second route on a DIFFERENT profile is the
+    /// discrimination: `agent_types` reporting every route rather than the
+    /// referencing ones would show here. Sentinels in the route's argv and
+    /// env-NAME columns catch a refusal widened past the keys.
+    #[tokio::test]
+    async fn harness_delete_refuses_a_profile_an_agent_route_still_names() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let route = |agent_type: &str, profile: &str| AgentRouteRow {
+            agent_type: agent_type.to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: profile.to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
+            upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        };
+        db.routes_set(&route("enricher", "claude"))
+            .await
+            .expect("route on claude");
+        db.routes_set(&route("judge", "codex"))
+            .await
+            .expect("route on codex");
+
+        let err = db.harness_delete("claude").await.expect_err("must refuse");
+        let SettingsError::ProfileInUse { name, agent_types } = &err else {
+            panic!("wrong variant: {err:?}");
+        };
+        assert_eq!(name, "claude");
+        assert_eq!(agent_types, &vec!["enricher".to_string()]);
+        let rendered = format!("{err}|{err:?}");
+        for leaked in [
+            "--ARGV-SENTINEL",
+            "ENV_NAME_SENTINEL",
+            "packaging/lagom",
+            "opus",
+        ] {
+            assert!(
+                !rendered.contains(leaked),
+                "refusal leaked a non-key column {leaked:?}: {rendered}"
+            );
+        }
+        assert!(
+            db.harness_get("claude").await.expect("get").is_some(),
+            "a refused delete must leave the referent in place"
+        );
+
+        db.conn()
+            .execute("DELETE FROM agent_routes WHERE agent_type = 'enricher'", ())
+            .await
+            .expect("drop the reference");
+        assert!(
+            db.harness_delete("claude").await.expect("control"),
+            "an unreferenced profile still deletes"
+        );
+        assert!(db.harness_get("claude").await.expect("get").is_none());
     }
 
     /// A pasted credential long enough to be a secret is refused, and the ROW

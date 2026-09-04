@@ -285,10 +285,9 @@ mod tests {
     /// and a seeded referent then persists — so the refusal is the missing row
     /// and not a blanket rejection.
     ///
-    /// REGRESSION LOCK, NOT AN ORACLE. It rests on foreign-key enforcement,
-    /// which `SettingsDb::open` now DECLARES and previously merely inherited
-    /// from the driver default — so this test passed before that declaration
-    /// existed and cannot witness it. The declaration's read-back is proved by
+    /// REGRESSION LOCK, NOT AN ORACLE. It rests on foreign-key enforcement
+    /// declared by `SettingsDb::open` (`migrate::enable_foreign_keys`), whose
+    /// read-back is proved by
     /// `migrate::tests::enable_foreign_keys_refuses_when_the_pragma_cannot_take`.
     #[tokio::test]
     async fn routes_set_refuses_a_dangling_profile_name() {

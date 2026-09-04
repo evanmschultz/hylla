@@ -466,7 +466,7 @@ async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
 ///
 /// The pragma is per-connection, and SQLite makes it a silent NO-OP inside an
 /// open transaction — so "issued" and "in force" are different facts and only
-/// the read-back distinguishes them. Unenforced, `routes.profile_name` can name
+/// the read-back distinguishes them. Unenforced, `agent_routes.profile_name` can name
 /// a `harness_profiles` row that does not exist and every write still succeeds,
 /// leaving a declaration the assembly path cannot resolve at spawn time.
 /// Declaring it here rather than trusting the driver default also means a future
