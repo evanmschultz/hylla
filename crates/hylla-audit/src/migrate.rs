@@ -147,7 +147,7 @@ COMMIT;
 ///   bounds one loop's iterations, and neither counts spawns across processes.
 /// - `definition_ancestry` = JSON array of definition ids. The intended
 ///   discipline is one append per workflow admission, UNENFORCED AT HEAD: the
-///   sole minter, `hylla-runtime`'s `mint_root_admission` (admission.rs:65-83),
+///   sole minter, `hylla-runtime`'s `mint_root_admission` (admission.rs:56-83),
 ///   serializes a one-element array and no site appends to the column. The
 ///   `json_valid` CHECK rejects malformed text at the storage layer, so a reader
 ///   need not trust the column's shape.
@@ -331,10 +331,10 @@ mod tests {
     }
 
     /// The three scope columns exist and are declared NOT NULL. `admit` compares
-    /// all three against the request by EQUALITY, so a column that could be
-    /// absent would leave that comparison nothing to decide against; the
-    /// declaration itself is the invariant — read off `table_info`, not inferred
-    /// from an INSERT.
+    /// all three against the request by EQUALITY on the `Unique` arm, so a
+    /// column that could be absent would leave that comparison nothing to
+    /// decide against; the declaration itself is the invariant — read off
+    /// `table_info`, not inferred from an INSERT.
     #[tokio::test]
     async fn v4_scope_columns_exist_and_are_declared_not_null() {
         let dir = tempfile::tempdir().expect("tempdir");

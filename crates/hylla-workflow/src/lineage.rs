@@ -47,7 +47,7 @@ pub struct SpawnLineage {
     /// per workflow ADMISSION rather than per agent spawn, reentry being a
     /// property of workflow entry; UNENFORCED AT HEAD, since the sole minter of
     /// the persisted counterpart — `hylla-runtime`'s `mint_root_admission`,
-    /// admission.rs:65-66 — serializes a one-element array and no site appends
+    /// admission.rs:56-83 — serializes a one-element array and no site appends
     /// to it.
     pub definition_ancestry: Vec<String>,
 }

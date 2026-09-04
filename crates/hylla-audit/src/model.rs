@@ -221,13 +221,13 @@ pub struct AdmissionRecord {
     /// column (HYLLA §1 hardcodes-nothing): a ceiling belongs to the
     /// per-definition DECLARATION, and `WorkflowDefinition` has no field for
     /// one. UNENFORCED AT HEAD — `hylla-runtime`'s `mint_root_admission`
-    /// (admission.rs:65-83) is the record-minting site and sets depth 0, and
-    /// that crate's `admit` decides its `Absent` and `Ambiguous` arms before
-    /// reading a column and its `Unique` arm on `artifact_id`, `branch`,
-    /// `snapshot` and `definition_ancestry`, so this field is read on none of
-    /// the three. A persisted row is therefore NOT evidence a ceiling was
-    /// checked. Cite an enforcement site here once its bytes exist: naming one
-    /// that does not check stops the search for the check.
+    /// (admission.rs:56-83) is the record-minting site and sets depth 0, and
+    /// that crate's `admit` refuses on its `Absent` and `Ambiguous` arms and
+    /// decides its `Unique` arm on `artifact_id`, `branch`, `snapshot` and
+    /// `definition_ancestry`, so this field is read on none of the three. A
+    /// persisted row is therefore NOT evidence a ceiling was checked. Cite an
+    /// enforcement site here once its bytes exist: naming one that does not
+    /// check stops the search for the check.
     pub depth: i64,
     /// JSON array of definition ids, stored VERBATIM (never parsed here); the
     /// column's `json_valid` CHECK rejects malformed text at the storage layer.
@@ -240,8 +240,8 @@ pub struct AdmissionRecord {
     pub created_ms: i64,
     /// Corpus artifact the capability was granted over. REQUIRED, never
     /// `Option`: `hylla-runtime`'s `admit` compares this against the requested
-    /// artifact by EQUALITY, and an absent value gives that comparison nothing
-    /// to disagree with.
+    /// artifact by EQUALITY on the `Unique` arm, and an absent value gives that
+    /// comparison nothing to disagree with.
     pub artifact_id: String,
     /// Branch within the artifact. Mirrors `ArtifactRef`'s mandatory-non-empty
     /// contract (HYLLA §1); emptiness is refused at the write boundary.

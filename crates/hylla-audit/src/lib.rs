@@ -777,7 +777,7 @@ impl AuditDb {
         Ok(report)
     }
 
-    /// Durably records ONE workflow's spawn lineage before its first spawn
+    /// Durably records ONE workflow's spawn lineage
     /// ([`AdmissionRecord`], `docs/MVP_DECISIONS_LOG.md` DL-171). Fail-CLOSED:
     /// the existence probe and the INSERT share one `IMMEDIATE` transaction, and
     /// the statement is a plain `INSERT` (never `OR REPLACE`), so a replayed
@@ -854,9 +854,10 @@ impl AuditDb {
 
     /// Reads the spawn lineage bound to `capability_hash` — the root, parents
     /// and definition ancestry a fresh child PROCESS recovers. Of what it
-    /// returns, `hylla-runtime`'s `admit` compares `artifact_id`, `branch` and
-    /// `snapshot` for EQUALITY and `definition_ancestry` for MEMBERSHIP of the
-    /// requested definition id; the chain ids it returns uncompared.
+    /// returns, `hylla-runtime`'s `admit` on the `Unique` arm compares
+    /// `artifact_id`, `branch` and `snapshot` for EQUALITY and
+    /// `definition_ancestry` for MEMBERSHIP of the requested definition id; the
+    /// chain ids it returns uncompared.
     ///
     /// Zero / one / many never guesses: the column has no `UNIQUE` constraint and
     /// no index, so a collision is representable and returns
@@ -2511,9 +2512,9 @@ mod tests {
     }
 
     /// A blank scope column is refused BEFORE any write. `NOT NULL` cannot see
-    /// `""`, and `admit` compares scope by EQUALITY — a stored `""` would match
-    /// a request carrying `""`, so this boundary check is what keeps that pair
-    /// off disk.
+    /// `""`, and `admit` compares scope by EQUALITY on the `Unique` arm — a
+    /// stored `""` would match a request carrying `""`, so this boundary check
+    /// is what keeps that pair off disk.
     #[tokio::test]
     async fn blank_scope_column_is_refused_with_zero_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
