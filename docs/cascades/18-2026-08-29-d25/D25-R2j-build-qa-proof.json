@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2j",
   "objective": "Grade whether the positive control now proves a mid-overflow needle findable on every run, the executed mutant, and whether the docstring's bound list is complete and stated as bounds.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2j"
