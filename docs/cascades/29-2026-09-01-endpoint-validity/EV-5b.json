@@ -7,7 +7,7 @@
   "lens": null,
   "title": "god_nodes documents scope-bounded candidacy and asserts degree explicitly",
   "objective": "SUCCESSOR TO EV-5 (kept work), from its falsification MAJOR and the proof's MINOR. The labels map is the open-node set at the pin AND IN THE QUERIED SCOPE: reads.rs ~:436-444 filters nodes on the exact scope triple while the edge drain filters on the EDGE's scope, and production mints cross-scope edges (hylla-concept submit.rs ~:550-562: an Artifact-scoped expresses edge whose target is a Corpus-scoped concept sense node minted at ~:518). god_nodes(scope=Artifact(A)) drains that edge, tallies degree for the corpus-scoped sense id, then drops it because labels cannot contain it - silent over-drop on the only production route (hylla-mcp tools/analytics.rs ~:296-307 always passes an artifact scope). ORCHESTRATOR RULING (execution): god_nodes ranks nodes open at the pin IN THE QUERIED SCOPE; a cross-scope endpoint is never a candidate for a scoped query by construction and its edge still counts toward the in-scope survivor's degree. Corpus-wide ranking is the caller's choice via a Corpus scope. TEST-ONLY plus docstrings. Also add the explicit degree assertion the proof lens found missing. Re-derive every line number.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (search 86/86, 85 -> 86; clippy 0; fmt 0; numstat 128/7 god_nodes.rs; hunks: three docstring hunks at ~:93, ~:137, ~:176 and two pure additions inside mod tests; section 8 filter empty). Fixture mirrors production: concept sense node minted at Scope::Corpus (hylla-concept mint.rs ~:140-150) with an Artifact-scoped expresses edge onto it (submit.rs ~:550-561). Test god_nodes_scoped_rank_drops_a_cross_scope_endpoint_but_still_counts_its_edge (~:731): arm 1 (scope Artifact(A), include_all) - the corpus id is NOT ranked, the artifact node IS ranked with degree()==2 counting the cross-scope edge (explicit equality); arm 2 (scope None, the widest the API allows - Some(Corpus) cannot serve it because the edge is Artifact-scoped and a Corpus-scoped edge drain finds nothing) - the sense node IS ranked with degree 1. Docstrings on KindFilter::All, NodeRank and god_nodes now state open at the pin in the queried scope, the cross-scope rule, and name the test. FALSIFIERS: (a) cross-scope edges dropped from the degree tally -> RED at the degree equality (left 1, right 2); (b) labels drain widened to ignore scope -> RED at arm 1 only; both restored. Attachment PRESENT, REFUSED; no denied calls; one self-caught rg -r misuse re-run correctly. RESIDUAL: a Corpus scope cannot rank artifact-scoped edges, so corpus-wide god_nodes means scope None - documented."
+    ],
+    "ts": "2026-09-04T23:11:21Z"
+  }
 }

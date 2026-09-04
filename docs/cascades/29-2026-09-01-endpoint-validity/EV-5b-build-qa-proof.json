@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EV-5b",
   "objective": "Grade EV-5b: scope-bounded candidacy documented and locked by a cross-scope fixture; explicit degree assertion; no production logic change.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-5b"
