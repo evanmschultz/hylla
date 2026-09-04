@@ -1,0 +1,40 @@
+{
+  "id": "T0-D2-e3c",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the eviction scope is an explicit enum and the still-seen rule names the walker's own predicates",
+  "objective": "SUCCESSOR TO T0-D2-e3b (kept work), from its falsification. BLOCKING: evict_inventory.rs ~:160-161 documents the workflow surface as *.yml while surfaces/gh_actions.rs ~:83-86 accepts yml OR yaml case-insensitively, so a live .github/workflows/release.yaml built to the documented still_seen is returned as vanished - the Dockerfile mechanism again, one spelling later. STOP ENUMERATING SPELLINGS: the still_seen docstring must state the rule as the walker's own predicates (everything skiplist::is_skipped or surfaces::classify::is_surface_owned drops before Built/Skipped) and point at those functions, and the fixture must carry a .yaml workflow alongside ci.yml. MAJOR: refusing every root with no Normal component refuses '.' and '..', but hylla ingest repo . is a real invocation whose walker stores names RELATIVE to the root, so for a relative-root ingest the artifact's rows are the walked tree itself and no prefix restriction is meaningful; '' and '.' there are legitimate whole-artifact scopes, not degenerate. ORCHESTRATOR RULING: replace the bare walked_root parameter with an explicit pub enum EvictionScope { WholeArtifact, Subtree(Utf8PathBuf) }: WholeArtifact applies no prefix restriction and is only ever chosen explicitly by the caller (never inferred from a spelling); Subtree requires at least one Normal component and refuses otherwise with the existing typed error (renamed if needed). The FK-1 arm-d hazard is then structural: an accidental artifact-wide list cannot arise from a degenerate spelling. The guard test's positive control widens: WholeArtifact on the real fixture returns the whole-artifact difference (beta and alpha2 live rows are NOT in it because still_seen... no: they ARE returned, since no restriction applies - assert exactly that, it is the documented meaning), Subtree('') / Subtree('/') / Subtree('.') refused, Subtree(alpha) unchanged. Re-derive every line number; MINORs in the e3b falsification record are carried and should be taken where they touch this file.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-ingest/src/evict_inventory.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE: the existing two-element oracle passes unchanged under Subtree(alpha) with the fixture extended by a live .github/workflows/release.yaml in alpha and that path in still_seen; FALSIFIER (a), RUN AND RED: omit release.yaml from still_seen -> the live yaml is returned as vanished. ORACLE 2 (same seam, the scope enum): WholeArtifact over the same fixture with alpha's still_seen returns exactly the sorted set {alpha/gone.rs, alpha/vanished.rs, alpha2/live.rs, beta/b.rs} - the artifact-wide difference, documented as the caller's explicit choice; FALSIFIER (b): make WholeArtifact apply the alpha restriction -> RED.",
+    "GUARDS: Subtree with no Normal component ('', '/', '.', '..') is the typed refusal; a stub refusing only two spellings fails the widened guard; the still_seen docstring names is_skipped and is_surface_owned and enumerates NO file spellings; vanished_paths has zero production callers so the signature change is free (state it); ingest suite delta stated; clippy, fmt, workspace check clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast (353 -> report); cargo clippy -p hylla-ingest --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIERS (a) and (b) above, RUN, RED, restored. SERIALIZER: hylla-ingest mutated; no ingest, mcp, fe-api or cli suite meanwhile; no builder may mutate storage-libsql, llm, doc or config."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

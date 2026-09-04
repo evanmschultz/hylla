@@ -1,0 +1,33 @@
+{
+  "id": "T0-D2-e3c-build-qa-proof",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: T0-D2-e3c",
+  "objective": "Grade T0-D2-e3c: EvictionScope enum makes whole-artifact explicit and degenerate subtrees refused; still_seen rule names the walker predicates; yaml workflow covered; falsifiers RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2-e3c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-e3c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
