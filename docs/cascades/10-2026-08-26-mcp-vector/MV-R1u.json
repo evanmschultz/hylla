@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the guard's own test comments claim only what the DOM walk decides",
   "objective": "SUCCESSOR TO MV-R1t (falsification MAJOR (c), carried MINOR). xtask/src/test_doubles_guard.rs comments only. (1) ~:1887-1889 (re-derive; the comment above flags_a_production_dependency_named_metadata_at_every_kind_position): replace 'Cargo enables the feature at all three kind positions here' with what is true -- the guard walks the manifest DOM and reports the three kind positions regardless of whether Cargo would accept the manifest as a whole (a virtual manifest with [dependencies] is rejected; workspace.dependencies is an enable only once a member says workspace = true); the test locks depth discrimination, nothing more. (2) ~:340 is_opaque_metadata docstring: INSIDE becomes AT OR BELOW (the predicate is true at stack.len() == 2). Section 8: no history. nextest -p xtask unchanged at 116; fmt; clippy.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1t"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Two comment-only closes, numstat 7/3. (1) the doc above flags_a_production_dependency_named_metadata_at_every_kind_position (:1886-1892) now states the guard walks the manifest DOM so all three kind positions report regardless of whether Cargo would accept the whole file (a virtual manifest carrying [dependencies] is a Cargo error; workspace.dependencies is an enable only once a member writes workspace = true) and that the line vector locks DEPTH discrimination. (2) is_opaque_metadata docstring :340 says AT OR BELOW. Orchestrator re-ran: rg -F 'Cargo enables the feature' exit 1; rg -F 'AT OR BELOW' hits :340; non-comment hunk filter empty. Builder ran nextest -p xtask 116 passed, fmt clean, clippy clean. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-04T15:38:26Z"
+  }
 }

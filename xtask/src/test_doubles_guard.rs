@@ -337,7 +337,7 @@ fn visit(table: &DeTable<'_>, src: &str, stack: &mut Vec<Key>, out: &mut Vec<(us
     }
 }
 
-/// Is this path INSIDE `[package.metadata]` or `[workspace.metadata]`? Cargo
+/// Is this path AT OR BELOW `[package.metadata]` or `[workspace.metadata]`? Cargo
 /// defines both subtrees as free-form and reads no dependency data from either,
 /// so no key below them is an edge and no `features` there stands where a list
 /// belongs — whatever the components below spell.
@@ -1884,8 +1884,12 @@ mod tests {
     }
 
     /// The skip is ANCHORED at depth 2 under `package`/`workspace`, and a
-    /// dependency may legitimately be NAMED `metadata`. Cargo enables the feature
-    /// at all three kind positions here, so a predicate matching `metadata`
+    /// dependency may legitimately be NAMED `metadata`. The guard walks the
+    /// manifest DOM, so all three kind positions report regardless of whether
+    /// Cargo would accept the whole file — a virtual manifest carrying
+    /// `[dependencies]` is a Cargo error, and `workspace.dependencies` is an
+    /// enable only once a member writes `workspace = true` — and what the line
+    /// vector locks is DEPTH discrimination, so a predicate matching `metadata`
     /// anywhere in the key path is a false NO over a real edge.
     #[test]
     fn flags_a_production_dependency_named_metadata_at_every_kind_position() {
