@@ -232,10 +232,20 @@ fn submit_error_data(error: hylla_concept::handlers::SubmitConceptsError) -> rmc
         SubmitConceptsError::InvalidSourceNode { .. } => {
             caller_submit_error(message, "concept-source-invalid")
         }
+        // A storage refusal is the ONLY thing that tells the submitting agent
+        // what to do next — the working-clobber and CAS-drift refusals carry a
+        // `To proceed:` remedy tail. Dropping it for a constant is a silent cap
+        // on the operator surface (§1 NO SILENT CAPS). Safe to echo: the
+        // refusal text is built from node ids, scopes, snapshots and compiled
+        // remedy sentences; no declared env value reaches the storage layer.
+        // The code stays INTERNAL_ERROR — the agent cannot fix its own request.
+        SubmitConceptsError::Storage(_) => rmcp::ErrorData::internal_error(message, None),
+        // Corruption of the corpus's own lineage: nothing the caller can act
+        // on, and the detail names persisted identities the request never
+        // supplied, so it stays opaque.
         SubmitConceptsError::SenseRef(_)
         | SubmitConceptsError::Resolve(_)
-        | SubmitConceptsError::SelectedNodeMismatch { .. }
-        | SubmitConceptsError::Storage(_) => {
+        | SubmitConceptsError::SelectedNodeMismatch { .. } => {
             rmcp::ErrorData::internal_error("concept submission failed", None)
         }
     }
@@ -1356,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn submit_caller_faults_are_tagged_while_corruption_and_storage_stay_internal() {
+    fn submit_caller_faults_are_tagged_while_corruption_stays_opaque() {
         use hylla_concept::handlers::{ResolveSenseError, SubmitConceptsError};
 
         let artifact = artifact();
@@ -1453,15 +1463,71 @@ mod tests {
                 persisted: slug.clone(),
                 expected: hylla_concept::ConceptSlug::from_raw("secret-other"),
             },
-            SubmitConceptsError::Storage(hylla_storage::StorageError::NodeNotFound {
-                scope: Scope::Corpus,
-                id: sense_id.as_node_id().clone(),
-            }),
         ] {
             let wire = submit_error_data(error);
             assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
             assert_eq!(wire.message, "concept submission failed");
             assert!(wire.data.is_none());
+        }
+    }
+
+    /// The storage refusal is the only thing that tells the submitting agent
+    /// WHAT to do next, so a fixed literal here is a silent cap on the operator
+    /// surface. Fixture mirrors the real producer: `reject_working_clobber` in
+    /// `hylla-storage-libsql` builds `CasDrift.detail` as the clobber sentence
+    /// plus a `To proceed: {remedy}.` tail rendered from `ClobberRemedy`.
+    #[test]
+    fn storage_refusal_detail_reaches_the_wire_verbatim() {
+        use hylla_concept::handlers::SubmitConceptsError;
+
+        let sense_id = hylla_concept::ConceptSenseId::new(super::super::search::parse_node_id(
+            "__corpus__@concepts/closure",
+        ))
+        .unwrap();
+        let remedy = "resubmit this concept once the GDD session on the artifact has promoted or \
+                      been abandoned";
+        let refusal = hylla_storage::StorageError::CasDrift {
+            id: sense_id.as_node_id().clone(),
+            detail: format!(
+                "concept-submit would close a LIVE GDD working open row (version_start 1000001) \
+                 into the committed band — a committed apply must not clobber an in-flight edit \
+                 (advance_working/promote_working own the working band). To proceed: {remedy}."
+            ),
+        };
+        let rendered = refusal.to_string();
+        let wire = submit_error_data(SubmitConceptsError::Storage(refusal));
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        let carrier = wire_detail_text(&wire);
+        assert!(
+            carrier.contains(&rendered),
+            "storage refusal must reach the wire verbatim, got {carrier}"
+        );
+        assert!(
+            carrier.contains("To proceed:"),
+            "remedy tail lost: {carrier}"
+        );
+        assert!(carrier.contains(remedy), "remedy sentence lost: {carrier}");
+
+        let backend = hylla_storage::StorageError::Backend(Box::new(std::io::Error::other(
+            "wal segment truncated",
+        )));
+        let backend_rendered = backend.to_string();
+        let control = submit_error_data(SubmitConceptsError::Storage(backend));
+        assert_eq!(control.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        let control_carrier = wire_detail_text(&control);
+        assert!(
+            control_carrier.contains(&backend_rendered),
+            "plain backend refusal must also carry its rendered text, got {control_carrier}"
+        );
+    }
+
+    /// Reads the detail out of whichever half of the wire error carries it, so
+    /// the oracle asserts the agent CAN see the refusal rather than pinning
+    /// which field holds it.
+    fn wire_detail_text(wire: &rmcp::ErrorData) -> String {
+        match &wire.data {
+            Some(data) => format!("{} {data}", wire.message),
+            None => wire.message.to_string(),
         }
     }
 
