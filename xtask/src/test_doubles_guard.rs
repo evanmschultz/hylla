@@ -25,10 +25,18 @@
 //!   `flags_a_kind_named_dependency_key_under_the_production_table` and
 //!   `flags_a_dependency_named_for_the_dev_table`. The mirror is silent for the
 //!   same reason: under `[dev-dependencies]` a `dependencies` key names a dev
-//!   edge — `does_not_flag_a_dependency_named_for_the_production_table` and
+//!   edge — `does_not_flag_a_dependency_named_for_the_production_table`,
+//!   `does_not_flag_a_bare_dependency_named_for_the_production_table` and
 //!   `does_not_flag_a_dependencies_component_nested_under_a_dev_header`. What
-//!   is given up is a kind table nested in a VALUE beneath another kind, a
-//!   shape no manifest position produces.
+//!   is given up is a kind table nested in a VALUE beneath another kind:
+//!   `does_not_flag_a_dependencies_table_nested_in_a_dev_value_under_a_target_header`
+//!   locks that silence at its nearest reachable spelling.
+//!
+//! - A violation is labelled by the component that DECIDED, so the section a
+//!   reader is sent to exists in the manifest: the header's own spelling where
+//!   the header's kind won —
+//!   `labels_a_target_header_violation_with_the_headers_own_spelling` — and the
+//!   bare kind where a value path decided, `flags_a_nested_inline_dependencies_table`.
 //!
 //! - At most ONE violation per LINE: the report quotes the line, so a second
 //!   enabling array on it would only repeat the same text. A line enabling
@@ -299,8 +307,9 @@ fn parse_header(trimmed: &str) -> Option<Header> {
 /// The label names the component that DECIDED, so the section never contradicts
 /// the verdict: `at < header_len` exactly where the header's own kind won, and
 /// the bare kind is printed where a value path decided — the header spelling in
-/// `flags_a_kind_named_dependency_key_under_the_production_table`, the walked
-/// one in `flags_a_nested_inline_dependencies_table`.
+/// `labels_a_target_header_violation_with_the_headers_own_spelling`, whose header
+/// raw and bare kind DIFFER so the two arms are distinguishable, the walked one
+/// in `flags_a_nested_inline_dependencies_table`.
 fn production_section(header: Option<&Header>, key: Option<&[String]>) -> Option<String> {
     let mut parts: Vec<String> = header.map(|h| h.parts.clone()).unwrap_or_default();
     let header_len = parts.len();
@@ -655,9 +664,12 @@ mod tests {
         assert!(sweep(dir.path()).is_empty());
     }
 
-    /// The root manifest's `[workspace.dependencies]` is a production table:
-    /// members inherit it with `{ workspace = true }`, so an edge parked there
-    /// reaches every shipped binary.
+    /// The root manifest's `[workspace.dependencies]` is refused conservatively:
+    /// a member inheriting it with `{ workspace = true }` under `[dependencies]`
+    /// ships the feature, and the table itself cannot say which members do. A
+    /// DECLARED LIMIT rides on that: where every member inherits the edge only
+    /// under `[dev-dependencies]`, the refusal is a false NO, accepted rather
+    /// than resolved — the alternative is reading every member from here.
     #[test]
     fn flags_a_workspace_dependencies_entry_in_the_root_manifest() {
         let dir = tempfile::tempdir().unwrap();
@@ -1273,6 +1285,56 @@ mod tests {
             dir.path(),
             "hylla-fake",
             "[dev-dependencies]\ndependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// The same mirror without a resolvable spec: the bare shape under
+    /// `[dev-dependencies]` is a dev edge on a crate named `dependencies`, so it
+    /// is silent for the same reason the specced one is.
+    #[test]
+    fn does_not_flag_a_bare_dependency_named_for_the_production_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dev-dependencies]\ndependencies = { features = [\"test-doubles\"] }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// The label is the header's OWN spelling, not the bare kind it matched:
+    /// here the two differ, so a report naming `[dependencies]` would send a
+    /// reader to a table this manifest does not have.
+    #[test]
+    fn labels_a_target_header_violation_with_the_headers_own_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[target.'cfg(unix)'.dependencies]\ndev-dependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[target.'cfg(unix)'.dependencies]");
+    }
+
+    /// The given-up shape at its nearest reachable spelling: a `dependencies`
+    /// table inside the VALUE of a dev edge, under a header naming no kind, so
+    /// the value path alone decides. The outermost kind is the dev one and the
+    /// guard stays silent — a false NO the rule accepts rather than a verdict it
+    /// gets right.
+    #[test]
+    fn does_not_flag_a_dependencies_table_nested_in_a_dev_value_under_a_target_header() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[target.'cfg(unix)']\ndev-dependencies = { dependencies = { b = { features = [\"test-doubles\"] } } }\n",
         );
 
         assert!(sweep(dir.path()).is_empty());
