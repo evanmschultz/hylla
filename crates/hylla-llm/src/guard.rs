@@ -157,18 +157,14 @@ where
         }
     }
 
+    let budget = config.batch.max_batch_tokens.get();
     let plan = plan_batches(&counts, config.batch);
-    report_partition(
-        embedder,
-        &plan,
-        &counts,
-        config.batch.max_batch_tokens.get(),
-    );
+    report_partition(embedder, &plan, &counts, budget);
 
     for range in plan {
         // Serial by construction: each sub-batch reborrows `out`, so the next
         // request cannot start until this one has recorded its slots.
-        embed_bisect(embedder, sendable[range].to_vec(), cap, &mut out).await?;
+        embed_bisect(embedder, sendable[range].to_vec(), cap, budget, &mut out).await?;
     }
 
     // Every index is filled: pre-flight set the over-cap slots, `embed_bisect`
@@ -219,10 +215,14 @@ fn report_partition(embedder: &dyn Embedder, plan: &BatchPlan, counts: &[usize],
 /// inside `Send` futures (the async MCP `#[tool]` path via
 /// `hylla_link_corpus`), so a non-`Send` recursion future would poison the
 /// whole call chain. `Embedder: Send + Sync`, so the async block is `Send`.
+///
+/// `budget` is the DECLARED aggregate bound, carried only so a provider
+/// rejection of the request AS A WHOLE can name the declaration that was wrong.
 fn embed_bisect<'a>(
     embedder: &'a dyn Embedder,
     mut batch: Vec<(usize, &'a str)>,
     cap: usize,
+    budget: usize,
     out: &'a mut Vec<Option<EmbedOutcome>>,
 ) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
     Box::pin(async move {
@@ -245,6 +245,20 @@ fn embed_bisect<'a>(
                 }
                 Ok(())
             }
+            Err(e) if classify_length_fault(&e) == Some(LengthFault::Aggregate) => {
+                // Batch-fatal on purpose: the request as a whole was refused, so
+                // no input here is over-cap and marking one `TooLong` would flag
+                // an innocent node. The declaration is what is wrong, so name the
+                // budget loudly and let the provider's own body propagate.
+                tracing::error!(
+                    budget,
+                    items = batch.len(),
+                    model = embedder.model_id(),
+                    basis = "aggregate_request_cap",
+                    "provider refused the whole request against its per-request token cap: declared batch budget is wrong or stale (§6.3.2, §1.1.22 NO SILENT CAPS)"
+                );
+                Err(e)
+            }
             Err(e) if is_length_error(&e) => {
                 if batch.len() == 1 {
                     let (orig, _text) = batch[0];
@@ -264,8 +278,8 @@ fn embed_bisect<'a>(
                 let mid = batch.len() / 2;
                 let right = batch.split_off(mid);
                 let left = batch;
-                embed_bisect(embedder, left, cap, out).await?;
-                embed_bisect(embedder, right, cap, out).await
+                embed_bisect(embedder, left, cap, budget, out).await?;
+                embed_bisect(embedder, right, cap, budget, out).await
             }
             // Non-length fault (transport, other status, decode) is batch-fatal.
             Err(e) => Err(e),
@@ -291,10 +305,36 @@ struct ProviderErrorBody {
     message: Option<String>,
 }
 
+/// Which length bound a provider rejection blames. The two are NOT
+/// interchangeable: a per-ITEM rejection names one offending input and is
+/// recoverable by bisecting to a singleton `TooLong` slot, while an AGGREGATE
+/// rejection blames the request AS A WHOLE and names no input at all. Lowering
+/// an aggregate fault into a per-item slot would flag an innocent, under-cap
+/// node as rejected, so the discriminant exists to keep that impossible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LengthFault {
+    /// One input exceeds the model's per-input cap.
+    Item,
+    /// The request's summed tokens exceed the provider's per-request cap — the
+    /// declared aggregate budget is wrong or stale, not any single input.
+    Aggregate,
+}
+
 /// Structured `error.code` values that authoritatively mean INPUT length
 /// (not output/`max_tokens`). Extend as providers are verified against real
 /// captured bodies — never guess.
 const LENGTH_CODES: [&str; 1] = ["context_length_exceeded"];
+
+/// True iff `text` blames the WHOLE request against a per-request token cap.
+/// Markers are quoted from the EB-P1 capture of the real OpenRouter-relayed
+/// rejection (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. That body
+/// nests the upstream JSON as a STRING and carries an integer outer `code`, so
+/// the typed envelope cannot parse it and the raw text is the only signal.
+fn marks_aggregate_request(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    const MARKERS: [&str; 2] = ["max_tokens_per_request", "tokens per request"];
+    MARKERS.iter().any(|m| t.contains(m))
+}
 
 /// True iff `text` carries an INPUT-length marker. Deliberately input-specific:
 /// bare `"too long"` / `"reduce the length"` are EXCLUDED because they also
@@ -313,31 +353,48 @@ fn marks_input_length(text: &str) -> bool {
     MARKERS.iter().any(|m| t.contains(m))
 }
 
-/// True iff `err` is a provider rejection attributable to INPUT length — a
-/// 400/413 whose structured `error.code` is a known length code OR (absent a
-/// code) whose message carries an input-length marker. Matched against real
-/// OpenAI `invalid_request_error` bodies (see `tests/fixtures`); the env-gated
-/// live test asserts the real provider path end-to-end.
-fn is_length_error(err: &LlmError) -> bool {
+/// Classifies a provider rejection by which length bound it blames, or `None`
+/// when length is not the cause. A 400/413 whose structured `error.code` is a
+/// known length code, or (absent a code) whose message carries an input-length
+/// marker, is [`LengthFault::Item`]. Matched against real OpenAI
+/// `invalid_request_error` bodies (see `tests/fixtures`); the env-gated live
+/// test asserts the real provider path end-to-end.
+///
+/// The aggregate test runs FIRST and on the RAW body: the captured relayed
+/// rejection nests the upstream JSON as a string, so no field lookup reaches it,
+/// and deciding aggregate before item is what stops an aggregate fault ever
+/// reaching the per-item arm.
+fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     let LlmError::Status { status, body } = err else {
-        return false;
+        return None;
     };
     if *status != 400 && *status != 413 {
-        return false;
+        return None;
+    }
+    if marks_aggregate_request(body) {
+        return Some(LengthFault::Aggregate);
     }
     // Structured envelope: trust the typed code; else classify on its message.
     if let Ok(pe) = serde_json::from_str::<ProviderError>(body) {
         if let Some(code) = pe.error.code.as_deref()
             && LENGTH_CODES.contains(&code)
         {
-            return true;
+            return Some(LengthFault::Item);
         }
         if let Some(msg) = pe.error.message.as_deref() {
-            return marks_input_length(msg);
+            return marks_input_length(msg).then_some(LengthFault::Item);
         }
     }
     // Non-JSON / non-enveloped body (some gateways): last-resort marker scan.
-    marks_input_length(body)
+    marks_input_length(body).then_some(LengthFault::Item)
+}
+
+/// True iff `err` is a provider rejection attributable to a single over-length
+/// INPUT — the only class the bisect may act on. An aggregate rejection is
+/// excluded HERE, at the gate, so the recursion that ends in a `TooLong` slot
+/// can never be entered by a fault that blames no particular input.
+fn is_length_error(err: &LlmError) -> bool {
+    classify_length_fault(err) == Some(LengthFault::Item)
 }
 
 #[cfg(test)]
@@ -608,6 +665,67 @@ mod tests {
 
         // Transport faults are never length.
         assert!(!is_length_error(&LlmError::Transport("refused".into())));
+    }
+
+    /// Verbatim provider 400 body from `docs/evidence/EB_P1_CAPTURE.txt:237` —
+    /// the aggregate per-request refusal, relayed by OpenRouter with the
+    /// upstream JSON nested as a string and an INTEGER outer `code`.
+    const EB_P1_AGGREGATE_400_BODY: &str = r#"{"error":{"message":"HTTP 400: {\n    \"error\": {\n        \"message\": \"Requested 8359489 tokens, max 300000 tokens per request\",\n        \"type\": \"max_tokens_per_request\",\n        \"param\": null,\n        \"code\": \"max_tokens_per_request\"\n    }\n}\n","code":400}}"#;
+
+    #[test]
+    fn captured_aggregate_400_classifies_aggregate_while_per_item_body_stays_item() {
+        let aggregate = LlmError::Status {
+            status: 400,
+            body: EB_P1_AGGREGATE_400_BODY.to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&aggregate),
+            Some(LengthFault::Aggregate),
+            "captured per-request refusal must classify as an aggregate fault"
+        );
+        assert!(
+            !is_length_error(&aggregate),
+            "an aggregate fault must never open the per-item bisect"
+        );
+
+        // Control: a genuine per-item over-length body still classifies Item, so
+        // the aggregate arm did not simply swallow every length rejection.
+        let per_item = LlmError::Status {
+            status: 400,
+            body: include_str!("../tests/fixtures/openai_input_too_long_400.json").to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&per_item),
+            Some(LengthFault::Item),
+            "real per-input over-length body must still classify as per-item"
+        );
+        assert!(is_length_error(&per_item));
+    }
+
+    #[tokio::test]
+    async fn captured_aggregate_400_is_batch_fatal_and_marks_no_input_too_long() {
+        let base_url =
+            spawn_repeating_fixture_server(400, EB_P1_AGGREGATE_400_BODY.as_bytes().to_vec());
+        let adapter = OpenAiCompat::new(base_url, "text-embedding-3-small");
+        let cfg = GuardConfig {
+            max_input_tokens: 1_000_000,
+            margin: 0,
+            batch: one_request_limits(),
+        };
+        let inputs = ["alpha", "beta", "gamma"];
+        let err = guard_embed(&adapter, &inputs, &cfg, |_| 0)
+            .await
+            .expect_err("an aggregate refusal is batch-fatal, never a per-item outcome");
+        match err {
+            LlmError::Status { status, body } => {
+                assert_eq!(status, 400);
+                assert!(
+                    body.contains("max 300000 tokens per request"),
+                    "the provider's own body must propagate verbatim, got {body}"
+                );
+            }
+            other => panic!("expected the provider status to propagate, got {other:?}"),
+        }
     }
 
     #[tokio::test]
