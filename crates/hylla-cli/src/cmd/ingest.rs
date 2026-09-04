@@ -258,9 +258,10 @@ pub async fn run(
 
     let doc_loader = resolve_doc_loader(config_path)?;
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
-    // The SHARED resolver every other host calls, against the SAME cascade the
-    // corpus width came from — so `hylla ingest` cannot answer a declaration
-    // question differently from `serve`, the devserver or Tauri.
+    // A PRESENT declaration resolves through the SHARED
+    // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
+    // width came from — the identical call `serve` makes at serve.rs:145, so
+    // the two surfaces cannot disagree about a declaration that is there.
     //
     // ABSENCE STAYS THE PIPELINE GUARD'S CALL, unlike `serve`, which refuses a
     // widthless corpus outright: a long-lived server must hold a runtime for
@@ -269,8 +270,12 @@ pub async fn run(
     // content. Refusing here would reject a contentless ingest the guard
     // legitimately permits; deferring keeps the eligible-node-count reject
     // (`IngestError::MissingEmbeddingDeclaration`) as the single enforcement
-    // point. Anything wrong with a PRESENT declaration still fails loud here,
-    // before a byte is written.
+    // point. What the resolve itself checks — route, declared width, width
+    // match against the corpus, key env var set, embedder build, guard deps
+    // (content_runtime.rs:305-353) — fails loud here, before any graph row is
+    // written, though the corpus file and its schema already exist by then
+    // (common.rs:285-321, run at :246). An unreachable `base_url` or a wire
+    // model the provider rejects surfaces only at request time, mid-ingest.
     let pipeline = match embedding_dim.as_ref() {
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
