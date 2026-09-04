@@ -43,6 +43,11 @@
       "ts": "2026-09-04T01:41:16Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (69/69 exit 0; 29 swept = 29 tracked; attachment ABSENT), self-landed and checked. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:46:07Z",
+      "author": "orchestrator",
+      "body": "RATIFIED both lenses SUPPORTED. Three MINORs routed to a follow-up droplet MV-R1d (dep-side prefix false positive; ls-files basename filter; submodule/force-tracked edge) -- queued, not minted yet; the guard is live in both gates."
     }
   ],
   "outcome": {

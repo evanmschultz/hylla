@@ -1,0 +1,39 @@
+{
+  "id": "D25-S8-SETTINGS-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-S8-SETTINGS build-QA falsification",
+  "objective": "Grade D25-S8-SETTINGS (section-8 sweep + four-case scope claims across harness.rs, lib.rs, migrate.rs; committed 2afd371e) against its four acceptance clauses. Falsification ranges over the WHOLE three files for surviving narrative under spellings the oracle's marker list misses, for any rewritten sentence naming fewer or more refusals than the bytes perform, and for any new universal without a fixture.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-S8-SETTINGS"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-settings/src/migrate.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the record's oracle rg (expect only the 12 timestamp-literal survivors); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-S8-SETTINGS",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
