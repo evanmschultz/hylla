@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ECR-38 build-QA proof",
   "objective": "Grade ECR-38 against its record: the shared-module extraction, the ranging rg, the control's reach, preserved semantics per copy. Proof runs the suite (one Playwright agent at a time); falsification grades by reading plus check-types and pnpm lint and executes nothing on the port.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-38"

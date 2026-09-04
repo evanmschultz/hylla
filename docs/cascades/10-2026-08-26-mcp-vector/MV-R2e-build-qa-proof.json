@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "MV-R2e build-QA proof",
   "objective": "Grade MV-R2e: named-set membership observable; cfg-gated clause 3 over six paths; untouched clauses and e1 byte-identical; twins re-quoted.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R2e"

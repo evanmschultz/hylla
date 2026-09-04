@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "MV-R1d build-QA falsification",
   "objective": "Grade MV-R1d: path/git/package suffix false positives silent, forwarding shapes still caught, ls-files basename predicate equal to the walk.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1d"

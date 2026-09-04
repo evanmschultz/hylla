@@ -46,6 +46,11 @@
       "ts": "2026-09-04T01:55:33Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (3/3; 1 MINOR routed-inventory omission; attachment ABSENT), self-landed and checked. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T02:02:15Z",
+      "author": "orchestrator",
+      "body": "SPLIT: falsification REFUTED (3 MAJOR). Work KEPT (commit 6acb4af6). Successor D25-A2j minted with the six paths and an oracle that ranges over the section-symbol cite form. Sixth prose round on this subsystem: A2j's rule is delete the guarantee clause, do not reword it."
     }
   ],
   "outcome": {

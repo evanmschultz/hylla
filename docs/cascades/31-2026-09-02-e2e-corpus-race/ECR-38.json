@@ -7,7 +7,7 @@
   "lens": null,
   "title": "one shared console and page-error collector, controlled by the positive control that every spec inherits",
   "objective": "SUCCESSOR TO ECR-POSCTL-CONSOLE (split; see its last orchestrator comment and its falsification twin's evidence, byte-verified). The seven named collectors and the inline copies are independent definitions, so the landed control (app/tests/e2e/console-errors.spec.ts) controls only itself. Extract ONE shared module app/tests/e2e/console-collectors.ts (NEW) exporting collectConsoleErrors(page) and collectPageErrors(page) with the exact semantics the copies share (RE-DERIVE each copy: type filter, attachment timing, return shape); repoint EVERY copy -- trust.spec.ts:82, settings-prompts.spec.ts:129, settings-harness.spec.ts:133, graph.spec.ts:90 (+:114,:272 inline), search.spec.ts:66, settings-models.spec.ts:538/:551, graph-nav-breakpoints.spec.ts:118,179,244, graph-scale.spec.ts:1361,1686,1764, graph-data.spec.ts:77, kanban.spec.ts:90,170 (rg -n 'page\\.on\\(\"(console|pageerror)\"' app/tests/e2e is the ranging enumeration; every hit outside the module is either repointed or named in the report with why) -- deleting the local copies; make console-errors.spec.ts import the shared helpers so its RED now reaches every consumer. Fix its docstring so it claims only what it controls (the shared module), delete the section-8 guard restatement at :11, add test.skip for non-owning projects (the suite convention, e.g. graph.spec.ts:154). Where a copy's semantics differ (a different type filter, a pre-navigation attach), preserve the difference as a named option on the shared helper, never silently unify. Report the attachment PRESENT/ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-POSCTL-CONSOLE",
@@ -49,6 +49,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T02:02:15Z",
+      "author": "orchestrator",
+      "body": "RANGING SURVIVORS outside paths, minted as ECR-40: graph-canvas.spec.ts (7 collector pairs), artifacts.spec.ts, smoke.spec.ts, trust-gate.spec.ts (1 each) still hold private page.on collectors the shared control cannot see."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: NEW app/tests/e2e/console-collectors.ts 75/0 exporting collectConsoleErrors, collectPageErrors, collectBrowserErrors; eleven specs repointed (numstat console-errors 16/25, graph-data 2/5, graph-nav-breakpoints 7/18, graph-scale 7/18, graph 5/22, kanban 3/7, search 10/19, settings-harness 4/13, settings-models 3/10, settings-prompts 6/15, trust 5/14) plus settled-summary.spec.ts 1/0 LEDGER row console-collectors.ts not-readiness (outside paths, authorized in the brief because the ledger is total over the directory). Full suite three projects run 2: 167 passed 70 skipped 0 failed exit 0; run 1 had 2 failures (graph-canvas.spec.ts:343 untouched by this droplet, graph.spec.ts:138) both mouse.move/evaluate timeouts under desktop contention, both green in isolation 21 passed 18 skipped exit 0 -- REPORTED, not attributed. Falsifier executed: isConsoleError 'error'->'erro' turns console-errors.spec.ts RED by name (Expected HYLLA_POSCTL_CONSOLE_ERROR_9f21, received []), restored 1 passed 2 skipped. pnpm check-types 0, pnpm lint 0 (pre-existing kanban warning). Evidence docs/evidence/ECR38_{DIFF,SUITE,PAIR,SUITE2,COUNTS,FALSIFIER,RESTORE,NUMSTAT,BASELINE}.txt. Attachment PRESENT (headed) and REFUSED."
+    ],
+    "ts": "2026-09-04T02:02:15Z"
+  }
 }

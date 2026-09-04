@@ -1,0 +1,35 @@
+{
+  "id": "CW-N37-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for CW-N37",
+  "objective": "Grade the shipped bytes of CW-N37 against its own acceptance. The oracle is a mutant on regen_twins.py:72 that a QA persona cannot execute; grade by re-deriving the trace from the fixture and the assertion, label derivation as derivation, and execute node_test.py at HEAD for the count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N37"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CW-N37's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a STALE falsification twin whose refreshed objective is not graded by name, or a _regen_const that still returns the first of several assignments."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N37",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

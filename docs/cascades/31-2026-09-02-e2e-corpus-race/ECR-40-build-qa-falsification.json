@@ -1,0 +1,35 @@
+{
+  "id": "ECR-40-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for ECR-40",
+  "objective": "Grade the shipped bytes of ECR-40 against its own acceptance: the ranging oracle over app/tests/e2e, the unchanged assertion semantics per site, and the suite counts.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-40"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-40's acceptance is met by the shipped code. REFUTING OBSERVATION: a surviving private collector, a changed assertion, or a suite count that moved without being named."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-40",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

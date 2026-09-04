@@ -1,0 +1,35 @@
+{
+  "id": "D25-A2j-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-A2j",
+  "objective": "Grade the shipped bytes of D25-A2j against its own acceptance. Range the universal-word sweep over the WHOLE of each of the six files, not the hunks; re-derive every cite against SPEC.md's lettered sections.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2j"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-A2j's acceptance is met by the shipped bytes. REFUTING OBSERVATION: one unscoped universal, one numbered SPEC cite, or one changed production line in the six files."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

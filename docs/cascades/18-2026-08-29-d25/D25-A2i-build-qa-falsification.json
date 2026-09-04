@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "D25-A2i build-QA falsification",
   "objective": "Grade D25-A2i over the WHOLE of its five files: unscoped universals about bounds/budgets/reentry/ledgers; misattributed admit() comparisons; dangling SPEC or unit-id narrative.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-A2i"
@@ -37,5 +37,11 @@
   "target_id": "D25-A2i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS declared (Sol usage-limited; node not RISKY). Attachment ABSENT. Executed nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped exit 0; oracle exit 1; prose-only filter empty. REFUTED 3 MAJOR 3 MINOR, byte-verified by orchestrator: (M1) crates/hylla-workflow/src/lib.rs:33-34 the droplet rewrote a modal into the indicative 'process recovers rather than resetting to depth 0' -- no production site constructs, serializes or reads a SpawnLineage (definition lineage.rs:28, re-export lib.rs:75, EngineError docstring, two cfg(test) uses), so the recovery is UNENFORCED AT HEAD as the sibling model.rs:219 says. (M2) crates/hylla-audit/src/model.rs:220-222 'admit compares artifact_id, branch, snapshot and definition_ancestry only, never this field' -- admission.rs:235-276 matches AdmissionLineage exhaustively first (Ambiguous -> AmbiguousLineage :273-275 having compared none of the four; capability_hash compared by the WHERE at hylla-audit lib.rs:880; AncestryNotDecodable :256 decides on shape); conclusion true, quantifier false. (M3) the node oracle regex cannot see the section-symbol cite form: SPEC.md is 776 lines with lettered sections A-M and rg -c '14\\.5|1\\.1\\.22|1\\.1\\.28|1\\.1\\.31|1\\.1\\.30' SPEC.md exits 1, while migrate.rs:31 (SPEC 14.5 FROZEN), workflow lib.rs:14 (an EDITED line), audit lib.rs:1/:20/:76/:693/:1297, model.rs:1/:293/:321 and engine.rs:300/:346/:1239 still cite numbered sections -- A2i's own evidence line 'dangling SPEC 14.x cites removed' is byte-false for migrate.rs:31. MINOR: lineage.rs:41-43 and migrate.rs:149-150 'Appended EXACTLY ONCE per workflow ADMISSION' with no append site (sole writer mint_root_admission admission.rs:65-66 writes a one-element array); lineage.rs:77 test identifier no_numeric_bound_is_applied_to_depth keeps the unscoped universal (serde rejects depth 4294967296 at the boundary the test drives); migrate.rs:37 'contribution %' contradicts model.rs:185-186 fraction in [0,1] and the CHECK at migrate.rs:113. SURVIVED: chain ids uncompared repo-wide (54 hits, no production comparer); no reentry rule (admit admits on membership); DL-171 attribution; DDL declares no CHECK/DEFAULT."
+    ],
+    "ts": "2026-09-04T02:02:15Z"
+  }
 }
