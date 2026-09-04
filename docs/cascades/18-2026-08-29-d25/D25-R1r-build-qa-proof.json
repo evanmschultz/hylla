@@ -32,5 +32,36 @@
   "target_id": "D25-R1r",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T20:05:00Z",
+      "by": "D25-R1r-build-qa-proof",
+      "basis": "re-derived from git show cdfb5b55 numstat and hunk headers: prod hunk retry.rs 72-113 region +24/-7 plus session.rs +3/-3 = 27 prod added lines, one prod symbol query_first_row_with_lock_retry, two prod files; the three remaining hunks land inside mod tests, 102 added test lines against the planner 30/50",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 27,
+        "test_loc": 102,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 27
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 102
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

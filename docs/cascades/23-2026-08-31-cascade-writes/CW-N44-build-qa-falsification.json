@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N44",
   "objective": "Grade the deletions and whether every surviving sentence in the touched spans is true of its referent at HEAD; a still-false sentence is a refutation, a missing sentence is not.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N44"
