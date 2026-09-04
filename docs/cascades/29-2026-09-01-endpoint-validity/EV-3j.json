@@ -1,0 +1,42 @@
+{
+  "id": "EV-3j",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "imports and concept-group pins are locked by fixtures whose node and edge windows move independently",
+  "objective": "SUCCESSOR TO EV-3f, minted from its falsification (kept work). In every fixture in crates/hylla-search/src/imports.rs and crates/hylla-search/src/analytics/concept_group.rs the endpoint NODE window co-moves with its EDGE window, so three pin bypasses (imports.rs hydration snapshot to None; concept_group.rs member edge stream at HEAD; imports.rs EdgeQuery snapshot to None) leave all 80 tests GREEN, while the docstring at imports.rs ~:39-45 states pin-honoring hydration as settled. Concrete wrong answers the missing lock permits: a rename (band-1 row 'glamour' closed at band 2, 'glamour2' opened) read At(committed(1)) under HEAD hydration returns EMPTY; an expresses edge CLOSED before the pin whose source node stays open is counted as a member. THIS DROPLET IS TEST-ONLY plus one docstring repair: decouple the two axes in the existing three-arm fixtures. Also remove the unit-reference narrative at imports.rs ~:38, ~:43, ~:415 (G14-B1, G14-B3) per HYLLA.md section 8 while touching the file. Re-derive every line number.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-search/src/imports.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ORACLE 1 (imports): a named test opens an imports edge at band 2 between endpoints open from band 1, plus a rename fixture (endpoint row closed at band 2 with a renamed successor row opened), and asserts imports_find At(committed(1)) returns the band-1 endpoint under its band-1 NAME and does not return the band-2 edge. REFUTING OBSERVATION, executed as a falsifier by the builder: setting the hydration snapshot (imports.rs ~:155) or the EdgeQuery snapshot (~:77) to None leaves this test GREEN.",
+    "ORACLE 2 (concept_group): a named test closes an expresses edge at band 2 whose source node stays OPEN and asserts get_concept_group At(committed(2)) does not list that node as a member while At(committed(1)) does. REFUTING OBSERVATION, executed: streaming the member edges at HEAD (concept_group.rs ~:131 member_at to None) leaves this test GREEN.",
+    "GUARDS: the three existing three-arm tests stay unmodified and green; imports.rs ~:38/~:43/~:415 no longer carry unit-reference narrative and the ~:39-45 docstring names the locking test in-sentence; no production logic changes (git diff over non-doc production lines is empty); search suite 80 -> 82; clippy, fmt clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 120,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search --no-fail-fast (80 -> 82); cargo clippy -p hylla-search --all-targets -- -D warnings; cargo fmt --all -- --check. FALSIFIERS, RUN AND OBSERVE RED, restore after each: (a) imports.rs hydration snapshot Some(at) -> None; (b) imports.rs EdgeQuery snapshot -> None; (c) concept_group.rs member edge stream snapshot -> None. Each must turn exactly its oracle RED. SERIALIZER: hylla-search suite; after MD-27e's twins if MD-27e is in flight (search depends on storage-libsql)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
