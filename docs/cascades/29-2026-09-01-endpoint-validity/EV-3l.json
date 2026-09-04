@@ -43,5 +43,28 @@
       "ORACLE MET, orchestrator re-verified (search 84/84, 83 -> 84; clippy 0; fmt 0; workspace check --exclude hylla-ingest clean - hylla-ingest carries sibling WIP (T0-D2-e3c) and does not depend on search; numstat imports.rs 169/10, keyword.rs 3/3; section 8 filter empty). PRE-FIX WRONG OUTPUT observed 3/3 deterministic: under AtOrBefore(committed(2)) both edge rows hydrated to the band-1 spelling, so the band-2 edge was answered under the band-1 package name carrying the band-1 importer row - the unspecified-pick class, seen as a stale-row pick. Production: private fn endpoint_pin(caller, edge) (imports.rs ~:164-174) maps None | At(_) to the caller's predicate byte-identically and the four inequality variants to At(edge.version.version_start); exhaustive match with no wildcard so a new SnapshotPredicate variant fails to compile; imports_find ~:92-104 hydrates both endpoints with that pin; hydrate_endpoint unchanged. Field name re-derived at hylla-model snapshot.rs ~:203-208 (version_start; the DL-219 snapshot_start spelling has not landed in the model). Oracle imports_find_under_an_inequality_pin_hydrates_each_edge_at_its_own_start (~:641-747): AtOrBefore(committed(2)) yields the band-1 edge as (early.rs, code.File) under glamour and the band-2 edge as (early2.rs, code.Module) under glamour2; Before(committed(2)) yields only the band-1 hit. FALSIFIER (inequalities mapped back to the caller's predicate) RED 3/3 runs, sole failure the oracle; restored. Docstring ~:32-70 states the per-shape rule and names the test; keyword.rs G14-B1 narrative removed. Attachment PRESENT, REFUSED; no denied calls."
     ],
     "ts": "2026-09-04T22:38:46Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T22:45:19Z",
+      "by": "build-qa-proof",
+      "basis": "build-qa-proof re-derived from 5ea61a64 numstat 169/10 + 3/3: one private fn endpoint_pin (~17 prod lines incl. docstring), ~112 test lines; planner 1/25/70/2",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 17,
+        "test_loc": 112,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 17
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 112
+        }
+      }
+    }
+  ]
 }
