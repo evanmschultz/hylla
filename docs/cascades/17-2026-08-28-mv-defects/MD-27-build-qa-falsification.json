@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-27",
   "objective": "Grade whether the stranded-working-rows refusal renders both remedies (commit or abandon the GDD session, then re-ingest) with no auto-clean implied, locked on the rendered error.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-27"
@@ -31,5 +31,22 @@
   "target_id": "MD-27",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol/codex usage-limited; MD-27 not RISKY). Suite re-run by me: cargo nextest run -p hylla-storage-libsql --no-fail-fast, CARGO_TARGET_DIR=/private/tmp/hylla-gate: Summary [1.499s] 416 tests run: 416 passed, 0 skipped.",
+      "MAJOR, attack line b: the remedy clause is emitted UNCONDITIONALLY from the single format! at apply.rs:691-697, and reject_working_clobber has EIGHT call sites (apply.rs:1770 evict, :2109 evict incident edge, :2393 structural CAS, :2573 enrichment submit CAS, :2668 enrichment submit CAS child, :3482 committed node apply, :3564 committed edge apply). Three of those are NOT ingest. For :2573/:2668 the caller is an enrichment agent on hylla_submit_summary and the remedy is re-request context and re-submit, never re-ingest. For :2393 the production caller is hylla-gdd/src/reingest.rs:330 cas_expectation feeding the GDD graph leg, so the message tells the very session performing the edit to abandon the GDD session and re-ingest, which is self-referential and wrong. That text reaches an agent verbatim through hylla-mcp/src/tools/gdd.rs:1265, the fall-through arm other => internal_error(other.to_string(), None). DL-232 scoped the remedy to an INGEST refusal; the fix widened it to every clobber caller without scoping.",
+      "MAJOR, false-guarantee docstring: the added rustdoc at apply.rs:683-686 asserts, without qualification, that the detail states BOTH remedies because only a human can choose. That is true for the ingest kinds and FALSE as guidance for the three non-ingest kinds above, and it is the docstring a future reader consults instead of re-deriving the call sites.",
+      "MINOR, attack line a on the MCP ingest surface: hylla-mcp/src/tools/ingest.rs:130-135 classifies every ingest failure except IngestPayloadVersionUnsupported as internal_error, and that file's own docstring at :108-115 states internal_error means clients render it opaquely, which would swallow the refusal's pasteable remedy, the one thing the operator needs. So the new remedy text is carried but may not be surfaced on that route. Pre-existing classification, not introduced by MD-27, but acceptance clause 1 is unqualified about reaching the operator.",
+      "MINOR: the test docstring at apply.rs:7765-7766 claims the rendered error is the only text an operator ever sees. hylla-mcp/src/tools/enrich.rs:397-403 DROPS the detail entirely on the enrichment route, returning rejected_tag_only with the fixed SUBMISSION_RETRYABLE_REFUSAL and tag retryable, so on that surface no operator ever sees the rendered text at all.",
+      "MINOR, HYLLA.md section 8: apply.rs:684-685 first clause, the detail states BOTH remedies dash commit the session or abandon it, then re-ingest, is a verbatim restatement of the string literal three lines below at :694-695. Only the because-clause is WHY. Duplicated message text is a drift surface.",
+      "MINOR, oracle strength: apply.rs:7796-7802 asserts three INDEPENDENT contains needles, so ordering and connectives are unlocked. A mutant rendering commit the GDD session abandon it then re-ingest, with the comma and the or deleted, still passes. Deleting any single remedy word does redden it, so the droplet bar is met.",
+      "SURVIVES, attack line a on the CLI: detail preserved end to end. LibsqlError::CasDrift Display at hylla-storage-libsql/src/lib.rs:512 interpolates detail; the From at lib.rs:755-757 preserves id and detail into StorageError::CasDrift, whose Display at hylla-storage/src/error.rs:305 is the byte-identical format string; hylla-ingest/src/pipeline.rs:214 apply changeset {0} and :229 apply ingest checkpoint candidate {0} interpolate the source; hylla-cli/src/main.rs:40 renders the anyhow chain with {err:#}.",
+      "SURVIVES, attack line c: one format! site serves all eight call sites, so the remedy suffix is identical across every kind and the test eviction route at apply.rs:1770 is representative of the string, not of one of two shapes.",
+      "SURVIVES, attack line d: the test asserts on LibsqlError::to_string(), and StorageError::CasDrift Display is the identical format string with both fields preserved by the From, so adapter and port render the same text. Weak point noted, not a finding: the lock lives only in the adapter crate; hylla-test-support/src/contract.rs has no port-level remedy assertion.",
+      "SURVIVES, attack line e: rg over crates/ for abandon it, commit the GDD session, then re-ingest returns only apply.rs:684, :695, :7797 plus unrelated prose at hylla-storage/src/traits.rs:404, hylla-storage-libsql/src/reconcile.rs:863, hylla-mcp/src/tools/gdd.rs:2203. No pre-existing test contained any needle, so the new test is not redundant and no neighbour supplies a false substring match.",
+      "Auto-mode / bypass-permissions / bare shell-I/O attachment: ABSENT from my envelope. No shell reads or shell writes of source were used; Read and rg only, no git mutation, no cd, no sed/awk/tee/redirect, no python3 -c in any spelling."
+    ],
+    "ts": "2026-09-04T21:05:00Z"
+  }
 }

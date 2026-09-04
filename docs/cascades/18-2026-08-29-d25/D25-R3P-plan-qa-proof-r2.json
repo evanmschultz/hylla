@@ -1,0 +1,31 @@
+{
+  "id": "D25-R3P-plan-qa-proof-r2",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "plan-proof round 2 on the tool-inventory decomposition",
+  "objective": "Byte-verify the round-2 decomposition D25-PIN1..PIN7: every cited path, symbol, line and DL anchor resolves; each droplet is one seam with one named oracle, non-empty acceptance and validation_plan; the serial chain and the PIN6 command collision are as stated; check_nodes.py over the directory reports no FAIL naming a PIN node except the declared D25-AUD collisions.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R3P",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

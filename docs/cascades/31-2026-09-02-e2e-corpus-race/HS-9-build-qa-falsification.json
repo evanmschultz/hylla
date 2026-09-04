@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for HS-9",
   "objective": "Grade whether the query executor's docstring is true of every production caller at HEAD.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "HS-9"
@@ -31,5 +31,17 @@
   "target_id": "HS-9",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MAJOR, flag (a) false sentence. retry.rs:95-97 says trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock 'runs a caller's whole path against a real held lock', offered as the execution that settles which caller can reach a held lock HERE. That test CANNOT reach this executor. retry.rs:365 calls hold_write_lock_forever, so every statement contends for the whole run; trust_acquire_first_write's first budgeted statement is the TOFU bind execute_with_lock_retry at trust.rs:424, whose .await? at :434 propagates LockRetryExhausted out of the RESERVE_ACQUIRE_MAX_ATTEMPTS loop before the query_first_row_with_lock_retry call at trust.rs:456 is ever evaluated; :456 is guarded by bound != 1 AND bumped != 1 and both budgets exhaust first. The test's own assertion attempts == LOCK_RETRY_MAX_ATTEMPTS is satisfied by ONE exhausted budget, i.e. :424's. It runs the caller's ENTRY, never the whole path, and exercises execute_with_lock_retry rather than this executor. Failure scenario: an editor changing this executor's held-lock classification looks for the reds the docstring names, believes coverage is two tests, and may delete or weaken query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update as redundant with the trust test; that leaves this executor's held-lock behaviour with zero firing oracle and nothing goes red.",
+      "MAJOR, flag (b) declared-residual honesty. HS-9's own outcome evidence states the trust test is 'deliberately NOT claimed to reach this executor', but that residual exists ONLY in the cascade record: retry.rs:90-97 carries no such caveat, and its framing ('an argument about which caller can reach a held lock goes stale... Execution settles it instead:') asserts the opposite to a reader of the bytes. Per the successor's whole premise, the docstring is the artifact a reviewer reads; the honest scope must be IN it, e.g. append that the trust test contends the caller's shared cap at trust.rs:424 and does not itself reach this executor. OWED NON-WRITABLE FIELD EDIT belongs to a repair droplet, not to HS-9's record.",
+      "MINOR, flag (a). retry.rs:87-88 'each caller issues a statement keyed on a primary key' is a surviving universal over the rg caller set, unscoped to production. rg query_first_row_with_lock_retry crates/hylla-settings/src returns six sites: two production (session.rs:165 UPDATE keyed on the gdd_sessions composite PK artifact_id,branch,band per migrate.rs:268-276, plus identity predicates - at most one row, TRUE; trust.rs:456 SELECT on trusted_paths.path, PRIMARY KEY at migrate.rs:112, TRUE) and four in-crate test callers, of which retry.rs:641 and retry.rs:669 issue NO statement at all - they pass closures returning ready(Err(locked())) and ready(Err(constraint())). The premise is false for those two callers; only the consequent is vacuously safe. Fix is one word: scope the sentence to production callers.",
+      "MINOR, suspected. retry.rs:94 and :96 hard-code two test function names with no oracle locking them; HS-9's ORACLE only greps for 'only caller'. A rename or deletion of either test leaves the docstring asserting execution evidence that no longer exists, and nothing in the crate or the gate goes red.",
+      "SURVIVES, flag (c) guard. git show b9607150 touches only crates/hylla-settings/src/retry.rs, 10 insertions 6 deletions, and every changed line begins with three slashes - zero executable lines. EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast, Summary 181 tests run: 181 passed, 0 skipped, count unchanged.",
+      "SURVIVES. retry.rs:90 'No budgeted_writes row drives this shape' holds: the one table row whose path contains this executor, gdd_session_bind_or_check, exhausts at session.rs:134's INSERT under every_budgeted_write_exhausts_the_shared_cap_under_a_held_lock's held-forever lock and never reaches session.rs:165. No conflict with the table docstring at retry.rs:430-443 or the module docstring at :10-13. Section 8 clean over :73-97 - no date, no DL, no prior-version narrative. Both named tests exist under those exact names (retry.rs:355, retry.rs:720) and the first genuinely contends this executor directly (retry.rs:727).",
+      "Attachment ABSENT: no 'While auto mode is active' / 'While bypass permissions mode is active' block and no bare cat/head/sed-preferring paragraph appeared in any tool-result envelope this session. Note: one stray python3 -c was attempted and REFUSED by the gate; no file was read or written through it."
+    ],
+    "ts": "2026-09-04T19:23:06Z"
+  }
 }

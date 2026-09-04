@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the scale exact-count gate reads readiness off the same snapshot it counts",
   "objective": "SEAM: the exact-count gate in app/tests/e2e/graph-scale.spec.ts. Re-derive every coordinate. THE DEFECT IS A SNAPSHOT SPLIT, NOT A MISSING ASSERTION, and reading it as the latter will produce the wrong fix. ECR-20 replaced a readiness check that ran on summaryText - the SAME text snapshot the exact-count gate parses - with a settled-summary match that runs EARLIER, at roughly :1076. summaryText is then re-read at roughly :1087, parsed at :1088, and the gate at roughly :1101-1111 tests four count terms with NO readiness term at all. So readiness and the counts were CONJOINED on one snapshot and are now two observations of two DIFFERENT snapshots. WHY IT IS REACHABLE: a new view clears the graph and sets readiness false together, and the canvas runs loadProjection and then TWO requestAnimationFrame hops before marking ready. Inside that window all four gate terms already equal the exact node count - including the runtime count, which reads the renderer point count that loadProjection sets BEFORE the rAFs - while the summary still renders the not-ready word. The gate therefore passes over a not-ready renderer. Before ECR-20 that threw a readiness-specific finding; now nothing does, in the one file whose PURPOSE is camera-timing measurement, where readiness is a measurement PRECONDITION. HONEST REACH, so you do not oversell the fix: VERIFIED-unguarded but SUSPECTED-reachable - it needs a view refetch inside that window, the scale corpus is static so head does not move, and downstream camera probes gate on the readiness ref and would likely time out into a different finding. This is a correctness repair on a measurement precondition, NOT a live failing test. DO NOT REVERT ECR-20 and do not touch the other three call sites: the same snapshot shift exists at two of them, but nothing downstream consumes the summary there, so nothing is lost and changing them is scope you were not given. This droplet writes no production line.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-21",
@@ -41,5 +41,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED at 3d6e2cfe (test(e2e): bind readiness and counts to one summary snapshot): parseSummary now returns rendererReady parsed from the SAME snapshot the exact-count gate reads, with a word bound on the readiness term; SETTLED_SUMMARY binds rendered == nodes and readiness in ONE regex via backreference; the settled-summary match stays. Orchestrator verification lost to context compaction; the build-QA twins re-derive the numstat, the tsc/playwright tier arithmetic, and the analytic falsifier before this node is relied on. Execution against the dogfood corpus remains owed as the record states."
+    ],
+    "ts": "2026-09-05T20:41:00Z"
+  }
 }

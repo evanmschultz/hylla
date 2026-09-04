@@ -1,0 +1,31 @@
+{
+  "id": "HS-10-build-qa-falsification",
+  "cascade": "e2e-corpus-race",
+  "parent": "HS",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for HS-10",
+  "objective": "Attack whether any remaining docstring sentence on the query executor is false of a production caller or a named test.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

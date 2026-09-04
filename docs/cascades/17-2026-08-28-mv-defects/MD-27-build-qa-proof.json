@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-27",
   "objective": "Grade whether the stranded-working-rows refusal renders both remedies (commit or abandon the GDD session, then re-ingest) with no auto-clean implied, locked on the rendered error.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27"
@@ -31,5 +31,13 @@
   "target_id": "MD-27",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF twin SUPPORTED, all verified from bytes and runs at f6637948. (A1) apply.rs:691-696 CasDrift detail ends 'To proceed: commit the GDD session, or abandon it, then re-ingest.' -- exactly two remedies plus the retry, no third option, nothing implying Hylla clears residue. (A2) Rendered, not constant: lib.rs:512 thiserror attr is 'CAS drift on node {id}: {detail}', so Display interpolates the detail; test apply.rs:7796-7802 asserts on err.to_string() over three phrases. Substring oracle is discriminating -- none of the three phrases occurs elsewhere in the rendered string (the base clause is 'advance_working/promote_working own the working band'). (A3) Path to the guard is a REAL eviction through storage.apply() on embedded libsql: store() = LibsqlStorage::open_in_memory + ensure_schema (apply.rs:3610-3614); test seeds a live working-band code.File raw then applies an evict over that path (:7773-7794); no direct reject_working_clobber call. (A4) Pre-existing guards UNTOUCHED: -U0 hunks are only @@-682,0 +683,4 @@, @@-690 +694,2 @@ and @@-7757,0 +7763,42 @@; the CasDrift+zero-mutation guards now at apply.rs:7527 reingest_readded_node_with_live_working_outbound_edge_is_rejected and :7727 eviction_over_a_live_working_locatorless_file_node_is_rejected (asserts matches CasDrift AND open row still open, :7751-7760) lie outside every hunk.",
+      "GATES RUN BY ME, pinned CARGO_TARGET_DIR=/private/tmp/hylla-gate: cargo nextest run -p hylla-storage-libsql --no-fail-fast -> 'Summary [ 1.529s] 416 tests run: 416 passed, 0 skipped'. cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings -> CLIPPY_EXIT=0 (exit read without a pipeline). cargo fmt --all -- --check -> FMT_EXIT=0. HYLLA.md section 8: added lines carry ZERO DL/date/round/history narrative -- the added rustdoc (apply.rs:683-686) and test doc (:7763-7766) are WHY-only; the pre-existing 'DL-70 lane-2 note' at :677 is untouched context, not added.",
+      "SIZING re-derived from git show -U0, reported beside the planner's, telemetry only (DL-241, a count alone is never a finding): actual prod_symbols 1 (reject_working_clobber), prod_loc 6 added / 1 deleted, test_loc 42 added, prod_files 1; numstat 48/1 reconciles (6+42=48). Planner stated prod_loc 12 / test_loc 35 -- prod under by 6, test over by 7, no structural drift. NOT re-verified by me: the builder's executed mutant RED and the 415->416 delta (rebuild cost); the diff adds exactly one #[tokio::test] and deletes none, and mutant sensitivity follows from the base message lacking all three phrases. OWED NON-WRITABLE FIELD EDIT: if a build-qa sizing row on MD-27 is wanted, orchestrator runs node.py sizing --id MD-27 --by build-qa --prod-symbols 1 --prod-loc 6 --test-loc 42 --prod-files 1 --why re-derived from git show -U0 at f6637948. Auto-mode/shell-IO attachment: ABSENT this session; no such directive received."
+    ],
+    "ts": "2026-09-04T21:05:00Z"
+  }
 }
