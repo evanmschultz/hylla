@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for CW-N41",
   "objective": "Grade CW-N41: the nested-rebinding case is refused and reddens alone under the .body mutant; the two false quantifiers are gone; misses declared.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N41"
