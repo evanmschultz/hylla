@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for HS-8",
   "objective": "DL-213 droplet QA. Attack HS-8 at HEAD. Run FOUR mutations and require FOUR reds: remove the retry wrap from each exercised write path in turn and confirm the matching test reddens each time, mutating production not the test, restoring byte-for-byte. Then attack the timing coupling -- the hold bound and the contender budget are independent, and lowering the retry ceiling silently inverts the invariant and makes all four intermittent with no compile error. Confirm that coupling is fixed or explicitly documented as a hazard, and that the two byte-frozen files are absent from the diff.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-8",

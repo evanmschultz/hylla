@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for HS-8",
   "objective": "DL-213 droplet QA. Grade HS-8 at the bytes. Four contention tests previously asserted only that the row landed, which is satisfied identically by an uncontended write AND by unwrapped code -- no contention oracle at all. HS-8 adopts the crate existing retry-observer pattern so each test asserts an OBSERVED retry. Verify the discriminating property directly: with the fix, an UNWRAPPED write path must FAIL each of the four. A test that passes against both wrapped and unwrapped code is not an oracle.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-8",

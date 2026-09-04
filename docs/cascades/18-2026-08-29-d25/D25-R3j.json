@@ -7,7 +7,7 @@
   "lens": null,
   "title": "an open base policy is refused by name, never installed as the ceiling",
   "objective": "SUCCESSOR TO D25-R3i (kept work), from its falsification MAJOR-2 and MAJOR-1. load_base_policy (crates/hylla-runtime/src/routes.rs ~:112) returns Ok for a zero-byte, comment-only, or default-presence-less projection because lagom-config lowers such a document to Presence::Keep with an empty tools map (lagom's own test empty_document_is_passthrough), i.e. Policy::passthrough() - an OPEN ceiling - while the docstring at ~:110-111 says a malformed projection is NEVER an empty Policy. A truncated or half-written projection degrades the authority boundary silently, which HYLLA.md section 1 forbids. THE SEAM: load_base_policy refuses any loaded base whose default_presence is not the sealed one with a typed RuntimeError variant carrying the PATH, and the docstring says so. Also lock the ceiling SET: the oracle test gains assert_eq!(policy.tools.len(), 5) so a widening of packaging/lagom/enrichment.toml is visible (MAJOR-1). Adding a RuntimeError variant touches crates/hylla-runtime/src/lib.rs; run the workspace check. Re-derive every line number.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (runtime 49/49, 48 -> 49; clippy 0; fmt 0; workspace check --all-targets --all-features 0; numstat lib.rs 12/0, routes.rs 65/4; section 8 filter empty). lib.rs ~:267-276 new RuntimeError::UnsealedBasePolicy { path } sited after RuntimeError::Policy, carrying the PATH only because a projection body may pin secrets. routes.rs ~:112-131 load_base_policy refuses when the loaded default_presence differs from Policy::sealed().default_presence (Presence not nameable here); signature unchanged; docstring states a Keep default is refused by name, and the false 'NEVER an empty Policy' clause is gone. Oracle an_open_base_projection_is_refused_by_name_never_installed_as_the_ceiling (~:337-372): control arm FIRST (shipped enrichment.toml still loads sealed, so the refusal cannot pass vacuously), then three arms - zero-byte, comment-only, and a tool table with no default-presence (admissible because TomlToolPolicy.description is Option) - each asserting the rendered text names the file and open/unsealed and matching UnsealedBasePolicy { path } by PathBuf equality. RED first (panic: an open ceiling must refuse: Policy { default_presence: Keep, tools: {} } - MAJOR-2 reproduced verbatim), GREEN 49/49; FALSIFIER (refusal deleted): 48 passed 1 failed, the oracle; restored. MAJOR-1 lock: assert_eq!(policy.tools.len(), 5) inside the R3i oracle. Attachment PRESENT, REFUSED; no denied calls. RESIDUALS: the refusal compares against Policy::sealed() rather than a named Presence variant (bounded by the control arm); load_base_policy still has ZERO production callers - the assembly caller (D25-N2d) owns wiring it, and until then this hardens a mechanism, not a shipped path."
+    ],
+    "ts": "2026-09-06T16:20:00Z"
+  }
 }

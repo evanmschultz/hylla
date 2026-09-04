@@ -43,5 +43,28 @@
       "ORACLE MET, orchestrator re-verified (ingest 353 passed 3 skipped, 352 -> 353; clippy 0; fmt 0; numstat 170/35 evict_inventory.rs only; section 8 filter empty). Production: pub enum EvictionRootError { DegenerateRoot { walked_root } } (~:129-143, thiserror, PartialEq so the refusal is asserted by value); vanished_paths now returns Result (~:174-187), refusing any walked_root with no Utf8Component::Normal - covers empty, bare root, dot and dot-dot, every spelling that names no subtree; zero production callers so the signature change costs nothing and the caller (T0-D2-c) inherits the refusal. Docstrings: KindRoots.paths qualified to the shipped default declaration; the ORDER paragraph replaced by the true invariant (the restriction must exist; intersection and difference commute); still_seen enumerates all three surfaces (lockfiles via skiplist; .github/workflows/*.yml and Dockerfiles via surfaces::classify) with the drop-before-Built/Skipped chain quoted from walker.rs ~:78-88 and classify.rs ~:34-40 (Dockerfile arm depth-unrestricted, workflow arm root-pinned). Fixture: three real ingests under one artifact - alpha at snapshot 1 with a live Dockerfile and two deleted files, beta at 2, alpha2 (string-prefix sibling) at 3; still_seen = production walk of alpha plus Cargo.lock, ci.yml, Dockerfile; ONE ordered two-element equality. First run GREEN: production was correct, the Dockerfile defect lived in the documented composition of the caller-supplied still_seen, fixed in docstring and fixture. FALSIFIERS all RUN, RED, restored: (a) Dockerfile omitted from still_seen (fixture mutation, the one exception because composition lives at the caller) -> live Dockerfile returned as vanished; (b) as_str prefix -> alpha2/live.rs evicted; (c) restriction dropped -> alpha2/live.rs and beta/b.rs leak; (d) Reverse-ordered BTreeSet -> order flips. Guard test a_degenerate_walked_root_is_refused_rather_than_listing_the_whole_artifact asserts both spellings on the real fixture with a positive control. Attachment PRESENT, REFUSED; no denied calls; one rg -r typo self-caught and re-derived. Workspace check: builder's run clean; orchestrator's deferred until sibling settings WIP compiles (HS-8 in flight). RESIDUALS: Drains HEAD is band-blind (both arms return open working-band rows; caller-side hazard for T0-D2-c); the still_seen build-surface half has no producer-side export yet (T0-D2-c)."
     ],
     "ts": "2026-09-06T15:50:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:40:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show 73f14696 numstat 170/35 one file; prod additions 53 = 26 rustdoc + 20 code + sig/Ok churn, test additions 117 (fixture extraction into VanishedFixture + two tests), test deletions 20. Planner stated 0/20/60/1",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 117,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 117
+        }
+      }
+    }
+  ]
 }

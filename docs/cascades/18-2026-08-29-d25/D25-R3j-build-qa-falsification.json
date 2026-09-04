@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: D25-R3j",
   "objective": "Grade D25-R3j: an open loaded base is refused by a typed variant naming the path; the sealed set is locked at five; falsifier RED; workspace check clean.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R3j"
