@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Proof: D25-ARGV2 removed every whole-record no-secret universal from hylla-settings",
   "objective": "Grade D25-ARGV2. Re-run its ranging rg yourself and quote every survivor; confirm harness.rs hunks are comment-only, secret_on_disk.rs unchanged, argv_on_disk.rs changed only in comments and one assertion message; re-run -p hylla-settings --no-fail-fast (153) by name; sweep for history and universals.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "D25-ARGV2"

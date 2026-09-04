@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-REDACT4k build-QA proof",
   "objective": "Grade D25-REDACT4k against its record and outcome. RISKY: Sol is usage-limited, the falsification twin runs on the Opus fallback and MUST declare it in line one. Proof re-runs the harness suite by name and the guard rg; falsification attacks the three rewritten docstrings for any consequence claim without a fixture, and re-executes the additive EVERY_KEY falsifier from docs/evidence to confirm it reddens at the negative leg.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "D25-REDACT4k"

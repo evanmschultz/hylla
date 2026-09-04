@@ -1082,8 +1082,11 @@ mod tests {
     /// Acceptance (e), type-level proof: destructuring EVERY field of
     /// [`HarnessProfile`] without `..` — if a future edit added a secret-value
     /// field (`api_key`, `api_secret`, …) this test would fail to compile,
-    /// forcing review. The assertion then confirms the sole `api_*` credential
-    /// field is a NAME, and the on-disk schema has no value column either.
+    /// forcing review. The assertions then confirm the sole `api_*` credential
+    /// field is a NAME and that no column bears one of the enumerated
+    /// credential names. That is a name denylist over column names, never a
+    /// proof about what a column may CONTAIN: `argv` is a TEXT column and
+    /// carries whatever the user declared.
     #[tokio::test]
     async fn no_secret_value_field() {
         let HarnessProfile {
@@ -1103,7 +1106,8 @@ mod tests {
         // The only credential-shaped field holds a NAME, not a value.
         assert_eq!(api_key_env_var.as_deref(), Some("MY_KEY_NAME"));
 
-        // Schema-level proof: no `harness_profiles` column persists a secret.
+        // Name-level check over the names enumerated below. It settles NAMING,
+        // not containment — `argv` holds the declaration verbatim.
         let db = SettingsDb::open_in_memory().await.expect("open");
         let mut rows = db
             .conn()

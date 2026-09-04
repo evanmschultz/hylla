@@ -1,0 +1,39 @@
+{
+  "id": "CW-N32-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "qa-proof lens on CW-N32",
+  "objective": "PROOF LENS on CW-N32. Re-derive every claim against real bytes. The droplet is a PROSE repair in the twin-refresh helper under .claude/skills/cascade/, and the thing that most often goes wrong in this class is the repair deleting the justification along with the history, leaving an unexplained constant. Read the surviving module docstring and the write helper docstring and say, in your own words, WHY a stale twin is worthless and WHY a refusal aborts rather than skips - if you cannot, the justification did not survive and the first clause FAILS. Then confirm nothing new narrates its own mechanics and nothing anywhere records that a comment was corrected, which is the same violation one level up. Every line number reaching you is a HINT to re-derive.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N32"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "placeholder"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering CW-N32. Report the count YOU observe and compare it to the pre-repair count in the droplet outcome.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - confirm the problem count did not move.",
+    "READ-ONLY. This persona holds no write tool. Do not mutate the repository and do not write any record other than comments and the outcome on this node."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N32",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

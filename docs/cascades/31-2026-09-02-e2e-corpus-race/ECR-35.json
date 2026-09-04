@@ -41,6 +41,11 @@
       "ts": "2026-09-04T01:02:59Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (check-types exit 0; lint exit 0 with the one pre-existing kanban.spec.ts warning; playwright settled-summary.spec.ts 51 passed 0 failed 0 skipped on the live devserver; attachment ABSENT), self-landed by the proof persona and checked against its report. BRIEF DEFECT, mine: the brief mandated lsof and node_modules/.bin/biome, both outside the QA persona allowlist; the twin declared its substitute in its comment. Falsification twin still in flight."
+    },
+    {
+      "ts": "2026-09-04T01:05:51Z",
+      "author": "orchestrator",
+      "body": "RATIFIED both lenses SUPPORTED. Falsification's F2: the acceptance's '166 collected' is the passed count, not the collected count (234 = 166 passed + 68 skipped in a default run) and the guard was never evaluated; recorded here rather than rewriting a completed node's acceptance. F1 (spec header :7-8 universal with the TRAILING_TERM counterexample) is minted as ECR-37."
     }
   ],
   "outcome": {

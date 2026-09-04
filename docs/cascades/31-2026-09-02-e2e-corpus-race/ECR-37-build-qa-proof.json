@@ -1,0 +1,37 @@
+{
+  "id": "ECR-37-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ECR-37 build-QA proof",
+  "objective": "Grade ECR-37's one-sentence header rewrite against its record: the universal must range over the admitted set and survive TRAILING_TERM; whole-header sweep for any other universal that class contradicts. Proof runs the spec (one Playwright agent at a time); falsification grades by reading plus check-types and pnpm lint (both allowlisted) and does not start Playwright.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-37"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; proof only: env -C app pnpm exec playwright test tests/e2e/settled-summary.spec.ts"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-37",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

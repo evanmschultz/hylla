@@ -26,13 +26,23 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "placeholder"
+    "python3 -B .claude/skills/cascade/node_test.py - report the count YOU observe, before and after. Do not carry a prior figure forward.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - the problem count before and after must be identical, because this droplet changes no record.",
+    "THERE IS NO RED TO OBSERVE. This is a prose repair and the objective says so. Grading is by reading the surviving text against the bytes plus a diff showing only docstring lines changed. Do not invent a mutation and do not report the clause as passing merely because the suite is green.",
+    "CONCURRENCY: the twin-refresh helper is EXECUTED by the orchestrator to regrade twins, so edit it only when no twin refresh is in flight. Do NOT edit node.py or node_test.py - every planner and QA landing runs node.py and a torn read there makes the cascade write path unreliable.",
+    "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T00:20:00Z",
+      "author": "planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. The field IS writable by node.py replace, but I could not reach it: the subagent gate refuses any non-exempt py token in argv, and the target file is not one of the five pinned exempt scripts, so every create and replace naming it was denied at the permission layer. EXACT REPLACEMENT TEXT for the paths array, ONE element: the path .claude/skills/cascade/regen_twins with the standard python source extension appended. THE ORCHESTRATOR MUST APPLY IT - until it lands, this droplet has no declared file scope and the collision check cannot see it. There is exactly one other node in this cascade holding that path, CW-N21, and this droplet is already blocked_by CW-N21, so no new collision arises when paths is filled."
+    }
+  ],
   "outcome": null
 }

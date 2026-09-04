@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no comment in hylla-settings claims the schema cannot hold a secret",
   "objective": "SUCCESSOR TO D25-ARGV (failed split, work kept). The DL-289 narrowing left the universal it removed standing at the test the new module doc cites as its evidence: in crates/hylla-settings/src/harness.rs the no_secret_value_field docstring (near :1085-1086 at HEAD-dirty - RE-DERIVE) says the on-disk schema has no value column, and a comment near :1106 says no harness_profiles column persists a secret. Both are false under DL-289: argv is a persisted TEXT column carrying whatever was declared. The test itself is a six-name column DENYLIST (env, api_key, api_secret, api_key_value, api_token, secret) asserting a universal in its prose - say what it is: a name denylist over column names, never a proof that no column can hold a secret. Apply the falsification lens's replacement text or better: (1) :1085-1086 -> the assertion confirms the sole api_* credential field is a NAME; it is a NAME denylist over column names, never a proof that no column can hold a secret: argv is stored as declared. (2) :1106 -> No column NAMED for a credential exists; argv is out of scope by ruling. Then RANGE over the whole crate for synonyms of the same claim, not just the two cited sites. ALSO in crates/hylla-settings/tests/argv_on_disk.rs, four prose defects from the same lens: the :154 assertion message 'unsplit and unrewritten' overclaims (no fixture element carries whitespace) - say element-for-element; the :105 docstring says 'raw settings.db bytes' while the assertion accepts any of four artifacts - make the sentence match the assertion or narrow the assertion to the main file and say why (journal_mode=delete); :14-15 and :118-119 disagree on whether the sentinel is credential-shaped - delete one; :17-18 is edit narrative ('secret_on_disk.rs is untouched by this file') - delete it. Zero executable production change; zero change to secret_on_disk.rs; comments say why never history; every function or test you name must do what the sentence says (the class that failed D25-A2e). NEVER print or persist a real credential. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-ARGV-build-qa-proof"
@@ -42,5 +42,13 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: harness.rs numstat 7 3 (no_secret_value_field docstring :1085-1089 now says the check is a name denylist over column names, never a proof about what a column may CONTAIN, argv is TEXT carrying the declaration; :1109-1110 comment settles NAMING not containment), argv_on_disk.rs numstat 8 7 (module-doc contradiction deleted, :103-106 docstring matches the any-of-four assertion, :155 assertion MESSAGE only). Non-comment hunk filter on harness.rs empty; secret_on_disk.rs byte-unchanged. Attachment PRESENT (headed, MCP-instructions envelope) and REFUSED.",
+      "ORACLE rg -n -i 'persists a secret|persists a key value|no value column|has no value column|no column[^.]*secret|no column, field, or code path|cannot hold a secret|never holds a (secret|value)' crates/hylla-settings/src crates/hylla-settings/tests: BEFORE exit 0 (harness.rs:1086, :1106), AFTER exit 1. nextest -p hylla-settings 153 passed 0 skipped NEXTEST_EXIT=0 (baseline identical); CLIPPY_EXIT=0; FMT_EXIT=0.",
+      "ROUTED, out of scope: harness.rs:1121-1124 carries edit narrative (D2-alpha d3.12, sol S9, 'this test was vacuous'), a section-8 violation -> D25-S8-SETTINGS; harness.rs:1 module doc says 'the 10-field harness tuple' while HarnessProfile destructures TWELVE fields at :1092-1105 -> D25-S8-SETTINGS."
+    ],
+    "ts": "2026-09-04T01:05:51Z"
+  }
 }

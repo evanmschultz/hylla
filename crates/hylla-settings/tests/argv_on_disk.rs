@@ -10,12 +10,11 @@
 //! WHY FILE-BACKED: an in-memory database writes ZERO bytes, so no in-memory
 //! test can assert what reached `settings.db`.
 //!
-//! NEVER `#[ignore]`: this is a permanent boundary lock, not a probe. The
-//! sentinel is SYNTHETIC and deliberately not credential-shaped — nothing here
-//! endorses putting a real credential in `argv`.
+//! NEVER `#[ignore]`: this is a permanent boundary lock, not a probe. Every
+//! value here is SYNTHETIC — nothing endorses putting a real credential in
+//! `argv`.
 //!
-//! `tests/secret_on_disk.rs` locks the opposite direction and is untouched by
-//! this file.
+//! `tests/secret_on_disk.rs` locks the opposite direction.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -102,7 +101,9 @@ fn sentinel_and_control() -> (String, String) {
 }
 
 /// THE ORACLE: a synthetic sentinel element in `argv` is accepted, reads back as
-/// the IDENTICAL vector, and is present in the raw `settings.db` bytes.
+/// the IDENTICAL vector, and is present in the raw bytes of `settings.db` or of
+/// whichever sidecar SQLite parked it in — the assertion ranges over all four,
+/// because pinning one would make a journal-mode change look like a leak fix.
 ///
 /// The positive control is a non-secret `api_base_url` carried on the SAME row:
 /// it must be findable by the same byte search, so "sentinel present" cannot be
@@ -151,7 +152,7 @@ async fn argv_sentinel_round_trips_and_reaches_disk_verbatim() {
         .expect("row present");
     assert_eq!(
         stored.argv, argv,
-        "argv must round-trip element-for-element, unsplit and unrewritten"
+        "argv must round-trip element-for-element, each element byte-identical"
     );
 
     drop(db); // close BEFORE the scan: pending journal state must be settled.
