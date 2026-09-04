@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-55",
   "objective": "Grade the one substitution and that the two files now carry the same bound.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-55"

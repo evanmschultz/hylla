@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the collectors docstring carries the same silent-listener bound as the spec",
   "objective": "SUCCESSOR TO ECR-54 (falsification out-of-paths MAJOR-1). app/tests/e2e/console-collectors.ts ~:14-16 only, comments only, ONE substitution: 'a working listener from a broken one' -> 'a working listener from a SILENT one'. Nothing else changes. check-types only; NO Playwright.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-54"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "One word substituted at console-collectors.ts:14 (broken -> SILENT, no wrap). Orchestrator re-ran: 'from a broken one' exit 1 over app/tests/e2e; 'from a SILENT one' one hit :14; numstat 1/1 one file. Builder: check-types exit 0. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-04T16:05:42Z"
+  }
 }

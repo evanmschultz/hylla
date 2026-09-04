@@ -11,7 +11,7 @@ import type { ConsoleMessage, Page } from "@playwright/test";
  *
  * Most consumers assert these arrays are EMPTY; `search.spec.ts` and
  * `settings-models.spec.ts` assert a filtered derivative. Either way a negative
- * assertion cannot tell a working listener from a broken one — a wrong event
+ * assertion cannot tell a working listener from a SILENT one — a wrong event
  * name or a filter matching nothing passes it. The positive controls in
  * `console-errors.spec.ts` fire the channels for real, so they are what can say
  * NO about this module: the first two cover the DEFAULT option set, the
