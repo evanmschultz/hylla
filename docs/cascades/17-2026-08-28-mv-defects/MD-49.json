@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T03:50:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (1 MAJOR, prose), OPUS FALLBACK. Work KEPT. DECLARED RESIDUAL per this node's outcome, no further droplet: common/mod.rs:11-13 says the alive-but-silent case is bounded by response_ceiling; that is true of wait_for_stderr (:187) and FALSE of recv_response, whose ceiling is the caller's Duration argument (:221) and which lagom_compat.rs:208 deliberately sets to 1 s (:175-177), so the documented env override cannot reach that one wait. Correction of this outcome's evidence entry 2: recv_response's backstop at :249-255 is the caller's ceiling, not response_ceiling. The one-line prose repair (bounded by a caller-supplied ceiling, response_ceiling by default) folds into the next droplet that touches common/mod.rs and is carried in the handoff until then."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
