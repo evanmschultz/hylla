@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1c",
   "objective": "Grade D25-R1c: blank and padded agent_type refused by a typed variant before any statement; positive control round-trips; false docstring gone; workspace check clean.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1c"

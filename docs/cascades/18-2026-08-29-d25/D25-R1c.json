@@ -7,7 +7,7 @@
   "lens": null,
   "title": "routes_set refuses a blank or whitespace-padded agent_type before any row is written",
   "objective": "SUCCESSOR TO D25-R1 (split; see D25-R1-build-qa-falsification's evidence M3 and M5). crates/hylla-settings/src/routes.rs and crates/hylla-settings/src/error.rs; crates/hylla-fe-api/src/bin/devserver.rs ONLY if its match over SettingsError (~:623, re-derive) is exhaustive without a wildcard and needs the new arm. (1) routes_set returns a TYPED SettingsError (new variant, e.g. InvalidRouteKey { reason: &'static str }) when agent_type is empty or differs from its trimmed form; the refusal happens before any statement executes; routes_get/routes_list untouched. Choose the strictest rule you can state in one sentence and state it in the variant's docstring (empty and surrounding whitespace at minimum; NFC/case-fold only if you cite the trust.rs precedent and lock it). (2) DELETE routes.rs ~:10-12 'this table has no column a VALUE could occupy' -- a false-guarantee sentence; replace with nothing or with the true statement that upstream_env_names is screened for NAME shape by D25-R2 (only if R2 has landed; otherwise nothing). (3) The existing raw-SQL guard agent_routes_refuses_an_absent_or_null_agent_type stays. ADDING A SettingsError VARIANT: run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features before reporting (HYLLA.md 2.1 devserver hazard). Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1"
@@ -52,5 +52,11 @@
       "body": "DISPATCHED: the A2n twins (runtime suite) and the ECR-45 proof (Playwright devserver) have landed, so no run compiles hylla-settings now; ECR-46 is held behind this droplet's twins for the same reason."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat routes.rs, error.rs, devserver.rs only (xtask WIP is MV-R1m's); orchestrator re-ran nextest -p hylla-settings 162 passed exit 0 (161 -> 162), fmt --all --check 0, the sentence rg (exit 1), and confirmed check_route_key(&route.agent_type)? is the first statement of routes_set (:62). Variant SettingsError::InvalidRouteKey { reason: &'static str } (error.rs:219); rule: refused when empty or not identical to its trimmed form; NFC/case-fold deliberately not taken (two spellings are two DECLARATIONS; collapsing them compiles in a vocabulary) -- stated in the docstring. devserver.rs exhaustive match (:636-684, no wildcard) gained the arm at :657 in the BAD_REQUEST group with a why-comment (the variant carries only a rule name, never client text); cargo check --workspace --all-targets --all-features exit 0. Test routes_set_refuses_a_blank_or_padded_agent_type (routes.rs:348): six forms incl. NBSP and trailing newline each refused with the typed variant, routes_list empty, then 'enricher' round-trips as one row; RED confirmed by demoting the ? (failed at :352), restored. The false sentence and its lowercase twin in the sample() fixture deleted. Universals in touched docstrings name the test in-sentence. Builder: clippy 0 on settings + fe-api. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T06:21:23Z"
+  }
 }
