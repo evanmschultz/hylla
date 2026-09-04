@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for TDP-LOCK",
   "objective": "Grade the containment lock between a routed tool's wire description and its registry summary: one pure function, asserted over the whole combined router and over a synthetic control tool, anchored to the complete DL-250 warning sentence.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "TDP-LOCK"
