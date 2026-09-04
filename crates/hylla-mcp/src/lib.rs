@@ -2625,12 +2625,14 @@ mod tests {
         );
     }
 
-    /// Each spelling the guard treats as universal is READ as one.
+    /// Each spelling the guard treats as universal is read out of a sentence
+    /// written here as literal prose.
     ///
-    /// Enumerated HERE rather than iterated off [`VOCABULARY`], because a loop
-    /// over the list under test goes green when the list SHRINKS. The equality
-    /// closes the other direction: a spelling added to [`VOCABULARY`] alone
-    /// fails here rather than shipping unread by this loop.
+    /// The reading is driven by `SPELLED_IN_PROSE`, whose sentences are
+    /// written out rather than built from a list: text built from the list
+    /// under test moves whenever that list does. The equality restates
+    /// [`VOCABULARY`] beside it, so an edit to one side and not the other
+    /// fails.
     #[test]
     fn each_universal_spelling_is_read_as_a_quantifier() {
         const READ_AS_UNIVERSAL: &[&str] = &[
@@ -2644,15 +2646,25 @@ mod tests {
             "specified",
             "specification",
         ];
+        /// The sentence each spelling is read out of, written as prose.
+        const SPELLED_IN_PROSE: &[(&str, &str)] = &[
+            ("every", "Every row holds."),
+            ("all", "All rows hold."),
+            ("any", "Any row holds."),
+            ("always", "A row always holds."),
+            ("none", "None of the rows hold."),
+            ("never", "A row never holds."),
+            ("specifies", "The header specifies the rows."),
+            ("specified", "The rows are specified."),
+            ("specification", "The specification names the rows."),
+        ];
         assert_eq!(
             VOCABULARY, READ_AS_UNIVERSAL,
-            "the loop below walks its own list, so an entry present in one and \
-             absent from the other ships unread by it"
+            "`VOCABULARY` and this enumeration were edited apart"
         );
-        for word in READ_AS_UNIVERSAL {
-            let sentence = format!("The rows {word} hold.");
+        for (word, sentence) in SPELLED_IN_PROSE {
             assert_eq!(
-                quantifier_outside_backticks(&sentence),
+                quantifier_outside_backticks(sentence),
                 Some(*word),
                 "`{word}` is not read as a quantifier out of {sentence:?}"
             );

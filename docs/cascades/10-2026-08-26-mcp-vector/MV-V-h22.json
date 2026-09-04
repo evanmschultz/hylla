@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the loop asserts nothing the equality does not",
   "objective": "THE PAIR OF CHECKS COLLAPSES TO ONE. The previous round added an equality between the vocabulary and a literal enumeration, keeping the per-word loop on the stated ground that the loop still discriminates a case the equality cannot, namely both lists shrunk together. MEASURED: deleting the same three spellings from BOTH lists runs GREEN at 493 of 493 with no-fail-fast, so all 493 actually ran. The equality is satisfied because both sides shrank equally and the loop is satisfied because every surviving word is still read. THE LOOP DISCRIMINATES NOTHING IN THAT CASE. Either give the loop a case it alone catches -- which means a fixture whose SENTENCE exercises reading rather than a list that exercises membership -- or delete it and keep the equality plus one reading fixture. A check retained on a justification that does not hold is worse than no check, because the justification is what the next reader trusts. AND A THIRD UNBACKED CLAIM SLIPPED PAST THE PROSE CONSTRAINT BY NOT BEING A DOCSTRING. The assertion MESSAGE says an entry present in one list and absent from the other ships unread by it. That is SYMMETRIC and true in ONE DIRECTION ONLY: an entry in the vocabulary but missing from the enumeration IS unread by the loop, but an entry in the enumeration and missing from the vocabulary IS read and fails with the not-read message -- it does not ship unread. The panic therefore prints a sentence that misdescribes the very case it fired on. An assertion message is prose, and it is the prose a reader meets while debugging, so the round constraint covers it: no factual claim about reach without a fixture, in docstrings AND in messages.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -46,5 +46,12 @@
       "body": "BUILDER RETURNED (audited stream: seven Edits all on lib.rs, one Write to the scratchpad, cargo only -p hylla-mcp, git read-only). +22/-10, six hunks all inside mod tests from :2628 - the prose seam (:1938-:2273) is untouched. The per-word loop now walks SPELLED_IN_PROSE, nine literal (word, sentence) pairs, so shrinking VOCABULARY and READ_AS_UNIVERSAL together leaves a literal sentence unread: FALSIFIER ONE (delete any/never/specified from both lists) 493 run 492 passed 1 failed at the READING assertion - the case that was GREEN at 493/493 before this round. FALSIFIER TWO (append each to the enumeration only) 493/492/1 at the equality, whose message now states only the disagreement observed. Captures with their mutation diffs promoted to docs/evidence/MV_V_H22_FALSIFIER_ONE_SHRINK_BOTH.txt and MV_V_H22_FALSIFIER_TWO_ENUMERATION_ONLY.txt. 493/493 before and after by name. SUITE/CLIPPY/FMT exits 0, unpiped. Quantifier sweep: six hits, five are the fixture data, one is 'whenever'. Attachment PRESENT (auto-mode) and REFUSED. Twins minted; outcome is the orchestrator's."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "split - proof supported (MAJOR on the same fact), falsification refuted (BLOCKING); one lens refuting is the verdict. Work KEPT: the literal-sentence table is the right instrument and the shrink-both case is now caught. Repaired by MV-V-h23, which collapses three lists to one list plus one table.",
+    "evidence": [
+      "kept: SPELLED_IN_PROSE nine literal pairs read through quantifier_outside_backticks; equality message stating only the observed disagreement; captures docs/evidence/MV_V_H22_FALSIFIER_ONE_SHRINK_BOTH.txt and MV_V_H22_FALSIFIER_TWO_ENUMERATION_ONLY.txt",
+      "carried to MV-V-h23: the table is unbound; the add-to-both direction regressed; the :2628 docstring overclaims"
+    ],
+    "ts": "2026-09-04T00:17:48Z"
+  }
 }

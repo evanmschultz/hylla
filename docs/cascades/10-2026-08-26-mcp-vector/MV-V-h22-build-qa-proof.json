@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Proof: the reading loop now catches a case the equality cannot",
   "objective": "Grade MV-V-h22 (crates/hylla-mcp/src/lib.rs, test module only; the prose seam :1938-:2273 must carry zero bytes of change). Verify SPELLED_IN_PROSE is nine LITERAL (word, sentence) pairs not built from the list under test; that the loop reads each sentence through quantifier_outside_backticks; that the equality VOCABULARY == READ_AS_UNIVERSAL survives; that the assertion message no longer states a one-direction claim as symmetric. Re-run -p hylla-mcp --no-fail-fast (493) by name. Grade the promoted captures docs/evidence/MV_V_H22_FALSIFIER_ONE_SHRINK_BOTH.txt (both lists shrunk: RED at the READING assertion, 493 full count, diff at top) and MV_V_H22_FALSIFIER_TWO_ENUMERATION_ONLY.txt (append to enumeration only: RED at the equality with a message describing its own case).",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-h22"
@@ -32,6 +32,28 @@
   "require_children_complete": false,
   "target_id": "MV-V-h22",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T00:17:48Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: self-recorded supported with the same MAJOR the falsification lens graded BLOCKING (the unbound table). The target is failed on the split; the finding is carried by MV-V-h23."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "C1 VERIFIED: both hunks lib.rs:2628-2671, inside cfg(test) mod tests (:764-765) and past HYLLA_PROSE_SEAM END (:2273, re-derived by rg)",
+      "C2 VERIFIED: SPELLED_IN_PROSE lib.rs:2650-2660 = nine literal (word,sentence) pairs, no format! and no derivation from VOCABULARY or READ_AS_UNIVERSAL; loop :2665-2670 passes each sentence to quantifier_outside_backticks at :2667",
+      "C3 VERIFIED: assert_eq!(VOCABULARY, READ_AS_UNIVERSAL) survives at lib.rs:2661-2664",
+      "C4 VERIFIED: messages are 'VOCABULARY and this enumeration were edited apart' (:2663) and '{word} is not read as a quantifier out of {sentence:?}' (:2669) \u2014 no symmetric-from-one-direction claim, no guard-reach claim",
+      "C5 VERIFIED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast -> Summary 493 tests run: 493 passed, 0 skipped, EXIT=0; named test each_universal_spelling_is_read_as_a_quantifier PASS 1/1 under -E filter",
+      "C6 VERIFIED: docs/evidence/MV_V_H22_FALSIFIER_ONE_SHRINK_BOTH.txt mutation removes any/never/specified from BOTH VOCABULARY (:2422,:2425,:2427) and READ_AS_UNIVERSAL (:2639,:2642,:2644) \u2014 lists under test, no assertion loosened; RED at reading assertion lib.rs:2660:13, message: any is not read as a quantifier out of Any row holds.; 493 run, 492 passed, 1 failed",
+      "C6 VERIFIED: MV_V_H22_FALSIFIER_TWO_ENUMERATION_ONLY.txt adds each to READ_AS_UNIVERSAL only; RED at equality lib.rs:2662:9; 493 run, 492 passed, 1 failed. Tree carries neither mutation now: VOCABULARY :2419-2429 holds all nine incl any/never/specified and no each",
+      "C7 VERIFIED with drift: added-line sweep for only|every|never|no|all|any|always|none|the same matches SEVEN lines \u2014 six fixture-data tuples (:2651-2656) plus one docstring whenever (:2632). Builder reported six (five fixture + one whenever); off by one on the fixture count. MINOR, DL-241 count-only, not a defect",
+      "C7 VERIFIED: section 8 clean \u2014 no date, DL number, round, or prior-version narrative in the touched docstrings (:2628-2635, :2649)",
+      "MAJOR (non-blocking to acceptance): SPELLED_IN_PROSE is tied to NOTHING. Equality binds VOCABULARY == READ_AS_UNIVERSAL (:2661) but no assertion binds SPELLED_IN_PROSE to either, so a spelling added to VOCABULARY AND READ_AS_UNIVERSAL together ships unread by the loop and the test stays green. Docstring :2628-2629 (Each spelling the guard treats as universal is read out of a sentence written here as literal prose) is therefore a coverage claim the test does not hold for future additions \u2014 false-guarantee class. The prior loop over the tied READ_AS_UNIVERSAL DID cover that direction; the hole moved rather than closed. Neither promoted capture probes it. Suggest a membership assertion binding SPELLED_IN_PROSE keys to READ_AS_UNIVERSAL",
+      "Shell-I/O-preference injection: ABSENT this session"
+    ],
+    "ts": "2026-09-04T00:16:41Z"
+  }
 }
