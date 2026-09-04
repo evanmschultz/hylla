@@ -10,13 +10,18 @@
 //! build without touching a dependency table at all).
 //!
 //! Textual, like [`crate::env_guard`]: no toml parser dependency. It reads
-//! quoted strings, table headers and dotted keys, not TOML, so a manifest
-//! spelling outside those shapes is outside the gate.
+//! quoted strings, table headers, dotted keys, and inline-table keys inside a
+//! value — that fourth shape is what [`feature_values`]' brace stack walks, and
+//! it is what names the table in `flags_a_nested_inline_dependencies_table`.
 //!
-//! Declared limits, each locked by a test naming it, or marked ACCEPTED:
+//! Declared limits, each locked by a test naming it:
 //!
 //! - The OUTERMOST kind-named component decides — the header's kind where the
 //!   header names one, else the first kind-named component of the value path.
+//!   A `[patch]` or `[replace]` ROOT is production by POSITION, decided ahead of
+//!   that rule (`flags_a_patch_table_entry`, `flags_a_replace_table_entry`) and
+//!   only at the root, so a dev dependency NAMED `patch` stays silent —
+//!   `does_not_flag_a_dev_dependency_named_patch`.
 //!   A component BELOW a kind position is a dependency NAME, not a table:
 //!   Cargo lets a dependency be called `dev-dependencies`, with `package`
 //!   supplying the real crate. So `dev-dependencies = { package = "x", path =
@@ -55,10 +60,11 @@
 //!   `reports_one_row_for_a_line_enabling_two_production_kinds`. What is lost is
 //!   the second COORDINATE, never the verdict: the manifest still fails.
 //!
-//! The manifest set is WALKED, never listed, so a new member, a nested
-//! manifest or a workspace exclusion is swept the day it lands rather than
-//! the day someone remembers to edit this file. Keyed on the FEATURE NAME,
-//! never a crate list, for the same reason.
+//! The manifest set is WALKED, never listed: every `Cargo.toml` under the
+//! workspace root, so an in-tree nested manifest and a workspace exclusion are
+//! covered by the same rule as a member. Out-of-tree members and symlinked
+//! directories are NOT descended — [`manifests`] states that bound. Keyed on
+//! the FEATURE NAME, never a crate list, for the same reason.
 
 use std::path::{Path, PathBuf};
 
@@ -698,11 +704,13 @@ mod tests {
         assert_eq!(violations[0].file, PathBuf::from("Cargo.toml"));
     }
 
-    /// The ACCEPTED false NO, locked as a verdict: dev-only inheritance — the
-    /// root table plus `{ workspace = true }` under the member's
-    /// `[dev-dependencies]` — still reports the root table. The
-    /// per-manifest scan never correlates the member's kind back, so the count
-    /// is one, not zero.
+    /// The ACCEPTED false NO, locked as a verdict: the root table plus
+    /// `{ workspace = true }` under the member's `[dev-dependencies]` still
+    /// reports the root table, count one. The name states the SCENARIO the
+    /// fixture builds, not a distinction the scan draws — the members are a
+    /// TRIPWIRE, carrying no features array of their own and so unable to
+    /// produce a violation. A scan that ever correlated the member's kind back
+    /// would drop this to zero and turn the assertion red.
     #[test]
     fn flags_a_workspace_dependency_inherited_only_under_dev() {
         let dir = tempfile::tempdir().unwrap();
