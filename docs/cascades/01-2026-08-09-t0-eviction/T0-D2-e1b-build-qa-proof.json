@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for T0-D2-e1b",
   "objective": "Grade T0-D2-e1b at the build phase through the proof lens.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "T0-D2-e1b"
