@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1q",
   "objective": "Grade the migrate upsert wrap and its driver, the trust.rs deletion, and the DDL-transaction declaration.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1q"
@@ -33,5 +33,13 @@
   "target_id": "D25-R1q",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE SUPPORTED. crates/hylla-settings/src/migrate.rs:578 record_dropped_env_names now runs its single INSERT ... ON CONFLICT settings upsert through execute_with_lock_retry, params bound once at :573-577 and cloned per attempt at :583, retry observer :586 matching the crate-wide convention (settings.rs:101, prompt.rs:59, trust.rs:270, nine modules). REACHABILITY re-derived from bytes: SettingsDb::open lib.rs:111-117 calls migrate::migrate only; migrate reads user_version at :809 then the 9 arm at :870 calls record_dropped_env_names at :873 BEFORE the DROP at :878 and before the user_version stamp at :905, so on a v9 file the wrapped upsert is the FIRST write the open issues. That is why the cap test discriminates: with the wrap reverted the first contended write returns Backend SqliteFailure 5, not LockRetryExhausted, which corroborates the builder mutant claim by construction. Fixture reaches the arm and the upsert: migrate.rs:954 seed_v9_file_with_env applies ten shipped DDL blocks DDL_V1 through DDL_V9 incl V6_REFS and V6_DURABLE at :959-972, inserts one harness_profiles row with env set to a JSON object at :973-979, stamps PRAGMA user_version 9 at :981, so column_exists env at :529 is true and names is non-empty at :546 and neither early return fires. Test retry.rs:492 migration_env_harvest_exhausts_the_cap_under_a_held_lock uses a RAW libsql holder :501-506 with BEGIN IMMEDIATE :508 plus a real DELETE :512 to take the reserved write lock, bounds the contended open with a 5s timeout :516, and asserts LockRetryExhausted with attempts equal to LOCK_RETRY_MAX_ATTEMPTS :525 and primary_code in 5 or 6 :527. EXECUTED: hylla-settings 177 tests run 177 passed 0 skipped; hylla-fe-api --all-features 67 tests run 67 passed 0 skipped.",
+      "GUARDS SUPPORTED. trust.rs:407-410 is deletion-only, the crate-wide only-contended-writes claim gone; rg -n -F only contended writes over crates/hylla-settings/src/trust.rs exits 1 and over the whole crate src exits 1. The surviving sentence is true of trust.rs own code: the two bare execute calls at :415 and :430 sit inside the for 0..RESERVE_ACQUIRE_MAX_ATTEMPTS loop opened at :411. The DDL transaction collapse_profiles_to_argv migrate.rs:699 IS a contention surface, BEGIN IMMEDIATE recorded at :677 with the fail-loud-no-retry posture at :687-690, and it is DECLARED outside the budget at retry.rs:350-355 with the structural reason that the executor re-runs its argument WHOLE and a transaction is not one re-runnable statement. No count and no omission list reintroduced in that docstring; :344-348 keeps the written-down-not-derived caveat. Section 8 holds on every added line: comments state WHY, no dates, no DL narrative, no prior-version description. EXECUTED exit codes: cargo check --workspace --all-targets --all-features 0; cargo clippy -p hylla-settings --all-targets -D warnings 0; cargo fmt --all --check 0. All under CARGO_TARGET_DIR=/private/tmp/hylla-gate. hylla-cli suite not run, per brief.",
+      "SIZING re-derived from git show f1d9d80d --numstat: migrate.rs 58/9, retry.rs 61/0, trust.rs 4/4, three files, matching the recorded numstat. Split: prod added approx 18 in migrate.rs (the :567-588 upsert region) plus 4 rewrapped comment lines in trust.rs equals approx 22 prod LOC against the planner 20; test added approx 40 (the cfg(test) fixture migrate.rs:945-983, cfg-gated though it lives in a production file) plus 61 in retry.rs equals approx 101 test LOC against the planner 25. prod_symbols 0 as planned: no new production item, record_dropped_env_names modified in place. TELEMETRY ONLY, not a finding (DL-241): the drift is test LOC, driven by the deliberate real-producer fixture the objective asked for. NOT WRITABLE BY ME: the sizing verb writes the graded node, so this stays on my own record. ATTACHMENT: ABSENT \u2014 no auto-mode or bypass-permissions block and no bare shell-IO-preferring paragraph appeared in any tool-result envelope this session; all reads went through Read, rg used only to locate, no git mutation, no source edit."
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }
