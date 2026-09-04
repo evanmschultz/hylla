@@ -330,11 +330,11 @@ mod tests {
         );
     }
 
-    /// The three scope columns exist and are declared NOT NULL. `admit` compares
-    /// all three against the request by EQUALITY on the `Unique` arm, so a
-    /// column that could be absent would leave that comparison nothing to
-    /// decide against; the declaration itself is the invariant — read off
-    /// `table_info`, not inferred from an INSERT.
+    /// The three scope columns exist and are declared NOT NULL. A column that
+    /// could be absent would leave admission nothing to decide against; the
+    /// declaration itself is the invariant — read off `table_info`, not
+    /// inferred from an INSERT. What admit compares and on which arm:
+    /// hylla-runtime/src/admission.rs, `admit`'s docstring.
     #[tokio::test]
     async fn v4_scope_columns_exist_and_are_declared_not_null() {
         let dir = tempfile::tempdir().expect("tempdir");

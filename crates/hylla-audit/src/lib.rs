@@ -853,11 +853,9 @@ impl AuditDb {
     }
 
     /// Reads the spawn lineage bound to `capability_hash` — the root, parents
-    /// and definition ancestry a fresh child PROCESS recovers. Of what it
-    /// returns, `hylla-runtime`'s `admit` on the `Unique` arm compares
-    /// `artifact_id`, `branch` and `snapshot` for EQUALITY and
-    /// `definition_ancestry` for MEMBERSHIP of the requested definition id; the
-    /// chain ids it returns uncompared.
+    /// and definition ancestry a fresh child PROCESS recovers. What admit
+    /// compares and on which arm: hylla-runtime/src/admission.rs, `admit`'s
+    /// docstring.
     ///
     /// Zero / one / many never guesses: the column has no `UNIQUE` constraint and
     /// no index, so a collision is representable and returns
@@ -2512,9 +2510,9 @@ mod tests {
     }
 
     /// A blank scope column is refused BEFORE any write. `NOT NULL` cannot see
-    /// `""`, and `admit` compares scope by EQUALITY on the `Unique` arm — a
-    /// stored `""` would match a request carrying `""`, so this boundary check
-    /// is what keeps that pair off disk.
+    /// `""`, and a stored `""` would match a request carrying `""`, so this
+    /// boundary check is what keeps that pair off disk. What admit compares and
+    /// on which arm: hylla-runtime/src/admission.rs, `admit`'s docstring.
     #[tokio::test]
     async fn blank_scope_column_is_refused_with_zero_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2522,7 +2520,7 @@ mod tests {
         for (column, mutate) in [
             ("artifact_id", 0usize),
             ("branch", 1usize),
-            // Whitespace is blank: a scope of " " pins nothing a comparison can use.
+            // Whitespace is blank: a scope of " " pins nothing.
             ("artifact_id", 2usize),
         ] {
             let mut rec = admission("wf-blank", 0);

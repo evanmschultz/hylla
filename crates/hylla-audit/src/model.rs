@@ -198,13 +198,10 @@ pub struct Contribution {
 /// One workflow's durable spawn-lineage record — one row of
 /// `workflow_admissions`. Without it a fresh
 /// child PROCESS has no ancestry to recover and starts at depth 0. With it, that
-/// process can look the row up by `capability_hash`, which is what
-/// `hylla-runtime`'s `admit` does. On the `Unique` arm it then compares
-/// `artifact_id`, `branch` and `snapshot` for EQUALITY and decodes
-/// `definition_ancestry` to test MEMBERSHIP of the requested definition id; the
-/// `Absent` and `Ambiguous` arms refuse. The chain ids
-/// — `root_workflow_run_id` and the two parents — are stored and returned to the
-/// caller, not compared there.
+/// process can look the row up by `capability_hash`.
+///
+/// What admit compares and on which arm: hylla-runtime/src/admission.rs,
+/// `admit`'s docstring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmissionRecord {
     /// Primary key: the ADMITTED workflow run (never an agent run id).
@@ -221,13 +218,11 @@ pub struct AdmissionRecord {
     /// column (HYLLA §1 hardcodes-nothing): a ceiling belongs to the
     /// per-definition DECLARATION, and `WorkflowDefinition` has no field for
     /// one. UNENFORCED AT HEAD — `hylla-runtime`'s `mint_root_admission`
-    /// (admission.rs:56-83) is the record-minting site and sets depth 0, and
-    /// that crate's `admit` refuses on its `Absent` and `Ambiguous` arms and
-    /// decides its `Unique` arm on `artifact_id`, `branch`, `snapshot` and
-    /// `definition_ancestry`, so this field is read on none of the three. A
-    /// persisted row is therefore NOT evidence a ceiling was checked. Cite an
-    /// enforcement site here once its bytes exist: naming one that does not
-    /// check stops the search for the check.
+    /// (admission.rs:56-83) is the record-minting site and sets depth 0. What
+    /// admit compares and on which arm: hylla-runtime/src/admission.rs,
+    /// `admit`'s docstring. A persisted row is therefore NOT evidence a ceiling
+    /// was checked. Cite an enforcement site here once its bytes exist: naming
+    /// one that does not check stops the search for the check.
     pub depth: i64,
     /// JSON array of definition ids, stored VERBATIM (never parsed here); the
     /// column's `json_valid` CHECK rejects malformed text at the storage layer.
@@ -239,9 +234,9 @@ pub struct AdmissionRecord {
     /// Admission wall-clock, epoch millis (caller-supplied — no ambient clock).
     pub created_ms: i64,
     /// Corpus artifact the capability was granted over. REQUIRED, never
-    /// `Option`: `hylla-runtime`'s `admit` compares this against the requested
-    /// artifact by EQUALITY on the `Unique` arm, and an absent value gives that
-    /// comparison nothing to disagree with.
+    /// `Option`: an absent value gives admission nothing to disagree with. What
+    /// admit compares and on which arm: hylla-runtime/src/admission.rs,
+    /// `admit`'s docstring.
     pub artifact_id: String,
     /// Branch within the artifact. Mirrors `ArtifactRef`'s mandatory-non-empty
     /// contract (HYLLA §1); emptiness is refused at the write boundary.

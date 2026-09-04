@@ -2,10 +2,10 @@
 //! (`docs/MVP_DECISIONS_LOG.md` DL-171).
 //!
 //! WHY this type exists: a Hylla-spawned agent that shells `hylla workflow run`
-//! gets a FRESH PROCESS with a fresh `RunSpec`, so a spawner-side guard admits it
-//! as a NEW TOP-LEVEL RUN at depth 0 — unbounded recursion by construction. The
-//! containment hole closes only if lineage crosses the process boundary, hence
-//! the serde derives.
+//! gets a FRESH PROCESS with a fresh `RunSpec`, which carries no depth from the
+//! parent: a NEW TOP-LEVEL RUN at depth 0 — unbounded recursion by
+//! construction. The containment hole closes only if lineage crosses the
+//! process boundary, hence the serde derives.
 //!
 //! UNENFORCED AT HEAD: the uses of [`SpawnLineage`] are this definition, the
 //! `hylla-workflow` re-export, the [`crate::EngineError::MissingSpawnLineage`]

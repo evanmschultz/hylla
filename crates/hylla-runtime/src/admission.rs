@@ -194,6 +194,20 @@ pub enum AdmissionError {
 /// Hashes through [`capability_hash`] — the same digest [`mint_root_admission`] stored — so the
 /// raw token never crosses the storage boundary on the verify path either.
 ///
+/// CANONICAL: this docstring is the one statement of what admission compares and on which arm.
+/// Every other site points here instead of restating it, so there is a single place to be wrong.
+///
+/// Three arms, exhaustive:
+/// - `Unique` (:253) compares `artifact_id` (:256), `branch` (:260) and `snapshot` (:262)
+///   against the request by EQUALITY, refusing [`AdmissionError::ScopeMismatch`]; then decodes
+///   `definition_ancestry` (:266), refusing [`AdmissionError::AncestryNotDecodable`] (:270), and
+///   tests MEMBERSHIP of `requested_definition_id` among the decoded elements (:273-276),
+///   refusing [`AdmissionError::DefinitionNotInAncestry`] (:280). `depth` and the chain ids are
+///   returned uncompared.
+/// - `Absent` (:286) reads no row and refuses [`AdmissionError::NotAdmitted`].
+/// - `Ambiguous` (:287) takes `workflow_run_ids` from the colliding rows and refuses
+///   [`AdmissionError::AmbiguousLineage`] carrying them (:288).
+///
 /// `requested_artifact_id`, `requested_branch` and `requested_snapshot` are the corpus scope the
 /// caller intends to work on, and a lineage minted for another one is REFUSED: a capability that
 /// admits on any artifact reaches every corpus in the store, one that admits on any branch reaches
