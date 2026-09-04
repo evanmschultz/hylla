@@ -17,6 +17,7 @@
     "crates/hylla-settings/src/retry.rs",
     "crates/hylla-settings/src/error.rs",
     "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/settings.rs",
     "crates/hylla-fe-api/src/bin/devserver.rs"
   ],
   "crates": [],
@@ -39,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T23:20:00Z",
+      "author": "orchestrator",
+      "body": "BLOCKED round 1, planner defect (paths under-cut), tree restored clean. execute_with_lock_retry (retry.rs:44) returns Result of libsql::Error and is shared by six modules; typing its exhaustion changes its return type, and exactly two test patterns break, both in settings.rs (:397 non-lock passthrough, :425 the cap test asserting SqliteFailure(5)). settings.rs added to paths; the re-cut is those two matches! patterns strengthened to the typed variant and Backend(SqliteFailure(19)) respectively, no removal. Attachment PRESENT, REFUSED by the builder."
+    }
+  ],
   "outcome": null
 }
