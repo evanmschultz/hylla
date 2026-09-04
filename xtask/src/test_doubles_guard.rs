@@ -13,7 +13,8 @@
 //! quoted strings, table headers and dotted keys, not TOML, so a manifest
 //! spelling outside those shapes is outside the gate.
 //!
-//! Declared limits, each locked by a test naming it:
+//! Declared limits, each locked by a test naming it, or marked ACCEPTED where
+//! no manifest set expresses it:
 //!
 //! - The OUTERMOST kind-named component decides — the header's kind where the
 //!   header names one, else the first kind-named component of the value path.
@@ -27,16 +28,27 @@
 //!   same reason: under `[dev-dependencies]` a `dependencies` key names a dev
 //!   edge — `does_not_flag_a_dependency_named_for_the_production_table`,
 //!   `does_not_flag_a_bare_dependency_named_for_the_production_table` and
-//!   `does_not_flag_a_dependencies_component_nested_under_a_dev_header`. What
-//!   is given up is a kind table nested in a VALUE beneath another kind:
+//!   `does_not_flag_a_dependencies_component_nested_under_a_dev_header`. The
+//!   rule reaches the value path unchanged: under a header naming no kind, a
+//!   `dependencies` component inside a dev edge's VALUE is a dev dependency
+//!   named `dependencies`, so the silence is the rule's verdict —
 //!   `does_not_flag_a_dependencies_table_nested_in_a_dev_value_under_a_target_header`
-//!   locks that silence at its nearest reachable spelling.
+//!   is its value-path regression lock.
 //!
-//! - A violation is labelled by the component that DECIDED, so the section a
-//!   reader is sent to exists in the manifest: the header's own spelling where
-//!   the header's kind won —
-//!   `labels_a_target_header_violation_with_the_headers_own_spelling` — and the
-//!   bare kind where a value path decided, `flags_a_nested_inline_dependencies_table`.
+//! - `[workspace.dependencies]` in the root manifest is refused conservatively,
+//!   because that table cannot say which members inherit the edge under which
+//!   kind — `flags_a_workspace_dependencies_entry_in_the_root_manifest`. Where
+//!   every member inherits it only under `[dev-dependencies]` the refusal is a
+//!   false NO: ACCEPTED, with no test of its own, since the flag fires on that
+//!   one table and no member manifest can express the exemption.
+//!
+//! - A violation is labelled by the component that DECIDED: the header's OWN
+//!   spelling where the header's kind decided —
+//!   `labels_a_target_header_violation_with_the_headers_own_spelling`,
+//!   `flags_a_quoted_dependencies_header` — else the bare `[kind]`, a spelling
+//!   a headerless manifest does not contain
+//!   (`flags_a_nested_inline_dependencies_table`). The label names the deciding
+//!   kind, never a location: `file:line` is what locates the violation.
 //!
 //! - At most ONE violation per LINE: the report quotes the line, so a second
 //!   enabling array on it would only repeat the same text. A line enabling
@@ -669,7 +681,9 @@ mod tests {
     /// ships the feature, and the table itself cannot say which members do. A
     /// DECLARED LIMIT rides on that: where every member inherits the edge only
     /// under `[dev-dependencies]`, the refusal is a false NO, accepted rather
-    /// than resolved — the alternative is reading every member from here.
+    /// than resolved — the sweep already reads every member; resolving it needs
+    /// each member's inheritance KIND correlated back to this table, which the
+    /// per-manifest scan does not do.
     #[test]
     fn flags_a_workspace_dependencies_entry_in_the_root_manifest() {
         let dir = tempfile::tempdir().unwrap();
@@ -1323,11 +1337,11 @@ mod tests {
         assert_eq!(violations[0].section, "[target.'cfg(unix)'.dependencies]");
     }
 
-    /// The given-up shape at its nearest reachable spelling: a `dependencies`
-    /// table inside the VALUE of a dev edge, under a header naming no kind, so
-    /// the value path alone decides. The outermost kind is the dev one and the
-    /// guard stays silent — a false NO the rule accepts rather than a verdict it
-    /// gets right.
+    /// The NAME rule on the value path: a `dependencies` component inside the
+    /// VALUE of a dev edge, under a header naming no kind, so the value path
+    /// alone decides. The outermost kind is the dev one and the component below
+    /// it names a dev dependency called `dependencies`, so the silence is the
+    /// verdict — locked here so a value-path rewrite cannot turn it into a flag.
     #[test]
     fn does_not_flag_a_dependencies_table_nested_in_a_dev_value_under_a_target_header() {
         let dir = tempfile::tempdir().unwrap();
