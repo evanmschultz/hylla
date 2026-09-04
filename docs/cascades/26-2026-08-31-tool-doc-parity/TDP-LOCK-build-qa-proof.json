@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for TDP-LOCK",
   "objective": "Grade the containment lock between a routed tool's wire description and its registry summary: one pure function, asserted over the whole combined router and over a synthetic control tool, anchored to the complete DL-250 warning sentence.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TDP-LOCK"
@@ -33,5 +33,16 @@
   "target_id": "TDP-LOCK",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE VERIFIED FROM BYTES, not from the builder summary. crates/hylla-mcp/src/registry.rs:470 WARNING_MARKER, :479 ParityReport with missing_warning BTreeMap, :496-519 tool_doc_parity takes the ToolRouter VALUE and the registry SLICE, enumerates router.list_all() at :502 with NO category filter, extracts description[marker_at..].trim() at :509 (marker to END of description, never a leading substring), joins to the registry at :510 and requires spec.summary.contains(warning) at :513. Router enumerated is crate::HyllaServer::combined_tool_router (crates/hylla-mcp/src/lib.rs:642, twelve summed terms :643-654, no filter). One test, registry.rs:851 tool_doc_parity_carries_each_routed_warning_whole_into_its_summary, asserts the SAME report value twice in one run: accept arm empty map over the real router plus REGISTRY, then control arm over that SAME router extended by ToolRoute::new_dyn/Tool::new (rmcp) plus a synthetic thirteenth ToolSpec whose summary drops ONLY the imperative sentence.",
+      "MUTANTS JUDGED FROM THE BYTES, and both do what the builder claims. Mutant 1, delete Ingest only trusted code. from the real summary at registry.rs:448: the wire description at crates/hylla-mcp/src/tools/ingest.rs:596-598 still carries it, the extracted span runs marker-to-end and therefore includes that sentence, so contains() at :513 goes false and the accept-arm assert_eq at :856 REDS naming hylla_ingest with the missing span. Mutant 2, narrow the enumeration at :502 to the current registry names: the injected synthetic route is excluded, the map is empty, and the control assert_eq at :880 REDS on keys while the accept arm stays green. Description and summary are byte-identical for hylla_ingest today, which is exactly why byte equality was the wrong oracle and containment is the right one.",
+      "EXECUTED with CARGO_TARGET_DIR=/private/tmp/hylla-gate. cargo nextest run -p hylla-mcp --no-fail-fast: Summary [ 12.477s] 494 tests run: 494 passed, 0 skipped. Targeted run of the new lock plus all eight stay-green tests: 9 tests run: 9 passed, 485 skipped (registry::tests::tool_doc_parity_..., tools::search::tests::hylla_search_description_is_locked_to_the_wire_contract, tools::skill::tests::skill_tool_descriptions_match_registry_summaries, skills_content::tests::agent_skill_generated_block_is_byte_parity_with_visible_registry, tests::registry_and_router_are_in_bidirectional_parity, and the four tests::combined_router_lists_... cases). cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings exit 0; cargo fmt --all -- --check exit 0.",
+      "GUARDS MET. git show 3874863f --stat: one file, crates/hylla-mcp/src/registry.rs, 153 insertions 0 deletions, so the change is INSERT-ONLY and the eight stay-green tests, the registry warning literals at registry.rs:446-448 and the wire description at tools/ingest.rs:596-598 are provably untouched. No prompt, refusal or trust check added: the diff adds a const, a struct, a report fn and one test. No allow(dead_code) anywhere in registry.rs (rg zero hits). Section 8 satisfied: every public item documented, WHY-only, no dates, no rounds, no DL narrative; the test docstring records the extraction rule and refuses the two named alternatives, leading substring and byte equality, with reasons.",
+      "RESIDUALS HONESTLY BOUNDED. Whitespace-sensitive containment is real and correctly declared: :513 is an exact-byte contains, so a summary carrying the same warning reflowed or respaced would be reported as a violation. The unresolvable-routed-name path is a pass-over at :510-512, documented at :493-495, and is TDP-SKIP's; it does not change the map for names that DO resolve, honouring the scope guard.",
+      "OBSERVATIONS, NOT DEFECTS OF THE BUILD, routed upward. (1) TDP-LOCK.json:9 objective still says pure function over caller-supplied triples while acceptance :24 requires the router value - the TDP-SEAL4 MAJOR survives in the record; the builder correctly followed acceptance. Record repair owed, not writable by me. (2) tool_doc_parity and ParityReport have ZERO production callers (only the test), which acceptance explicitly mandates and which is TDP-SEAL4 B3's unnamed integration owner at TDP.json:129 - a root/closeout obligation, not this droplet's. (3) TDP-LOCK.json outcome ts reads 2026-09-05T16:00:00Z, ahead of today. (4) Sizing re-derived and appended: prod_symbols 3, prod_loc 28, test_loc 54, prod_files 1 versus the planner's 2/35/45/1; raw added lines 56 prod / 97 test. Telemetry only. (5) No auto-mode or bypass-permissions block, and no bare paragraph preferring cat/head/sed reads or heredoc writes, appeared in any tool-result envelope this session: ABSENT."
+    ],
+    "ts": "2026-09-04T20:32:00Z"
+  }
 }

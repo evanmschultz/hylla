@@ -74,6 +74,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T16:40:00Z",
+      "author": "orchestrator",
+      "body": "ROUTED FROM TDP-LOCK falsification MAJOR-1: hylla_gdd_abandon carries a drift-refusal safety clause in its wire description (tools/gdd.rs ~:1840) and a reworded shorter form in its summary (registry.rs ~:387) with NO WARNING: marker, so the containment lock cannot see it. Whether unmarked hazard sentences must carry the marker is this node's policy question; re-derive the set of routed tools with hazard sentences before deciding."
+    }
+  ],
   "outcome": null
 }

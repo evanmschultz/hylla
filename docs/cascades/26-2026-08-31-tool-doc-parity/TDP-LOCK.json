@@ -135,6 +135,11 @@
       "ts": "2026-09-02T20:22:00Z",
       "author": "cas_rs_plan",
       "body": "ROUND-4 REPAIR. THIS DROPLET NOW OWNS ONE FIELD AND ONE FIELD ONLY - THE VIOLATION MAP. WHAT CHANGED AND WHY. (1) B1: the control no longer extends an already-joined triple set. The report function takes the ROUTER VALUE and enumerates it itself, and the control INJECTS A GENUINE ROUTE via rmcp ToolRouter::add_route so the check runs over a tool it has never seen from the enumeration stage down. Verified in the vendored rmcp 2.1.0 source rather than assumed: add_route src/handler/server/router/tool.rs:437, ToolRoute::new_dyn :199, list_all :582, Tool::new src/model/tool.rs:222 - all HINTS to re-derive. (2) B2: the marker-carrying SET left this droplet for TDP-MARK, because it is an independently mutable field falsified by a different production mutation and DL-242 makes that a second oracle. My previous unification was graded and rejected on the merits and I am not defending it. What remains is ONE value with TWO perturbations - a text mutation on the accept arm and an enumeration mutation on the control arm - which is the shape round 3 CONFIRMED as sound on TDP-CLI. (3) THE REPORT FUNCTION IS NOW PRODUCTION, in crates/hylla-mcp/src/registry.rs beside pub fn find at :462. That is the fork I decided: the zero-edit property has no production-TEXT mutation that can red it, so if the function lived in the test module its only falsifier would mutate the check itself. Sizing re-derived accordingly - prod_symbols 2, prod_loc 35, test_loc 45, prod_files 1 - and appended to sizing_rederived, which REVERSES this records earlier statement that a non-zero prod count here would be the smell. That statement was true while the check was test-only. The create-time sizing field still reads all zeros and the orchestrator disposed the hand-edit remedy on 2026-09-01; READ sizing_rederived AS CURRENT. (4) The eight-test stay-green set is now in acceptance clause two, with the earlier FOUR named as wrong. FRESH TWINS ARE OWED - this acceptance array is entirely new."
+    },
+    {
+      "ts": "2026-09-05T16:40:00Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED (OPUS FALLBACK). Falsification MAJOR-1 and MAJOR-2 are real and undeclared: the literal WARNING: marker appears in exactly two production sites (registry.rs:447, tools/ingest.rs:597), so tool_doc_parity examines 1 of 36 routed tools and its docstrings at :472-473 and :814-816 claim the whole router; hylla_gdd_abandon's drift-refusal clause (tools/gdd.rs:1840 vs registry.rs:387, reworded) is a live hazard sentence no marker carries, deletable from the summary with the suite green. Successor TDP-LOCK-b qualifies the docstrings to the marker-carrying set and declares the residual; whether unmarked hazard sentences should CARRY the marker is TDP-MARK's policy question, routed there by comment."
     }
   ],
   "outcome": {
@@ -219,6 +224,35 @@
         "test_loc": {
           "recorded": 0,
           "measured": 45
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-04T20:30:00Z",
+      "by": "TDP-LOCK-build-qa-proof",
+      "basis": "Re-derived from git show 3874863f numstat 153 insertions 0 deletions in crates/hylla-mcp/src/registry.rs only. Raw added lines: 2 (import hunk) + 54 (production hunk, registry.rs:467-519) + 97 (test hunk, registry.rs:792-890). Code-only, excluding doc comments and blank lines: prod 28, test 54. Symbols: WARNING_MARKER const :470, ParityReport struct :479, tool_doc_parity fn :496 = 3, versus the planner's 2 because the marker const is its own item. prod_files 1; ingest.rs and lib.rs untouched. Telemetry per DL-241, not a veto.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 28,
+        "test_loc": 54,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 28
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 54
         },
         "prod_files": {
           "recorded": 0,

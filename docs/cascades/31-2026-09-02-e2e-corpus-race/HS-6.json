@@ -7,7 +7,7 @@
   "lens": null,
   "title": "rule the CAS retry-budget conflict that HS-5 could not resolve",
   "objective": "HS-5 SHIPPED WITH A NAMED RESIDUAL AND ESCALATED IT CORRECTLY. Two contended settings.db writes are deliberately left bare -- trust.rs:415 (TOFU compare-and-swap) and trust.rs:430 (refcount bump) -- with the reason recorded in code at trust.rs:407-410. Both sit inside trust_acquire_first_write, whose own RESERVE_ACQUIRE_MAX_ATTEMPTS is 16. Wrapping them in execute_with_lock_retry (LOCK_RETRY_MAX_ATTEMPTS 8) makes worst-case statement executions 16 x 8 = 128 -- the exact PRODUCT that HS-5 no-product guard forbids, and a guard may only say NO. THE ORACLE AND THE GUARD CANNOT BOTH HOLD HERE; that is a PLANNING DEFECT IN HS-5, not a builder failure. This droplet exists to DECIDE, with an executed observation behind the decision. Candidate resolutions, none pre-blessed: (a) a SHARED attempt budget threaded through both loops, which HS-5 was explicitly forbidden from inventing because it merges two policies; (b) accept 128 as bounded and prove the wall-clock ceiling is acceptable; (c) restructure so the CAS loop retries the TRANSACTION rather than the statement, making the executor redundant at these two sites; (d) ratify the bare sites permanently under HYLLA.md section 2.9 tier three as an honestly-labelled exception naming exactly what it misses. MEASURE BEFORE CHOOSING: derive the actual worst-case wall clock from cooperative_lock_backoff, do not reason about 128 as if it were a duration. RE-DERIVE every coordinate.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-4-build-qa-proof"

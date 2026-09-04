@@ -1,0 +1,35 @@
+{
+  "id": "TDP-LOCK-b-build-qa-falsification",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for TDP-LOCK-b",
+  "objective": "Grade whether every surviving parity-lock docstring is true of the population the code examines.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-LOCK-b"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/registry.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-LOCK-b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
