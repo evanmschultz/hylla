@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:44:09Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on two false facts (Retry-After permits 0 per RFC 9110 10.2.3; ProfileInUse is raised by classify_delete after the SELECT, never by the DELETE's NOT EXISTS arm) and an unconditioned exception. The lens also refuted my acceptance: substring anchoring guards passed the false sentences. Work kept at 1c1abd5e. Successor D25-R1k DELETES the creation-case narrative instead of re-qualifying it, states the retry's mechanism structurally, corrects the Retry-After WHY, and its oracle is the twins' truth reading, with rg only as guards."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -1,0 +1,41 @@
+{
+  "id": "D25-R1k",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the delete docstrings say only what the code beside them decides",
+  "objective": "SUCCESSOR TO D25-R1j (falsification MAJOR-1, MAJOR-2, MINOR-1..3). crates/hylla-settings/src/harness.rs and crates/hylla-fe-api/src/bin/devserver.rs, comments only. (1) DeleteOutcome::Raced doc (~:426-432): DELETE the narrative about the creation case ('removes the rival's fresh row and answers Ok(true) -- linearizable ... unless ...'); say only: Raced = present, unreferenced, not removed, reached by a rival retiring the last route or creating the profile between the DELETE and the SELECT; the retry re-runs the DELETE and classifies again, and whatever that pass measures is the answer. No consequence claims. (2) harness.rs ~:265-268: what delete_with_race_retry absorbs is the DELETE-to-SELECT window open to writers on ANY connection plus the same-connection mid-SELECT write; keep 'holds against writers on other connections and only those' for the single UNION ALL statement, it is true. (3) devserver.rs ~:728-729: replace 'the smallest integer Retry-After permits' and 'no measurement backs a larger wait' with: the smallest NONZERO delay-seconds; zero would tell the client to retry immediately into the same contention. Section 8: no history. Both suites unchanged (168, 65); fmt; clippy.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1j"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (prose truth, graded by the twins reading each sentence against the code beside it): every sentence in the Raced doc, the snapshot paragraph and the Retry-After WHY is either a structural statement the code makes (cite the line) or a WHY with no consequence claim. REFUTING OBSERVATION: a sentence a concurrent schedule or the RFC text falsifies.",
+    "GUARDS, may only say NO: rg -n -F 'linearizable' harness.rs exits 1; rg -n -F 'smallest integer' devserver.rs exits 1; rg -n -F 'no measurement' devserver.rs exits 1; comment-only diff; nextest -p hylla-settings 168 and -p hylla-fe-api --all-features 65; fmt and clippy clean. REFUTING OBSERVATION: any hit, a non-comment hunk, or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "the twins' reading; the rg guards; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast and -p hylla-fe-api --all-features; clippy; fmt; non-comment hunk filter. SERIALIZER: hylla-settings mutator; after MD-26's cli runs finish; before D25-R2."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

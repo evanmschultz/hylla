@@ -14,7 +14,8 @@
     "D25-R1e",
     "D25-R1g",
     "D25-R1i",
-    "D25-R1j"
+    "D25-R1j",
+    "D25-R1k"
   ],
   "paths": [
     "crates/hylla-settings/src/routes.rs",

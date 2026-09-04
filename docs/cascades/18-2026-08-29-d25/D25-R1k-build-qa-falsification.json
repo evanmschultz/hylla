@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1k-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R1k",
+  "objective": "Read every surviving sentence in the delete path and the 503 arm against the code beside it and the RFC text; the oracle is truth, not anchoring.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1k"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1k's acceptance is met. REFUTING OBSERVATION: a sentence a concurrent schedule, the SQL, or RFC 9110 falsifies."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1k",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
