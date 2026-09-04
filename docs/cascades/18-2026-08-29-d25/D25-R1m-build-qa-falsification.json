@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1m-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R1m",
+  "objective": "Grade the typed lock-exhaustion variant, its 503 mapping and executed mutant, and the citation-only prose.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1m"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1m's acceptance is met. REFUTING OBSERVATION: an exhausted contention path still answering 500, or a surviving uncited claim in the 503 arm or its test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

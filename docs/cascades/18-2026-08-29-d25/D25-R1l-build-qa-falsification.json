@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1l",
   "objective": "Read every surviving sentence in the delete path and the 503 arm; each must cite the code, SQL or RFC that makes it true.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R1l"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1l",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS (Sol usage-limited; parent D25-R1 RISKY, Sol pass owed). Attachment ABSENT. Guards all green (four rg exit 1; deletion-only verified: every added word from a removed line; 168/168 and 65/65). ORACLE fails: MAJOR-1 devserver.rs:1403-1408 and :1423 -- the 503 test's docstring carries the deleted claims ('A 500 states the opposite and is what this locks against', 'transient contention a later attempt settles', 'a 503 without Retry-After leaves the client guessing'), and the first is FALSE at HEAD: an exhausted lock retry (retry.rs:54-61 returns the busy/locked error at LOCK_RETRY_MAX_ATTEMPTS = 8) is converted by harness.rs:279's ? into SettingsError::Backend (error.rs:280 #[from] libsql::Error) and maps to 500 at devserver.rs:692/:706-708 -- transient contention under a 500. MAJOR-2 harness.rs:280-282 'so the read could only re-observe a row this call just deleted' is a consequence the NOT EXISTS arm does not make true (a rival INSERT after the DELETE commits) and contradicts the Raced doc at :427-429; prose-only, classify_delete is Removed for all affected>0 shapes. MINOR-1 devserver.rs:723 'only a rival writer refused it' cites nothing and duplicates :710-712. MINOR-2 :711-712 'neither 4xx group fits' uncited. MINOR-3 :712-713 cites RFC 9110 15.6.4 whose text names temporary overload or scheduled maintenance, narrower than one rival winning a delete race. MINOR-4 the same-connection isolation sentence cites an external doc, not a code item, and is restated at :394-398. MINOR-5 (plan defect) :724-725 now says 0 is permitted but never why 1 was sent. SURVIVED: 'the budget is spent only by racing that keeps recurring' (only the Raced arm at :478 falls through); 'other connections and only those' as truth."
+    ],
+    "ts": "2026-09-04T16:05:27Z"
+  }
 }

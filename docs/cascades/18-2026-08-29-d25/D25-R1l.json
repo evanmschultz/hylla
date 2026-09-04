@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:05:27Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof in flight, falsification REFUTED. Work kept at b74c2d9f. The substantive finding is CODE, not prose: an exhausted LOCK retry (retry.rs at LOCK_RETRY_MAX_ATTEMPTS) surfaces as SettingsError::Backend and maps to 500, while an exhausted DELETE race maps to 503 -- two exhausted-contention outcomes on two status classes. Successor D25-R1m is a code droplet: a typed lock-exhaustion variant mapped to the 503 arm with Retry-After, its test, and the prose that goes with it (the 503 test docstring reduced to citations, harness.rs:280-282 consequence deleted, the uncited devserver sentences deleted, the Retry-After WHY as 'because the header requires a nonzero integer to name a delay'). Ordered AFTER D25-R2 on the settings lane. The remaining prose MINORs are declared residuals here."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

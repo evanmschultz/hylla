@@ -1,0 +1,43 @@
+{
+  "id": "D25-R1m",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every exhausted contention budget in settings answers 503, not 500",
+  "objective": "SUCCESSOR TO D25-R1l (falsification MAJOR-1, MAJOR-2, MINOR-1..5). crates/hylla-settings/src/{retry.rs,error.rs,harness.rs}, crates/hylla-fe-api/src/bin/devserver.rs. SEAM: an exhausted LOCK retry (retry.rs, LOCK_RETRY_MAX_ATTEMPTS) currently propagates the raw libsql busy/locked error and reaches devserver as SettingsError::Backend -> 500, while DeleteRaceExhausted -> 503; both are exhausted contention budgets the request did not cause. (1) ORACLE, RED-FIRST: retry.rs's exhaustion returns a typed SettingsError::LockRetryExhausted { attempts } (name yours; carry the attempt count and the primary code family, never the SQL); devserver maps it in the same 503 arm with Retry-After; a devserver test drives the real mapping and asserts 503 plus the header; MUTANT (executed, restored): route the new variant to the 500 group -> that test RED by name. cargo check --workspace --all-targets --all-features (the exhaustive SettingsError match). (2) GUARDS (prose, delete-only or citation-only): the 503 test docstring (devserver.rs ~:1403-1408, ~:1423) keeps only citations; harness.rs ~:280-282 consequence sentence deleted; devserver.rs ~:711-713 and ~:723 uncited sentences deleted, keeping 'exhausted contention budget -> 503 (RFC 9110 15.6.4)' and 'Retry-After: 1 because delay-seconds must be a nonzero integer to name a delay (RFC 9110 10.2.3)'. Section 8. Suites: settings and fe-api counts grow by the new tests, none removed; clippy; fmt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/retry.rs",
+    "crates/hylla-settings/src/error.rs",
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the typed lock-exhaustion variant reaches the 503 arm with Retry-After, locked by a devserver test; MUTANT (executed, restored): the variant routed to the 500 group -> that test RED by name; every existing retry.rs cap test still green. REFUTING OBSERVATION: the mutant green, a raw libsql busy error still reaching Backend from the retry helper, or a removed test.",
+    "GUARDS, may only say NO: rg -n -F 'states the opposite' devserver.rs exits 1; rg -n -F 'leaves the client guessing' exits 1; rg -n -F 'just deleted' harness.rs exits 1; rg -n -F 'only a rival writer refused it' devserver.rs exits 1; workspace check green; clippy and fmt clean. REFUTING OBSERVATION: any hit or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; -p hylla-fe-api --all-features; cargo check --workspace --all-targets --all-features; clippy; fmt. SERIALIZER: settings mutator; after D25-R2, before D25-R2b."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-R2"
+    "D25-R2",
+    "D25-R1m"
   ],
   "paths": [
     "crates/hylla-settings/src/routes.rs",
