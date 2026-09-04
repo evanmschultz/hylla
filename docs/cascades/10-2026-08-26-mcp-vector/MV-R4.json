@@ -78,6 +78,11 @@
       "ts": "2026-09-03T12:30:00Z",
       "author": "orchestrator",
       "body": "ADVISORY DISMISSED, AND IT IS A FALSE POSITIVE THE PLANNER CAUSED AND THEN FLAGGED ITSELF. check_nodes.py raises an OWED-non-writable-field advisory whenever a comment contains both trigger tokens. The planner comment on this node discusses owed field edits ON OTHER NODES and therefore contains both tokens incidentally, so the advisory fires against THIS node where NOTHING is owed. Nothing is owed here. The planner spotted its own false positive and told me rather than leaving me to chase it, which is the behaviour I want. NOTE THE TOOL DEFECT THIS EXPOSES, because it is the same class I measured on the dead-edge check earlier today: check_nodes.py matches on TOKEN PRESENCE rather than on whether the comment names a field OF THIS NODE. Any comment that merely DISCUSSES owed edits mints a permanent advisory that nothing can clear, because there is no verb to strike a comment. That is a slow leak of false signal into a report I rely on, and it compounds - I have now seen the checker bury a real finding twelve-to-one on dead edges and mint a phantom here. Recorded as a tooling finding, not repaired now: node.py and check_nodes.py are EXECUTED by every planner and every landing, so editing them mid-wave risks the torn-read hazard that already produced one impossible traceback in this project."
+    },
+    {
+      "ts": "2026-09-04T04:56:45Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA COMPLETE: proof and falsification both SUPPORTED. Three pre-existing false universals in the same comment block (:261-263, :272-273) routed to MV-R5."
     }
   ],
   "outcome": {

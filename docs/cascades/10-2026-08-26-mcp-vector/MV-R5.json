@@ -1,0 +1,42 @@
+{
+  "id": "MV-R5",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The CLI ingest declaration comment states only what the code does at that line",
+  "objective": "SUCCESSOR TO MV-R4 (its falsification found three pre-existing false universals in the same block; see MV-R4-build-qa-falsification's evidence). PROSE ONLY, crates/hylla-cli/src/cmd/ingest.rs ~:261-273 (re-derive). (1) 'before a byte is written' is false on the filesystem axis -- common.rs:282-305 (create_dir_all, open_local, ensure_schema) runs at ~:246 before the resolve at ~:276; say 'before any graph row is written' or delete. (2) 'Anything wrong with a PRESENT declaration still fails loud here' -- content_runtime.rs:305-353 validates route, width, dim match, key env var set, client build and guard deps; an unreachable base_url or unknown wire_model fails at request time mid-ingest. Name what the resolve checks, in the same sentence, and drop 'anything'. (3) ~:261-263 'cannot answer a declaration question differently from serve' contradicts 'unlike serve' below; scope it to a PRESENT declaration or delete it. HARD RULE: a touched sentence carries a universal only if it names its establishing site in-sentence; otherwise state the specific case. Section 8. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R4"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE: rg -n 'before a byte is written|Anything wrong with a PRESENT|differently from .serve' crates/hylla-cli/src/cmd/ingest.rs exits 1 (exit 0 at HEAD). REFUTING OBSERVATION: exit 0 after.",
+    "GUARD, may only say NO: comment-only diff inside ~:255-280; every universal in the block names its site in-sentence; the MV-R4 lines :269-270 unchanged; rg 'DL-' over the block still exits 1. REFUTING OBSERVATION: a code line changed, an unanchored universal, or a DL token in the block."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(ingest)' --no-fail-fast (full count incl. skipped); cargo check -p hylla-cli; cargo fmt --all -- --check. SERIALIZER: hylla-cli mutator -- no cli suite runs concurrently."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
