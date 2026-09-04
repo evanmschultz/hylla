@@ -3,11 +3,17 @@
 //! for `claude` / `codex` / `omp`.
 //!
 //! SECURITY (HYLLA.md §12): a profile carries an API-key env-var *NAME*
-//! ([`HarnessProfile::api_key_env_var`]), NEVER a secret value. As of schema
-//! v10 (D2-α) this holds in FACT, not just intent: the plaintext
-//! `harness_profiles.env` column is dropped and no write path here names it, so
-//! no column, field, or code path persists a key value — see the
-//! `no_secret_value_field` type-level test below.
+//! ([`HarnessProfile::api_key_env_var`]), never a value, and there is no
+//! dedicated secret-value field at all — see the `no_secret_value_field`
+//! type-level test below. Env VALUES — the `env` map and any `mcp_seed` env
+//! table — are refused before serialization, naming the offending VARIABLES
+//! only.
+//!
+//! `argv` is persisted VERBATIM and is never content-screened. The line sits
+//! there because an env value has a designated other home, the environment at
+//! spawn time, so refusing it RELOCATES the value; an argv value has no other
+//! home, so refusing it would discard the user's own declaration on a guess
+//! about what a secret looks like. `tests/argv_on_disk.rs` locks that boundary.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -322,21 +328,26 @@ const PROFILE_SEED_SQL: &str = "INSERT INTO harness_profiles (
      ON CONFLICT(name) DO NOTHING";
 
 /// Preflight: refuses a profile carrying env VALUES (HYLLA.md §12 — names
-/// persist, values stay in the environment). The plaintext `env` column is GONE
-/// at schema v10, so this is no longer a stopgap around a leaky column: it is
-/// the PERMANENT fail-loud contract that a declared env VALUE is never
-/// persisted. Without it a caller's values would vanish SILENTLY — the write
-/// would succeed and the round-trip would just come back empty, which is
-/// exactly the silent default-coercion HYLLA.md §3 forbids.
-/// Called by EVERY write path so the two cannot drift (DL-164: a one-path
-/// preflight is the recorded defect).
+/// persist, values stay in the environment). No plaintext `env` column exists,
+/// so without this fail-loud refusal a caller's values would vanish SILENTLY —
+/// the write would succeed and the round-trip would just come back empty, which
+/// is exactly the silent default-coercion HYLLA.md §3 forbids.
+/// Called by EVERY write path so the two cannot drift; a one-path preflight is
+/// the defect this shape exists to prevent.
 ///
-/// It covers EVERY persisted env-bearing field, not the one field a reader
+/// SCOPE IS EVERY persisted ENV-BEARING field, not the one field a reader
 /// remembers: `mcp_seed` is equally a [`PROFILE_COLUMNS`] column, and the
 /// adapters render its env tables into a config file on disk. The exhaustive
 /// destructure below carries that by CONSTRUCTION — a field added to
 /// [`HarnessProfile`] fails to compile here until someone decides whether it can
 /// carry a value.
+///
+/// `argv` is DELIBERATELY outside that scope and is stored exactly as declared.
+/// An env value has a designated other home — the environment at spawn time —
+/// so refusing it relocates the value and costs the user nothing; an argv value
+/// has none, so a content screen there would discard a working declaration on a
+/// compiled guess about what a secret looks like. `tests/argv_on_disk.rs` locks
+/// that boundary, so a scanner added here reddens a test.
 ///
 /// Names are collected into a `BTreeSet`, so the refusal is key-sorted and
 /// de-duplicated across fields. Values are never read, so neither the error nor
