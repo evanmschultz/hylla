@@ -63,5 +63,32 @@
       "GUARDS MET with declared limits. trust.rs:406-414 names the LOOP and what the wrap costs (latency), no crate-wide sentence survives. retry.rs:19-23: my ruling called the section 9 citation dangling; RE-DERIVED FALSE: HYLLA.md:827 (inside section 9, :803-835) carries the bounded eight-execution budget clause, so the pointer was right and only the heading misleads; the builder named the clause verbatim rather than moving the number. DECLARED RESIDUAL, in code: a contended acquisition may now wait up to about 3 s before answering where a bare statement failed at once. DECLARED RESIDUAL, not in code and carried to the handoff: under a held lock the CAS statement exhausts first, so the bump and classify wraps cannot be reached by a held-lock test and rest on call-site inspection; a mutation of either alone stays GREEN. Attachment PRESENT, REFUSED."
     ],
     "ts": "2026-09-05T17:30:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T18:10:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 2ca47545; recorded by the orchestrator from the proof's evidence",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 56,
+        "test_loc": 80,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 56
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 80
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }
