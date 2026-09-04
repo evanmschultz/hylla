@@ -8,6 +8,13 @@
 //! Which kinds root a walked file is a DECLARATION (`ingest.file_root_kinds`),
 //! never a compiled list: a corpus minting other path-named kinds overrides it
 //! and this read follows.
+//!
+//! The kind read is one of TWO. A build surface — a lockfile, a CI workflow —
+//! is named for the package or workflow it declares rather than the file it
+//! came from, so no kind-and-name read can recover its path; that path lives
+//! only in the locator, which the located read below drains.
+
+use std::collections::BTreeSet;
 
 use camino::Utf8PathBuf;
 use futures::StreamExt;
@@ -69,6 +76,43 @@ where
         kinds.push(KindRoots { kind, paths });
     }
     Ok(FileRootInventory { kinds })
+}
+
+/// Drains HEAD in `scope` and returns every DISTINCT path a LOCATED open row
+/// points at, sorted.
+///
+/// The second read an eviction pass needs. A build surface — a lockfile, a CI
+/// workflow — is minted under a package or workflow identity, so its
+/// `NodeCore.name` is not a path and the name-keyed kind read cannot reach it
+/// at any declaration; its walked path survives only in the locator. Many rows
+/// share one file, so the set is deduplicated: an evicting caller must see each
+/// vanished file once.
+///
+/// Cursor-drained with no limit, for the same reason the kind read is: a
+/// truncated set evicts a subset and leaves live windows open silently.
+///
+/// # Errors
+/// Any [`StorageError`] the underlying node stream raises.
+pub async fn located_file_paths<S>(
+    storage: &S,
+    scope: &Scope,
+) -> Result<Vec<Utf8PathBuf>, StorageError>
+where
+    S: Storage + ?Sized,
+{
+    let mut rows = storage.nodes(NodeQuery {
+        scope: Some(scope.clone()),
+        kinds: Vec::new(),
+        file_path: None,
+        snapshot: None,
+    });
+    let mut paths = BTreeSet::new();
+    while let Some(row) = rows.next().await {
+        if let Some(locator) = row?.core.locator {
+            paths.insert(locator.file_path);
+        }
+    }
+    Ok(paths.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -201,6 +245,86 @@ mod tests {
                     },
                 ],
             }
+        );
+    }
+
+    /// The two reads over ONE corpus: a build surface reaches the located arm
+    /// and is invisible to the kind read, so neither arm is redundant.
+    ///
+    /// `Cargo.lock` and `.github/workflows/ci.yml` are minted by the build
+    /// surfaces under a PACKAGE/WORKFLOW name, never the walked path, so the
+    /// name-keyed kind read cannot reach them at any declaration. Two located
+    /// rows share `lib.rs`, so the path appearing once is the DISTINCT
+    /// property under observation rather than an accident of the fixture.
+    #[tokio::test]
+    async fn located_arm_recovers_the_build_surface_root_the_kind_read_misses() {
+        let db_dir = TempDir::new().expect("db tempdir");
+        let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
+            .await
+            .expect("open on-disk libsql");
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure embedding dimension before schema");
+        storage.ensure_schema().await.expect("ensure schema");
+
+        let repo_dir = TempDir::new().expect("repo tempdir");
+        let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8 repo");
+        std::fs::write(
+            repo_dir.path().join("lib.rs"),
+            "/// First root decl.\npub fn one() -> u32 { 1 }\n\
+             /// Second root decl, so two located rows share one path.\npub fn two() -> u32 { 2 }\n",
+        )
+        .expect("write rust root");
+        std::fs::write(
+            repo_dir.path().join("Cargo.lock"),
+            "[[package]]\nname = \"root\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("write lockfile build surface");
+        std::fs::create_dir_all(repo_dir.path().join(".github/workflows")).expect("workflows dir");
+        std::fs::write(
+            repo_dir.path().join(".github/workflows/ci.yml"),
+            "name: ci\non: push\n",
+        )
+        .expect("write ci workflow build surface");
+
+        let blob_dir = TempDir::new().expect("blob tempdir");
+        let blobs = FsBlobStore::new(
+            Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob tempdir"),
+        );
+        let artifact = ArtifactRef::new("example/evict-inventory-build", "main").expect("artifact");
+
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .ingest(
+                &repo,
+                artifact.clone(),
+                Snapshot::committed(1).expect("committed snapshot"),
+            )
+            .await
+            .expect("real ingest through the production pipeline");
+
+        let scope = Scope::Artifact(artifact);
+        let located = located_file_paths(&storage, &scope)
+            .await
+            .expect("located arm drains HEAD");
+        let kind_read: Vec<Utf8PathBuf> = file_root_inventory(&storage, &scope, &declared_kinds())
+            .await
+            .expect("kind read drains HEAD")
+            .kinds
+            .into_iter()
+            .flat_map(|entry| entry.paths)
+            .collect();
+
+        assert_eq!(
+            (located, kind_read),
+            (
+                vec![
+                    repo.join(".github/workflows/ci.yml"),
+                    repo.join("Cargo.lock"),
+                    repo.join("lib.rs"),
+                ],
+                vec![repo.join("lib.rs")],
+            )
         );
     }
 
