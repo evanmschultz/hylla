@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2w",
   "objective": "Grade the seven-path substitution, the path-7 accounting arm and the measured four members; a refutation requires a laundering route through the whole contract.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2w"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2w",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS, Sol unavailable; node not RISKY. Attachment ABSENT; no shell-I/O directive received. 1 MAJOR 2 MEDIUM 3 MINOR, ZERO ROUTE=yes. NO PRESENT HUNK exists that the contract accounts by bare SHA or leaves unseen. Executed at 3e43ae09: numstat working-tree and ..HEAD over the SEVEN paths both return the same three rows, 51 10 src/pipeline.rs, 1 0 src/pipeline/vector_apply_retry_tests.rs, 4 0 tests/embedding_pipeline.rs, and tests/xfile_fixtures.rs returns NO ROW in either form. git diff -U0 9f8aa2f2 over the seven emits 16 hunks, 11 in src/pipeline.rs at new-side 2125, 2610, 2655, 2662, 2666, 2670, 2680, 2694, 2744, 2758 and 2810, an exact pin match, with 10 deleted lines all old-side 2639 through 2771, and ZERO hunks in tests/pipeline.rs, tests/xfile_ingest.rs, tests/xfile_references.rs and tests/xfile_fixtures.rs. git diff -U0 10c2262d..HEAD over src/pipeline.rs emits 30 hunks, new-side 1961 through 2810, every one inside 1779..2815, with column-0 cfg attributes at 26, 1775 and 1778 and the file ending at 2815."
+    ],
+    "ts": "2026-09-04T15:34:00Z"
+  }
 }
