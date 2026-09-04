@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-44",
   "objective": "Grade ECR-44: the pattern table test reads the live constant, covers every caught and declared-missed spelling by name, reddens under the two mutants, and the docstring cites it.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-44"
@@ -31,5 +31,11 @@
   "target_id": "ECR-44",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 2 MINOR. Attachment ABSENT; node -e and a scratch write gate-denied, re-derived through rg --pcre2 on stdin. Mutants re-derived independently: \\s*-deleted fails 'newline after the paren' (LIVE match / M1 no-match) and does NOT fail receiver-split (its newline precedes the DOT); +waitForEvent fails that declared-miss row. ECR44_MUTANT1.txt:38 and ECR44_MUTANT2.txt:38 show exactly those messages with lock and controls green. DEVIATION RULED A CLAUSE DEFECT (MINOR-1, orchestrator wording): ECR-44 acceptance 'wrapped and receiver-split rows' is unsatisfiable -- \\s* sits after \\( so receiver-split never exercises it, and the expect loop stops at the first failing row; intent holds. GUARDS: sole regex literal at :59-60, live constant used at :226-241; channels joined at run time :108-109 so the ranging lock returns []; check-types 0; playwright 8 passed 4 skipped exit 0 across three projects on the live :4952 devserver (growth 5/4 -> 8/4 re-derived from f7397732's 3 tests); docstring :51-54 names the test in-sentence; 9 CAUGHT rows :113-127 and 9 MISSED rows :132-149 asserted by name; lineOfIndex :77 asserted toBe(3) at :245-248. MINOR-2 docs/evidence/ECR44_BASELINE.txt is a post-change run (names :222, ends 8 passed), not a pre-change baseline -- the 5/4 half of the count claim has no artifact, only byte-derivation. Sizing 1 file / +91-2 / 6 new symbols / ~89 test LOC vs 1/10/60/1 (telemetry)."
+    ],
+    "ts": "2026-09-04T06:08:39Z"
+  }
 }
