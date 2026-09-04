@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T23:42:14Z",
+      "author": "orchestrator",
+      "body": "BINDING ADDITIONS from EB-B4e's falsification MAJORs. F3: an INVALID RUST_LOG (one-character typo, e.g. hylla_llm::guard=offf) is currently coerced to the info default with no diagnostic - the F2 oracle's invalid arm must show the loud failure carries the parse error text, and the empty arm must show the WARN naming the empty variable. F4: EB-B4e's oracle reads the AMBIENT RUST_LOG (nextest inherits it), so it rests on unowned state; every arm of EB-B4f's oracles must set or clear RUST_LOG inside the test process (std::env::set_var / remove_var around the call, serialised against the other logging tests with a mutex or by building the filter from an explicit Option<&str> input so the env read is a one-line wrapper) - prefer the explicit-input shape: default_log_filter_from(env_value: Option<&str>) is the testable seam and the env read is trivial. F5: even with F1 fixed, a bundled .app on macOS has no terminal and fmt's stdout writer reaches no user; DECLARED as the open Tauri residual in the fn docstring, not fixed here."
+    }
+  ],
   "outcome": null
 }
