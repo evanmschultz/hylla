@@ -1,0 +1,41 @@
+{
+  "id": "ECR-51",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the narrowing-axis passage carries only locked sentences",
+  "objective": "SUCCESSOR TO ECR-50 (falsification MAJOR-1, MAJOR-2, MINOR-1..4). app/tests/e2e/console-collectors.ts and app/tests/e2e/console-errors.spec.ts, comments only. DELETE, do not reword: (1) every count of skipped runs ('the ten skipped runs', console-errors.spec.ts ~:35-37) -- say 'the skipped (test, project) cells' or nothing; (2) 'A WIDENED filter is monotone under their toContain' at console-collectors.ts ~:62-64 and console-errors.spec.ts ~:31-33 -- replace with the measured statement: four controls assert the marker by array-element equality and control 3 asserts exactly one suffix match, so a text EXCLUSION goes RED at all five, and widening is not what the controls lock; (3) the type-axis 'stays GREEN' half (isConsoleError admits exactly {error}, so no proper narrowing on message.type() admitting error exists) -- delete; (4) 'the collector has no viewport-dependent path' -- delete (unlocked observation); (5) 'which the viewport specs cover for themselves' -- name the real cover, smoke.spec.ts 'loads with zero console errors' (all three projects); (6) any browser-cost contrast about the skipped runs -- delete (test.skip in the body runs after the page fixture). Section 8: no history. Run env -C app pnpm check-types only; NO Playwright (the proof runs it). Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "ECR-50"
+  ],
+  "paths": [
+    "app/tests/e2e/console-collectors.ts",
+    "app/tests/e2e/console-errors.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -n -i -F 'ten skipped' app/tests/e2e exits 1 AND rg -n -F 'monotone' app/tests/e2e exits 1 AND rg -n -F 'viewport-dependent' app/tests/e2e exits 1 AND rg -n -F 'viewport specs cover' app/tests/e2e exits 1. REFUTING OBSERVATION: any hit.",
+    "GUARD, may only say NO: the diff is comment-only (non-comment filter empty per file); rg -n -F 'zero console errors' app/tests/e2e/smoke.spec.ts hits; check-types exit 0; the proof's live-backend Playwright run of console-errors.spec.ts passes with the same 11/10 split. REFUTING OBSERVATION: a non-comment hunk, a cite to a test name rg cannot find, or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 12,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the four oracle rg; env -C app pnpm check-types; non-comment hunk filter on both files; proof: env -C app npx playwright test tests/e2e/console-errors.spec.ts (one Playwright agent at a time; compiles fe-api -> settings, so after D25-R1i's builder)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

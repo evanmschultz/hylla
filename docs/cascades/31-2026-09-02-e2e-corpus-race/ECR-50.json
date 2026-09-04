@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:18:19Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (Playwright 11 passed 10 skipped, exit 0), falsification REFUTED on two docstring sentences: 'the ten skipped runs' (console-errors.spec.ts:35-37) reintroduces the repeat-dependent count item (4) removed (repeatEach 3 in the canonical run makes it thirty), and 'A WIDENED filter is monotone under their toContain' is false over control 3, a suffix filter under toHaveLength(1). Work kept at 6599d818. Successor ECR-51 DELETES the unlocked sentences rather than rewording them a seventh time."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
