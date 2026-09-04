@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1e",
   "objective": "Grade D25-R1e: a referenced profile's delete is refused by a typed variant listing only the referencing keys; the check-and-delete cannot be raced; positive control deletes after the route is gone.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1e"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1e",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 2 MAJOR(b) 2 MINOR(a) 1 MINOR(b). Executed: nextest -p hylla-settings 165 passed exit 0. MAJOR-1 (b) harness.rs:244-264 delete/classify window: T1 DELETE affects 0 (route present), T2 deletes the route, T1's routes_naming_profile returns [] -> Ok(false) for a profile that still exists; devserver.rs:995-1001 renders it 404. No serial order yields it. VERIFIED reachable cross-process (Tauri, cli, second devserver on one settings.db); SUSPECTED in-process (two awaits on the shared Arc connection). trust.rs:383-395 solved the same shape with a bounded retry (RESERVE_ACQUIRE_MAX_ATTEMPTS). Falsifies docstring universals :236-239 and :373. MAJOR-2 (b) devserver.rs:658-664 vs :667-674: the file's own 409 criterion ('concurrent-state conflicts on a well-formed request -> 409, distinct from malformed 400') puts ProfileInUse in 409; RFC 9110 15.5.10 matches; the WHY narrows 409 to races, which neither says; no test locks the status. MINOR-3 (a) error.rs:244-246 'surfaced as' past-tense history. MINOR-4 (a) harness.rs:235-236 'the referent can never go while a live reference exists' is DB-wide only because of the FK, not this statement. MINOR-5 (b) 'ascending' at error.rs:254 and harness.rs:266 unfalsifiable: :832 asserts a one-element vector; lock by seeding a second route on the SAME profile sorting before the first. SURVIVED: FK direction consistent with routes.rs:288-292; agent_types populated only from SELECT agent_type, Debug escapes control chars, four sentinels checked; the double mutant (NOT EXISTS + FK dropped) still reddens the oracle at expect_err :828; no exhaustive SettingsError match in app/src-tauri."
+    ],
+    "ts": "2026-09-04T06:57:22Z"
+  }
 }

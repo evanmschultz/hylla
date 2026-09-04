@@ -47,6 +47,11 @@
       "ts": "2026-09-04T06:42:08Z",
       "author": "orchestrator",
       "body": "CARRIED FROM D25-R1d's falsification (both one-sentence doc closes, same lane, paths widened to routes.rs and migrate.rs): (1) routes.rs ~:288-292 (re-derive) the regression-lock docstring narrates history -- replace with: REGRESSION LOCK, NOT AN ORACLE. It rests on foreign-key enforcement declared by SettingsDb::open (migrate::enable_foreign_keys), whose read-back is proved by migrate::tests::enable_foreign_keys_refuses_when_the_pragma_cannot_take. No 'now', no 'previously', no 'passed before'. (2) migrate.rs ~:469 and error.rs ~:210 say routes.profile_name; the table is agent_routes -- write agent_routes.profile_name. GUARD for both: rg -n 'routes\\.profile_name' crates/hylla-settings/src exits 1; rg -n 'previously|passed before' crates/hylla-settings/src/routes.rs exits 1. Doc-only, no test change."
+    },
+    {
+      "ts": "2026-09-04T06:57:22Z",
+      "author": "orchestrator",
+      "body": "CLOSED both lenses SUPPORTED (165 tests, oracle survives the double mutant). Successors from the falsification: D25-R1f (409 remap locked by a devserver mapping test; ascending lock; MINOR-3/4 doc closes) and D25-R1g (bounded retry on the delete/classify window mirroring trust.rs's reserve pattern)."
     }
   ],
   "outcome": {

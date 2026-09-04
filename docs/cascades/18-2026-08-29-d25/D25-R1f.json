@@ -1,0 +1,42 @@
+{
+  "id": "D25-R1f",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ProfileInUse maps to 409 and the ascending key order is locked",
+  "objective": "SUCCESSOR TO D25-R1e (falsification MAJOR-2, MINOR-3/4/5). crates/hylla-fe-api/src/bin/devserver.rs, crates/hylla-settings/src/{harness.rs,error.rs}. (1) Move SettingsError::ProfileInUse from the BAD_REQUEST group to the CONFLICT (409) group at devserver.rs ~:658-674 (re-derive); the WHY beside it applies the file's own criterion -- a well-formed request refused by current resource state the caller can resolve and resubmit (RFC 9110 15.5.10) -- and the 400 group's comment no longer names ProfileInUse. LOCK the status with a devserver test (the bin's tests run under --all-features): a DELETE of a profile a route still names returns 409 with the keys in the body; deleting the route then the profile returns the success status. (2) harness.rs oracle test seeds a SECOND route on the SAME profile whose key sorts before the first and asserts the ascending two-element vector (MINOR-5). (3) error.rs ~:244-246: replace the past-tense 'surfaced as' narration with: a bare foreign-key failure reaches a caller as SettingsError::Backend, which it can neither branch on nor act on. (4) harness.rs ~:235-236: narrow 'the referent can never go while a live reference exists' to THIS call, naming the FK (migrate::enable_foreign_keys) as what holds it DB-wide. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1e"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a devserver test asserts 409 for deleting a still-referenced profile (body carries the agent_type keys and no argv/env text) and success after the route is retired; MUTANT (executed, restored): move the arm back to BAD_REQUEST -> that test RED by name. REFUTING OBSERVATION: the test green under the mutant, or a 400 surviving.",
+    "GUARD, may only say NO: the ascending lock seeds two routes on one profile and asserts order; mutating ORDER BY agent_type to DESC reddens it (executed, restored); rg -n 'surfaced as' crates/hylla-settings/src/error.rs exits 1; cargo check --workspace --all-targets --all-features exit 0; nextest -p hylla-settings and -p hylla-fe-api --all-features counts grow, none removed. REFUTING OBSERVATION: the DESC mutant green, a removed test, or a check error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 50,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast (63+); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features; clippy on both crates -D warnings; fmt. FALSIFIERS: the BAD_REQUEST revert and the DESC mutant, both RED by name. SERIALIZER: hylla-settings and fe-api mutator -- not with D25-R1g, D25-R2, or a Playwright run in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,40 @@
+{
+  "id": "D25-R1g",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "harness_delete never answers Ok(false) for a profile that still exists",
+  "objective": "SUCCESSOR TO D25-R1e (falsification MAJOR-1). crates/hylla-settings/src/harness.rs only. THE WINDOW: PROFILE_DELETE_SQL affects 0 because a route names the profile; a rival writer (second process or connection on the same settings.db -- VERIFIED reachable cross-process) retires the route before routes_naming_profile runs; the empty set is classified Ok(false) though the row is there, and the devserver renders 404. Mirror trust.rs ~:383-395 (re-derive; RESERVE_ACQUIRE_MAX_ATTEMPTS): when the route set is empty and affected was 0, RE-RUN the DELETE; affected 1 -> Ok(true); 0 -> if the profile row is absent Ok(false), else loop under the same bounded attempt cap and fail loud with a typed error naming the cap when it expires (never the transient answer). The docstring universals at ~:236-239 and ~:373 become true statements of what the loop guarantees. ORACLE SHAPE, and it must be REAL: open a SECOND SettingsDb on the same on-disk file (tempdir), and drive the interleaving deterministically through the function's own seam -- if no seam exists to pause between the DELETE and the SELECT, add the narrowest one the production path already tolerates (an attempt-scoped hook is NOT acceptable in production; a test-only cfg is NOT acceptable per HYLLA section 8's product-primitives rule) -- and if the window cannot be provoked deterministically, report BLOCKED with the exact reason rather than shipping an unlocked loop. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1f"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a test provokes the window (route retired by a second connection between the DELETE and the classification) and observes Ok(true) or ProfileInUse -- never Ok(false) while the row exists; MUTANT (executed, restored): remove the re-run -> that test RED by name. REFUTING OBSERVATION: Ok(false) observed with the row present, or the window unprovokable (then BLOCKED, not green).",
+    "GUARD, may only say NO: the cap is a named constant with a typed exhaustion error; nextest -p hylla-settings count grows, none removed; the existing ProfileInUse oracle stays green; fmt and clippy clean. REFUTING OBSERVATION: an unnamed cap, a removed test, or the transient answer surviving in any arm."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; clippy -p hylla-settings -D warnings; fmt. FALSIFIER: the re-run removed, RED by name. SERIALIZER: hylla-settings mutator -- after D25-R1f; not with D25-R2 or a Playwright run in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
