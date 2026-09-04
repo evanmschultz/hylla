@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for MD-27b",
   "objective": "Attack whether any of the eight call sites still renders a remedy its operator cannot act on, and whether the enum can be bypassed.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27b",

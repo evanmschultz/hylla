@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for MD-27b",
   "objective": "Verify the working-clobber remedy is a typed caller-supplied value rendered per call site.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27b"
