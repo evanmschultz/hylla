@@ -1,0 +1,40 @@
+{
+  "id": "MV-R1o",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard carries the inline-table path across lines",
+  "objective": "SUCCESSOR TO MV-R1n (split; falsification MAJOR-2 code, MAJOR-1/MINOR-1/MINOR-2 doc; proof MINOR-1). xtask/src/test_doubles_guard.rs ONLY. THE ESCAPE (traced by the lens, NOT yet executed -- write the failing test FIRST and report BLOCKED-inert if it passes today): feature_values keeps its brace stack in a local Vec (~:514, re-derive) and only bracket depth survives a line break (~:597), so a nested inline dependency table split across lines -- line 1: x = { dependencies = {  line 2: b = { features = [\"test-doubles\"] } } } -- under [target.'cfg(unix)'] or at file scope rebuilds the path as [b, b] with no kind and is SILENT, while the single-line spelling is flagged (flags_a_nested_inline_dependencies_table). FIX: carry the open inline-table key path across lines exactly as depth is carried (an open brace stack alongside open depth), so the second line resolves to [x, dependencies, b] and kind_at finds dependencies. Then the DOC guards: (1) :63-64 'every Cargo.toml under the workspace root' becomes 'outside SKIPPED_DIRS (target, node_modules, .git at any depth), named by skips_build_output_vendored_js_and_the_git_dir'; (2) the walk-bound sentence names ALL THREE bounds and where each is locked -- SKIPPED_DIRS (that test), symlinked dirs and out-of-tree members (if unlocked, ADD the two tests or say 'declared, unlocked' in the sentence; prefer the tests: a symlinked dir holding a violating manifest is not descended; members = [\"../shared\"] outside the root is not reached); (3) manifests' docstring states the out-of-tree bound or the module doc stops attributing it there; (4) :17 'each locked by a test naming it' becomes true. Section 8: no history, no round numbers. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1n"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a new test flags_a_nested_inline_dependencies_table_split_across_lines plants the two-line manifest above (under [target.'cfg(unix)'] AND at file scope, two fixtures or two arms) and asserts one violation labelled [dependencies] each; the builder records it RED against the pre-fix code (or BLOCKED-inert if green) and GREEN after; MUTANT (executed, restored): drop the cross-line carry -> that test RED by name, every other test green. REFUTING OBSERVATION: the new test green before the fix, or the mutant leaving it green.",
+    "GUARD, may only say NO: nextest -p xtask count grows by the added tests, none removed; cargo xtask test-doubles-guard exits 0 over the real workspace (29 manifests); rg -n 'under the workspace root' xtask/src/test_doubles_guard.rs shows every hit qualified by SKIPPED_DIRS; each walk bound named in the module doc names its lock test or says 'declared, unlocked'; fmt and clippy -p xtask -D warnings clean. REFUTING OBSERVATION: a removed test, a guard failure on the real tree, an unqualified universal, or an unnamed lock."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (count; RED-first, mutant, restore); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check. SERIALIZER: xtask standalone; none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

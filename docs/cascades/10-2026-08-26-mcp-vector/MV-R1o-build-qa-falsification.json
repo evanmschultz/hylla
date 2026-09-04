@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1o-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R1o",
+  "objective": "Grade the cross-line inline-table carry and the three walk-bound doc repairs against bytes; execute nextest -p xtask and the guard.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1o"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1o's acceptance is met. REFUTING OBSERVATION: a multi-line inline-table spelling that still escapes, or a walk bound stated without its lock."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:37:11Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (MINOR-1 = the same SKIPPED_DIRS universal), falsification REFUTED. MAJOR-2 is a traced gate escape (multi-line nested inline table drops the brace path) and the two lenses agree on MAJOR-1; successor MV-R1o carries the code fix as its oracle and the three doc repairs as guards. Work kept at f40c30df."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

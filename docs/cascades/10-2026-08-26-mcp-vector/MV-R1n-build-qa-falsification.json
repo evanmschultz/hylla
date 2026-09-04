@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1n",
   "objective": "Grade MV-R1n by ranging over the whole module doc and the workspace test docstring: the three R1m constructions are now stated; no surviving sentence has a constructible counterexample; doc-only.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R1n"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1n",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). 0 BLOCKING 2 MAJOR 2 MINOR 3 INFO. Executed: nextest -p xtask 97 passed exit 0; guard 29 exit 0; -U0 +20/-12 all doc lines. MAJOR-1 :63-64 'every Cargo.toml under the workspace root' contradicted by SKIPPED_DIRS (:145, skipped at any depth :169) and by the passing skips_build_output_vendored_js_and_the_git_dir (:1566-1582) which plants production test-doubles enables under target/debug, app/node_modules/foo and .git/modules/x and asserts only crates/hylla-a is returned; the bound sentence names out-of-tree members and symlinks but not this third bound. MAJOR-2 :13-15 fourth-shape claim has a constructible ESCAPE: braces is a local Vec in feature_values (:514) and only bracket depth crosses lines (:597), so a nested inline dependency table split across lines (x = { dependencies = { on line 1; b = { features = [test-doubles] } } } on line 2) rebuilds paths as [b, b] with no kind and production_section returns None -- silent; the single-line spelling is flagged (:1150) and the across-lines test (:1168) splits only the array. Traced from :502-602, NOT executed (no Edit). This is a gate escape, not doc drift. MINOR-1 :65-66 manifests' docstring states SKIPPED_DIRS and the symlink bound but nothing about out-of-tree members. MINOR-2 :17 'each locked by a test naming it' vs zero named locks for the three walk bounds; symlink non-descent and out-of-tree non-reach locked by nothing. SURVIVED: URL-keyed patch and crate:version replace both flag (parse_header splits outside quotes; :940 already uses foo:0.1.0); root-only survived four constructions; brace stack is the only path-building reader; multi-line basic-string false positive covered by the textual hedge; tripwire conditional sound. Attachment ABSENT."
+    ],
+    "ts": "2026-09-04T06:37:11Z"
+  }
 }
