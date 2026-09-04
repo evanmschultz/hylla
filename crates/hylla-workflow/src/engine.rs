@@ -24,7 +24,7 @@
 //!   BY VALUE; the engine never re-reads `settings.db`, so editing the stored def
 //!   mid-run cannot perturb an in-flight run (`content_hash` is stamped into the
 //!   `run_started` event).
-//! - **Agent steps route through the spawner seam (§1.1.30 binds the spawner).**
+//! - **Agent steps route through the spawner seam (SPEC INV-200 binds it).**
 //!   Every `agent`/`judge`/`fusion` leaf resolves to ONE [`AgentSpawner::spawn`]
 //!   carrying the run's pinned `branch` + `snapshot` — the seam a hylla-harness
 //!   `RunDir` + lagom policy impl plugs into. This crate holds NO hylla-harness
@@ -297,9 +297,10 @@ fn fsync_dir(dir: &Path) -> Result<(), EngineError> {
 
 /// The workflow + artifact identity a real spawner CANNOT infer from a bare
 /// branch+snapshot (G14-D): which workflow definition owns this run and which
-/// pinned artifact the lagom policy scopes it to (§1.1.30 authority + §14.5 audit
-/// linkage). Atomic — an `artifact_id` is only meaningful UNDER its owning
-/// workflow, so both travel as ONE unit; a spawner never gets an orphan artifact.
+/// pinned artifact the lagom policy scopes it to (SPEC INV-201 authority +
+/// INV-213 audit linkage). Atomic — an `artifact_id` is only meaningful UNDER
+/// its owning workflow, so both travel as ONE unit rather than as separable
+/// fields a spawner could receive half of.
 /// The whole authority is `Option` on a request only so a STANDALONE audit/fusion
 /// spawn dispatched outside a workflow run can pass `None` explicitly rather than
 /// INVENT an artifact (AC2) — inside a run it is always `Some`.
@@ -312,7 +313,7 @@ pub struct SpawnAuthority {
 }
 
 /// The resolved request one agent step hands the spawner. Carries the run's
-/// PINNED `branch` + `snapshot` (§1.1.30 lagom authority: the real impl mints a
+/// PINNED `branch` + `snapshot` (SPEC INV-201 lagom authority: the real impl mints a
 /// policy pinning these as fixed tool args, so the agent structurally cannot read
 /// or write another branch/snapshot), the [`SpawnAuthority`] (workflow + artifact
 /// identity the spawner cannot infer, G14-D), plus the resolved upstream `inputs`.
@@ -343,8 +344,9 @@ pub struct AgentOutcome {
     /// The step's output value.
     pub output: Value,
     /// The child audit run id the HARNESS minted (UUIDv7 per RunMeta) and
-    /// promoted its transcript under (§14.5). The workflow only TRANSPORTS it —
-    /// never the workflow run id (shared by many steps). `Some` ⇒ the engine
+    /// promoted its transcript under (SPEC INV-213). The workflow TRANSPORTS this
+    /// id and does not substitute the workflow run id, which many steps share.
+    /// `Some` ⇒ the engine
     /// emits one [`EventName::AgentPromotedToAudit`]; `None` ⇒ no promotion.
     pub audit_run_id: Option<String>,
 }
@@ -388,8 +390,8 @@ fn returned_audit_run_id(res: &Result<AgentOutcome, AgentSpawnError>) -> Option<
     }
 }
 
-/// The single agent-spawn seam (§1.1.30 binds the spawner). The engine models
-/// every `agent`/`judge`/`fusion` leaf as ONE call here; the real impl resolves
+/// The single agent-spawn seam (SPEC INV-200 binds it). The engine models
+/// an `agent`/`judge`/`fusion` leaf as ONE call here; the real impl resolves
 /// it to a hylla-harness `RunDir` spawn under a lagom policy pinning
 /// `req.branch` + `req.snapshot`. Returns an `impl Future + Send` (RPITIT with an
 /// explicit `Send` bound) so the engine can drive spawns inside a `JoinSet` with
@@ -491,8 +493,8 @@ pub enum EngineError {
     },
     /// A run field the `ArtifactRef` mandatory-non-empty invariant forbids to be
     /// empty (`artifact_id`/`branch`) was empty at the engine door (W9-C rider) —
-    /// fail-loud BEFORE any step spawns, surfacing the §1.1.30 lagom invariant at
-    /// the engine boundary, not only the downstream harness.
+    /// fail-loud BEFORE any step spawns, surfacing the mandatory-non-empty
+    /// contract at the engine boundary, not only the downstream harness.
     #[error("run field {field} must be non-empty (ArtifactRef mandatory-non-empty)")]
     EmptyRunField {
         /// The offending field name (`artifact_id` or `branch`).
@@ -1236,10 +1238,11 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
         drop(_permit);
 
-        // Transport the harness-returned promotion (§14.5): exactly ONE
-        // `agent_promoted_to_audit` per spawn RETURN that carries an audit run id
-        // — success OR a terminal promoted failure. A cache hit returns earlier
-        // (no spawn), so it can never reach here ⇒ NONE for cache hits (AC3).
+        // Transport the harness-returned promotion (SPEC INV-213). This `if let`
+        // is the emit site: `returned_audit_run_id` yields `Some` on success and
+        // on a terminal promoted failure, so a spawn return carrying an audit run
+        // id emits one `agent_promoted_to_audit` here. A cache hit returns before
+        // the spawn above and does not reach this line (AC3).
         if let Some(audit_run_id) = returned_audit_run_id(&res) {
             ctx.emit(
                 EventName::AgentPromotedToAudit,
@@ -1861,15 +1864,15 @@ mod tests {
         assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
     }
 
-    // ---- AC5: agent steps carry pinned branch+snapshot; enrich/concept spawn
-    // nothing directly (§1.1.30 binds the spawner) ----
+    // ---- AC5: agent steps carry pinned branch+snapshot; enrich/concept hold no
+    // direct spawn path (SPEC INV-200 binds the spawner) ----
 
     #[tokio::test]
     async fn ac5_every_spawn_pins_branch_and_snapshot() {
         let (_tmp, cache) = cache_dir();
         let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
         let received = fake.received.clone();
-        // agent_types cover the internal-agent kinds §1.1.30 names explicitly.
+        // agent_types cover the internal-agent kinds SPEC INV-200 names.
         let g = Graph {
             nodes: vec![
                 agent("e", "enrichment", Inputs::new()),
@@ -2029,9 +2032,12 @@ mod tests {
         assert_eq!(promos, 1, "cache-hit resume emits no new promotion event");
     }
 
-    /// §1.1.30 grep-lock: the enrichment + concept crates hold ZERO direct
-    /// process-spawn paths and no hylla-harness dep — the engine's spawner seam is
-    /// the ONLY spawn point. Regresses loudly if either crate grows one.
+    /// SPEC INV-200 source-scan lock: over every `.rs` file under
+    /// `crates/hylla-enrich/src` and `crates/hylla-concept/src` this test asserts
+    /// none contains `Command::new(`, `std::process::Command`, `tokio::process`
+    /// or `process::Command`, and neither manifest names `hylla-harness`.
+    /// A textual scan over four patterns, not a proof about spawn paths in
+    /// general — it regresses loudly if either crate grows one of those four.
     #[test]
     fn ac5_enrich_concept_have_no_direct_spawn_paths() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2053,7 +2059,7 @@ mod tests {
                 for pat in forbidden {
                     assert!(
                         !text.contains(pat),
-                        "{crate_name} has a direct spawn path ({pat}) in {}: §1.1.30 binds the spawner",
+                        "{crate_name} has a direct spawn path ({pat}) in {}: SPEC INV-200 binds the spawner",
                         f.display()
                     );
                 }

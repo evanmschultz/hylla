@@ -1,18 +1,23 @@
-//! Spawn lineage — the durable chain a workflow admission carries
+//! Spawn lineage — the chain a workflow admission would carry
 //! (`docs/MVP_DECISIONS_LOG.md` DL-171).
 //!
 //! WHY this type exists: a Hylla-spawned agent that shells `hylla workflow run`
 //! gets a FRESH PROCESS with a fresh `RunSpec`, so a spawner-side guard admits it
 //! as a NEW TOP-LEVEL RUN at depth 0 — unbounded recursion by construction. The
-//! containment hole closes only if lineage is carried/recovered ACROSS the process
-//! boundary, hence the serde derives: this is persisted (audit lineage record) and
-//! moved between processes, never reconstructed from process-local state.
+//! containment hole closes only if lineage crosses the process boundary, hence
+//! the serde derives: the type is shaped to be persisted and moved between
+//! processes rather than rebuilt from process-local state.
 //!
-//! NOT a policy type. Below the `u32` representation of [`SpawnLineage::depth`]
-//! this carrier applies no bound and no reentry rule (HYLLA.md §1
-//! HARDCODES-NOTHING): `depth` is an observation the type never reinterprets as
-//! a limit, and a ceiling would belong to the per-definition declaration, which
-//! [`crate::WorkflowDefinition`] has no field to carry. Unrelated to
+//! UNENFORCED AT HEAD: the uses of [`SpawnLineage`] are this definition, the
+//! `hylla-workflow` re-export, the [`crate::EngineError::MissingSpawnLineage`]
+//! docstring and this module's `#[cfg(test)]` block, so no production path
+//! carries or recovers it and the hole above stays open.
+//!
+//! NOT a policy type (HYLLA.md §1 HARDCODES-NOTHING). At `u32::MAX` depth and a
+//! 1024-long ancestry the carrier clamps, rejects and truncates nothing
+//! (`tests::u32_max_depth_and_1024_long_ancestry_round_trip_unclamped`), because
+//! a ceiling would belong to the per-definition declaration and
+//! [`crate::WorkflowDefinition`] has no field to carry it. Unrelated to
 //! [`crate::MAX_NESTING`], which bounds ONE definition's structural shape.
 
 use serde::{Deserialize, Serialize};
@@ -26,21 +31,25 @@ use serde::{Deserialize, Serialize};
 /// Ids are the existing `String` representation (no newtype introduced yet).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnLineage {
-    /// Root of the whole descendant chain — the shared key every admission row of
-    /// one chain carries, equal to this run's own id at the root.
+    /// Root of the descendant chain — the shared key the admission rows of one
+    /// chain carry, equal to this run's own id at the root.
     pub root_workflow_run_id: String,
     /// The WORKFLOW run that admitted this one.
     pub parent_workflow_run_id: String,
     /// The parent AGENT audit run that invoked us — distinct from the workflow
     /// run, and the id a child capability binds to server-side.
     pub parent_agent_run_id: String,
-    /// Observed chain length. Below the `u32` representation this carrier
-    /// applies no bound: a ceiling would be declared per definition, and
+    /// Observed chain length. `u32::MAX` is carried unclamped
+    /// (`tests::u32_max_depth_and_1024_long_ancestry_round_trip_unclamped`); a
+    /// ceiling would be declared per definition, and
     /// [`crate::WorkflowDefinition`] has no field to carry one.
     pub depth: u32,
-    /// Definition ids entered, root-first. Appended EXACTLY ONCE per workflow
-    /// ADMISSION — never on ordinary agent spawn — because reentry is a property
-    /// of workflow entry, not agent dispatch.
+    /// Definition ids entered, root-first. The intended discipline is one append
+    /// per workflow ADMISSION rather than per agent spawn, reentry being a
+    /// property of workflow entry; UNENFORCED AT HEAD, since the sole writer of
+    /// the persisted counterpart — `hylla-runtime`'s `mint_root_admission`,
+    /// admission.rs:65-66 — serializes a one-element array and no site appends
+    /// to it.
     pub definition_ancestry: Vec<String>,
 }
 
@@ -70,11 +79,11 @@ mod tests {
         assert_eq!(back.definition_ancestry, orig.definition_ancestry);
     }
 
-    /// `u32::MAX` and a 1024-long ancestry round-trip verbatim — below the `u32`
-    /// representation the carrier clamps, rejects and truncates nothing, so
-    /// `depth` stays an observation it never reinterprets.
+    /// At `u32::MAX` depth and a 1024-long ancestry the carrier clamps, rejects
+    /// and truncates nothing, so `depth` stays an observation rather than a
+    /// limit. Scope is those two values, not the whole numeric domain.
     #[test]
-    fn no_numeric_bound_is_applied_to_depth() {
+    fn u32_max_depth_and_1024_long_ancestry_round_trip_unclamped() {
         let mut deep = lineage(u32::MAX);
         deep.definition_ancestry = (0..1024).map(|i| format!("wf{i}")).collect();
         let back: SpawnLineage =

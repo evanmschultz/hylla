@@ -1,4 +1,5 @@
-//! Typed domain values for the `audit.db` tables (SPEC §14.5).
+//! Typed domain values for the `audit.db` tables (SPEC section M, INV-213 — the
+//! durable audit store).
 //!
 //! Every field maps 1:1 to a column in [`crate::migrate`]'s DDL. Timestamps are
 //! caller-supplied epoch-millis `i64` (this crate never reads the clock — no
@@ -173,7 +174,7 @@ pub struct LifecycleToolCall {
 
 /// One per-agent contribution slice — one row of the `contributions` table.
 /// Records what fraction (`pct`) of a region-anchored unit an agent produced,
-/// keyed by the fusion region anchor (SPEC: per-agent contribution %).
+/// keyed by the fusion region anchor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Contribution {
     /// The workflow step this contribution belongs to, or `None`.
@@ -198,10 +199,12 @@ pub struct Contribution {
 /// `workflow_admissions`, persisted BEFORE its first spawn. Without it a fresh
 /// child PROCESS has no ancestry to recover and starts at depth 0. With it, that
 /// process can look the row up by `capability_hash`, which is what
-/// `hylla-runtime`'s `admit` does before comparing `artifact_id`, `branch` and
-/// `snapshot` for EQUALITY and `definition_ancestry` for MEMBERSHIP of the
-/// requested definition id. The chain ids — `root_workflow_run_id` and the two
-/// parents — are stored and returned to the caller, not compared there.
+/// `hylla-runtime`'s `admit` does. On the `Unique` arm it then compares
+/// `artifact_id`, `branch` and `snapshot` for EQUALITY and decodes
+/// `definition_ancestry` to test MEMBERSHIP of the requested definition id; the
+/// `Absent` and `Ambiguous` arms refuse without reading a column. The chain ids
+/// — `root_workflow_run_id` and the two parents — are stored and returned to the
+/// caller, not compared there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmissionRecord {
     /// Primary key: the ADMITTED workflow run (never an agent run id).
@@ -213,16 +216,18 @@ pub struct AdmissionRecord {
     /// Parent AGENT audit run that reached the trigger surface — a DISTINCT
     /// domain from `parent_workflow_run_id`; `None` only at the root.
     pub parent_agent_run_id: Option<String>,
-    /// Lineage depth as STORED DATA. Below the `i64` representation this field
-    /// carries no bound or default (HYLLA §1 hardcodes-nothing): a ceiling
-    /// belongs to the per-definition DECLARATION, and `WorkflowDefinition` has
-    /// no field for one. UNENFORCED AT HEAD — the only site that mints a record,
-    /// `hylla-runtime`'s `mint_root_admission`, sets depth 0, and that crate's
-    /// `admit` compares `artifact_id`, `branch`, `snapshot` and
-    /// `definition_ancestry` only, never this field. A persisted row is
-    /// therefore NOT evidence any ceiling was checked. Cite an enforcement site
-    /// here once its bytes exist: naming one that does not check stops the
-    /// search for the check.
+    /// Lineage depth as STORED DATA. The `i64` representation carries no bound
+    /// or default, and the DDL declares neither a CHECK nor a DEFAULT for the
+    /// column (HYLLA §1 hardcodes-nothing): a ceiling belongs to the
+    /// per-definition DECLARATION, and `WorkflowDefinition` has no field for
+    /// one. UNENFORCED AT HEAD — `hylla-runtime`'s `mint_root_admission`
+    /// (admission.rs:65-83) is the record-minting site and sets depth 0, and
+    /// that crate's `admit` decides its `Absent` and `Ambiguous` arms before
+    /// reading a column and its `Unique` arm on `artifact_id`, `branch`,
+    /// `snapshot` and `definition_ancestry`, so this field is read on none of
+    /// the three. A persisted row is therefore NOT evidence a ceiling was
+    /// checked. Cite an enforcement site here once its bytes exist: naming one
+    /// that does not check stops the search for the check.
     pub depth: i64,
     /// JSON array of definition ids, stored VERBATIM (never parsed here); the
     /// column's `json_valid` CHECK rejects malformed text at the storage layer.
@@ -290,8 +295,8 @@ impl Default for Retention {
 }
 
 /// What a [`AuditDb::gc`] pass pruned — NEVER a silent cap. The same counts are
-/// also journaled to the `gc_log` table (SPEC §1.1.22 NO SILENT CAPS: retention
-/// reports exactly what it removed).
+/// also journaled to the `gc_log` table (SPEC INV-003 NO SILENT CAPS: retention
+/// reports what it removed).
 ///
 /// [`AuditDb::gc`]: crate::AuditDb::gc
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,10 +323,10 @@ pub struct PromoteReport {
 /// The result of a list read: the rows plus whether an explicit `limit`
 /// truncated the full set.
 ///
-/// SPEC §1.1.22 (NO SILENT CAPS): a default (limit-less) list drains the cursor
-/// fully and always reports `truncated = false`; an explicit `limit` is the
-/// ONLY thing that may truncate, and when it does `truncated = true` tells the
-/// caller more rows exist. The flag is never silently swallowed.
+/// SPEC INV-003 (NO SILENT CAPS): a limit-less list drains the cursor fully and
+/// reports `truncated = false`; the `LIMIT` clause `list_drained` appends is the
+/// one truncation source, and it sets `truncated = true` off the `limit + 1`
+/// probe row so the caller learns more rows exist.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listing<T> {
     /// The rows returned, in `ORDER BY` order, honoring any `limit`.

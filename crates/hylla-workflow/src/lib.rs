@@ -11,7 +11,8 @@
 //!   persist-then-broadcast [`EventEmitter`] over the append-only settings.db log.
 //! - [`board`] — the versioned PURE kanban fold ([`Board`]) of events → columns.
 //!
-//! Sandboxed JS hooks (§1.1.28 security invariant):
+//! Sandboxed JS hooks (SPEC INV-210 — capability-scoped, guardrails set at
+//! construction):
 //! - [`hooks`] — the rquickjs/quickjs-ng [`HookRuntime`] with all four guardrails
 //!   (memory/stack/interrupt-ops+deadline/gc) + injected `hylla` ops-only surface
 //!   + seeded deterministic clock/rng, backing conditional/fan-out/reducer hooks.
@@ -20,19 +21,25 @@
 //! - [`engine`] — the [`Engine`] driving a pinned def by readiness with bounded
 //!   concurrency (`JoinSet` + `Semaphore`), retries, a durable resume [`StepCache`]
 //!   keyed `(run_id, step_key, input_hash)`, cancel-as-tree-kill, and the single
-//!   [`AgentSpawner`] seam (§1.1.30) pinning branch+snapshot on every agent spawn.
+//!   [`AgentSpawner`] seam (SPEC INV-200 — agents spawn through the harness
+//!   runner) pinning branch+snapshot onto each [`AgentSpawnRequest`] it builds.
 //!
 //! End-of-workflow audit (`docs/MVP_DECISIONS_LOG.md` DL-10):
 //! - [`audit_agent`] — the closed MAST [`FailureMode`] taxonomy (14 verified
-//!   arXiv-2503.13657v3 modes), the typed [`AuditReport`] (contribution % +
+//!   arXiv-2503.13657v3 modes), the typed [`AuditReport`] (per-agent percent
+//!   shares in `[0,100]` — the range `AuditReport::validate` enforces — plus
 //!   findings + `audit_discrepancy` events + prompting-vs-model verdict) with a
 //!   stub-value guard, and [`spawn_audit`] routing the auditor through the
 //!   [`AgentSpawner`] seam `run_kind = audit` (itself audited).
 //!
 //! Spawn containment:
-//! - [`lineage`] — [`SpawnLineage`], the cross-process ancestry a fresh CLI
-//!   process recovers rather than resetting to depth 0. Below its `u32` `depth`
-//!   representation the carrier applies no bound and no reentry rule.
+//! - [`lineage`] — [`SpawnLineage`], the serde carrier shaped to move ancestry
+//!   across a process boundary. UNENFORCED AT HEAD: its uses are the definition
+//!   in `lineage.rs`, the re-export below, the [`EngineError::MissingSpawnLineage`]
+//!   docstring and that module's `#[cfg(test)]` block, so nothing in production
+//!   constructs, serializes or reads one and a fresh CLI process still starts at
+//!   depth 0. `depth` is an observation the carrier does not reinterpret as a
+//!   limit — see `lineage`'s own module docs for what its round-trip test drives.
 //!
 //! Persistence deliberately RIDES the existing `hylla-settings` repos (the
 //! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no

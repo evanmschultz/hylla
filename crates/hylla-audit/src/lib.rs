@@ -1,4 +1,5 @@
-//! `audit.db` — Hylla's THIRD database (SPEC §1.1.31 / §14.5): the durable
+//! `audit.db` — Hylla's THIRD database (SPEC INV-213, the durable audit
+//! store): the durable
 //! tool-call audit stream for every hylla-spawned agent, distinct from the
 //! corpus `hylla.db` and `settings.db`. Ground truth for honesty checks —
 //! a rundir transcript promotes here on run completion, then queried per
@@ -17,8 +18,8 @@
 //!   [`SCHEMA_VERSION`] (future-version = fail-loud).
 //! - [`AuditDb::promote`] verbatim-ingests one finished run + its tool-call
 //!   stream + contributions in ONE transaction (row count == input length).
-//! - Query reads are cursor-drained ([`Listing`], SPEC §1.1.22 NO SILENT
-//!   CAPS): default reads drain fully, an explicit `limit` reports truncation.
+//! - Query reads are cursor-drained ([`Listing`], SPEC INV-003 NO SILENT
+//!   CAPS): limit-less reads drain fully, an explicit `limit` reports truncation.
 //! - [`AuditDb::gc`] prunes by retention window and REPORTS what it removed
 //!   ([`GcReport`]), journaling every pass to `gc_log` — never a silent cap.
 //! - This crate reads no clock: all timestamps (`*_ms`, `now_ms`) are
@@ -73,7 +74,7 @@ enum Db {
     /// so the shared-connection hazard does not apply here; production uses
     /// [`Db::File`].
     Memory(Connection),
-    /// On-disk `audit.db` (production, SPEC §14.5). A FRESH connection is opened
+    /// On-disk `audit.db` (production, SPEC INV-213). A FRESH connection is opened
     /// per operation so concurrent callers each get an independent sqlite session
     /// — no shared-session hazard. Concurrent writers serialize via SQLite file
     /// locking + [`BUSY_TIMEOUT`]: the loser of a `BEGIN IMMEDIATE` race waits for
@@ -690,7 +691,7 @@ impl AuditDb {
     /// Prunes runs older than `retention` (measured against caller-supplied
     /// `now_ms`) together with their tool calls and contributions, then journals
     /// the pass to `gc_log`. Returns exactly what was removed ([`GcReport`]) —
-    /// NO SILENT CAP (SPEC §1.1.22). [`Retention::Forever`] prunes nothing but
+    /// NO SILENT CAP (SPEC INV-003). [`Retention::Forever`] prunes nothing but
     /// still writes a zero-count `gc_log` row (an auditable "kept all").
     ///
     /// Age anchor is `COALESCE(ended_ms, started_ms)`: a run with no recorded
@@ -1294,7 +1295,7 @@ async fn scalar_text(
     Ok(row.get(0)?)
 }
 
-/// Cursor-drained list read honoring SPEC §1.1.22. `base_sql` MUST end after
+/// Cursor-drained list read honoring SPEC INV-003. `base_sql` MUST end after
 /// its `ORDER BY`; this appends the `LIMIT` clause and fetches `limit + 1` as a
 /// truncation probe (dropped from `items`). A limit-less read drains fully.
 async fn list_drained<T, F>(

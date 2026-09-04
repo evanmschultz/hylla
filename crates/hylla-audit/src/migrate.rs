@@ -28,13 +28,15 @@ pub const SCHEMA_VERSION: i64 = 4;
 /// after the DDL: a fresh open re-runs the idempotent DDL and re-stamps, never
 /// reading half-built schema.
 ///
-/// Column contract (SPEC §14.5 — FROZEN):
+/// Column contract (the durable audit store, SPEC section M INV-213 — FROZEN):
 /// - `runs`: one finished agent run; `run_id` = caller-minted UUIDv7 PK;
 ///   `workflow_id`/`step_key`/`ended_ms` nullable; `usage_json` opaque JSON.
 /// - `tool_calls`: the run's tool-call stream, composite PK `(run_id, seq)`;
 ///   `is_error` stored as `0`/`1` INTEGER; `result_digest` is a digest, never
 ///   the full payload; `result_bytes` accounts payload size.
-/// - `contributions`: per-agent contribution % over a region anchor.
+/// - `contributions`: per-agent share of a region anchor, `pct` a FRACTION in
+///   the closed range `[0.0, 1.0]` (the CHECK added by [`DDL_V2`]), never a
+///   percent — see [`crate::Contribution::pct`].
 /// - `gc_log`: one row per [`crate::AuditDb::gc`] pass — the durable NO-SILENT-
 ///   CAP journal of what retention pruned.
 ///
@@ -146,9 +148,12 @@ COMMIT;
 ///   no field for one. Ceilings on OTHER axes are untouched by that:
 ///   `MAX_NESTING` bounds one definition's graph shape and `loop.max_iterations`
 ///   bounds one loop's iterations, and neither counts spawns across processes.
-/// - `definition_ancestry` = JSON array of definition ids, appended EXACTLY ONCE
-///   per workflow admission. `json_valid` CHECK rejects malformed text at the
-///   storage layer so a reader never has to trust the column's shape.
+/// - `definition_ancestry` = JSON array of definition ids. The intended
+///   discipline is one append per workflow admission, UNENFORCED AT HEAD: the
+///   sole writer, `hylla-runtime`'s `mint_root_admission` (admission.rs:65-83),
+///   serializes a one-element array and no site appends to the column. The
+///   `json_valid` CHECK rejects malformed text at the storage layer, so a reader
+///   need not trust the column's shape.
 /// - `capability_hash` = a HASH of the bound child capability, NEVER the
 ///   capability VALUE. A secret that reaches disk is a breach (D2-α); this column
 ///   must stay non-invertible so a lineage dump is not a credential dump.
