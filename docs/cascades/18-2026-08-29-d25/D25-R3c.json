@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The sealed base policy loads through lagom_config, and default-presence drop survives the load",
   "objective": "A resolved AgentRoute carries base_policy: Policy at crates/hylla-harness/src/workflow.rs:102, the sealed capability CEILING the per-spawn overlay may only NARROW. crates/hylla-runtime/Cargo.toml:25-28 records why the load path is not free: a raw toml::from_str::<Policy> SILENTLY coerces default-presence drop to Keep, turning a sealed allowlist into an open one, and lagom-config is a direct dependency of hylla-runtime precisely so the kebab-aware loader is available. hylla-harness deliberately does NOT own this: crates/hylla-harness/src/gate.rs:17-20 states loading base from packaging/lagom TOML is lagom_config::load's job and this crate stays on lagom-core. So the load belongs here, and this droplet is it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "D25-R2"

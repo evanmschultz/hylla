@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a whitespace-only anchor_text certifies nothing and must be rejected",
   "objective": "check_nodes.py:595 rejects an empty anchor_text with 'if not at:', which is falsy-only. Its own why-comment gives the reason as 'it matches every range, so it enforces nothing' -- and a single space satisfies that reasoning identically while passing. Concrete wrong verdict: a block with anchor_text ' ' measures GREEN and its author believes the line is pinned. The rule is narrower than the rationale it ships with.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B20",
