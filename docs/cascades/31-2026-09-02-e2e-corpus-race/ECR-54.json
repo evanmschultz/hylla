@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the spec header names the five marker controls and the silent-listener bound",
   "objective": "SUCCESSOR TO ECR-53 (falsification MAJOR-1, MAJOR-2, MINOR-1). app/tests/e2e/console-errors.spec.ts header block ~:11-19 ONLY; comments only; TWO substitutions and nothing else. (1) 'so the controls in' -> 'so the five marker controls in' (the two node-only tests in the same describe fire no browser channel). (2) 'A negative assertion cannot tell a working listener from a broken one, since a wrong event name or a filter matching nothing passes it' -> 'A negative assertion cannot tell a working listener from a SILENT one, since a wrong event name or a filter matching nothing passes it'. Do not touch console-collectors.ts. Do not add, delete or reword any other sentence. Keep the block <= 10 lines. check-types only; NO Playwright.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-53"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Two substitutions in the spec header (:11-20, 10 lines): 'the five marker controls in' at :15 and 'from a SILENT one' at :13; 'from a broken one' and 'so the controls in' exit 1. numstat 4/3 one file, comment-only (a three-line re-wrap so the oracle phrase stays contiguous). Orchestrator re-ran all four rg and the non-comment filter. check-types exit 0 (builder). Attachment PRESENT, REFUSED. Playwright deferred to the proof."
+    ],
+    "ts": "2026-09-04T15:58:16Z"
+  }
 }

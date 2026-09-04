@@ -10,9 +10,10 @@ import {
 
 /**
  * POSITIVE CONTROLS plus RANGING LOCK for `console-collectors.ts`. A negative
- * assertion cannot tell a working listener from a broken one, since a wrong
- * event name or a filter matching nothing passes it, so the controls in
- * `console + pageerror collector control` fire the channels for real.
+ * assertion cannot tell a working listener from a SILENT one, since a wrong
+ * event name or a filter matching nothing passes it,
+ * so the five marker controls in `console + pageerror collector control` fire
+ * the channels for real.
  *
  * `only console-collectors.ts registers browser error listeners` exists because
  * a spec defining its own listeners is outside every control's reach.
