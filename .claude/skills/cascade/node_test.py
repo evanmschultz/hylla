@@ -1529,33 +1529,41 @@ REGEN_DEFAULT = pathlib.Path("docs/cascades/14-2026-08-28-temporal-proof")
 STALE_TWIN = "PC-plan-qa-proof"
 CONFORMING_TWIN = "PC-plan-qa-falsification"
 CONFORMING_PROOF_TWIN = "PC-build-qa-proof"
+STALE_FALS_TWIN = "PC-build-qa-falsification"
 
 
-def _regen_const(name: str) -> str:
+def _regen_const(name: str, src: str = None) -> str:
     """The producer's own literal, read out of its bytes.
 
     A hand-copied prefix drifts from the emitter it imitates, and a fixture imitating a shape
-    nothing emits grades nothing.
+    nothing emits grades nothing. A name bound TWICE drifts the same way and quietly: the
+    first binding is not the one the emitter ends up using, so a second one is refused rather
+    than resolved.
     """
-    for n in ast.parse(REGEN.read_text()).body:
-        if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == name:
-            return ast.literal_eval(n.value)
-    raise AssertionError(f"regen_twins.py no longer defines {name}")
+    body = ast.parse(REGEN.read_text() if src is None else src).body
+    hits = [n.value for n in body
+            if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == name]
+    if len(hits) != 1:
+        raise AssertionError(
+            f"regen_twins.py binds {name} {len(hits)} times at module level; expected exactly 1")
+    return ast.literal_eval(hits[0])
 
 
 def _regen_fixture(root):
-    """One twin stale against its target; one conforming per LENS.
+    """One STALE twin per lens; one CONFORMING twin per lens.
 
-    A fixture holding only the stale twin cannot see a predicate that refreshes everything.
+    A fixture holding only the stale twins cannot see a predicate that refreshes everything,
+    and one holding a stale twin of a single lens cannot see a lens picker collapsed onto that
+    lens's constant — the refreshed value would be the one the fixture itself wrote.
+
+    The stale FALSIFICATION twin is handed the PROOF preamble, so its refresh has to REPLACE a
+    preamble rather than only fill an empty one, and the value read back afterwards is one the
+    fixture never wrote.
 
     The conforming twins carry the REAL emitted objective — base prefix, then the target's —
     so each ENDS WITH the target's objective without EQUALLING it. Handing one the target's
     objective verbatim, as a bare default does, is satisfied by equality: the suffix compare
     could be narrowed to one and nothing here would move.
-
-    Both lenses need a conforming exemplar. With only the falsification one, a predicate that
-    rewrote every PROOF twin regardless of conformance moves no graded byte and the run still
-    reports one refresh.
     """
     dst = root / REGEN_DEFAULT
     build_fixture(dst)
@@ -1574,6 +1582,12 @@ def _regen_fixture(root):
         qa_phase="build", title="Build-QA proof of the fixture",
         objective=f"{_regen_const('PROOF')} TARGET OBJECTIVE: "
                   f"{FIXTURE['cascade']['objective']}"), indent=2) + "\n")
+    (dst / f"{STALE_FALS_TWIN}.json").write_text(json.dumps(_rec(
+        id=STALE_FALS_TWIN, kind="qa-falsification", lens="falsification", target_id="PC",
+        qa_phase="build", title="Build-QA falsification of the fixture",
+        objective=f"{_regen_const('PROOF')} TARGET OBJECTIVE: "
+                  f"{FIXTURE['cascade']['objective']}",
+        acceptance=["a superseded clause"]), indent=2) + "\n")
     return dst
 
 
@@ -1609,9 +1623,12 @@ def regen_twins_refreshes_the_named_directory() -> bool:
     The conforming twin is graded byte-identical beside the refreshed one: a predicate that
     rewrote every twin would satisfy the refresh assertion alone.
 
-    The refreshed objective's PREAMBLE is graded too, against the producer's own literal. The
-    lens picks that preamble, so a twin handed the other lens's instructions grades the wrong
-    contract while still ending with the target's objective and still counting as one refresh.
+    The refreshed objective's PREAMBLE is graded too, against the producer's own literal. This
+    case locks the PROOF direction only: the stale twin it refreshes is a proof twin, so a lens
+    picker collapsed onto FALS reddens it by name. The FALS assertion beside it is on a
+    CONFORMING twin regen skipped, so it reads back a value the fixture wrote and can only say
+    NO to a stray rewrite. The falsification DIRECTION is locked next door, on a stale
+    falsification twin.
     """
     label = "regen_twins given the directory refreshes the stale twin and names the dir"
     with tempfile.TemporaryDirectory() as tmp:
@@ -1629,7 +1646,7 @@ def regen_twins_refreshes_the_named_directory() -> bool:
               and twin["objective"].endswith(target["objective"])
               and twin["objective"].startswith(_regen_const("PROOF"))
               and fals.startswith(_regen_const("FALS"))
-              and "refreshed 1 unrun twins" in out
+              and "refreshed 2 unrun twins" in out
               and digest(dst)[keep] == was)
     print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
     if not ok:
@@ -1659,7 +1676,7 @@ def regen_twins_leaves_a_prefixed_conforming_twin_alone() -> bool:
         out = (r.stdout + r.stderr).strip()
         rewritten = digest(dst)[keep] != was
         ok = distinct and not r.returncode and not rewritten \
-            and "refreshed 1 unrun twins" in out
+            and "refreshed 2 unrun twins" in out
     print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
     if not ok:
         print(f"        distinct={distinct} rc={r.returncode} rewritten={rewritten}\n"
@@ -1680,7 +1697,6 @@ def regen_twins_leaves_a_conforming_proof_twin_alone() -> bool:
         keep = f"{CONFORMING_PROOF_TWIN}.json"
         was, obj = digest(dst)[keep], node(dst, CONFORMING_PROOF_TWIN)["objective"]
         target_obj = node(dst, "cascade")["objective"]
-        # The graded shape must hold going in: proof preamble, target's objective, not equal.
         distinct = (obj.startswith(_regen_const("PROOF")) and obj.endswith(target_obj)
                     and obj != target_obj)
         r = subprocess.run([sys.executable, "-B", str(REGEN), str(dst)],
@@ -1688,11 +1704,64 @@ def regen_twins_leaves_a_conforming_proof_twin_alone() -> bool:
         out = (r.stdout + r.stderr).strip()
         rewritten = digest(dst)[keep] != was
         ok = distinct and not r.returncode and not rewritten \
-            and "refreshed 1 unrun twins" in out
+            and "refreshed 2 unrun twins" in out
     print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
     if not ok:
         print(f"        distinct={distinct} rc={r.returncode} rewritten={rewritten}\n"
               f"        {out[:300]}")
+    return ok
+
+
+def regen_twins_refreshes_a_stale_falsification_twin_to_the_FALSIFICATION_preamble() -> bool:
+    """THE FALSIFICATION DIRECTION. A lens picker collapsed onto PROOF reddens here.
+
+    The twin goes in carrying the PROOF preamble — the wrong lens's instructions — so the
+    refreshed value is one the fixture never wrote and the read is not a readback of its own
+    declaration. Its sibling case locks the opposite collapse.
+    """
+    label = ("regen_twins refreshes a stale FALSIFICATION twin with the falsification "
+             "preamble, never the proof one")
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = _regen_fixture(pathlib.Path(tmp))
+        proof, fals = _regen_const("PROOF"), _regen_const("FALS")
+        # The graded drift must exist going in, or the refresh is asserted against nothing.
+        was = node(dst, STALE_FALS_TWIN)["objective"]
+        primed = was.startswith(proof)
+        r = subprocess.run([sys.executable, "-B", str(REGEN), str(dst)],
+                           capture_output=True, text=True)
+        out = (r.stdout + r.stderr).strip()
+        twin, target = node(dst, STALE_FALS_TWIN), node(dst, "cascade")
+        obj = twin["objective"]
+        ok = (primed and not r.returncode
+              and obj.startswith(fals) and not obj.startswith(proof)
+              and obj.endswith(target["objective"])
+              and twin["acceptance"] == target["acceptance"])
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+    if not ok:
+        print(f"        primed={primed} rc={r.returncode} preamble={obj[:60]!r}\n"
+              f"        {out[:300]}")
+    return ok
+
+
+def regen_const_refuses_a_twice_bound_literal() -> bool:
+    """A second module-level binding makes every prefix assertion above a guess.
+
+    The reader takes the first Assign; the emitter runs the last. Nothing else in the suite can
+    see that gap, because both sides would still agree on a value neither of them emits.
+    """
+    label = "_regen_const reads a singly-bound literal and REFUSES a twice-bound one"
+    src = REGEN.read_text()
+    reads = _regen_const("PROOF", src)
+    try:
+        _regen_const("PROOF", src + '\nPROOF = PROOF + " extra"\n')
+        ok, why = False, "accepted a name bound twice at module level"
+    except AssertionError as e:
+        why = str(e)
+        ok = "binds PROOF 2 times" in why
+    ok = ok and bool(reads)
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    if not ok:
+        print(f"        read={reads[:40]!r}\n        {why}")
     return ok
 
 
@@ -2160,6 +2229,8 @@ R = [
     regen_twins_refreshes_the_named_directory(),
     regen_twins_leaves_a_prefixed_conforming_twin_alone(),
     regen_twins_leaves_a_conforming_proof_twin_alone(),
+    regen_twins_refreshes_a_stale_falsification_twin_to_the_FALSIFICATION_preamble(),
+    regen_const_refuses_a_twice_bound_literal(),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")
