@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2h",
   "objective": "Grade the on-disk byte lock (real file, sidecars, journal mode) and the exhaustive source-chain render lock.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2h"

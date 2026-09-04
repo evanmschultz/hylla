@@ -280,6 +280,27 @@ mod tests {
         db
     }
 
+    /// Every link of an error chain rendered four ways, walked to exhaustion,
+    /// with the link count.
+    ///
+    /// A check that reads only the top link is blind to a value carried in a
+    /// `source()`, and `source()` is exactly where a wrapped validator error
+    /// would put one — a nested source rendering the guarded value has already
+    /// passed a non-walking guard elsewhere in this tree.
+    fn rendered_chain(err: &dyn std::error::Error) -> (String, usize) {
+        let mut rendered = String::new();
+        let mut link = Some(err);
+        let mut depth = 0usize;
+        while let Some(current) = link {
+            // A cyclic chain must fail loud, never spin.
+            assert!(depth < 64, "error chain exceeded 64 links: {rendered}");
+            rendered.push_str(&format!("{current}|{current:#}|{current:?}|{current:#?}|"));
+            link = current.source();
+            depth += 1;
+        }
+        (rendered, depth)
+    }
+
     /// A route whose every column carries a distinct value, so a read-back that
     /// crossed two fields is visible rather than masked by shared content.
     fn sample(agent_type: &str) -> AgentRouteRow {
@@ -453,8 +474,6 @@ mod tests {
     /// write door.
     #[tokio::test]
     async fn routes_set_refuses_an_env_name_that_is_not_a_variable_name() {
-        use std::error::Error;
-
         let db = open_seeded().await;
         // Synthetic paste, credential-SHAPED and credential-free: one
         // undifferentiated run over MAX_SEGMENT_LEN.
@@ -474,9 +493,11 @@ mod tests {
             ),
             "refusal must name the column and the offending position: {err:?}"
         );
-        let chain = err.source().expect("source chain must survive boxing");
-        let renderings =
-            format!("{err}|{err:#}|{err:?}|{err:#?}|{chain}|{chain:#}|{chain:?}|{chain:#?}");
+        let (renderings, depth) = rendered_chain(&err);
+        assert!(
+            depth >= 2,
+            "the source chain must survive boxing, else the walk proves only the top link: {renderings}"
+        );
         assert!(
             !renderings.contains(pasted),
             "rejected element leaked into the refusal: {renderings}"
