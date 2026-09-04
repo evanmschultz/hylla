@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2i",
   "objective": "Grade MV-R2i: the four edits present, one hunk, and clause 2 now refutes a committed gut whose SHA is appended without by-form enumeration -- derive the counterexample from MV-R2h-build-qa-falsification against the new text.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2i"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MEDIUM 0 MINOR. Attachment ABSENT. Landing commit c047e6dc: numstat 1/1, one hunk @@ -36 +36 @@ (acceptance[1]); removed line carried MEASURED / 'so the migration added and dropped no member' / 'EXCEPT the NINE'; rg -Fc on HEAD: ACCOUNTABLE ONLY IF 1, members named in this leg 1, TELEMETRY ONLY AND NEVER A REFUTER 1, NAMES HUNKS INSIDE SURVIVING BODIES 1, unless enumerated here by form 1, the enumerated commits 1; the two deleted phrases absent. R2h's counterexample (gut :2638, commit G, append rows) now REFUTES via 'a SHA appended with numstat rows alone is UNACCOUNTED'. GUARD: check_nodes lines naming MV-B4-e2 are paths-collision FAILs plus exactly one acceptance-derived line (175, the pre-existing src/pipeline.rs:2614 relative path) -- no new one. Every clause 2/3 command re-executed at 07cc990e exit 0: list 345; both numstat forms three rows; 16 hunks with the pinned starts; rg fn index pins; 30 hunks 10c2262d..HEAD inside 1779..2815. Sizing 0/0/0/1 matches. Carry-overs out of scope: R2h MINOR-1 (inserted-fn caveat premise) and MINOR-3 unrepaired. Conduct: one compound command with a path variable refused by the gate, re-run literal; one scratchpad redirect denied, piped to rg."
+    ],
+    "ts": "2026-09-04T05:49:21Z"
+  }
 }
