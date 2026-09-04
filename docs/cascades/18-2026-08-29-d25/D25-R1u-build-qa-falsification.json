@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "D25-R1u",
-    "D25-R1u-build-qa-proof"
+    "D25-R1u-build-qa-proof",
+    "D25-R1v-build-qa-proof",
+    "D25-R1v-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

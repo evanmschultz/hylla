@@ -1,0 +1,43 @@
+{
+  "id": "D25-R1v",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a migration step's COMMIT contends through the shared lock budget, not as a Backend error",
+  "objective": "SUCCESSOR TO D25-R1u (proof MAJOR 1). Shipped journal mode is delete (migrate.rs ~:595, test asserting journal_mode == delete). Under the rollback journal a writer holds RESERVED during the transaction and upgrades to EXCLUSIVE at COMMIT; EXCLUSIVE is refused while any other connection holds SHARED, so a concurrent READER makes migrate_with_stamp's tx.commit() (~:973) return the busy family, which surfaces as SettingsError::Backend - unbudgeted, and exactly the class retry.rs's contract says a contended startup must never produce. THE SEAM: the step's commit acquires through the shared lock budget and exhausts as the typed LockRetryExhausted. libsql's Transaction::commit consumes the transaction and a dropped Transaction rolls back, so the builder chooses the mechanism and states why: e.g. issue COMMIT as a statement on the transaction's connection through execute_with_lock_retry and then release the Transaction handle without its Drop rollback (check libsql 0.9.30 local/transaction.rs for a commit that can be retried, or a way to forget the handle after a successful COMMIT statement), or a documented alternative that keeps ONE retry policy. If no mechanism exists without a second policy or an unsafe forget, STOP and report BLOCKED with the executed evidence. Then correct migrate.rs's begin_migration_tx paragraph: a step has TWO contended acquisitions, BEGIN and COMMIT, both budgeted; statements between run under the held lock. WHY only in comments.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1u"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion over a real on-disk settings.db with two connections: A opens a step through begin_migration_tx and applies its DDL; B holds SHARED by keeping a read statement open (a stepped-but-undrained SELECT); A's commit exhausts as LockRetryExhausted { attempts: LOCK_RETRY_MAX_ATTEMPTS, primary_code: 5|6 } rather than Backend; control: B drains its read inside the budget and A's commit succeeds, and a reopened connection sees both the DDL and the new user_version. REFUTING OBSERVATION: a Backend error from the commit under a held reader, or a second retry loop.",
+    "GUARDS: no retry loop outside run_with_lock_retry; the opener guard test stays green (a COMMIT statement is not an opener); every D25-R1b/R1t/R1s/R1u test unmodified and green; the begin_migration_tx docstring names both acquisitions; settings suite grows by at most two, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a commit path outside the budget surviving, a removed test, or a docstring still calling BEGIN the only acquisition."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (186 -> up to 188); cargo clippy -p hylla-settings --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: commit through tx.commit() directly again; the held-reader assertion fails with Backend. Restore. SERIALIZER: migrate.rs and retry.rs; after D25-R1u; D25-R1u's falsification twin runs after this node's twins; no agent running a suite that compiles hylla-settings meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

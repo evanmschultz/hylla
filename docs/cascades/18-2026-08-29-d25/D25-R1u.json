@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T10:40:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE BUILD PROOF LENS on claim part 1, verified: the shipped journal mode is delete (migrate.rs docstring ~:595 and the test asserting journal_mode == delete), so a step's COMMIT upgrades RESERVED to EXCLUSIVE and a concurrent READER holding SHARED makes it return the busy family, unbudgeted, mapped to SettingsError::Backend - the very class retry.rs's contract forbids. 'That BEGIN is a step's ONLY contended acquisition' is false; the commit is the second. D25-R1u stays complete (its other two parts hold); successor D25-R1v budgets the commit and corrects the sentence. The falsification twin is ordered behind D25-R1v's twins so it grades the corrected text."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

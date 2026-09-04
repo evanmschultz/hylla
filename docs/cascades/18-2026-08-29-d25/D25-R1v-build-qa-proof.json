@@ -1,0 +1,33 @@
+{
+  "id": "D25-R1v-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for D25-R1v",
+  "objective": "Verify a step's commit contends through the shared budget under a held reader.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1v"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1v",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
