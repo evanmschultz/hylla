@@ -13,7 +13,9 @@
     "T0-D2-e2",
     "T0-D2-e2-build-qa-proof",
     "T0-D2-e2-build-qa-falsification",
-    "T0-D2-e2b"
+    "T0-D2-e2b",
+    "T0-D2-e2b-build-qa-proof",
+    "T0-D2-e2b-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-ingest/src/evict_inventory.rs"

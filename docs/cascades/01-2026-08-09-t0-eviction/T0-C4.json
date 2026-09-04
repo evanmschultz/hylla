@@ -35,7 +35,9 @@
     "T0-D2-e1r-build-qa-proof",
     "T0-D2-e1r-build-qa-falsification",
     "T0-D2-e1b-build-qa-proof",
-    "T0-D2-e1b-build-qa-falsification"
+    "T0-D2-e1b-build-qa-falsification",
+    "T0-D2-e2b-build-qa-proof",
+    "T0-D2-e2b-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",
