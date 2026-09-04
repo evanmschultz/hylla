@@ -1,0 +1,40 @@
+{
+  "id": "MV-R1r",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard labels a target header by its own spelling when the cfg carries an equals sign",
+  "objective": "SUCCESSOR TO MV-R1q (closed SUPPORTED; falsification MAJOR(a) and MINORs). xtask/src/test_doubles_guard.rs. LABEL DEFECT, detection unaffected: header_line (~:371, re-derive) rejects a header-borne key whose same-line prefix contains '=', so for [target.'cfg(target_os = \"linux\")'.dependencies] -- the dominant real spelling -- the deepest 'dependencies' component gets no header line, header_span falls back to the shallower cfg key, kind_at returns index 2, the at < len test at ~:334 is false and production_section emits the bare label instead of the header's own spelling; the module doc ~:53-56 promises the header's spelling as a universal and names labels_a_target_header_violation_with_the_headers_own_spelling as its lock, but that test and both other target tests use cfg(unix) -- no test carries an '=' in the predicate. FIX: make header_line recognise a header whose bracketed text contains '=' inside a quoted cfg predicate (the parsed key span identifies the header line; test the LINE for a leading '[' rather than the prefix for '='), and add the lock: a manifest with [target.'cfg(target_os = \"linux\")'.dependencies] x = { features = [\"test-doubles\"] } reports the label [target.'cfg(target_os = \"linux\")'.dependencies] -- RED first under the current code (label mismatch), GREEN after. Also the MINOR(a) silences: a features value that is not an array (scalar string, array of non-strings) and a three-component features path are IGNORED silently -- either report them as UNPARSED-class violations (Cargo rejects both; fail loud is the rule) or declare each in the module doc's limits list with its lock; prefer reporting. Section 8: WHY only. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1q"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a new test plants [target.'cfg(target_os = \"linux\")'.dependencies] with a test-doubles features array and asserts the violation's section label equals the header's own spelling -- RED before (bare label), GREEN after; MUTANT (executed, restored): restore the '=' prefix rejection -> that test RED by name. REFUTING OBSERVATION: the label test green before the fix, or the mutant green.",
+    "GUARD, may only say NO: nextest -p xtask count grows, none removed; guard 29 exit 0; the non-array features value and the three-component features path each either produce a reported violation with a lock test or are named in the module doc's limits with a lock; clippy -p xtask -D warnings and fmt clean. REFUTING OBSERVATION: a removed test, a guard failure, or an undeclared silence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (RED-first, mutant, restore); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; clippy -p xtask -D warnings; fmt. SERIALIZER: xtask standalone; none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

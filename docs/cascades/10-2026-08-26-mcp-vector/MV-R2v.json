@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T14:53:16Z",
+      "author": "orchestrator",
+      "body": "CLOSED: both lenses SUPPORTED, zero routes. The falsification's MAJOR-1 is the orchestrator's own compression error ('42 assert through' derived from 18+24; measured 4) and MAJOR-2/MEDIUM-1/MINOR-1/2/3 are the seventh path's missing plumbing. Successor MV-R2w replaces the false number with the four measured members, defines THE SEVEN PATHS once and substitutes it into the append rule, the re-run command, the refuting list, the by-name instrument, the no-exemption sentence and the residual, gives path 7 its own accounting arm (by form, checked against bytes, grading node complete -- no member attribution exists there), and requires the grading node's paths to reach the file for both clauses."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2v",
   "objective": "Grade the seventh path and the complete-grader append arm; a refutation requires a laundering route through the whole contract.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2v"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2v",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 2 MAJOR 2 MEDIUM 4 MINOR, ZERO ROUTE=yes. EXECUTED at 31ad374b: seven-path numstat both forms the same three rows and NO ROW for xfile_fixtures.rs (last touched 14ca8f5b, an ancestor of 10c2262d); mounts at xfile_resolve.rs:16, xfile_references.rs:42, xfile_ingest.rs:96, census 2; phrase counts 1/0/1/1; recut confined to @@ -36,2 +36,2 @@; clause 3 30 hunks inside 1779..2815, 11 working-tree hunks at the stated starts, column-0 attributes 26/1775/1778, EOF 2815; nextest list 345, the two mounted fns under four binaries but only three with the xfile::tests:: spelling ('NOT FOUR' correct); three ignores, none in the seven. No present hunk anywhere, so no route. MAJOR-1 (c) '42 of the 74 members assert through' is FALSE as an assertion-dependence claim: load_golden has four call sites in the declared paths (xfile_ingest.rs:143 and :237, xfile_references.rs:306 and :404, inside four named members); 42 is compile dependence (18+24 derived), assertion dependence is 4 -- the orchestrator's restatement, also in MV-R2v's objective. MAJOR-2 (b) the seventh path has no accounting path: clause 2's append rule and its re-run command still say 'the six paths' and accountability is attribution to one of the 74 plus a by-form entry, which path 7 cannot satisfy, so a future path-7 hunk is either a standing prohibition or accountable by bare SHA. MEDIUM-1 path 7's refuter sits outside the enumerated REFUTING OBSERVATION list ('a FOURTH of the six paths' unchanged; 13 'six' and 2 'SIX' on the line). MEDIUM-2 clause 3's complete-both-lenses rule is satisfiable by a records-only node (no requirement that its paths reach pipeline.rs); no co-landing of code and records observed in the last 80 commits. MINOR-1 the body-equality join is inert for path 7 (defined over the 74). MINOR-2 the by-name instrument, the no-exemption sentence and the co-scheduled-builder residual all still say 'the six'. MINOR-3 only clause 3 got the complete-grader rule. MINOR-4 the guard's rg over tests/*.rs returns four lines (the file's own doc mention), 'shows the three mounts' still satisfied."
+    ],
+    "ts": "2026-09-04T14:53:16Z"
+  }
 }

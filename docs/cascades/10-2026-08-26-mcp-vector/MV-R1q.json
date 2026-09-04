@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T14:53:16Z",
+      "author": "orchestrator",
+      "body": "CLOSED: both lenses SUPPORTED at f21d01d0; the guard's grammar is Cargo's and no Cargo-accepted escape survives. The falsification's MAJOR(a) is a header-label spelling defect under cfg predicates carrying '=' (detection unaffected) and is minted as MV-R1r."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
