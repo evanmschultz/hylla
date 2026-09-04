@@ -1,0 +1,35 @@
+{
+  "id": "MD-46-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MD-46",
+  "objective": "Grade the streaming stderr sink and the wedge probe.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-46"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MD-46's acceptance is met. REFUTING OBSERVATION: a ceiling panic that can still print empty stderr for a child that wrote."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-46",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:33:03Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED. Successor MD-46 owns the falsification MAJOR (b): tests/common/mod.rs:104-111 fills the stderr sink only at EOF, so the alive-but-wedged ceiling arm (:165-171) always prints empty; the docstring at :121-122 claims otherwise. The five MINORs are declared residuals on this record."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the route env-name refusal carries an on-disk byte lock and a whole-chain render lock",
   "objective": "SUCCESSOR TO D25-R2 (falsification MAJOR-1, MAJOR-2). crates/hylla-settings/tests/secret_on_disk.rs (or a sibling file in that directory) and crates/hylla-settings/src/routes.rs tests. (1) ORACLE, RED-FIRST: mirror tests/secret_on_disk.rs for the agent_routes path -- open a REAL on-disk settings.db, attempt routes_set with a synthetic 68-byte placeholder in upstream_env_names, then scan the file bytes (and any -journal/-wal sidecar; journal_mode is delete, assert it) for the placeholder: zero occurrences; the same scan after a passing route write finds the NAME. MUTANT (executed, restored): move reject_non_name_env_names after the insert -> the byte scan RED by name. Never #[ignore]. (2) the render lock walks source() to exhaustion (loop until None) over Display, alternate Display, Debug, alternate Debug at EVERY hop, mirroring the rendered_chain helper the crate or hylla-runtime already has (rg rendered_chain), asserting the placeholder absent at each. Section 8. Suites: settings count grows, none removed; fmt; clippy.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2g"

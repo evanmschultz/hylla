@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-45",
   "objective": "Grade the shared liveness wait, the backstop below the harness kill, the loud zero, and the drained stderr.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-45"
@@ -30,6 +30,19 @@
   "require_children_complete": false,
   "target_id": "MD-45",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T21:42:00Z",
+      "author": "qa-falsification",
+      "body": "FINDINGS, 1 MAJOR and 5 MINOR, none refuting MD-45's four acceptance clauses.\n\nMAJOR (b) DOCSTRING CONTRADICTS IMPLEMENTATION, and the one arm that needs stderr never gets it. common/mod.rs:121-122 says stderr_so_far returns everything the child has written to stderr so far, but the sink thread at :104-111 calls read_to_end and only push_str AFTER it returns, i.e. only at stderr EOF. COUNTEREXAMPLE: a serve alive-but-wedged that has written its diagnosis to fd 2 makes the ceiling assert at :165-171 print the child stderr banner followed by empty, and that arm has no other diagnosis at all. Same for the Disconnected arm at :143 when the child closed stdout but has not exited. The builder's executed proof used a child that EXITED, where EOF coincides with death, so it cannot distinguish the two cases. Fix shape: drain stderr line by line into the mutex rather than read_to_end. VERIFIED by reading std semantics; not executed.\n\nMINOR (b) SILENT DEAD BACKSTOP BY DECLARATION, EXECUTED: HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=99999 is accepted silently, PASS in 1.042s. Any declared value at or above 90s recreates MD-26's MAJOR (a) dead backstop, nextest killing first with an anonymous timeout, and the panic text at :167-168 actively advises operators to RAISE this variable. Only 0 is refused, at :51, executed FAIL in 0.008s naming the declaration. Negative is refused loudly at :46, executed with minus five giving is not a second count, invalid digit found in string. Fix shape: the same declaration-error assert for a value at or above the harness kill.\n\nMINOR (a) THE AGGREGATE IS NOT BOUNDED BELOW THE KILL, only the per-call wait is. started resets each call at common/mod.rs:138, so lagom_compat's four recv_response calls admit four times 30s, 120s, against a 90s kill. The docstring at :38-39 claims the default still leaves the earlier calls of a multi-call test room to finish inside the 90s kill; that arithmetic is unsupported, and four alive-but-slow 25s responses are killed anonymously with the named diagnosis never printed. SUSPECTED, not reproduced; direction is a lost diagnosis, never a false GREEN.\n\nMINOR (c) TRY_RECV NARROWS BUT DOES NOT CLOSE MD-26's RACE (d): common/mod.rs:155 samples try_recv once, then :158 panics on try_wait Some. A child that wrote its line and exited inside one slice with the reader thread still descheduled leaves the line in flight past that single sample, giving the same false RED reading exited without answering. Deterministic fix: on observed exit keep recv_timeout-ing until Disconnected, since the reader thread ends at EOF, before judging. SUSPECTED.\n\nMINOR (c) MD-26's CARRIED RESIDUAL IS UNFIXED AND NOW UNOWNED: unbounded teardown at lagom_compat.rs:158-160 child.wait and :166 io.join, and at search_after_cli_ingest.rs:179-181 and :183. MD-26.json:58 said the other residuals ride with MD-45, but MD-45's objective covers only items one through four, so a serve that ignores stdin EOF still hangs to nextest's anonymous 90s kill.\n\nMINOR (b) TITLE OVERREACH vs paths: the node title claims EVERY serve-response wait in the cli tests is liveness-driven and bounded below the harness kill. FALSE at HEAD. serve_settings_wired.rs:82-84, serve_stdout_purity.rs:72 and lsp_gate_lifts_e2e.rs:101-103 each spawn the real serve and block in wait_with_output with no bound at all, so their response wait is bounded only by nextest's anonymous 90s kill. Those three are outside MD-45's paths, so this is a planner scope/title mismatch rather than builder misconduct: narrow the title or mint a successor owning them.\n\nOWED NON-WRITABLE FIELD EDIT, MD-45 title, exact replacement text: the shared serve-response wait in lagom_compat and search_after_cli_ingest is liveness-driven and bounded below the harness kill"
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS, Sol usage-limited, not RISKY. EXECUTED: cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest under CARGO_TARGET_DIR /private/tmp/hylla-gate gives 2 passed 0 skipped at 1.049s and 1.095s. cargo clippy -p hylla-cli --tests with deny warnings exits 0. Oracle re-derived: rg for the fixed 10s recv_timeout pattern over crates/hylla-cli/tests exits 1. rg for from_secs, from_millis and sleep over crates/hylla-cli/tests returns ONLY common/mod.rs lines 22, 42 and 56, so no other fixed wall-clock wait survives. SHELL-I/O PREFERENCE ATTACHMENT: ABSENT",
+      "WHAT HELD. Ceiling vs EVERY profile, verified: .config/nextest.toml is the only nextest config in the tree, and its default profile line 19 and ci profile line 24 both set period 45s with terminate-after 2, a 90s kill, so the 30s default at common/mod.rs:42 is below BOTH. The docstring cites line 19 only; line 24 is identical today so there is no live drift. Drain-before-exit is in the right order, try_recv at common/mod.rs:155 preceding try_wait at :158. stderr is piped AND drained on its own thread at :104-111, so the 64KiB full-pipe wedge MD-26 named is genuinely removed. tests/common/mod.rs is not auto-discovered as its own binary, cargo globbing tests only at the top level, and both binaries consume every pub item, so no dead_code fires under deny warnings. Section 8 clean: the added lines carry no date, round, DL or was-X-now-Y narrative; the G14-B3 comment at search_after_cli_ingest.rs:125 is pre-existing and not in 19e80a20's added lines"
+    ],
+    "ts": "2026-09-04T21:40:00Z"
+  }
 }
