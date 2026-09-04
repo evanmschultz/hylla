@@ -1,11 +1,21 @@
 //! Shared driving surface for the integration tests that spawn the real
 //! `hylla serve` binary over stdio.
 //!
-//! Every wait here is decided by the CHILD'S LIVENESS, never by a fixed wall
-//! clock: these tests spawn a real binary under whatever load the rest of the
-//! suite happens to impose, so a wall-clock deadline is a coin flip that gets
-//! MORE unfair as the machine gets busier — it fails a healthy-but-slow start
-//! and it makes a dead child wait out the full deadline before saying so.
+//! Every wait here is decided by the CHILD'S LIVENESS WHERE LIVENESS CAN DECIDE
+//! IT: the answer arriving, or a child that EXITED and so can never send it.
+//! Those arms exist because these tests spawn a real binary under whatever load
+//! the rest of the suite imposes, and a wall-clock deadline gets MORE unfair as
+//! the machine gets busier — it fails a healthy-but-slow start and it makes a
+//! dead child wait the deadline out before saying so.
+//!
+//! An ALIVE-BUT-SILENT child emits no liveness signal at all, so that one case
+//! is bounded by [`response_ceiling`] — a declared fixed backstop, overridable
+//! via [`CEILING_ENV`] precisely because no clock is fair here.
+//!
+//! The exit arm drains what is still in flight before judging, since exit closes
+//! the pipe without joining the reader: one `LIVENESS_SLICE` in
+//! [`ServeIo::wait_for_stderr`], a final `try_recv` in
+//! [`ServeIo::recv_response`].
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::Child;
