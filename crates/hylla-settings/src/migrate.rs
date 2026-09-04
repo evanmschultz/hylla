@@ -35,11 +35,10 @@ use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 pub const SCHEMA_VERSION: i64 = 12;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
-/// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
-/// issued after the DDL — the two are NOT one atomic unit (each statement
-/// autocommits). Crash-recovery instead rests on every `CREATE` being
-/// `IF NOT EXISTS` and the stamp landing only after the DDL: a fresh open
-/// re-runs the idempotent DDL and re-stamps, never reading half-built schema.
+/// `execute_batch` inside the step transaction that also carries the
+/// `user_version` stamp, so schema and version land together or not at all.
+/// Every `CREATE` stays `IF NOT EXISTS` regardless: a rolled-back step replays,
+/// and so does a file an older non-transactional build left part-stamped.
 ///
 /// Column contract (SPEC §14.1 / §14.3, plan DDL v1 — FROZEN):
 /// - `settings`: KV, `value` is arbitrary JSON gated by `CHECK(json_valid)`.
@@ -246,15 +245,15 @@ ALTER TABLE trusted_paths ADD COLUMN reserve_refs INTEGER NOT NULL DEFAULT 0
 /// clears a `bound_durable = 1` row. Accepted operator-surprise, not a correctness
 /// hole.
 ///
-/// The `ALTER` + backfill `UPDATE` run in ONE transaction so a crash between them
-/// cannot leave the column added but the backfill unapplied (which the
-/// `column_exists` guard would then skip forever).
+/// The `ALTER` + backfill `UPDATE` are one unit: a crash between them would
+/// leave the column added but the backfill unapplied, which the
+/// `column_exists` guard then skips forever. The block carries no `BEGIN` of
+/// its own — [`migrate`] already runs every step inside a transaction and a
+/// nested `BEGIN` is a driver error.
 const DDL_V6_DURABLE: &str = r#"
-BEGIN;
 ALTER TABLE trusted_paths ADD COLUMN bound_durable INTEGER NOT NULL DEFAULT 0
     CHECK (bound_durable IN (0,1));
 UPDATE trusted_paths SET bound_durable = 1 WHERE artifact_id IS NOT NULL;
-COMMIT;
 "#;
 
 /// The v7 DDL: the `gdd_sessions` table backing the GDD edit-session identity
@@ -294,8 +293,8 @@ ALTER TABLE gdd_sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
 /// The v9 DDL: the `usage_skills` table backing Hylla's harness usage-skill store
 /// (SPEC §6.14 — "Hylla ships harness usage skills"). One row per skill `name` (PK), holding the
 /// rendered skill `content` (markdown, opaque to this crate) + `updated_at`. Purely ADDITIVE
-/// (`CREATE TABLE IF NOT EXISTS`, self-idempotent — no guarded ALTER), so a crash between the
-/// DDL and its `user_version` stamp re-runs cleanly. `hylla skill install` upserts the rendered
+/// (`CREATE TABLE IF NOT EXISTS`, self-idempotent — no guarded ALTER), so a rolled-back or
+/// otherwise replayed step re-runs cleanly. `hylla skill install` upserts the rendered
 /// onboarding skill here (the canonical editable copy) and also writes it to an explicit
 /// `--dest`. FROZEN once shipped.
 const DDL_V9: &str = r#"
@@ -323,10 +322,11 @@ CREATE TABLE IF NOT EXISTS usage_skills (
 /// [`enable_secure_delete`], never from this ALTER.
 ///
 /// NOT self-idempotent — the bare replay measures as
-/// `no such column: "env"` (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5), so a
-/// crash between this DDL and its `user_version`
-/// stamp would hard-fail the db FOREVER. [`migrate`] therefore guards it with
-/// the same [`column_exists`] probe as v5/v6/v8. FROZEN once shipped.
+/// `no such column: "env"` (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5), so any
+/// re-entry over an already-dropped column would hard-fail the db FOREVER — and
+/// a file an older non-transactional build left dropped-but-unstamped is exactly
+/// that. [`migrate`] therefore guards it with the same [`column_exists`] probe
+/// as v5/v6/v8. FROZEN once shipped.
 const DDL_V10_DROP_ENV: &str = r#"
 ALTER TABLE harness_profiles DROP COLUMN env;
 "#;
@@ -396,8 +396,7 @@ FROM harness_profiles;
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent, so unlike v5/v6/v8
 /// (`ALTER ADD COLUMN`) and v10 (`DROP COLUMN`) it needs no [`column_exists`]
-/// guard: a crash between this DDL and its `user_version` stamp re-enters
-/// cleanly. FROZEN once shipped.
+/// guard: a rolled-back step re-enters cleanly. FROZEN once shipped.
 const DDL_V12: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_routes (
     agent_type         TEXT PRIMARY KEY NOT NULL,
@@ -500,10 +499,10 @@ async fn enable_foreign_keys(conn: &Connection) -> Result<(), SettingsError> {
 /// `JsonValue::Object` walk instead of a `BTreeMap<String, String>` decode,
 /// whose serde type-mismatch message would quote the offending VALUE verbatim.
 ///
-/// The missing-column branch is REPLAY tolerance: v10's DDL and its
-/// `user_version` stamp are separate autocommits, so a crash between them
-/// re-enters this step with `env` already gone; recording is then already done
-/// and the marker must be left as-is.
+/// The missing-column branch is REPLAY tolerance: a file an older
+/// non-transactional build left dropped-but-unstamped re-enters this step with
+/// `env` already gone; recording is then already done and the marker must be
+/// left as-is.
 ///
 /// Merge, never overwrite — an earlier partial run's names would otherwise be
 /// lost. Empty harvest writes nothing (no vacuous marker on an env-less db).
@@ -701,9 +700,13 @@ pub(crate) async fn begin_migration_tx(conn: &Connection) -> Result<Transaction,
 /// which survives would be silent data loss. Lossless for all three shipped
 /// defaults (each has `headless_cmd == cmd`); only user-edited rows block.
 ///
+/// Takes the STEP's open transaction rather than the connection: a nested
+/// `BEGIN` is a driver error, and the rename must commit with the version stamp.
+///
 /// CRASH MODEL — two guards, both load-bearing:
-/// 1. the rebuild is ONE `BEGIN IMMEDIATE` transaction, so `execute_batch`'s
-///    per-statement autocommit can never expose a dropped-but-unrenamed state;
+/// 1. the rebuild runs inside that one `BEGIN IMMEDIATE` transaction, so
+///    `execute_batch`'s per-statement autocommit can never expose a
+///    dropped-but-unrenamed state;
 /// 2. the replay probe tests the SURVIVING artifact, not the vanished one. The
 ///    v10-style `column_exists` guard is correct for a single `DROP COLUMN`
 ///    (column gone ⇒ done) and WRONG here: probed on `prefix` alone, a replay
@@ -726,9 +729,9 @@ pub(crate) async fn begin_migration_tx(conn: &Connection) -> Result<Transaction,
 /// name ROWS and COLUMNS rather than stored content; the
 /// `args` decode is untyped (`JsonValue`) with the serde error DISCARDED, since
 /// a type-mismatch `Display` quotes stored content verbatim.
-async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsError> {
-    if !column_exists(conn, "harness_profiles", "prefix").await? {
-        let mut rows = conn
+async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError> {
+    if !column_exists(tx, "harness_profiles", "prefix").await? {
+        let mut rows = tx
             .query(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
                 [Value::Text("harness_profiles_v11".to_string())],
@@ -737,14 +740,14 @@ async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsErro
         let staged = rows.next().await?.is_some();
         drop(rows); // Undrained cursor => `database is locked` on the next DDL.
         if staged {
-            conn.execute_batch("ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles")
+            tx.execute_batch("ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles")
                 .await?;
         }
         return Ok(());
     }
-    reject_stored_key_var_names(conn).await?;
+    reject_stored_key_var_names(tx).await?;
     let mut diverged: Vec<String> = Vec::new();
-    let mut rows = conn
+    let mut rows = tx
         .query(
             "SELECT prefix FROM harness_profiles WHERE headless_cmd <> cmd ORDER BY prefix",
             (),
@@ -762,7 +765,7 @@ async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsErro
         )));
     }
     let mut collapsed: Vec<(String, String)> = Vec::new();
-    let mut rows = conn
+    let mut rows = tx
         .query("SELECT prefix, cmd, args FROM harness_profiles", ())
         .await?;
     while let Some(row) = rows.next().await? {
@@ -778,7 +781,6 @@ async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsErro
         collapsed.push((prefix, serde_json::to_string(&argv)?));
     }
     drop(rows);
-    let tx = begin_migration_tx(conn).await?;
     tx.execute_batch(DDL_V11).await?;
     for (name, argv) in collapsed {
         let touched = tx
@@ -800,7 +802,6 @@ async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsErro
          ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles",
     )
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -814,6 +815,100 @@ async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     Ok(row.get::<i64>(0)?)
 }
 
+/// The SQL that records a completed step, run inside that step's transaction.
+///
+/// A string handed to [`migrate_with_stamp`] rather than a call spelled inline,
+/// because all-or-nothing is only OBSERVABLE when the version write lands and
+/// the batch then fails — a seam a test can poison and production cannot.
+///
+/// `PRAGMA user_version = ?` accepts no bound parameter; `version` is a trusted
+/// in-crate step counter, never user input.
+fn stamp_sql(version: i64) -> String {
+    format!("PRAGMA user_version = {version}")
+}
+
+/// Applies the ONE step that leaves `from`, inside the step's transaction.
+///
+/// Takes the transaction, never the connection: a step running in autocommit
+/// would commit its DDL ahead of the version stamp, and a step opening its own
+/// transaction would be a nested `BEGIN`, which is a driver error.
+async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+    match from {
+        0 => {
+            tx.execute_batch(DDL_V1).await?;
+        }
+        1 => {
+            tx.execute_batch(DDL_V2).await?;
+        }
+        2 => {
+            tx.execute_batch(DDL_V3).await?;
+        }
+        3 => {
+            tx.execute_batch(DDL_V4).await?;
+        }
+        4 => {
+            // Guarded: `ALTER ADD COLUMN` is not self-idempotent, so skip it
+            // when an older build already added the column. Fail-loud on any
+            // driver error, never a swallow.
+            if !column_exists(tx, "trusted_paths", "artifact_id").await? {
+                tx.execute_batch(DDL_V5).await?;
+            }
+        }
+        5 => {
+            // Two guarded ADD COLUMNs (the reserve refcount). Each probes its OWN
+            // column, so a file an older build left with one of the two applied
+            // re-runs only the missing half — never a "duplicate column".
+            if !column_exists(tx, "trusted_paths", "reserve_refs").await? {
+                tx.execute_batch(DDL_V6_REFS).await?;
+            }
+            if !column_exists(tx, "trusted_paths", "bound_durable").await? {
+                tx.execute_batch(DDL_V6_DURABLE).await?;
+            }
+        }
+        6 => {
+            tx.execute_batch(DDL_V7).await?;
+        }
+        7 => {
+            // Guarded for the same reason as the `4` arm: `generation` may
+            // already exist on a file an older build left part-applied.
+            if !column_exists(tx, "gdd_sessions", "generation").await? {
+                tx.execute_batch(DDL_V8).await?;
+            }
+        }
+        8 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V9).await?;
+        }
+        9 => {
+            // Harvest env NAMES BEFORE the v10 DROP destroys the column:
+            // afterwards there is nothing left to name.
+            record_dropped_env_names(tx).await?;
+            // Guarded: `DROP COLUMN` is not self-idempotent (measured replay =
+            // `no such column: "env"`), so a file an older non-transactional
+            // build left dropped-but-unstamped must re-enter cleanly.
+            if column_exists(tx, "harness_profiles", "env").await? {
+                tx.execute_batch(DDL_V10_DROP_ENV).await?;
+            }
+        }
+        10 => {
+            // NOT a `column_exists` guard — see `collapse_profiles_to_argv`:
+            // a multi-step rebuild must probe the SURVIVOR.
+            collapse_profiles_to_argv(tx).await?;
+        }
+        11 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V12).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 12: every gap has a step above.
+        other => {
+            return Err(SettingsError::CorruptRow(format!(
+                "no migration step from schema version {other}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Migrates the connection's database up to [`SCHEMA_VERSION`].
 ///
 /// Idempotent: a file already at the target version returns `Ok` untouched.
@@ -823,9 +918,29 @@ async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
 /// # Errors
 /// Driver failures, a `user_version` above [`SCHEMA_VERSION`], an unavailable
 /// `secure_delete` ([`SettingsError::SecureDeleteUnavailable`]), unavailable
-/// `foreign_keys` ([`SettingsError::ForeignKeysUnavailable`]), or a BUSY
-/// checkpoint ([`checkpoint_truncate`]).
+/// `foreign_keys` ([`SettingsError::ForeignKeysUnavailable`]), a BUSY
+/// checkpoint ([`checkpoint_truncate`]), or a contended `BEGIN`
+/// ([`SettingsError::LockRetryExhausted`] — see [`migrate_with_stamp`]).
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
+    migrate_with_stamp(conn, stamp_sql).await
+}
+
+/// THE STEP RUNNER: one transaction per step, carrying that step's DDL and the
+/// `user_version` stamp that records it, so neither can be observed without the
+/// other. `stamp` is the injectable half — production passes [`stamp_sql`].
+///
+/// CONTENTION COST IS PER STEP, because each step takes its own write lock at
+/// `BEGIN` through [`begin_migration_tx`]. One exhausted budget is
+/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts separated by `retry`'s
+/// `cooperative_lock_backoff`, whose capped doubling sums to
+/// 1+2+4+8+16+16+16 = 63 ms. So a TRANSIENTLY contended open can pay that once
+/// per step it still has to run — twelve steps from a fresh file, ~12 × 63 ms
+/// worst case. A lock held THROUGHOUT does not multiply: step one exhausts and
+/// the open fails loud with [`SettingsError::LockRetryExhausted`].
+async fn migrate_with_stamp(
+    conn: &Connection,
+    stamp: fn(i64) -> String,
+) -> Result<(), SettingsError> {
     // FIRST, ahead of the version read: `secure_delete` is per-connection, so
     // an ALREADY-CURRENT file (which skips every step below) needs it just as
     // much as an upgrading one, and it must be established before ANY page of
@@ -841,97 +956,27 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
             supported: SCHEMA_VERSION,
         });
     }
-    // Step-wise from the on-disk version to SCHEMA_VERSION. Each step's DDL is
-    // idempotent (`IF NOT EXISTS`), and the `user_version` stamp lands only
-    // after its DDL — so a crash mid-migration re-runs the same step cleanly on
-    // the next open, never reading half-built schema (a v0 file replays all
-    // steps; a v2 file replays only DDL_V3).
+    // Step-wise from the on-disk version to SCHEMA_VERSION, ONE TRANSACTION PER
+    // STEP: the DDL and the stamp that records it commit together, so no crash
+    // and no reader can see a migrated schema still carrying the old version, or
+    // the reverse. An error leaves the transaction to drop, which rolls it back.
+    // Per step rather than one for the whole run, because the v10 arm's
+    // checkpoint has to sit between two commits.
     let mut v = current;
     while v < SCHEMA_VERSION {
-        match v {
-            0 => {
-                conn.execute_batch(DDL_V1).await?;
-            }
-            1 => {
-                conn.execute_batch(DDL_V2).await?;
-            }
-            2 => {
-                conn.execute_batch(DDL_V3).await?;
-            }
-            3 => {
-                conn.execute_batch(DDL_V4).await?;
-            }
-            4 => {
-                // Guarded: `ALTER ADD COLUMN` is not self-idempotent, so skip it
-                // when a crash-replay already added the column (crash-recovery
-                // contract). Fail-loud on any driver error, never a swallow.
-                if !column_exists(conn, "trusted_paths", "artifact_id").await? {
-                    conn.execute_batch(DDL_V5).await?;
-                }
-            }
-            5 => {
-                // Two guarded ADD COLUMNs (the reserve refcount). Each probes its OWN
-                // column so a crash between the two ALTERs re-runs only the
-                // missing half — never a "duplicate column" on replay.
-                if !column_exists(conn, "trusted_paths", "reserve_refs").await? {
-                    conn.execute_batch(DDL_V6_REFS).await?;
-                }
-                if !column_exists(conn, "trusted_paths", "bound_durable").await? {
-                    conn.execute_batch(DDL_V6_DURABLE).await?;
-                }
-            }
-            6 => {
-                conn.execute_batch(DDL_V7).await?;
-            }
-            7 => {
-                // Guarded: `ALTER ADD COLUMN` is not self-idempotent, so skip it
-                // when a crash-replay already added `generation` (crash-recovery
-                // contract). Fail-loud on any driver error, never a swallow.
-                if !column_exists(conn, "gdd_sessions", "generation").await? {
-                    conn.execute_batch(DDL_V8).await?;
-                }
-            }
-            8 => {
-                // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-                conn.execute_batch(DDL_V9).await?;
-            }
-            9 => {
-                // Harvest env NAMES BEFORE the v10 DROP destroys the column:
-                // afterwards there is nothing left to name.
-                record_dropped_env_names(conn).await?;
-                // Guarded: `DROP COLUMN` is not self-idempotent (measured
-                // replay = `no such column: "env"`), so a crash between this
-                // DDL and its `user_version` stamp must re-enter cleanly.
-                if column_exists(conn, "harness_profiles", "env").await? {
-                    conn.execute_batch(DDL_V10_DROP_ENV).await?;
-                }
-                // OUTSIDE the guard, unconditional: a no-op in the shipped
-                // delete mode (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2),
-                // forward-safety if a future build enables WAL. See
-                // `checkpoint_truncate` — NOT a crash-window fix.
-                checkpoint_truncate(conn).await?;
-            }
-            10 => {
-                // NOT a `column_exists` guard — see `collapse_profiles_to_argv`:
-                // a multi-step rebuild must probe the SURVIVOR.
-                collapse_profiles_to_argv(conn).await?;
-            }
-            11 => {
-                // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-                conn.execute_batch(DDL_V12).await?;
-            }
-            // Unreachable while SCHEMA_VERSION == 12: every gap has a step above.
-            other => {
-                return Err(SettingsError::CorruptRow(format!(
-                    "no migration step from schema version {other}"
-                )));
-            }
+        let tx = begin_migration_tx(conn).await?;
+        apply_step(&tx, v).await?;
+        tx.execute_batch(&stamp(v + 1)).await?;
+        tx.commit().await?;
+        if v == 9 {
+            // AFTER the commit and outside the v10 DROP guard: a checkpoint
+            // retires WAL frames, which it cannot do from inside a transaction.
+            // A no-op in the shipped delete mode
+            // (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2), forward-safety if a
+            // future build enables WAL. See `checkpoint_truncate`.
+            checkpoint_truncate(conn).await?;
         }
         v += 1;
-        // `PRAGMA user_version = ?` does not accept a bound parameter; `v` is a
-        // trusted in-crate step counter, never user input.
-        conn.execute_batch(&format!("PRAGMA user_version = {v}"))
-            .await?;
     }
     // NO auto-reap here. `settings.db` is NOT
     // single-process — a concurrent `hylla trust list` (or a second serve)
@@ -1859,8 +1904,8 @@ mod tests {
         );
     }
 
-    /// CRASH REPLAY. The v10 DDL and its `user_version` stamp are
-    /// separate autocommits, so a crash between them re-enters the `9 =>` arm with
+    /// CRASH REPLAY. A file an older non-transactional build left with the v10
+    /// DROP applied and the stamp still at 9 re-enters the `9 =>` arm with
     /// `env` already gone. Simulated by dropping the column while leaving the
     /// stamp at 9. `migrate` must return `Ok` (never the measured bare-ALTER
     /// `no such column: "env"`), reach 10, and leave the already-harvested marker
@@ -2555,10 +2600,10 @@ mod tests {
     /// install holds — a hand-written v11 schema could diverge from what
     /// `collapse_profiles_to_argv` actually produces.
     async fn advance_to_v11(conn: &Connection) {
-        collapse_profiles_to_argv(conn).await.expect("v11 rebuild");
-        conn.execute_batch("PRAGMA user_version = 11")
-            .await
-            .expect("stamp 11");
+        let tx = begin_migration_tx(conn).await.expect("step transaction");
+        collapse_profiles_to_argv(&tx).await.expect("v11 rebuild");
+        tx.execute_batch(&stamp_sql(11)).await.expect("stamp 11");
+        tx.commit().await.expect("commit v11");
     }
 
     /// THE ORACLE. A v11 file carrying pre-existing `harness_profiles` and
@@ -2764,6 +2809,71 @@ mod tests {
         }
     }
 
+    /// A stamp that writes the version and then fails, so the step commits
+    /// nothing. The failure is the SECOND statement of the batch: the version
+    /// write has already been issued when it fires, which is the only way to
+    /// observe that the stamp rolls back WITH its step rather than ahead of it.
+    fn poisoned_stamp(version: i64) -> String {
+        format!(
+            "PRAGMA user_version = {version};\n\
+             INSERT INTO no_such_table_the_poisoned_stamp_names (id) VALUES (1);"
+        )
+    }
+
+    /// THE ORACLE. A step whose DDL succeeds and whose stamp then fails leaves
+    /// a REOPENED file with NEITHER the step's table NOR the new version —
+    /// `PRAGMA user_version` is a page-one write and rolls back with the step.
+    ///
+    /// The REOPEN is the observation: the failing handle cannot tell durable
+    /// state from its own rolled-back view. The CONTROL re-runs the identical
+    /// step on that same file with the real stamp and gets BOTH, so a fixture
+    /// that could never have migrated cannot pass this.
+    #[tokio::test]
+    async fn a_failing_stamp_leaves_neither_the_step_ddl_nor_the_new_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.db");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_profile(&conn, "claude", "claude", "claude", r#"["-p"]"#).await;
+        advance_to_v11(&conn).await;
+
+        let err = migrate_with_stamp(&conn, poisoned_stamp)
+            .await
+            .expect_err("the poisoned stamp must fail the step");
+        assert!(
+            matches!(err, SettingsError::Backend(_)),
+            "expected the driver error from the poisoned batch, got {err:?}"
+        );
+        drop(conn);
+
+        let reopened = Builder::new_local(&path).build().await.expect("reopen");
+        let after = reopened.connect().expect("connect reopened");
+        assert_eq!(
+            user_version(&after).await.expect("uv"),
+            11,
+            "the version stamp survived a step that did not commit"
+        );
+        assert!(
+            !table_present(&after, "agent_routes").await,
+            "the step's DDL survived a step that did not commit"
+        );
+
+        migrate_with_stamp(&after, stamp_sql)
+            .await
+            .expect("control: the same step with the real stamp");
+        drop(after);
+        let control = Builder::new_local(&path).build().await.expect("reopen 2");
+        let control = control.connect().expect("connect control");
+        assert_eq!(
+            user_version(&control).await.expect("uv control"),
+            SCHEMA_VERSION,
+            "control must reach the current version"
+        );
+        assert!(
+            table_present(&control, "agent_routes").await,
+            "control must carry the step's table"
+        );
+    }
+
     /// THE LOCK IS TAKEN AT `BEGIN`, and it takes TWO connections to see it: A
     /// opens through [`begin_migration_tx`] and executes NOTHING inside the
     /// transaction, so a refusal on B can only come from the begin itself.
@@ -2815,6 +2925,13 @@ mod tests {
     /// the one helper, so the lock mode is a file invariant rather than a habit
     /// at one call site. The needles are split across `concat!` so this
     /// assertion's own source can never satisfy the property it checks.
+    ///
+    /// TWO SPELLINGS, because an opener is not only a method call: SQL TEXT
+    /// opens one too, and libsql steps `execute_batch` raw, so a keyword inside
+    /// a DDL const is a real `DEFERRED` transaction no method-name needle sees.
+    /// The keyword scan therefore ranges over the whole production region, and
+    /// its EXCLUSION of the test module is itself asserted — a scan that
+    /// silently stopped matching would pass both halves vacuously.
     #[test]
     fn every_transaction_opener_in_this_file_is_inside_the_helper() {
         const SRC: &str = include_str!("migrate.rs");
@@ -2853,5 +2970,72 @@ mod tests {
         // Positive control on the instrument itself: a scan matching NOTHING
         // would satisfy the loop above vacuously.
         assert!(hits > 0, "no opener matched; the needles no longer bind");
+
+        // The SQL-TEXT spelling. Production region only: the test module below
+        // deliberately opens one by string to prove another helper's read-back
+        // fires, and that line is this scan's positive control.
+        let cfg_test = lines
+            .iter()
+            .position(|line| line.trim_start().starts_with(concat!("#[cfg(", "test)]")))
+            .expect("the test module must exist");
+        let keyword = concat!("beg", "in");
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        // Whole-word and case-insensitive: the SQL keyword in any casing is a
+        // hit, while `begin_migration_tx` and friends are identifiers, not
+        // openers. `//` lines are prose about the keyword, never SQL.
+        let keyword_lines = |from: usize, to: usize| -> Vec<usize> {
+            let mut found = Vec::new();
+            for (index, line) in lines[from..to].iter().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                let lower = line.to_lowercase();
+                let mut at = 0;
+                while let Some(found_at) = lower[at..].find(keyword) {
+                    let start = at + found_at;
+                    let end = start + keyword.len();
+                    if !lower[..start].chars().next_back().is_some_and(word)
+                        && !lower[end..].chars().next().is_some_and(word)
+                    {
+                        found.push(from + index + 1);
+                        break;
+                    }
+                    at = end;
+                }
+            }
+            found
+        };
+
+        let in_production = keyword_lines(0, cfg_test);
+        assert!(
+            in_production.is_empty(),
+            "migrate.rs opens a transaction as SQL text at line(s) {in_production:?}"
+        );
+
+        // POSITIVE CONTROL ON THE EXCLUSION, pinned to the exact line rather
+        // than to "some hit exists": if that statement moves to the helper or
+        // is reworded, this scan has no proof it still binds and must be
+        // re-pointed rather than left green.
+        let control = lines
+            .iter()
+            .position(|line| {
+                line.trim()
+                    == concat!(
+                        "conn.execute",
+                        "_batch(\"BE",
+                        "GIN\").await.expect(\"be",
+                        "gin\");"
+                    )
+            })
+            .expect("the test module's bare SQL opener must exist as the control");
+        assert!(
+            control > cfg_test,
+            "the control must sit in the excluded region"
+        );
+        assert!(
+            keyword_lines(cfg_test, lines.len()).contains(&(control + 1)),
+            "the keyword scan no longer matches its own control at line {}",
+            control + 1
+        );
     }
 }
