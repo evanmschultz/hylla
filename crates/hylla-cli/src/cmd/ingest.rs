@@ -677,6 +677,10 @@ mod tests {
     /// A one-Rust-file repo — real bage parsing, real eligible content — plus a
     /// `hylla.toml` carrying `declaration` verbatim. Returns the config path the
     /// `run` calls below drive.
+    ///
+    /// The corpus is ON DISK, under `config_dir`: `:memory:` dies with the
+    /// storage handle `run` owns, leaving a caller nothing to read back, and
+    /// what this ingest actually persisted is the only honest oracle.
     fn repo_and_config(
         repo_dir: &tempfile::TempDir,
         config_dir: &tempfile::TempDir,
@@ -692,8 +696,9 @@ mod tests {
         std::fs::write(
             &config_path,
             format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{declaration}",
-                config_dir.path().to_str().unwrap()
+                "data_dir = {0:?}\n[storage]\ndb_path = {1:?}\n{declaration}",
+                config_dir.path().to_str().unwrap(),
+                config_dir.path().join("corpus.sqlite3").to_str().unwrap()
             ),
         )
         .unwrap();
@@ -713,13 +718,34 @@ mod tests {
         }
     }
 
+    /// Reopens the corpus `config_path`'s own cascade resolves, so an arm reads
+    /// back what the run under test really persisted rather than what it
+    /// reported.
+    async fn reopen_corpus(config_path: &camino::Utf8Path) -> LibsqlStorage {
+        let (dirs, _cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(Some(
+            config_path,
+        ))
+        .expect("resolve the corpus location from the same cascade the run under test used");
+        common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref())
+            .await
+            .expect("reopen the corpus the run under test owned")
+    }
+
     /// An embedding is a GRAPH-VALIDITY property, not a provider preference: an
-    /// ingest carrying eligible content may never publish a vector-less result,
-    /// so this surface rejects a missing declaration BEFORE publication rather
-    /// than leaving unsearchable rows behind. Asserted on the OUTCOME both ways:
-    /// an UNDECLARED walk carrying eligible content is REFUSED with the typed
-    /// eligible-count reject and publishes nothing, while the DECLARED control
-    /// over the identical repo really embeds.
+    /// ingest carrying eligible content may never publish a vector-less result.
+    /// Enforcing that is NOT this surface's call — it defers to the pipeline's
+    /// eligible-node-count guard (pipeline.rs:1125-1130), which refuses only
+    /// when the walk carries eligible content and lets a contentless ingest
+    /// publish. Asserted on the OUTCOME both ways: an UNDECLARED walk carrying
+    /// eligible content is REFUSED with the typed eligible-count reject and
+    /// publishes no node, while the DECLARED control over the identical repo
+    /// leaves real vector rows behind.
+    ///
+    /// Both arms read the CORPUS, never the run's receipt: a report can be green
+    /// over a wholly vector-less publish, which is precisely the falsifier. `k`
+    /// exceeds the published node count, so a nonempty hit set cannot be a
+    /// truncation artifact, and the probe vector carries the width the declared
+    /// endpoint answers in.
     ///
     /// The control is the load-bearing half — a resolver that refused
     /// unconditionally would satisfy the reject arm alone.
@@ -745,23 +771,56 @@ mod tests {
             ),
             "expected MissingEmbeddingDeclaration naming a real eligible count, got {typed:?}"
         );
+        // A first-ever ingest has no closed history, so the open head IS the
+        // artifact's whole committed footprint.
+        let refused = Scope::Artifact(
+            ArtifactRef::new("github.com/hylla-io/cli-undeclared-fixture", "main").unwrap(),
+        );
+        let storage = reopen_corpus(&config_path).await;
+        assert_eq!(
+            Storage::graph_head(&storage, Some(refused))
+                .await
+                .expect("read the refused artifact's head")
+                .node_count,
+            0,
+            "a refused ingest publishes no node"
+        );
 
         let declared_repo = tempfile::tempdir().unwrap();
         let declared_config = tempfile::tempdir().unwrap();
         let (repo, config_path) =
             repo_and_config(&declared_repo, &declared_config, &embed_declaration());
-        let report = run(
+        run(
             Some(&config_path),
             ingest_args(repo, "github.com/hylla-io/cli-declared-fixture"),
         )
         .await
         .expect("a declared ingest over the identical repo must publish");
-        let embedded = report
-            .ingest
-            .embedding
-            .embedded()
-            .expect("a declared ingest reports a completed embedding pass, never vectorless");
-        assert!(embedded > 0, "the declared control embedded nothing");
+
+        let declared = Scope::Artifact(
+            ArtifactRef::new("github.com/hylla-io/cli-declared-fixture", "main").unwrap(),
+        );
+        let storage = reopen_corpus(&config_path).await;
+        let published = Storage::graph_head(&storage, Some(declared.clone()))
+            .await
+            .expect("read the declared artifact's head")
+            .node_count;
+        assert!(published > 0, "the declared control published no node");
+        let k = NonZeroU32::new(
+            u32::try_from(published)
+                .expect("fixture node count fits u32")
+                .saturating_add(1),
+        )
+        .expect("k exceeds the published node count");
+        let vectors = Storage::vector(&storage)
+            .expect("a declared corpus carries vector capability")
+            .top_k(&[0.5_f32; FIXTURE_EMBEDDING_DIM], k, Some(&declared))
+            .await
+            .expect("read the persisted vectors back");
+        assert!(
+            !vectors.is_empty(),
+            "the declared control left no open node_embeddings row"
+        );
     }
 
     /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` set

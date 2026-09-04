@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A route declaring an env VALUE is refused before serialization, and the refusal is locked on disk",
   "objective": "HYLLA.md section 1 secrets rule: a declared env VALUE MUST be REFUSED, never stored. Key NAMES persist in settings.db and values are supplied at spawn time from the environment. Schema v10 dropped the plaintext env column and crates/hylla-settings/src/harness.rs:398 synthesizes env: BTreeMap::new() on every read (the discipline is stated in the row_to_profile docstring at :356-358; :388-391 is a CorruptRow for a non-string argv element and is NOT the synthesis site), so harness_profiles is closed -- but the agent_routes write path D25-R1 opened is a NEW serialization boundary with no such refusal, and DL-169 records that parse boundaries outside hylla-settings are unaudited. This droplet closes it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "D25-R1",

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the CLI ingest control reads rows and its doc names the pipeline guard",
   "objective": "SUCCESSOR TO MD-34 (falsification BLOCKING, MAJOR c, MINOR c). crates/hylla-cli/src/cmd/ingest.rs, the test undeclared_cli_ingest_is_refused_while_the_declared_control_embeds (~:726-765) and its rustdoc (~:716-722). ORACLE (test change): the declared control asserts embeddings by READING ROWS from the corpus (the pattern at crates/hylla-ingest/src/pipeline.rs:2661-2667 / a storage read of open node_embeddings rows, count(node_id) never count(*)), not report.ingest.embedding.embedded(); the reject arm additionally asserts zero committed rows. GUARD (rustdoc): the sentence 'this surface rejects a missing declaration BEFORE publication' is replaced by the truth consistent with :266-273: the CLI defers to the pipeline's eligible-node-count guard (pipeline.rs:1125-1130), which refuses when eligible content exists and lets a contentless ingest publish; 'rather than leaving unsearchable rows behind' deleted (blob residue on the doc route precedes the guard). No DL number. Section 8. Run only the named test plus cargo check -p hylla-cli --locked; fmt; clippy -p hylla-cli.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-34"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Oracle replaced: both arms read the CORPUS (ingest.rs:774-787 reject arm reads graph_head; :800-823 declared arm reads open vector rows through Storage::vector with k = published + 1 and the fixture width), never report.ingest.embedding.embedded(). The test's repo_and_config now writes the corpus to config_dir/corpus.sqlite3 so it survives the run; no production change. MUTANT executed and restored: the first attempt (pipeline.rs embeddings writes -> empty) died as COLLATERAL at setup (embedding application counts do not partition prepared_count), so the builder mutated the true row-write site, the INSERT INTO node_embeddings arm in vector.rs -- the report stayed green and the test went RED at ingest.rs:820 'the declared control left no open node_embeddings row'; the deleted embedded() > 0 oracle would have stayed green. Both mutant files restored (orchestrator: git status shows only ingest.rs). New rustdoc :734-751 states the CLI defers to the pipeline's eligible-node-count guard (pipeline.rs:1125-1130) which lets a contentless ingest publish, and that both arms read the corpus. Orchestrator re-ran: 'this surface rejects' exit 1; DL-161 exit 1; fmt clean; the named test 1 passed. Builder: check, clippy clean. numstat 74/15. Attachment PRESENT, REFUSED. The vector.rs mutant was outside paths but instructed by the brief; restored and verified."
+    ],
+    "ts": "2026-09-04T16:08:36Z"
+  }
 }
