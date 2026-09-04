@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1g",
   "objective": "Grade D25-R1g against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1g"
@@ -31,5 +31,16 @@
   "target_id": "D25-R1g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE SUPPORTED: classify_delete (harness.rs:425) arms verified in bytes -- affected>0 Removed, !route_keys.is_empty() InUse, profile_present Raced, else Absent; whole-domain test classify_delete_never_calls_a_present_unreferenced_profile_absent (:1370) asserts all four ((0,true,[])=Raced, (1,false,[])=Removed, (0,false,[])=Absent, (0,true,[enricher])=InUse). MUTANT claim confirmed against bytes: the Raced arm is the sole producer of Raced and the test's first assert_eq pins that exact input, so Raced->Absent reddens that named test by construction (not re-executed here: qa-proof holds no Edit/Write).",
+      "GUARD SUPPORTED: PROFILE_DELETE_CLASSIFY_SQL (:389) is ONE statement (UNION ALL, is_route marker, ORDER BY is_route, agent_type); harness_delete_attempt (:265) issues exactly one query (:276) -- rg over harness.rs shows no second SELECT in that path. DELETE_RACE_MAX_ATTEMPTS = 8 named (:400); SettingsError::DeleteRaceExhausted { name, attempts } (error.rs:267) typed; devserver arm at devserver.rs:706 in the 500 group -- WHY HOLDS: no resource state refuses it and the retry a 409 invites is what already failed, same class as SecureDeleteUnavailable/ForeignKeysUnavailable. Cap locked by delete_race_retry_attempts_exactly_the_cap_then_fails_loud (:1386, asserts attempts==cap and the variant's own count); delete_race_retry_returns_the_first_settled_verdict (:1405) bars burning the budget. ProfileInUse oracle + ascending lock green (harness.rs:902, asserts [auditor, enricher] ascending against reverse insert order, plus the no-leak scan). routes_naming_profile GONE (rg over crates/ + app/src-tauri/src exits 1); zero #[test]/#[tokio::test] attributes removed in the diff.",
+      "EXECUTED (CARGO_TARGET_DIR=/private/tmp/hylla-gate): nextest -p hylla-settings --no-fail-fast = 168 run, 168 passed, 0 skipped (165->168, +3); filtered run = 5/5 PASS incl. classify_delete_never_..., both delete_race_retry tests, harness_delete_refuses_..., retry::harness_delete_survives_a_real_second_connection_lock. nextest -p hylla-fe-api --all-features --no-fail-fast = 64 run, 64 passed. cargo check --workspace --all-targets --all-features exit 0. No clippy/fmt run (orchestrator ci row).",
+      "PROSE GUARDS: rg -F exits 1 in BOTH devserver.rs and harness.rs for 'resubmit unchanged', 'DB-wide', 'caller BUG', 'three 409', 'retires the routes'. 'create-only collision' survives at devserver.rs:604 and its sentence names FOUR 409 sources incl. ProfileInUse (:605-608), satisfying the disjunctive guard. TrustReleaseNotHeld comment (:672-681) names the honest co-holder, the trust_revoke race, and REPORTS never retries. error_status_map doc (:1343-1350) names harness_delete_of_a_referenced_profile_is_a_conflict as the ProfileInUse lock and says only the two trust 409s are unasserted. harness_delete docstring (:241-249) states what the loop guarantees; the Ok(false)-saw-no-profile-row universal is locked by the whole-domain test plus the Absent-only return path (:452). Section 8: zero history words / cascade ids / dates in the added lines of all three files (pre-existing DL- citations at error.rs:80,:123 and devserver.rs:159,:167,:234,:248,:913,:1293,:1902 are untouched, out of droplet scope).",
+      "SIZING DRIFT (report only, DL-241 -- not a finding): planner 1/30/50/1. Re-derived from numstat (harness.rs +176/-36, error.rs +17/-0, devserver.rs +36/-18): prod_files 3 (not 1); prod_symbols 6 new (classify_delete, delete_with_race_retry, harness_delete_attempt, DeleteOutcome, PROFILE_DELETE_CLASSIFY_SQL, DELETE_RACE_MAX_ATTEMPTS) + 1 error variant, 1 removed (routes_naming_profile); test_loc 57 (hunk @@ -1277,4 +1360,61 @@, 3 new tests); prod_loc ~172 added lines of which ~78 are code and the remainder rustdoc/comment. OWED NON-WRITABLE FIELD EDIT on D25-R1g (orchestrator applies): sizing prod_symbols 7, prod_loc 78, test_loc 57, prod_files 3.",
+      "MINOR (severity: minor, no action required): classify_delete orders route_keys ahead of profile_present, so (0,false,[k]) -- routes with no profile row -- returns InUse rather than Absent. Unreachable while migrate::enable_foreign_keys holds, and InUse is the correct refusal regardless; the whole-domain test does not cover that combination. Auto-mode shell-I/O attachment: ABSENT this session (only CLAUDE.md/memory and the context7 MCP-instructions block were delivered); nothing to refuse."
+    ],
+    "ts": "2026-09-04T15:40:00Z"
+  }
 }

@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:11:15Z",
+      "author": "orchestrator",
+      "body": "CLOSED: both lenses SUPPORTED, zero routes. The falsification's (a) -- the golden data directory is outside every leg -- is closed in MV-R2y by an EIGHTH ARM over crates/hylla-ingest/tests/fixtures/xfile (numstat both forms, measured empty; by-form accounting; a data gut leg); (b) the column-0 parenthetical corrected; (d) the validation_plan instruments widened. (c) is the clause's declared residual."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

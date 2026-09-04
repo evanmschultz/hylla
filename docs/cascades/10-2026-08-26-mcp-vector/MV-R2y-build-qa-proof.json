@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2y-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2y",
+  "objective": "Grade the eighth arm and its data gut leg; a refutation requires a laundering route through the whole contract.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2y"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2y's acceptance is met. REFUTING OBSERVATION: a golden-data weakening the contract as worded accounts or leaves unseen."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2y",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

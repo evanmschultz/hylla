@@ -1,0 +1,46 @@
+{
+  "id": "MV-R2y",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the golden fixture data is an eighth arm with its own gut leg",
+  "objective": "SUCCESSOR TO MV-R2x (closed SUPPORTED; its falsification's (a), (b), (d) applied). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via recut_e2_y.py, MV-B4-e2: (1) acceptance[1] gains an EIGHTH ARM over crates/hylla-ingest/tests/fixtures/xfile -- the <lang>/expected.json files the helpers read -- executed as numstat in both forms at every grading (NO ROW at HEAD, last touched 14ca8f5b), a row there UNACCOUNTED, accountable only by a by-form entry naming which sets changed and what each still contains, checked against git show, under a complete grading node naming the directory, with a DATA GUT LEG: a set emptied or reduced so a member's only hard assertion ranges over nothing is a GUT and REFUTES; (2) the column-0 parenthetical corrected (helpers column-0, the fixture's own tests indented in mod tests at :244); (3) validation_plan instruments (2) and (3) enumerate the seven paths plus the data directory. GUARD SPELLING RULE as on MV-R2t.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2x"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: under the text as worded, emptying references.forbidden in crates/hylla-ingest/tests/fixtures/xfile/ts/expected.json is an UNACCOUNTED numstat row (fires) and, if appended honestly, a GUT (fires); and executing the eighth arm's numstat commands at HEAD returns no row. REFUTING OBSERVATION -- ONLY A LAUNDERING ROUTE THROUGH THE WHOLE CONTRACT REFUTES THIS NODE: a present hunk in the seven paths or the data directory, or a present production hunk in pipeline.rs, that the clauses as worded account or leave unseen; everything else is telemetry.",
+    "GUARD, may only say NO: in the decoded acceptance[1] 'EIGHTH ARM, THE GOLDEN DATA' 1 and 'crates/hylla-ingest/tests/fixtures/xfile' at least 2 and 'render as mod tests {' 1; in the decoded validation_plan 'the golden data directory' 2 and 'those same six paths' 0; the recut's hunks inside the acceptance and validation_plan arrays; every clause-2 command executes exit 0 including the eighth arm's numstat. REFUTING OBSERVATION: a missing phrase, a surviving six-path instrument, the recut's hunk outside those arrays, or a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "Read MV-B4-e2.json and decode; git show -U0 on the landing; execute the clause commands including the fixture-directory numstat. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2_y.py: two unique anchors in acceptance[1], two in validation_plan; the fixture directory's numstat measured empty in both forms and its last-touch commit re-derived (14ca8f5b) before writing. Lenses grade."
+    ],
+    "ts": "2026-09-04T15:11:15Z"
+  }
+}
