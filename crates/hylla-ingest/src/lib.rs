@@ -7,6 +7,7 @@ pub mod cancel;
 pub mod code_only;
 pub mod content_runtime;
 pub mod embedding;
+pub mod evict_inventory;
 pub mod git;
 pub mod parser;
 pub mod pipeline;
@@ -42,6 +43,7 @@ pub use code_only::{
 pub use content_runtime::{
     ContentRuntimeError, EMBED_CONTENT_ALGO, resolve_content_embedding_runtime,
 };
+pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};
 pub use git::{
     CommitProvenance, GitError, first_parent_ordinal, head_hash, head_provenance, is_dirty,
 };
