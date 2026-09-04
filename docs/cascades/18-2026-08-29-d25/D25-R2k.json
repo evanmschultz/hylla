@@ -42,5 +42,24 @@
       "ORACLE MET, orchestrator re-verified from the diff (15/4, one file): fifth bounds bullet :27-31 in the lens's exact text (DIFFERENT record offsets at :29, never for the refused element's at :30); the :24 clause claiming the control re-checks the hazard on every run deleted; overflow_element docstring :162-163 replaced with the lens's sentence; guard :247-252 asserts no artifact reports control=true on the refused scan, with the rendered scan in the message. rg -F DIFFERENT record offsets exit 0, rg -F never for the refused exit 0, rg -F re-checks it on every run exit 1. Settings 172/172 (unchanged, none removed; the 171 in the R2j lens record predates R1n), clippy --tests exit 0, fmt exit 0. Attachment PRESENT, REFUSED. DECLARED: after this round, prose findings on routes_env_on_disk.rs are a handoff residual, not a further droplet."
     ],
     "ts": "2026-09-05T05:40:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T06:00:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 2d201f18, 15 added 4 removed; recorded by the orchestrator from the proof's evidence",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 11,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 10,
+          "measured": 11
+        }
+      }
+    }
+  ]
 }
