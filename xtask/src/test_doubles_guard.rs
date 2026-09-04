@@ -15,18 +15,20 @@
 //!
 //! Declared limits, each locked by a test naming it:
 //!
-//! - A dependency literally NAMED for a dependency kind is read as that kind,
-//!   so `dev-dependencies = { features = ["test-doubles"] }` under
-//!   `[dependencies]` is SILENT — `does_not_flag_a_dependency_named_for_the_dev_table`.
-//!   Telling the name from the table needs the value's shape (does the
-//!   component open a table OF dependencies, or hold one dependency's spec?),
-//!   which a reader of quoted strings and keys does not have. The rule cuts
-//!   BOTH ways: `dependencies = { features = ["test-doubles"] }` under
-//!   `[dev-dependencies]` reads as production and is FLAGGED —
-//!   `flags_a_dependency_named_for_the_production_table`. Bounded in either
-//!   direction: neither shape is a writable Cargo dependency spec, since a
-//!   dependency named for a kind still needs a `path`, `version` or `git` to
-//!   resolve.
+//! - The OUTERMOST kind-named component decides — the header's kind where the
+//!   header names one, else the first kind-named component of the value path.
+//!   A component BELOW a kind position is a dependency NAME, not a table:
+//!   Cargo lets a dependency be called `dev-dependencies`, with `package`
+//!   supplying the real crate. So `dev-dependencies = { package = "x", path =
+//!   "../x", features = ["test-doubles"] }` under `[dependencies]` is a
+//!   PRODUCTION edge and is FLAGGED —
+//!   `flags_a_kind_named_dependency_key_under_the_production_table` and
+//!   `flags_a_dependency_named_for_the_dev_table`. The mirror is silent for the
+//!   same reason: under `[dev-dependencies]` a `dependencies` key names a dev
+//!   edge — `does_not_flag_a_dependency_named_for_the_production_table` and
+//!   `does_not_flag_a_dependencies_component_nested_under_a_dev_header`. What
+//!   is given up is a kind table nested in a VALUE beneath another kind, a
+//!   shape no manifest position produces.
 //!
 //! - At most ONE violation per LINE: the report quotes the line, so a second
 //!   enabling array on it would only repeat the same text. A line enabling
@@ -294,9 +296,11 @@ fn parse_header(trimmed: &str) -> Option<Header> {
 /// dotted key plus the inline-table keys that array sits under — or, for an
 /// array an earlier line left open, the path of the line that opened it.
 ///
-/// The label names the component that DECIDED: a header whose own kind was
-/// overridden by a deeper one would otherwise print a section contradicting the
-/// verdict, per `flags_a_dependencies_component_nested_under_a_dev_header`.
+/// The label names the component that DECIDED, so the section never contradicts
+/// the verdict: `at < header_len` exactly where the header's own kind won, and
+/// the bare kind is printed where a value path decided — the header spelling in
+/// `flags_a_kind_named_dependency_key_under_the_production_table`, the walked
+/// one in `flags_a_nested_inline_dependencies_table`.
 fn production_section(header: Option<&Header>, key: Option<&[String]>) -> Option<String> {
     let mut parts: Vec<String> = header.map(|h| h.parts.clone()).unwrap_or_default();
     let header_len = parts.len();
@@ -341,8 +345,10 @@ fn features_section(header: Option<&Header>) -> String {
 /// the caller can label the decision by its own source. `[patch.*]` and
 /// `[replace]` are top-level only and are matched at the ROOT of the path, so a
 /// dependency NAMED `patch` under the dev table does not read as one; otherwise
-/// the INNERMOST matching component decides, so
-/// `target.'cfg(unix)'.dev-dependencies.foo` reads as dev.
+/// the OUTERMOST matching component decides, because everything below a kind
+/// position is a dependency NAME. `target.'cfg(unix)'.dev-dependencies.foo`
+/// reads as dev, and so does `…dev-dependencies.dependencies`, a dev edge on a
+/// crate that renamed itself with `package`.
 fn kind_at(parts: &[String]) -> Option<(usize, &str)> {
     if let Some(root @ ("patch" | "replace")) = parts.first().map(String::as_str) {
         return Some((0, root));
@@ -350,7 +356,6 @@ fn kind_at(parts: &[String]) -> Option<(usize, &str)> {
     parts
         .iter()
         .enumerate()
-        .rev()
         .find_map(|(i, p)| match p.as_str() {
             kind @ ("dependencies" | "dev-dependencies" | "build-dependencies") => Some((i, kind)),
             _ => None,
@@ -1207,11 +1212,10 @@ mod tests {
     }
 
     /// A `dependencies` component nested in the VALUE under a
-    /// `[dev-dependencies]` header: the innermost kind decides, and the label
-    /// names that component rather than the header it overrode, so the verdict
-    /// and the section agree.
+    /// `[dev-dependencies]` header names a FIELD of a dev edge's spec, not a
+    /// table: the header's kind is outermost and wins, so this is silent.
     #[test]
-    fn flags_a_dependencies_component_nested_under_a_dev_header() {
+    fn does_not_flag_a_dependencies_component_nested_under_a_dev_header() {
         let dir = tempfile::tempdir().unwrap();
         write_manifest(
             dir.path(),
@@ -1219,18 +1223,33 @@ mod tests {
             "[dev-dependencies]\nx = { dependencies = { b = { features = [\"test-doubles\"] } } }\n",
         );
 
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// THE ESCAPE the outermost rule closes: a dependency literally NAMED
+    /// `dev-dependencies` under `[dependencies]`, with `package` supplying the
+    /// real crate, is a valid production edge Cargo resolves — and is flagged
+    /// under the header's kind, not read as the dev table.
+    #[test]
+    fn flags_a_kind_named_dependency_key_under_the_production_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\ndev-dependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] }\n",
+        );
+
         let violations = sweep(dir.path());
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 2);
         assert_eq!(violations[0].section, "[dependencies]");
+        assert!(check(dir.path()).is_err());
     }
 
-    /// The declared limit in the module doc, asserted rather than assumed: a
-    /// dependency literally NAMED for the dev table reads as that table and is
-    /// silent, because nothing textual separates a kind's table from a
-    /// dependency wearing its name.
+    /// The same escape without a resolvable spec: the name buys nothing either
+    /// way, so the bare shape is flagged under `[dependencies]` too.
     #[test]
-    fn does_not_flag_a_dependency_named_for_the_dev_table() {
+    fn flags_a_dependency_named_for_the_dev_table() {
         let dir = tempfile::tempdir().unwrap();
         write_manifest(
             dir.path(),
@@ -1238,26 +1257,25 @@ mod tests {
             "[dependencies]\ndev-dependencies = { features = [\"test-doubles\"] }\n",
         );
 
-        assert!(sweep(dir.path()).is_empty());
-    }
-
-    /// The mirror of the limit above, and the reason it is a LIMIT rather than
-    /// a leniency: a dependency named for a PRODUCTION kind reads as that kind
-    /// under a dev header and is flagged. Neither direction is a writable Cargo
-    /// dependency spec, which is what bounds the shape.
-    #[test]
-    fn flags_a_dependency_named_for_the_production_table() {
-        let dir = tempfile::tempdir().unwrap();
-        write_manifest(
-            dir.path(),
-            "hylla-fake",
-            "[dev-dependencies]\ndependencies = { features = [\"test-doubles\"] }\n",
-        );
-
         let violations = sweep(dir.path());
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 2);
         assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// The mirror, and the reason the rule is symmetric rather than a lenience:
+    /// a dev edge on a crate named `dependencies` is a DEV edge, so a guard that
+    /// may only say NO stays silent on it.
+    #[test]
+    fn does_not_flag_a_dependency_named_for_the_production_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dev-dependencies]\ndependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
     }
 
     /// A continuation line may close one entry's array and open a sibling's on
