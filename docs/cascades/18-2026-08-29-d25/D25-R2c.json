@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the devserver exposes DELETE for an agent route",
   "objective": "SPLIT FROM D25-R2 (D25-R1f falsification MAJOR-3). crates/hylla-fe-api/src/bin/devserver.rs (and crates/hylla-fe-api/src/api.rs only if the route surface lives there -- re-derive where the harness DELETE handler is wired, ~:548-575 and ~:985-1005). Add a DELETE endpoint for an agent route by key calling routes_delete; 404 when Ok(false); the SettingsError mapping already covers InvalidRouteKey (400). Lock it with a devserver test driving the real handler: 409 on profile delete, DELETE the route -> 200/204, profile delete -> success. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2b"
@@ -37,5 +37,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID as evidence: one cd to the already-current worktree root, no effect, disclosed). devserver.rs:575 .route(/routes, delete(routes_delete)); :1045-1049 RouteKeyParam query; :1052-1069 handler under the write lock calling SettingsDb::routes_delete, true -> 204 (the sibling /harness, /prompt, /model_settings deletes all answer 204), false -> NotFound 404; InvalidRouteKey 400 and LockRetryExhausted 503 via the existing mapping. api.rs untouched: the router and every DELETE handler live in the bin. Test :1568-1660 route_delete_is_the_door_out_of_the_profile_in_use_conflict drives the real handlers on an in-memory SettingsDb: profile DELETE 409, route DELETE 204 and routes_get None, profile DELETE 204, route DELETE again 404, padded key 400. Builder RED (E0425/E0422), GREEN 68/68; MUTANT executed and restored, narrowed to the record's (Ok(false) -> 200 with 204 kept): RED by name at :1650 left 200 right 404; a first over-broad mutant died at the success assertion and was discarded as collateral. Orchestrator: fe-api --all-features 68/68 (67 -> 68, none removed), cargo check --workspace --all-targets --all-features exit 0, clippy exit 0, fmt exit 0, tauri check (CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri, app/src-tauri) exit 0. numstat 132/3, one file.",
+      "GUARDS MET: the ProfileInUse 409 comment at :690-696 re-trued, the no-door clause replaced by the DELETE /routes remedy, sentence kept because it tells a 409 recipient what to do (closes D25-R2b MINOR-3 and the HTTP half of D25-R1f MAJOR-3). Attachment PRESENT, REFUSED. DECLARED: the test calls handlers directly, not through the router (no tower::ServiceExt dev-dep), so the route string /routes and the delete method binding are locked by compile of :575 only, not by an HTTP round trip."
+    ],
+    "ts": "2026-09-05T15:10:00Z"
+  }
 }

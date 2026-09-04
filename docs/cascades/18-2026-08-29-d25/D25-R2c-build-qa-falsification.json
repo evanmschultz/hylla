@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2c",
   "objective": "Grade D25-R2c against bytes and executed mutants.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2c"
