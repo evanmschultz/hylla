@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for SE-B32",
   "objective": "Grade range-scoped anchor discharge and the reachable listing.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B32"

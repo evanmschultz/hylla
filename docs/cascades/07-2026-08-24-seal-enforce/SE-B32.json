@@ -7,7 +7,7 @@
   "lens": null,
   "title": "an anchor discharges only the citations its range covers, and the listing is reachable",
   "objective": "SUCCESSOR TO SE-B15 (falsification MAJOR a, MAJOR c, MINORs). .claude/skills/cascade/check_nodes.py and check_nodes_test.py. (1) ORACLE: a context_block ref carrying a line or range (file:N, file:N-M) discharges only citations of that file whose line falls inside the block's range (with a small declared slack, say 5 lines, stated as a constant with WHY); a whole-file ref (no line) discharges all, as today. RED-FIRST: D25-R3's exemplar (anchors on the cited file but at unrelated lines) fires. (2) the listing escape hatch becomes a CLI flag (--anchor-all) rather than an env assignment, because subagent_gate.py denies env prefixes before the exempt script; the docstring names the flag. (3) qa- twins: either include them or state in the rule's docstring why their citations are graded through the target. (4) the entry's wording says TOTAL, not newly. Byte-identical on directories with no line-carrying anchors is NOT expected -- report the per-directory delta instead. Section 8. Serial after SE-B31 (same files).",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B31"
@@ -37,5 +37,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID as evidence: one denied python3 -c attempt, no effect). check_nodes.py:24-37 argv parsing with --anchor-all (unknown option or wrong positional count exits 2; WHY names subagent_gate.py's env-prefix denial); :1152 _ANCHOR_SLACK = 5 with WHY; :1155-1163 _cb_span and _covers (whole-file span discharges all, a lined span discharges first-SLACK..last+SLACK); anchored becomes key -> spans; a fired citation carries anchored only at <ranges>; entry wording TOTAL; qa- twins stay EXEMPT with the reason in the rule docstring (their objective/acceptance are regenerated from the target record, so the duty is owed there; residual: a citation a twin adds of its own is checked by nothing). check_nodes_test.py:92-157 run/case take flags; :1152-1235 eleven [SE-B32] cases: the D25-R3 shape (cite :118, anchor :40-60) FIRES naming the citation and its anchored range, anchor moved to cover :118 clears, whole-file clears, slack pinned from both sides (:65 green, :66 red), TOTAL wording, --anchor-all lists the hidden nodes, without the flag the remainder names the flag, unknown option refused. Builder RED-FIRST 163/170 with seven new cases red, GREEN 170/170; MUTANT executed and restored (_covers reduced to bool(spans)): three range cases RED by name. Orchestrator: check_nodes_test.py 170/170 (159 -> 170, none removed), node_test.py 129/129, rg CASCADE_ANCHOR_ALL exit 1, --anchor-all on 18-d25 lists TOTAL 36 node(s), 202 citation(s), patched checker over all 32 directories missing_RESULT=0 crashed=0.",
+      "TELEMETRY (not byte-identical by design): newly firing same-file-wrong-range citations 18-d25 27 of 202 (5 nodes), 07-seal-enforce 5 of 30 (3 nodes), 10-mcp-vector 5 of 328 (1 node). D25-R3, the exemplar, now fires on eight-plus citations the 8-node cap had hidden. TWO DECLARED LIMITS: (1) D25-R3's workflow.rs:88-131 citation is still discharged by its :81-86 anchor because 88 is inside the slack, and its eleven per-field lines are spelled bare with no filename so PROSE_REF never captures them; (2) PROSE_REF captures only the START of a cited range, so file:88-131 is graded at 88 alone; widening it changes two rules together and is a second oracle, carried to the handoff. numstat check_nodes.py 73/17, check_nodes_test.py 89/4; node.py untouched. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-05T12:40:00Z"
+  }
 }
