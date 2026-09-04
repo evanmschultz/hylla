@@ -1,0 +1,35 @@
+{
+  "id": "MD-43-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MD-43",
+  "objective": "Read both workflow-args test docstrings against their tests; each may claim only what it uniquely proves.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-43"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MD-43's acceptance is met. REFUTING OBSERVATION: a claim the sibling test falsifies, or a section-8 narrative surviving in mod.rs's touched sites."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-43",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

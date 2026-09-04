@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1k",
   "objective": "Read every surviving sentence in the delete path and the 503 arm against the code beside it and the RFC text; the oracle is truth, not anchoring.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1k"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 2 MINOR 1 INFO. Opus proof; parent chain D25-R1 RISKY under the declared Opus fallback, Sol pass owed. Attachment ABSENT. Guards re-derived: linearizable / smallest integer / no measurement all exit 1; comment-only at ae5aa436 (numstat 21/25, 5/6); nextest -p hylla-settings 168, -p hylla-fe-api --all-features 65; section 8 rg over both files zero hits. Three briefed deletions answered (Raced doc structural at classify_delete :444-449; the wider window attributed to delete_with_race_retry with the two-statement gap at :275 vs :288; RFC 9110 10.2.3 delay-seconds = 1*DIGIT so 0 is permitted, 15.6.4 cited for 503). Five extra deletions each STRUCTURAL or a WHY: 'no write lands between the two halves' true of the single execute at :275; the budget doc matches the bounded loop :467-481 where only Raced spends an iteration; the yield WHY scoped to a single-threaded runtime; FK-refused with the per-connection caveat against migrate.rs:405/:479-480; the 500 WHY matches the file's own criterion at :694-699. MINOR-1: the Raced doc's 'between the DELETE and the classifying SELECT' omits the mid-SELECT arrival that :268-270 names. MINOR-2: 'whatever that pass measures is the answer' is one word too strong under two consecutive Raced passes (an attempt is spent). INFO: 'straight back into the same contention' is a WHY for rejecting 0. Neither MINOR refutes under clause 1."
+    ],
+    "ts": "2026-09-04T15:53:14Z"
+  }
 }

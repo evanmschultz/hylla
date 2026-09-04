@@ -51,6 +51,11 @@
       "ts": "2026-08-29T04:00:00Z",
       "author": "orchestrator",
       "body": "RE-SCOPED, because two thirds of this node's reason to exist had already been fixed by its own siblings and nobody noticed. Byte-verified today: crates/hylla-cli/src/cmd/workflow.rs:10-13 now reads 'Engine assembly lives in hylla-runtime' with no 'does not yet' anywhere, and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 is gone -- the only surviving mention is at :470 and it says the OPPOSITE, that the test goes through the real command tree. So acceptance clause 0, which demanded that NEITHER STATEMENT CAN BE READ AS FALSE, pointed at two sentences that no longer exist. A builder dispatched against it would have returned BLOCKED or, worse, edited correct prose to satisfy a stale clause. The one real defect survives at crates/hylla-cli/src/cmd/mod.rs:306-308 and the record now names only that. A pending node whose premise its siblings already dissolved is the same class as inferring over a correct document: the answer was in the tree and nobody re-read it."
+    },
+    {
+      "ts": "2026-09-04T15:54:05Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED: 'only that route proves ... and yields the exact typed WorkflowArgs' is false (workflow.rs:96-122 holds a same-named test through the flatten Harness asserting the same five fields; only REACHABILITY is unique to the Cli tree), the opening finite verb narrates, and mod.rs:114-116 carries the same section-8 class ('the droplet that authored the handler'). Work kept at 68979763. Successor MD-43."
     }
   ],
   "outcome": {

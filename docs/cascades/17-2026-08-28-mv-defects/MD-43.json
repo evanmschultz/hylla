@@ -1,0 +1,39 @@
+{
+  "id": "MD-43",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the two workflow-args tests state what each one uniquely proves",
+  "objective": "SUCCESSOR TO MD-23 (falsification MAJOR a, MAJOR c, MINOR b). crates/hylla-cli/src/cmd/mod.rs comments only. (1) ~:306-308: replace the rustdoc with a non-narrating WHY that claims only what is unique to this test: reachability through the real Cli tree (the workflow.rs sibling at ~:96-122 already proves the typed WorkflowArgs through the flatten Harness, and workflow.rs:93-95 states that division; mirror it, do not contradict it). No 'only that route', no finite verb narrating what the test does; the siblings at ~:339 and ~:470 show the non-narrating form. (2) ~:114-116: delete the cascade narrative ('the droplet that authored the handler') keeping any WHY. Re-derive lines. cargo check -p hylla-cli --locked; fmt; comment-only. Section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-23"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (prose truth by the twins): the mod.rs docstring and the workflow.rs:93-95/:102 docstrings are consistent with each other and each claims only what its test uniquely proves. GUARDS: rg -n -F 'only that route' mod.rs exits 1; rg -n -F 'the droplet that authored' mod.rs exits 1; rg -n -i 'S7a|was undeclared|never compiled' mod.rs exits 1; comment-only diff; cargo check exit 0. REFUTING OBSERVATION: a uniqueness claim the sibling falsifies, a surviving narrative, or a code hunk."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the rg guards; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked; fmt; non-comment filter. SERIALIZER: hylla-cli mutator; after the MD-34/MD-26 lenses finish."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

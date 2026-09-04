@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-23",
   "objective": "Attack MD-23 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. crates/hylla-cli/src/cmd/mod.rs:306-308 no longer names a cascade node id and no longer describes a prior state of the code. REFUTING OBSERVATION: any surviving reference to S7a, to 'was undeclared', or to 'never compiled' in that docstring.\n  2. What survives states WHY the test exists -- that it drives the real command tree rather than an Args-flatten harness -- or the docstring is deleted. REFUTING OBSERVATION: a replacement that narrates what the test DOES, which is the same rule violated from the other side.\n  3. ZERO non-comment lines change. REFUTING OBSERVATION: any diff hunk touching an executable line.\n  4. The two sentences this node originally also targeted are NOT re-edited: crates/hylla-cli/src/cmd/workflow.rs:10-13 and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 were already corrected by MD-16-r2 and MD-1-r2 and are verified clean. REFUTING OBSERVATION: a diff touching workflow.rs at all.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-23"
@@ -51,5 +51,17 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS, Sol usage-limited, not RISKY; auto-mode shell-IO attachment ABSENT this session",
+      "MAJOR a: mod.rs:306-308 'only that route ... yields the exact typed workflow::WorkflowArgs' falsified by workflow.rs:96-122 flatten Harness, test of the SAME NAME at :104, same five field asserts :117-121, its docstring :102 claims the exact typed struct; only reachability is unique to the Cli tree; correct division already at workflow.rs:93-95",
+      "MAJOR c: same-class section-8 violation survives in MD-23 declared path at mod.rs:114-116, cascade narrative 'the droplet that authored the handler'; missed because the oracle enumerates three tokens instead of ranging over the banned class",
+      "MINOR b: test matches the sentence, mod.rs:311-334; but the opening finite verb 'Parses through the real Cli command tree' narrates what the test DOES, acceptance clause 2 refuting observation; siblings :339 and :470 use the non-narrating form",
+      "c sweep: rg for S7a, S7, undeclared, never compiled, round, DL- over mod.rs = ONE hit, :104 DL-186 ruling, OUT OF SCOPE and live-constraint not narrative; rg for formerly, previously, no longer, used to, not yet, corrected, finding = ZERO",
+      "d: git show 68979763 for mod.rs = 3 insertions 3 deletions, all inside the doc comment, zero executable lines; workflow.rs absent from commit stat; clauses 3 and 4 HOLD",
+      "EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked exit 0"
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }

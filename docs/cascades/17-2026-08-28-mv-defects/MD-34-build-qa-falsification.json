@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification for MD-34",
   "objective": "Attack MD-34 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. NEITHER TOUCHED SITE NAMES A DL NUMBER, AND BOTH STILL CARRY THEIR WHY. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs returns ZERO, and the two comments state the contentless-ingest rule in self-resolvable words. REFUTING OBSERVATION: either site reduced to a bare statement of what the code does with the justification deleted -- that trades a banned reference for a comment \u00a78 bans on the other side, since a comment must say WHY, never HOW.\n  2. GUARD, may only say NO: the other nine DL references in this file are UNTOUCHED, and no file other than crates/hylla-cli/src/cmd/ingest.rs is edited. REFUTING OBSERVATION: any hunk outside that file, or a diff line touching :17, :18, :153, :155, :179, :194, :224, :226 or :305.\n  3. GUARD, may only say NO: behaviour is unchanged. This is comment text only, so every hunk is inside a comment or docstring. REFUTING OBSERVATION: any change to an executable line.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-34"
@@ -52,5 +52,17 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); MD-34 not RISKY. Refusal attachment ABSENT this session.",
+      "BLOCKING (a)+(b): ingest.rs:716-719 new sentence 'this surface rejects a missing declaration BEFORE publication' is UNCONDITIONED and false. Counterexample: repo with zero eligible content nodes + no models.embed_content -> guard pipeline.rs:1125-1130 fires only when eligible_nodes>0, so run() SUCCEEDS and publishes. It also contradicts the same file's production comment ingest.rs:266-273 ('ABSENCE STAYS THE PIPELINE GUARD'S CALL ... deferring keeps the eligible-node-count reject as the single enforcement point (pipeline.rs:1128)'). Acceptance clause 1 requires BOTH touched sites to state the contentless-ingest rule in self-resolvable words; site 1 does (:270-272), site 2 does NOT and asserts the opposite. Harm: a maintainer reading the test docstring moves the check into the CLI, which :270 says wrongly rejects a contentless ingest.",
+      "MAJOR (c): oracle is a REPORT COUNTER, not rows. ingest.rs:759-764 asserts report.ingest.embedding.embedded()>0; embedded() is EmbeddingRunReport state (crates/hylla-ingest/src/report.rs:291), a success report. HYLLA.md section 1 EMBEDDINGS REQUIRED: 'VERIFY BY READING ROWS, never a success report'. The reject arm (ingest.rs:737-747) asserts only the IngestError variant and never checks that nothing was published, so the docstring's 'publishes nothing' and 'really embeds' are not asserted by any oracle. Clause pre-existing, preserved by the diff.",
+      "MINOR (c): 'rather than leaving unsearchable rows behind' holds for graph rows only. Doc-route files store blobs via runner::run_file(..., self.blobs.as_ref(), ...) at pipeline.rs:938-947, BEFORE the guard at :1125, so an undeclared PDF walk leaves blob residue on the reject path.",
+      "MINOR (d): the new text paraphrases HYLLA.md section 1 but drops 'wholly' and the section 6.3.2 persisted-REPORTED-rejection carve-out; with the DL number correctly removed there is no searchable link, so an amendment to DL-161 leaves this absolute wording stale and silent.",
+      "HOLDS: section 8 clean on the diff (no date, DL number, cascade node id, or prior-state narrative; new sentences are WHY). Guard 2 holds - only ingest.rs is in MD-34's scope; the same commit's crates/hylla-cli/src/cmd/mod.rs hunk is MD-23's declared path. Guard 3 holds - every changed line is a /// line (7/4, git diff -U0 shows no non-comment hunk line). rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs = ZERO; rg -c 'DL-' = 24 surviving RM24 lines untouched.",
+      "EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked -> Finished, exit 0. cargo nextest run -p hylla-cli -E 'test(undeclared_cli_ingest_is_refused_while_the_declared_control_embeds)' -> 1 passed."
+    ],
+    "ts": "2026-09-04T16:05:00Z"
+  }
 }

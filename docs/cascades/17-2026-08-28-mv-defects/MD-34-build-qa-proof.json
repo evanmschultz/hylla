@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for MD-34",
   "objective": "Grade MD-34 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. NEITHER TOUCHED SITE NAMES A DL NUMBER, AND BOTH STILL CARRY THEIR WHY. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs returns ZERO, and the two comments state the contentless-ingest rule in self-resolvable words. REFUTING OBSERVATION: either site reduced to a bare statement of what the code does with the justification deleted -- that trades a banned reference for a comment \u00a78 bans on the other side, since a comment must say WHY, never HOW.\n  2. GUARD, may only say NO: the other nine DL references in this file are UNTOUCHED, and no file other than crates/hylla-cli/src/cmd/ingest.rs is edited. REFUTING OBSERVATION: any hunk outside that file, or a diff line touching :17, :18, :153, :155, :179, :194, :224, :226 or :305.\n  3. GUARD, may only say NO: behaviour is unchanged. This is comment text only, so every hunk is inside a comment or docstring. REFUTING OBSERVATION: any change to an executable line.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-34"
@@ -52,5 +52,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 2 MINOR 3 INFO. Attachment ABSENT. rg 'DL-161' exit 1 with a positive control on the pre-edit blob (hit :716). New rustdoc :716-722 verified claim by claim against the test :726-765 (undeclared walk over a real one-file repo -> typed MissingEmbeddingDeclaration with eligible_nodes > 0; declared control embedded() > 0) and against production (the guard sits at pipeline.rs:1114-1130 between ChangeSet construction and every storage write). Executed the test: 1 passed. Site 1 untouched, blame 7d3f520b for :268-276. 24 other DL- lines untouched (RM24). Comment-only, cargo check exit 0. MINOR: 'publishes nothing' is asserted one layer down (pipeline.rs:2661-2667), not by the CLI test -- pre-existing wording. MINOR record drift: site 1 was closed by 7d3f520b, not de8c4a4c."
+    ],
+    "ts": "2026-09-04T15:54:05Z"
+  }
 }

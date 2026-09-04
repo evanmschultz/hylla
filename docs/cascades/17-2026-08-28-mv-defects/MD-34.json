@@ -41,6 +41,11 @@
       "ts": "2026-09-04T15:35:04Z",
       "author": "orchestrator",
       "body": "PARTIAL at HEAD: site 1 closed by de8c4a4c (ingest.rs:270-272 states the rule without the DL number); site 2 LIVE at ingest.rs:716 '(DL-161)' in the test rustdoc. Paths filled. The file now carries 25 DL- lines; the guard's enumerated line list is stale, re-derive, and the sweep scope stays the two touched sites."
+    },
+    {
+      "ts": "2026-09-04T15:54:05Z",
+      "author": "orchestrator",
+      "body": "CORRECTION: site 1 (ingest.rs:268-276) was closed by 7d3f520b per blame, not de8c4a4c. Proof SUPPORTED; falsification in flight."
     }
   ],
   "outcome": {
