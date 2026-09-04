@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2u-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R2u",
+  "objective": "Grade the per-hunk append arm and the declared fixture exclusion; a refutation requires a laundering route through clause 2 AND clause 3 together.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2u"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2u's acceptance is met. REFUTING OBSERVATION: a present production hunk the wording accounts without listing it by range."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2u",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

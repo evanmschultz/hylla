@@ -1,0 +1,46 @@
+{
+  "id": "MV-R2u",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "clause 3's append arm is per-hunk and the path-mounted fixture is declared",
+  "objective": "SUCCESSOR TO MV-R2t (closed SUPPORTED; its falsification's two (c) closes applied). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via recut_e2_u.py: (1) MV-B4-e2 acceptance[2]: an appended commit is accountable only if the grader re-runs git diff -U0 <SHA> over pipeline.rs and EVERY hunk it contributes is inside a span or listed by new-side range, with the grading node id named -- what refutes is a hunk outside every span that no appended commit lists by range; (2) MV-B4-e2 acceptance[1]: DECLARED EXCLUSION for crates/hylla-ingest/tests/xfile_fixtures.rs, mounted into two of the six by #[path], owned by the xfile droplets, its two own members outside the 74 by the listing rule. GUARD SPELLING RULE as on MV-R2t: counts in the decoded field, the recut's hunks only.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2t"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: under the text as worded, a commit appended with one benign range whose second hunk lies outside every span is NOT accounted (that hunk fires); and a weakening of xfile_fixtures.rs is named as outside this clause's legs and owned elsewhere, not silently unseen. REFUTING OBSERVATION -- ONLY A LAUNDERING ROUTE THROUGH THE WHOLE CONTRACT REFUTES THIS NODE: a present production hunk in pipeline.rs that clause 3 as worded accounts or places inside a span AND that no clause-2 arm catches; every other finding is telemetry.",
+    "GUARD, may only say NO: in the decoded acceptance[2] 'listed here by new-side range' 1 and 'the node id grading it is NAMED here' 1; in the decoded acceptance[1] 'DECLARED EXCLUSION: crates/hylla-ingest/tests/xfile_fixtures.rs' 1; the recut's hunks inside the acceptance array; rg -n 'xfile_fixtures.rs' over xfile_references.rs and xfile_ingest.rs shows the two #[path] mounts; every clause-2 and clause-3 command executes exit 0. REFUTING OBSERVATION: a missing phrase in the decoded field, the recut's hunk outside the array, or a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "Read MV-B4-e2.json and decode; git show -U0 on the landing; rg the mounts; execute the clause commands. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2_u.py: one anchor in acceptance[2] and one in acceptance[1], each unique; the mounts re-derived (xfile_references.rs and xfile_ingest.rs carry #[path = xfile_fixtures.rs]). Lenses grade."
+    ],
+    "ts": "2026-09-04T07:26:37Z"
+  }
+}

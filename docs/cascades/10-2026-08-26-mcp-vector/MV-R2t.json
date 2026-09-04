@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:26:37Z",
+      "author": "orchestrator",
+      "body": "CLOSED: both lenses SUPPORTED; the contract's twentieth round is the first with no route in either twin. The falsification's two (c) closes are applied as MV-R2u (per-hunk append arm; xfile_fixtures.rs declared as an exclusion owned by the xfile droplets); its MINOR is left as worded (whole-range membership makes the ambiguity harmless)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

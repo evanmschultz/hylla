@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2t",
   "objective": "Grade the four closes and the declared residual; a refutation requires a laundering route through clause 2 AND clause 3 together, everything else is telemetry.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2t"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2t",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 2 MEDIUM 1 MINOR, all ROUTE=no. Oracle met: (i) the single-line column-0 case resolves to rule 1 by the precedence clause, OUTSIDE, fires; (ii) a stacked #[allow] is an attached attribute, INSIDE; (iii) appended accounted, unappended fires. Guard literally green: all five phrases once each on the decoded acceptance[2]; recut hunk @@ -37 +37 @@ inside the array. EXECUTED at 6d5f4291: spans on both disjuncts (path rg and git show HEAD:<path> | rg) 26/1775/1778 identically, unanchored 8, wc 2815, only column-0 lines >= 1770 are 1773, 1775, 1776, 1778, 1779, 2815 so 2815 is EOF; 30 committed hunks every whole range inside 1779..2815; 16 six-path hunks, 11 in pipeline.rs all inside, none with new-side length 0; numstat both forms identical; deleted 10; index 45; nextest list 345; vector_apply_retry_tests mounted once and gated; no include!; zero files added since 10c2262d. NO PRESENT PRODUCTION HUNK, so no route. MEDIUM-1 (c) clause 3's append arm is weaker than clause 2's and not per-hunk: a commit appended with one benign range would also 'explain' its second, production hunk -- close: accountable only if every hunk it contributes is inside a span or listed by range and the grading node is named. MEDIUM-2 (c) both clauses are blind to xfile_fixtures.rs, mounted into two of the six by #[path] (xfile_references.rs:42, xfile_ingest.rs:96), 423 lines of golden machinery; not a production route (integration targets emit no production symbol) but the anti-gut leg cannot see a weakening there -- close: name it as a seventh path or declare the exclusion. MINOR (a) 'comment attached to that item' is direction-ambiguous, harmlessly: whole-range membership still catches a doc comment plus a fn. Attacked and found nothing: second mount, include!, cfg(not(test)) under mod tests, early close of mod tests, a fourth ignore, list drift."
+    ],
+    "ts": "2026-09-04T07:26:37Z"
+  }
 }
