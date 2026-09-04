@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a rustdoc comment is guarding the config-to-mint-site lockstep",
   "objective": "hylla-config declares which node kinds are named by the walked file path, and the claim that each mint site actually names them that way is guarded by a COMMENT. A build-QA lens confirmed by hand that the three path-named kinds and the three excluded kinds are correct TODAY, and equally confirmed no executable assertion exists -- the shipped test compares the config list to three string literals, which is the config agreeing with itself. hylla-config cannot depend on hylla-ingest, which is why the test was not written; the direction that WORKS is the reverse, because hylla-ingest already depends on hylla-config. Put the lockstep where the mint sites are and read the declaration from there.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -53,6 +53,11 @@
       "ts": "2026-09-04T15:35:04Z",
       "author": "orchestrator",
       "body": "docload.rs added to paths: hylla-config ingest.rs:66-67 names it as the doc.Doc mint site. Re-derived: file_root_kinds has zero hits in crates/hylla-ingest/src; the config tests at ingest.rs:60 and :75 agree with themselves only. Sink hazard: hylla-ingest is compiled by fe-api, cli and mcp; schedule in a quiet window."
+    },
+    {
+      "ts": "2026-09-04T22:49:28Z",
+      "author": "orchestrator",
+      "body": "BINDING: the second falsifier must NOT edit hylla-config source (a base dependency compiled by every concurrently running suite). file_root_kinds is user data resolved through a declaration override (hylla-config ingest.rs resolve_file_root_kinds); exercise it by injecting a declared kind with no mint site through that override path inside the test, and observe RED. If no override reaches the test without editing config, report BLOCKED with the bytes rather than editing crates/hylla-config."
     }
   ],
   "outcome": null
