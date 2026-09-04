@@ -122,6 +122,27 @@
           "measured": 110
         }
       }
+    },
+    {
+      "ts": "2026-09-06T07:30:00Z",
+      "by": "build-qa-proof",
+      "basis": "measured by the build proof against numstat 365/5",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 38,
+        "test_loc": 327,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 38
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 327
+        }
+      }
     }
   ]
 }
