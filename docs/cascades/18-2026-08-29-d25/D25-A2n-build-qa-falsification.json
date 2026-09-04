@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-A2n",
   "objective": "Grade D25-A2n: no line anchor survives in the admit/mint prose across the six paths; every named symbol resolves; pointers prefixed crates/; depth premise restored; comment-only; counts unchanged; doc clean.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2n"
@@ -31,5 +31,11 @@
   "target_id": "D25-A2n",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (risky:false, comment-only). Attachment ABSENT; cd and awk denied by the gate, re-issued as allowlisted forms. Executed nextest -p hylla-workflow -p hylla-audit -p hylla-runtime 297 passed 1 skipped exit 0. All six attacks survived: quoted expressions byte-exact against admit's body (:259, :263, :265, :269, :277-279; closure param granted; workflow_run_ids :290; AdmissionLineage imported :11); ScopeMismatch carries only the column literal at :261/:264/:267 (other sites are tests); Absent is produced only by the zero-row branch (audit lib.rs:905; decode failures propagate as AuditError); admit's body :249-294 reads depth nowhere and the model.rs sentence is scoped to admit; definition_ancestry written once by mint_root_admission:65 via the sole production persist path record_admission (one non-test caller admission.rs:114), no UPDATE anywhere; every + line is ///, anchors gone, seven pointers crates/-prefixed. 0 BLOCKING 0 MAJOR 1 MINOR: :207-208 'depth and the chain ids are returned uncompared' omits created_ms (incomplete enumeration, not false)."
+    ],
+    "ts": "2026-09-04T06:15:19Z"
+  }
 }

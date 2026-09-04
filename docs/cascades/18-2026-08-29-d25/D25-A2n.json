@@ -44,7 +44,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:15:19Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED, and with it the D25-A2 prose chain (A2a..A2n, eleven refuted rounds). The one MINOR (created_ms missing from the uncompared enumeration) is recorded here as accepted: a further reword of the canonical statement risks the class this chain kept minting, and rustdoc now locks the eight variant names that carry the contract."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
