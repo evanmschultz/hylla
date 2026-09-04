@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1i",
   "objective": "Grade MV-R1i: the resolve-by-first mutant reddens the named test alone; every declared limit names an existing test; no production hunk.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1i"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (risky:false). Attachment ABSENT. Executed nextest -p xtask 92 passed exit 0; guard 29 exit 0; numstat 75/2 one file; no production hunk. 0 BLOCKING 1 MAJOR 2 MINOR 3 INFO. (a) ORACLE genuinely ordering-sensitive: resolve-by-first reddens :1175 alone; resolve-by-last caught by :1140/:1159; pooled caught by :1159/:1175 -- no wrong resolution leaves 92 green. (b) non-enabling first array is filtered at :261 before find_map :262 so the label is the enabling array's section; 'first arm that decided' accurate, shape unlocked (INFO-1). (c) MAJOR-1: the mandated mirror sentence :26-29 'neither shape is a writable Cargo dependency spec, since a dependency named for a kind still needs a path, version or git' is FALSE -- the resolver key is addable: [dependencies] dev-dependencies = { package = \"hylla-test-support\", path = \"../hylla-test-support\", features = [\"test-doubles\"] } is a VALID production edge (Cargo package rename, stable since 1.31) and the guard is SILENT on it (braces push dev-dependencies at feature_values:537, innermost kind = dev -> None; corroborated by GREEN :1233 and :1035). The false premise was inherited from R1h-falsification's MINOR-2 'not writable in a valid Cargo manifest' via R1i's objective. Cargo-acceptance leg SUSPECTED (doc-backed, unexecuted: no Write to synthesize a crate); guard-silence leg VERIFIED by derivation. (d) 'never the verdict' MINOR-1 unlocked across the [features] arm :253 (only in an invalid manifest); MINOR-2 :16 promises every listed limit is test-locked and the bound clause names no test. (e) FeatureArray::nested doc matches :1053's fixture. (f) check is the pub fn at :72 dispatched from main.rs:54/:77 -- real path. INFO-3 sizing 15 doc / 58 test vs 8/60."
+    ],
+    "ts": "2026-09-04T05:48:21Z"
+  }
 }

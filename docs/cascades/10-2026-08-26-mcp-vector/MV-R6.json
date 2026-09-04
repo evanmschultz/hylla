@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:48:21Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED. The ingest.rs declaration-comment chain (MV-R4/R5/R6) ends here; the four MINORs are recorded, the lens judged none worth a fourth round, and I concur -- a fourth reword mints a fifth universal."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

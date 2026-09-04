@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1j-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R1j",
+  "objective": "Grade MV-R1j: manifest (i) flagged, (iii) silent, the innermost mutant reddens the three named tests, the false bound sentence gone, Cargo acceptance executed, guard green on the workspace.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1j"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1j's acceptance is met by the shipped bytes. REFUTING OBSERVATION: the escape still silent, a dev edge now flagged, or a wrong-direction rule elsewhere in kind_at's callers."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

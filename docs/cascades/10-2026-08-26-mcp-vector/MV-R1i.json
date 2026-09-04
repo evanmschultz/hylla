@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:48:21Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED. Falsification's MAJOR-1 is a REAL gate escape, not prose: under [dependencies] a dep KEY spelled dev-dependencies with a package rename is a valid production edge the guard stays silent on -- and MV-R1h's declared limit does_not_flag_a_dependency_named_for_the_dev_table LOCKS that silence. The innermost-kind rule (R1h) is the wrong direction for a guard that may only say NO. Successor MV-R1j changes the rule to OUTERMOST kind decides and flips the two R1h locks; the false bound sentence goes."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

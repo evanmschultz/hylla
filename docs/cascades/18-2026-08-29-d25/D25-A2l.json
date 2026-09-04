@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every admit-behaviour sentence in the audit and workflow prose names its arm or is deleted",
   "objective": "SUCCESSOR TO D25-A2k (both lenses SUPPORTED; falsification MAJOR-1/2, MINOR-1/2/3, byte-verified). DELETE-OR-QUALIFY ONLY, no new claim. Paths: crates/hylla-audit/src/{model.rs,migrate.rs,lib.rs}, crates/hylla-workflow/src/lineage.rs. (1) Enumerate with rg -n 'admit' crates/hylla-audit/src crates/hylla-workflow/src/lineage.rs every comment line describing what admit does (compares / decides / reads / EQUALITY / MEMBERSHIP / before reading). For EACH: either it already names the arm the statement holds on (Unique for the three-column EQUALITY + ancestry MEMBERSHIP; Absent refuses without a row; Ambiguous reads workflow_run_ids from the rows and refuses), or qualify it by inserting 'on the Unique arm' / 'on the Absent arm' as the only added words, or delete the sentence. Known sites (re-derive): model.rs ~:203, ~:225-227 (delete 'before reading a column'), ~:243; migrate.rs ~:334; lib.rs ~:780 (delete 'before its first spawn'), ~:857-859, ~:2514. (2) Coordinate drift: mint_root_admission is at crates/hylla-runtime/src/admission.rs:56 (re-derive with rg -n 'pub fn mint_root_admission'); fix the ranges at migrate.rs ~:150, model.rs ~:224, lineage.rs ~:50 to the true span or delete the coordinate and keep the symbol. (3) Nothing else changes. Report every line you touched with before/after. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2k"
@@ -46,6 +46,11 @@
       "ts": "2026-09-04T05:40:50Z",
       "author": "orchestrator",
       "body": "HELD (serializer named): MV-R6 runs the hylla-cli suite, which compiles workflow and audit. Dispatches when MV-R6 lands."
+    },
+    {
+      "ts": "2026-09-04T05:48:21Z",
+      "author": "orchestrator",
+      "body": "DISPATCHED: MV-R6's twins landed, so no cli suite compiles workflow/audit now; ECR-43's devserver compiles fe-api, which does not depend on workflow or audit."
     }
   ],
   "outcome": null

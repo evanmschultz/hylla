@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R6",
   "objective": "Grade MV-R6: the enumeration is gone, every universal in the block :255-280 carries its file:line site in-sentence, and no + line adds a claim beyond the quoted pointer phrases.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R6"
@@ -31,5 +31,11 @@
   "target_id": "MV-R6",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (risky:false). Attachment ABSENT. Executed nextest -p hylla-cli -E test(ingest) 31 passed 112 skipped exit 0; ORACLE exit 1; non-comment filter empty; DL sweep exit 1. 0 BLOCKING 0 MAJOR 4 MINOR. Every sentence attacked HOLDS: (1) resolve_content_embedding_runtime returns Result with no Ok(None)/default, call site :282-283 uses ?; (2) serve.rs:137-140 verbatim, cite attaches to serve's refusal; (3) eligible_content_count has one production caller pipeline.rs:1126, every public entry funnels through ingest_inner :698; (4) sole production construction pipeline.rs:1128 (api.rs:245-246 maps, :1726 is cfg(test)); (5) bounded is the ctor content_runtime.rs:336 uses, reqwest builder does no network/DNS; (6) Memory arm :277-280 writes no file; (7) nothing between :246 and :282 writes a row (ArtifactRef pure, next_committed_snapshot read-only :431-448, FsBlobStore::new = Self{root}, resolve_doc_loader binds pdfium only). MINOR-1 :256 unanchored 'never' in the separate blob-root block (routed to SPECCITE). MINOR-2 the substituted reason is symmetric (true of ingest too), so the unlike-serve contrast now rests on 'one-shot' and 'THIS walk' -- plan-attributable. MINOR-3 a material subset of the resolve's checks lives in resolve_embedding_guard_deps (:200-278, reached at :344); the cite lands on the call. MINOR-4 eligibility is also computed by plan_content_embeddings (embedding.rs:970/:1053) via pipeline.rs:1138 when a runtime is present -- 'only the guard knows' true as scoped to the no-declaration path. None warrants a fourth prose round."
+    ],
+    "ts": "2026-09-04T05:48:21Z"
+  }
 }

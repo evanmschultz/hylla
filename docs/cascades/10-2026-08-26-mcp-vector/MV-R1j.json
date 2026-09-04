@@ -1,0 +1,42 @@
+{
+  "id": "MV-R1j",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The outermost dependency-kind component decides, so a kind-named dependency key under [dependencies] is flagged",
+  "objective": "SUCCESSOR TO MV-R1i (both lenses SUPPORTED; falsification MAJOR-1 = a real escape). xtask/src/test_doubles_guard.rs ONLY. PRODUCTION RULE CHANGE: kind_at (~:346-358, re-derive) currently returns the INNERMOST dependency-kind component along header.parts ++ key; change it to the OUTERMOST (first) kind-named component -- the header's kind when the header names one, else the first kind-named key in the value path -- because a component BELOW a kind position is a dependency NAME, and Cargo lets a dependency be named dev-dependencies or dependencies (with a package rename supplying the crate). OBSERVABLE SET the tests must lock, by manifest: FLAGGED [dependencies]: (i) [dependencies] + dev-dependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] } (the escape; new test flags_a_kind_named_dependency_key_under_the_production_table); (ii) [dependencies] + dev-dependencies = { features = [\"test-doubles\"] } (R1h's does_not_flag_a_dependency_named_for_the_dev_table FLIPS to flags_...; rename and invert). SILENT: (iii) [dev-dependencies] + dependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] } (a dev edge; R1h's flags_a_dependencies_component_nested_under_a_dev_header FLIPS to does_not_flag_...; rename and invert); (iv) all existing dev-header and dev-value-nested silences stay. UNCHANGED: every other existing test. Module-doc limits list: delete the 'neither shape is a writable Cargo dependency spec' sentence and the mirror bullet; state the rule (outermost kind decides; a component below a kind is a name) and name the two flipped tests. Cargo-acceptance leg of the escape: EXECUTE it -- create a throwaway crate under /private/tmp/hylla-gate/scratch-mv-r1j with a [dependencies] entry dev-dependencies = { package = \"serde\", version = \"1\" } and run cargo metadata --no-deps --offline there (or --format-version 1 with network if offline fails); paste the first line proving Cargo accepts the alias; delete the scratch dir after. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1i"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE: flags_a_kind_named_dependency_key_under_the_production_table (manifest i) reports exactly one violation labelled [dependencies] and check(...) is Err; MUTANT (builder-executed, restored byte-identical): revert kind_at to innermost -> that test AND the flipped (ii) test go RED by name and the flipped (iii) test goes RED, total unchanged; the evidence quotes the failing names. REFUTING OBSERVATION: manifest (i) silent at HEAD, or the innermost mutant leaving the suite green.",
+    "GUARD, may only say NO: nextest -p xtask full count = 92 + new tests minus none (renames are not removals -- list old->new); cargo xtask test-doubles-guard 29 exit 0 on the real workspace; rg -n 'writable Cargo dependency spec' xtask/src/test_doubles_guard.rs exits 1; every module-doc limit names an existing test; the Cargo-acceptance execution is pasted. REFUTING OBSERVATION: a removed test, the guard going red on the workspace, the sentence surviving, or no executed Cargo evidence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 15,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (full count); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check; cargo metadata in the scratch crate (then rm -r the scratch dir under /private/tmp/hylla-gate/scratch-mv-r1j only). SERIALIZER: xtask standalone -- none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
