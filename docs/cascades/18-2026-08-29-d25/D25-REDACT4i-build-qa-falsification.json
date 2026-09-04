@@ -1,0 +1,37 @@
+{
+  "id": "D25-REDACT4i-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Falsification: is the two-tool harvest oracle still a sample?",
+  "objective": "Attack D25-REDACT4i. Declare the Opus fallback first. Hunt: a two-tool overlay whose tools share a pinned VALUE so cross-keying is invisible; a harvest assertion that reads the lookup side rather than the harvested map; a producer path that is not the production compile path; a capture that is fail-fast or not tied to its diff; an ignored-tier claim resting on a flag that returned nothing; a new universal in a docstring or panic message.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT4i"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "First line declares the fallback; then supported | refuted with assertion messages (not line numbers) and DL-139 severity."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; only cargo command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --no-fail-fast. Never print a credential. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

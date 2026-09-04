@@ -1,0 +1,37 @@
+{
+  "id": "SRC-7-plan-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-falsification: can SRC-7 be satisfied while a value reaches disk or a rival column survives?",
+  "objective": "Attack SRC-7 as a PLAN, round ONE. Declare the Opus fallback first. Hunt: an additive-vs-replacing choice a droplet could pick silently; a PROFILE_COLUMNS consumer the inventory misses (rg the constant and the positional decoder's callers with exit codes); a provenance surfacing that renders a VALUE; a lowering path that reads the environment at persist time rather than spawn time; a blocked_by edge (SRC-4, SRC-5, D25-SRC, D25-R1b, D25-S8-SETTINGS) that does not order the seam it claims.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [
+    "SRC-7"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "First line declares the fallback; then supported | refuted with file:line and DL-139 severity, naming the executable field refuted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. NO cargo commands. Never print a credential. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SRC-7",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

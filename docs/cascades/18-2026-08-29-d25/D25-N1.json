@@ -12,7 +12,8 @@
   "blocked_by": [
     "D25-SEAL",
     "D25-MINT",
-    "D25-A3c"
+    "D25-A3c",
+    "D25-CRED"
   ],
   "paths": [
     "crates/hylla-runtime/src/run.rs",

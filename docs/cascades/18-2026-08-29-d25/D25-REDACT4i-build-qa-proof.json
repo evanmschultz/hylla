@@ -1,0 +1,37 @@
+{
+  "id": "D25-REDACT4i-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Proof: D25-REDACT4i harvests per-tool pins from a two-tool producer overlay",
+  "objective": "Grade D25-REDACT4i (crates/hylla-harness/src/gate.rs). Verify a two-tool overlay is built THROUGH the producer (compile_authority_overlay via producer_overlays), that each tool's pins are asserted under its own key at the HARVEST level, that the ignored-tier statement names --run-ignored=only and six attributed tests, that the builder's two falsifier captures (first-tool-only harvest; keyed by first tool name) are RED with full counts and tied to their mutation diffs, and re-run -p hylla-harness --no-fail-fast (baseline 210) by name.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT4i"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Suite by name; captures graded against their mutation diffs; ignored tier flag accepted; no credential value anywhere; cite panic sites by message."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; only cargo command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --no-fail-fast (and --run-ignored=only to list the six). Verdict first line. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "D25-R3e",
-    "D25-S0"
+    "D25-S0",
+    "D25-CRED",
+    "D25-N"
   ],
   "paths": [
     "crates/hylla-runtime/src/credentials.rs",

@@ -1,0 +1,46 @@
+{
+  "id": "D25-ARGV2",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no comment in hylla-settings claims the schema cannot hold a secret",
+  "objective": "SUCCESSOR TO D25-ARGV (failed split, work kept). The DL-289 narrowing left the universal it removed standing at the test the new module doc cites as its evidence: in crates/hylla-settings/src/harness.rs the no_secret_value_field docstring (near :1085-1086 at HEAD-dirty - RE-DERIVE) says the on-disk schema has no value column, and a comment near :1106 says no harness_profiles column persists a secret. Both are false under DL-289: argv is a persisted TEXT column carrying whatever was declared. The test itself is a six-name column DENYLIST (env, api_key, api_secret, api_key_value, api_token, secret) asserting a universal in its prose - say what it is: a name denylist over column names, never a proof that no column can hold a secret. Apply the falsification lens's replacement text or better: (1) :1085-1086 -> the assertion confirms the sole api_* credential field is a NAME; it is a NAME denylist over column names, never a proof that no column can hold a secret: argv is stored as declared. (2) :1106 -> No column NAMED for a credential exists; argv is out of scope by ruling. Then RANGE over the whole crate for synonyms of the same claim, not just the two cited sites. ALSO in crates/hylla-settings/tests/argv_on_disk.rs, four prose defects from the same lens: the :154 assertion message 'unsplit and unrewritten' overclaims (no fixture element carries whitespace) - say element-for-element; the :105 docstring says 'raw settings.db bytes' while the assertion accepts any of four artifacts - make the sentence match the assertion or narrow the assertion to the main file and say why (journal_mode=delete); :14-15 and :118-119 disagree on whether the sentinel is credential-shaped - delete one; :17-18 is edit narrative ('secret_on_disk.rs is untouched by this file') - delete it. Zero executable production change; zero change to secret_on_disk.rs; comments say why never history; every function or test you name must do what the sentence says (the class that failed D25-A2e). NEVER print or persist a real credential. Report the shell-I/O attachment as refused or ABSENT.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-ARGV-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/tests/argv_on_disk.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE ORACLE, a RANGING reading-falsifier: rg -n -i 'persists a secret|persists a key value|no value column|has no value column|no column[^.]*secret|no column, field, or code path|cannot hold a secret|never holds a (secret|value)' crates/hylla-settings/src crates/hylla-settings/tests exits 1 after the change, except inside a sentence that says the opposite (argv IS stored as declared) - quote every survivor and justify it. REFUTING OBSERVATION: a surviving affirmative universal that the schema or code cannot persist a secret.",
+    "GUARD, may only say NO: hunks in harness.rs are comment lines only (git diff -U0 non-comment filter empty); tests/secret_on_disk.rs byte-unchanged; suite count unchanged at 153; argv_on_disk.rs changes are comments and one assertion MESSAGE string, never an assertion condition.",
+    "GUARD, may only say NO: no touched comment carries a date, round, DL number as narrative, or prior-wording description; the universal-word sweep of the diff is reported even if empty with each survivor's backing named."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast before and after: 153 both times, reconciled by name.",
+    "The ranging rg above BEFORE (exit 0, at least the two cited sites) and AFTER (exit 1 or justified survivors), exit codes on their own lines; cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings and cargo fmt -p hylla-settings -- --check likewise.",
+    "SERIALIZER NAMED: same file as D25-ARGV (blocked behind its proof twin; its falsification twin FAILED and is terminal, so the edge is on the proof twin only) and as D25-S8-SETTINGS (which is blocked behind THIS droplet's twins); does not co-run with any agent running harness/mcp/fe-api/runtime/cli/workflow suites."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

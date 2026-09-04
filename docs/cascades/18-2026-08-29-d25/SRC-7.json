@@ -12,7 +12,9 @@
   "blocked_by": [
     "SRC-4",
     "SRC-5",
-    "D25-SRC"
+    "D25-SRC",
+    "D25-R1b",
+    "D25-S8-SETTINGS"
   ],
   "paths": [
     "crates/hylla-settings/src/harness.rs",

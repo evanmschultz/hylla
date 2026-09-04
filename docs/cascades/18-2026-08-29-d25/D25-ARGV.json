@@ -6,23 +6,28 @@
   "kind": "research",
   "lens": null,
   "title": "rule on the argv persistence boundary against DL-164",
-  "objective": "AN EXISTING GAP BETWEEN A STATED INVARIANT AND ITS ENFORCEMENT, found by a cross-family lens and VERIFIED AT THE BYTES BY THE ORCHESTRATOR. DL-164 reads as a whole-record rule -- a declared env VALUE must be REFUSED, never stored -- and HYLLA.md restates it that way. IN PRACTICE IT IS AN ENV-MAP RULE ONLY. hylla-settings/src/harness.rs serializes the declared argv to JSON and persists it VERBATIM with no content restriction, at both the upsert and the seed paths. The permanent CI lock in tests/secret_on_disk.rs -- which exists specifically to enforce DL-164 and is required never to be ignored -- places its sentinel ONLY in profile.env, and its own argv is an innocuous fixed two-element vector. SO A USER WHO DECLARES A HARNESS ARGV CONTAINING A LITERAL KEY PERSISTS IT IN PLAINTEXT TODAY AND NOTHING FIRES. THIS IS NOT AN EXPLOIT AND MUST NOT BE WRITTEN UP AS ONE: it is the user own secret, in their own local database, by their own declaration. It is a DOCUMENTATION AND ENFORCEMENT-SCOPE defect. THE CONSEQUENCE FOR THE SECRET-SOURCE PLAN IS THE POINT: refusing a command source at the settings layer would NOT make the broader no-value-by-any-route claim true, because ordinary harness argv remains an equivalent route. Any droplet asserting that claim is asserting something false. A SHAPE-BASED ARGV REFUSAL IS PROBABLY THE WRONG ANSWER and must not be assumed: argv legitimately carries model names, paths and flags, and a paste-detector there would break real declarations -- the env-var-name paste-shape refusal has no honest analogue here. RESEARCH THE OPTIONS AND RECOMMEND; DO NOT IMPLEMENT.",
-  "status": "pending",
+  "objective": "RULED BY DL-289, OPTION (a): argv IS STORED AS DECLARED; the DL-164 refusal is an ENV-MAP rule (env map plus mcp_seed env tables), never a whole-record rule. This droplet IMPLEMENTS that ruling with ZERO production behaviour change. THREE EDITS. (1) crates/hylla-settings/src/harness.rs module doc (the SECURITY paragraph near the top of the file - re-derive the lines, do not trust a number) no longer claims that no column, field, or code path persists a key value; it states what the code does: env VALUES and mcp_seed env tables are refused before serialization, naming variables only, while argv is persisted verbatim as the user's own declaration and is never content-screened, because an env value has a designated other home (the environment at spawn) and an argv value does not. (2) The reject_env_values docstring is narrowed the same way and names argv as deliberately outside its scope, with that WHY. (3) ONE NEW on-disk lock in a NEW file crates/hylla-settings/tests/argv_on_disk.rs, modelled on the structure of tests/secret_on_disk.rs but asserting the OPPOSITE boundary: a synthetic sentinel placed in argv round-trips verbatim through the upsert path AND is findable in the raw settings.db bytes, with a positive control. It exists so that a future content scanner over argv reddens a test and the reader finds the ruling. SENTINEL: a synthetic string such as HYLLA_ARGV_SENTINEL_7f3e - NEVER a real credential, never a credential-shaped string that could be mistaken for one. tests/secret_on_disk.rs is BYTE-UNCHANGED; it is the DL-164 enforcement and this droplet may not touch it. COMMENT RULE (HYLLA.md section 8): every touched comment says WHY, never HOW, never history - no date, no round, no DL number as narrative, no description of the prior wording. Report the shell-I/O attachment: refused if received, ABSENT if not.",
+  "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-CRED-PROBE",
+    "D25-SEED-FIX",
+    "D25-SEED-FIX-build-qa-proof",
+    "D25-SEED-FIX-build-qa-falsification"
+  ],
   "paths": [
     "crates/hylla-settings/src/harness.rs",
-    "crates/hylla-settings/tests/secret_on_disk.rs",
-    "docs/MVP_DECISIONS_LOG.md"
+    "crates/hylla-settings/tests/argv_on_disk.rs"
   ],
   "crates": [
     "hylla-settings"
   ],
   "acceptance": [
-    "ORACLE. An EXECUTED demonstration establishing the CURRENT behaviour: a profile whose argv carries a synthetic sentinel is persisted, and the sentinel IS findable in the raw settings.db bytes. Include a POSITIVE CONTROL asserting something that should be on disk is, so the finding cannot rest on a scan that never ran. REFUTING OBSERVATION: a refusal that already fires, which would mean the gap does not exist and this droplet closes as a negative result.",
-    "GUARD, may only say NO: the existing permanent CI lock is NOT modified. It is the DL-164 enforcement and may not be edited to accommodate this finding. REFUTING OBSERVATION: any edit to that test file.",
-    "GUARD, may only say NO: no exploit framing, no attack narrative, and no real credential anywhere in the output. This is a scope-of-enforcement question about a local-first application storing the user own declaration. REFUTING OBSERVATION: adversarial framing, or a real key in any artifact.",
-    "DELIVERABLE, and it is a RECOMMENDATION rather than a change: state the options with their costs. At minimum -- correct the DL-164 wording and HYLLA.md to say ENV MAP rather than implying whole-record coverage; widen the CI lock to place a sentinel in argv and ASSERT THE CURRENT BEHAVIOUR HONESTLY so the boundary is locked wherever it is drawn; or add an operator-facing warning at the declaration surface. Say which you recommend and why. REFUTING OBSERVATION: a recommendation with no stated cost."
+    "THE ORACLE, one named test in the NEW file crates/hylla-settings/tests/argv_on_disk.rs: a profile whose argv carries a synthetic sentinel element (never a real or credential-shaped value) is upserted Ok, the profile read back carries the IDENTICAL argv vector, and the raw settings.db file bytes CONTAIN the sentinel. A positive control asserts something known to be on disk is found by the same byte search, so the finding cannot rest on a scan that never ran. REFUTING OBSERVATION: the upsert refuses, the vector differs, or the sentinel is absent from the bytes.",
+    "GUARD, may only say NO: crates/hylla-settings/tests/secret_on_disk.rs is BYTE-UNCHANGED. It is the DL-164 enforcement. REFUTING OBSERVATION: any hunk in that file.",
+    "GUARD, may only say NO: no executable production line changes. Every hunk in crates/hylla-settings/src/harness.rs touches only doc-comment lines. REFUTING OBSERVATION: a hunk touching a non-comment line.",
+    "GUARD, may only say NO: no docstring under crates/hylla-settings/src claims that no column, field, or code path persists a key value, and the reject_env_values docstring names argv as deliberately outside its scope with the WHY (an env value has a designated other home, an argv value does not). REFUTING OBSERVATION: rg -n 'persists a key value|no column, field, or code path' crates/hylla-settings/src exits 0.",
+    "GUARD, may only say NO: every touched comment says WHY, never history. REFUTING OBSERVATION: a date, a round, a DL number as narrative, or a description of prior wording in any touched comment."
   ],
   "context_blocks": [],
   "sizing": {
@@ -32,9 +37,11 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings for a baseline. Report SELECTED names -- test() is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass.",
-    "Search the raw settings.db bytes with rg, NEVER grep -- grep here is ugrep and rejects --no-ignore, so a suppressed search prints nothing and reads exactly like a clean zero-hit result.",
-    "READ-ONLY on production code. This droplet RECOMMENDS; it does not implement. Leave the worktree byte-identical and say so."
+    "BASELINE, then AFTER: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast. Report N/TOTAL both times; AFTER must be BASELINE plus exactly the new test(s).",
+    "FALSIFIER, RUN IT AND OBSERVE RED, MUTATING PRODUCTION NOT THE TEST: in reject_env_values, add a branch refusing any profile whose argv contains an element starting with --api-key= (the exact shape DL-289 forbids). OBSERVING ASSERTION: the new test's upsert-Ok assertion. STAYS GREEN: everything else, including secret_on_disk. Run with --no-fail-fast and report the FULL count. REVERT and re-run green.",
+    "Byte search uses rg over the settings.db path, NEVER grep (ugrep rejects --no-ignore silently); include exit codes.",
+    "SERIALIZER, NAMED: -p hylla-settings is the narrowest command. hylla-settings is in the normal-dep closure of hylla-cli, hylla-fe-api, hylla-harness, hylla-mcp, hylla-runtime and hylla-workflow; no agent runs any of those suites while this droplet is in flight, and no builder mutates hylla-config (settings' only hylla dep) concurrently.",
+    "cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings and cargo fmt -p hylla-settings -- --check, each exit status on its own line."
   ],
   "unknowns": [],
   "seams": [],
@@ -46,7 +53,19 @@
       "ts": "2026-09-03T02:53:27Z",
       "author": "orchestrator",
       "body": "INDEPENDENT CROSS-FAMILY CONFIRMATION, 2026-09-02. A Sol falsification lens run against HS-4 (a different droplet, in a different cascade) REFUTED it on exactly this gap, reaching the finding by its own route and grading HEAD 3b6595117e385f867c6a7d611d195cc05dfae269 rather than the dirty working tree. It re-derived the coordinates: argv is JSON-serialized and stored VERBATIM at harness.rs:165 and :266, written through the parameter vectors at :174-190 and :267-283. BOTH preflights DO run first (:163-164 and :264-265) -- so this is not a missing call, it is a SCOPE gap: reject_env_values explicitly ignores argv via an argv: _ binding at :345-358, and reject_non_name_key_var examines ONLY api_key_env_var and name at :427-438. IT ALSO SUPPLIED THE FULL TWELVE-FIELD PERSISTENCE TABLE, which widens this droplet beyond argv alone and should be read before scoping the fix. Fields STORED and inspected by NEITHER preflight: argv (JSON, verbatim), cwd (nullable text), config_dir (text), api_base_url (nullable text), and name (stored as text; used only for error labelling and never screened). Fields adequately handled: env (not stored at all, non-empty key set rejected), mcp_seed (recursively inspected for members named env), output_mode and api_auth_mode (fixed enum discriminants, not arbitrary text), timeout_ms (integer, only checked for zero), updated_at (caller value ignored, current timestamp stored), api_key_env_var (separate canonical-name validation). Column set at harness.rs:300-322; struct is TWELVE fields at :103-130. ALSO CONFIRMED, and it bounds what a fix must preserve: reject_env_values destructures all twelve WITHOUT a rest pattern at :345-358, so adding a thirteenth field is a compile error -- that construction is sound and must be kept; it simply cannot remedy the deliberate argv: _ omission. Raw verdict retained at docs/evidence/HS4_SOL_FALSIFICATION.txt. THIS DROPLET ORIGINAL FRAMING STANDS AND IS ENDORSED: a documentation and enforcement-scope defect, not an exploit, and a shape-based argv refusal is still probably the wrong answer."
+    },
+    {
+      "ts": "2026-09-03T23:59:55Z",
+      "author": "orchestrator",
+      "body": "BUILDER RETURNED (orchestrator-audited stream .claude/agent-audits/agent-adf89b54d145691db.toon, 28 calls: edits only harness.rs doc lines and the new tests/argv_on_disk.rs; cargo only -p hylla-settings; git read-only). ORCHESTRATOR BYTE-CHECK: git diff -U0 on harness.rs filtered to non-comment changed lines returns NOTHING (rc 1) - every hunk is //! or ///; tests/secret_on_disk.rs has no diff and is absent from git status. SHIPPED: module SECURITY paragraph and reject_env_values docstring narrowed to what the code does (env map and mcp_seed env tables refused naming variables only; argv persisted verbatim, never content-screened, because an env value has a designated other home and an argv value does not); the stale history clauses (schema v10 / D2-alpha / DL-164 narrative) DELETED rather than reworded. New tests/argv_on_disk.rs: one tokio test argv_sentinel_round_trips_and_reaches_disk_verbatim modelled on secret_on_disk.rs (unconditional four-artifact scan, positive control = a non-secret api_base_url on the same row), sentinel HYLLA_ARGV_SENTINEL_7f3e-{nanos} carried as --api-key={sentinel} so the named falsifier can grip it. Counts: 152/152 baseline -> 153/153 after (--no-fail-fast). FALSIFIER (production: reject_env_values gains an argv --api-key= prefix refusal): 153 run, 152 passed, 1 failed - only the new upsert-Ok assertion (argv_on_disk.rs:145), both secret_on_disk tests GREEN; reverted, 153/153. rg 'persists a key value|no column, field, or code path' crates/hylla-settings/src exit 1. clippy -D warnings exit 0 (re-taken unpiped after a first piped capture was discarded); fmt --check exit 0. Universal sweep non-empty, each survivor tied to a fixture or destructure by the builder; twins re-derive. Shell-I/O attachment RECEIVED (auto-mode header) and REFUSED. Twins dispatched; outcome is the orchestrator's after both land."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "split - proof supported (2 INFO), falsification refuted (1 MAJOR, 5 MINOR); one lens refuting is the verdict. Work KEPT: both narrowed docstrings, the deleted history clauses, and tests/argv_on_disk.rs stand. Repaired by D25-ARGV2.",
+    "evidence": [
+      "kept: crates/hylla-settings/src/harness.rs module doc + reject_env_values docstring narrowed; crates/hylla-settings/tests/argv_on_disk.rs locks argv-as-declared on disk; 153/153",
+      "carried to D25-ARGV2: the no_secret_value_field docstrings at harness.rs:1085-1086 and :1106 still assert the whole-record universal; four MINOR prose items in argv_on_disk.rs"
+    ],
+    "ts": "2026-09-04T00:08:15Z"
+  }
 }

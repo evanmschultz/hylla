@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT4f",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -9,7 +9,9 @@
   "objective": "THE FIXTURE FIX WAS HALF RIGHT AND BOTH TWINS ARE CORRECT ABOUT DIFFERENT HALVES. The previous round added a DECOY authority arg so the pin map holds more than one entry, and its proof twin verified the decoy is NECESSARY -- without it the values().any() falsifier stays green. Keep that. But the falsification twin found the decoy is INSUFFICIENT for the property it was added to lock: it is pinned to THE SAME CONSTANT THE CANDIDATE CARRIES, so within the authority-arg axis the decoy value and this arg value are THE SAME BYTES, and an admission keyed by (arg, value) is indistinguishable from one keyed by value-anywhere-in-this-tool. Quantified: the two-entry condition holds in only 51 of 128 cells, and the declared leg reaches it in 3 of 64. A fixture that expresses the violation only sometimes locks only sometimes. THE COUNTEREXAMPLE THE MATRIX CANNOT SEE, and it has a real credential consequence: reduce admits to require contains_key(arg) AND values().any(w == value). An overlay pinning artifact_id to a scope string and branch to main then ADMITS a record presenting branch pinned to that artifact_id string, which HEAD refuses, and the value is written verbatim to mint.json. That is precisely the property the seam claims to hold. THE REPAIR IS SMALL AND NAMED: give the decoy its OWN distinct constant, and add a third assertion in the loop presenting the DECOY value on arg and asserting it is refused. AND RESTATE THE UNFIXABLE CLAIM, WHICH IS OVER-STRONG. The pragmatic half survives -- there is no clean lock for an exhaustive-but-unexercised match arm. The absolute half is FALSE: a source-text arm count via include_str! of this file is legal and NON-CIRCULAR, because it reads SYNTAX rather than the function semantics and so is not reading its answer off the thing it checks; and separately the drift class can be DELETED by deriving the expectation structurally with matches! and demoting the tag to a Debug label, which removes the parallel inventory entirely. Note carefully that the DOCSTRING is accurate and is NOT the defect -- the over-claim lived in the report and in my node framing. Restate it as: no lock exists that does not assert on source text or delete the tag machinery. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
   ],

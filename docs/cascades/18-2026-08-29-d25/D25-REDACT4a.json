@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT4a",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -9,7 +9,9 @@
   "objective": "HIGHEST-SEVERITY HALF OF THE REDACT3 REFUTATION, AND THE ORDERING DEFECT IS THE PART TO INTERNALISE. The categorical any-text refusal has exactly ONE exemption, justified by a named verification step. TWO THINGS ARE WRONG. It keys on the ARGUMENT NAME ALONE, so the bound is a string comparison rather than a property. And the verification it cites iterates only the expected tools AND RUNS AFTER persist_mint - the write happens first. A JUSTIFICATION THAT EXECUTES AFTER THE THING IT JUSTIFIES IS NOT A JUSTIFICATION, and this is invisible from either site alone; it is only visible by following the call sequence, which is why two rounds of review missed it. FIX THE ORDERING OR DROP THE EXEMPTION. Those are the honest options and you must state which you took. If the verification genuinely bounds the exemption, it must run BEFORE the persist and must cover the values the exemption admits - not only the expected tools. If it cannot be moved, the exemption is unjustified and the value must be refused like every other text-bearing site; a categorical rule with an unjustified carve-out is not categorical. DO NOT re-justify the exemption with a second argument in prose - this seam has already produced one justification that did not survive following the call sequence. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
   ],

@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT4d",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -9,7 +9,9 @@
   "objective": "BOTH QA TWINS LANDED ON THE SAME SEAM FROM OPPOSITE DIRECTIONS, AND THE COINCIDENCE IS THE FINDING. The proof twin refuted the docstring at gate.rs:317 - Constructible only from the intended overlay - because a PARAMETER FORCES A VALUE TO EXIST, NOT TO BE CORRECT OR CURRENT; from_overlay takes any and Policy is literal-constructible in-crate, so an arbitrary hand-built Policy mints an admission for arbitrary triples. Independently the falsification twin found that the two bounds narrowing that admitted domain - the ArgPolicy::Default exclusion and the is_string guard - have NO REGRESSION LOCK AT ALL: its mutations M4 (widen the bind to also accept ArgPolicy::Default) and M5 (delete the is_string conjunct) BOTH STAY GREEN at 206/206. So the sentence claims a bound, and the bound is exactly what nothing tests. THAT IS THE PATTERN TO FIX, NOT TWO SEPARATE TYPOS: a docstring is not a bound, a test is. Land the lock FIRST, then let the sentence say only what the lock holds. Do not write a second prose justification - this seam has already produced two that did not survive following the call sequence. The honest form of the claim is narrow and checkable: the exemption admits only a string-valued pinned authority argument, and here is the exhaustive test that says so. ALSO: AuthorityAdmission is absent from the flat pub use gate list at lib.rs:37-42 while persist_mint is re-exported there, so a consumer cannot name the newly REQUIRED parameter type without reaching into the gate module. That is housekeeping riding along, NOT a second oracle. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs",
     "crates/hylla-harness/src/lib.rs"

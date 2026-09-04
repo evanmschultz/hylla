@@ -1,15 +1,19 @@
 {
   "id": "D25-REDACT4i",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
   "title": "every fixture overlay declares one tool so the tool loop is unexercised",
   "objective": "A PRODUCTION MUTATION ON A CREDENTIAL GUARD PASSES THE WHOLE SUITE. MEASURED: reducing the harvest loop to take only the FIRST tool runs GREEN at 210 of 210 with no-fail-fast. A second route to the same gap is predicted GREEN: keying the harvested entry by the first tool name rather than the actual tool. THE CAUSE IS THAT EVERY FIXTURE OVERLAY DECLARES EXACTLY ONE TOOL, so the loop over tools has never been exercised even though the cross-tool ASSERTION added last round is real. That assertion varies the tool at the ADMITS side; nothing varies it at the HARVEST side. Build an overlay carrying TWO tools with different pinned values through the producer, and assert that each tool pins are harvested under its OWN key -- a value pinned for one tool must never be admitted on another, at the harvest level and not only at the lookup level. RESTORE AN ACCURATE STATEMENT ABOUT THE IGNORED TIER. This round reported the six skips as filter skips with an ignored-only listing of zero; the correct flag lists SIX, all ignore-attributed and env-gated on a harness variable, in the isolation and spawner live-binary suites. THE EARLIER CHARACTERISATION WAS RIGHT AND MUST BE RESTORED WHEREVER THIS ROUND WEAKENED IT. Note the mechanism, because it is a known class here: a WRONG FLAG RETURNED NOTHING and that was read as a clean zero, indistinguishable in appearance from a real empty result. Any absence claim resting on a flag must show the flag was ACCEPTED. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL",
+    "D25-REDACT2a-b-build-qa-proof",
+    "D25-REDACT2a-b-build-qa-falsification"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
   ],
@@ -39,6 +43,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T23:59:55Z",
+      "author": "orchestrator",
+      "body": "DISPATCHED UNDER DL-287 notwithstanding the unmet D25-SEAL edge (authority override, edge kept). Serializer named: sole mutator of hylla-harness this wave; D25-S8-GATE (same file) and D25-REDACT2b (same crate suite) and D25-P1B (runtime compiles harness) are held until this droplet and its twins land."
+    },
+    {
+      "ts": "2026-09-04T00:11:17Z",
+      "author": "orchestrator",
+      "body": "BUILDER RETURNED (audited stream: edits only gate.rs, writes only to the session scratchpad, cargo only -p hylla-harness, one denied cd+redirect shape re-done via Write). Hunk @@ -1692,0 +1693,116 @@ inside mod tests (cfg(test) at :1175) - zero production bytes. 210 -> 211 by name (each_tools_pins_are_harvested_under_its_own_tool); leaky count zero, stated. multi_tool_overlay unions two producer emissions (scope_snap(5) Full -> hylla_search; scope_other(9) Pair -> hylla_graph_edit) - every ToolPolicy producer-emitted; the two scopes pin a COMMON arg to DIFFERENT values so cross-tool refusal cannot rest on an absent arg. FALSIFIER ONE (take(1) in from_overlay): 211 run 210 passed 1 failed, panic 'hylla_search declared a pin on artifact_id that the harvest dropped'. FALSIFIER TWO (key by overlay.tools.keys().next()): 211/210/1, panic 'hylla_graph_edit declared a pin on artifact_id that the harvest dropped'. Both captures open with the git diff -U0 of the mutation; promoted to docs/evidence/D25_REDACT4I_{BASELINE,FALSIFIER_ONE_TAKE1,FALSIFIER_TWO_FIRST_KEY,IGNORED_TIER}.txt. Ignored tier: --run-ignored=only accepted, SIX listed (isolation_live x5, workflow_spawner_live_binary x1), all #[ignore] env-gated on HYLLA_TEST_HARNESS; control: --ignored=only rejected exit 2 on stderr. clippy 0, fmt 0, nextest 0. Universal sweep eight sites, each ranged over overlay.tools or a stated range. Attachment PRESENT (auto-mode, context7 MCP-instructions block) and REFUSED. Twins dispatched; outcome is the orchestrator's."
+    }
+  ],
   "outcome": null
 }

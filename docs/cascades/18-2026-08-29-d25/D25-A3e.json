@@ -11,7 +11,10 @@
   "risky": false,
   "blocked_by": [
     "D25-A3d",
-    "D25-A3j"
+    "D25-A3j",
+    "D25-A2d",
+    "D25-A2d-build-qa-proof",
+    "D25-A2d-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"

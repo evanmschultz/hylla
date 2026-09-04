@@ -1,0 +1,46 @@
+{
+  "id": "D25-S8-SETTINGS",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "harness.rs carries no decision history in its remaining comments",
+  "objective": "SECTION-8 SWEEP OF ONE FILE, found by the D25-ARGV proof lens after D25-ARGV deleted the module-doc history clauses and left the file internally inconsistent. crates/hylla-settings/src/harness.rs still carries decision history at two sites (RE-DERIVE; numbers are hints): the PROFILE_COLUMNS docstring near :302-305 ('schema v10 dropped it ... The read side moved first (d3.6, while v9 still carried legacy plaintext values)') and a test comment near :1118-1121 ('D2-alpha d3.12, sol S9 ... this test was vacuous'). HYLLA.md section 8 bans dated provenance, round names, DL or unit ids as narrative and prior-version descriptions in any comment, because Hylla ingests this repo and a history-laden comment poisons the summary it feeds. Rewrite each to state only the present WHY, or delete it where the code already carries the justification. Range the whole file, not just the two cited sites: the oracle is a scan, so a third site the lens did not cite is in scope. Zero executable change. Report the shell-I/O attachment as refused or ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-ARGV2-build-qa-proof",
+    "D25-ARGV2-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE ORACLE, a reading-falsifier: rg -n -i 'DL-[0-9]|20[0-9]{2}-[0-9]{2}|\\bround [0-9]|D2-|d3\\.[0-9]|schema v[0-9]|formerly|previously|no longer|was vacuous|stopgap|sol S[0-9]' crates/hylla-settings/src/harness.rs exits 1 after the change (report the exit code); before the change it exits 0 at the two cited sites at minimum. REFUTING OBSERVATION: exit 0 on any surviving hit that is narrative rather than a present-tense why.",
+    "GUARD, may only say NO: every hunk is a comment line; git diff -U0 filtered to non-comment changed lines is empty; the suite count is unchanged.",
+    "GUARD, may only say NO: no rewritten sentence introduces a new factual universal about the code without a fixture or destructure behind it (the class D25-ARGV's lenses swept); sweep reported even if empty."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast before and after, identical counts (153 at minting), reconciled by name.",
+    "The two rg commands with exit codes, before and after; cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings and cargo fmt -p hylla-settings -- --check, exit codes on their own lines.",
+    "SERIALIZER NAMED: same file as D25-ARGV, hence blocked behind its falsification twin; same crate suite as D25-R1/D25-R2/D25-R1b, which are ordered among themselves - this droplet does not co-run with any of them, nor with any agent running harness/mcp/fe-api/runtime/cli/workflow suites, which compile hylla-settings."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

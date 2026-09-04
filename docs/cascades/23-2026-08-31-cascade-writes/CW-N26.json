@@ -41,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T23:52:30Z",
+      "author": "orchestrator",
+      "body": "DL-288 (dev-ruled 2026-09-03): QUEUED AS A DOGFOOD EXHIBIT beside the ${var@P} sibling; NOT dispatchable as a fix. Audit-stream answer to the developer's question 'have agents violated the git rule?': NO. The only execution of this bypass is .claude/agent-audits/agent-abab35efddb35010e.toon, the CW-N20 build-QA falsification lens whose task was to attack the hook; it ran git apply --check /dev/null (applies nothing) through the case-arm form after two denied controls. No subagent has mutated git through any spelling; the orchestrator's post-dispatch git status/git log compare has never shown one. HYLLA.md section 6 no longer claims subagent_gate.py fails closed; the boundary is the section 5 tool-call audit plus the effect-level git compare. This node stays pending until Hylla itself runs the cascade, where the hook does not exist and audit.db is the ground truth - the exhibit is that Hylla surfaces this class of finding."
+    }
+  ],
   "outcome": null
 }

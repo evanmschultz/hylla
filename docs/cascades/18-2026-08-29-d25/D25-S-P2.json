@@ -9,7 +9,9 @@
   "objective": "DL-246 declares that summary and concept generation run on the harness's OWN subscription session (AuthMode::Subscription, crates/hylla-harness/src/profile.rs:58-65), NEVER an API key. UNVERIFIED AND LOAD-BEARING: whether a Claude Code agent spawned into an ISOLATED RunDir -- its own config_seed, own settings, own MCP config -- still RESOLVES that subscription auth. Claude Code credentials live OUTSIDE a seeded config dir, so a clean isolated profile may present an unauthenticated session. Universal agent isolation is REQUIRED (SPEC 1.1.30, 14.1), not optional, so if the two are irreconcilable that is a DESIGN FORK for the developer -- it is NOT resolved by quietly reintroducing an API key, which DL-246 explicitly forbids. ZERO production LOC: the whole product is preserved raw evidence. ACCEPT-VS-CONTROL IS MANDATORY per HYLLA.md section 12: a capability-presence claim needs a control arm showing the method detects success when it is there. --help is not a sufficient oracle.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-REDACT"
+  ],
   "paths": [
     "crates/hylla-harness/src/adapters/claude.rs",
     "crates/hylla-harness/src/spawn.rs",

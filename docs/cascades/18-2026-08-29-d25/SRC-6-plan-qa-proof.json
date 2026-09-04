@@ -1,0 +1,37 @@
+{
+  "id": "SRC-6-plan-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-proof: SRC-6's provider-side chain migration is grounded and decomposable",
+  "objective": "Grade the SRC-6 segment (provider single-NAME key declaration to a CHAIN: crates/hylla-config/src/providers.rs ProviderConfig, crates/hylla-ingest/src/content_runtime.rs second secret consumer, default TOML fixtures, devserver, hylla-test-support fixtures) as a PLAN, round ONE. Byte-verify every cited path and symbol; confirm the hard-break recommendation's premise (the config layer flattens arrays as atomic leaves so an env override of the array key fails loud) at hylla-config's bytes; confirm the segment names the seams it will split into and that each is a distinct oracle; re-derive sizing via node.py sizing.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [
+    "SRC-6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Coordinates resolve; the atomic-leaf premise is verified or refuted at bytes; the seam list is complete for every consumer named; sizing appended."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. NO cargo commands. Verdict first line. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SRC-6",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

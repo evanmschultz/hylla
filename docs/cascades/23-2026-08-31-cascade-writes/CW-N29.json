@@ -1,0 +1,40 @@
+{
+  "id": "CW-N29",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW-N",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the audit digest's git-mutation flag breaks words on shell metacharacters",
+  "objective": "FOUND BY A DOC-QA LENS GRADING DL-288 AND VERIFIED AT THE BYTES: .claude/hooks/agent_audit.py git_mutates (near :95-118 - RE-DERIVE) splits the command on whitespace and requires a token equal to git or ending in /git, so the two EXECUTED gate bypasses - 'case x in x)git apply --check /dev/null;; esac' and 'if true;then(git apply --check /dev/null);fi', both in .claude/agent-audits/agent-abab35efddb35010e.toon rows 23-24 - carry NO git_mut flag and the stream's git_mutations table lists only the two spaced controls. The audit is a BOUNDARY (HYLLA.md section 6, DL-288) where the gate is not, so this flag must range over shell word boundaries rather than whitespace. Make the tokenizer break on whitespace AND the shell metacharacters ; ( ) | & < > and newline before matching git, and add the two executed spellings plus the spaced control as fixtures so the digest flags all three. Do NOT touch subagent_gate.py (queued, DL-288). Also state, in the module doc, the 77-character command truncation near :169-170 as a declared limit of the DIGEST, not of the calls rows. ONE SERIALIZER, NAMED: this hook EXECUTES on every agent completion (PostToolUse), so it is edited only on a quiesced tree with no agent in flight - the orchestrator dispatches it alone. Report the shell-I/O attachment as refused or ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/agent_audit.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: a fixture test in the hook's own test surface feeds the three command strings and asserts git_mut is set for all three; reverting the tokenizer to whitespace-only reddens it on exactly the two glued forms.",
+    "GUARD, may only say NO: no existing fixture changes verdict (a spaced non-git command stays unflagged; the existing controls stay flagged).",
+    "GUARD: subagent_gate.py is byte-unchanged; the module doc names the 77-char digest truncation as a limit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 15,
+    "test_loc": 25,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "Run the hook's test surface (locate it: rg -n 'def test_|unittest|pytest' .claude/hooks/ and tests under .claude/) before and after; FALSIFIER run and observed RED: whitespace-only tokenizer, full output captured, reverted.",
+    "SERIALIZER: quiesced tree only - no agent may be in flight while this file is edited, because the PostToolUse hook executes it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

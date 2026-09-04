@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT2a-b",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -9,7 +9,9 @@
   "objective": "SUBTRACTION OR CONSTRUCTION - NOT A THIRD FIELD ACCESS. THE CODE SHIPPED BY D25-REDACT2a IS CORRECT AND STAYS: a resolved credential can no longer reach the persisted mint file, the refusal runs before the file exists, it names variables and never values, and both falsifiers executed RED. Do not revert any of it. WHAT IS FALSE IS THE CLAIM ABOUT IT. upstream_legs indexes NAMED FIELDS into a fixed two-element array, so a third leg compiles clean and is silently unguarded - both QA lenses established this independently and the proof lens said plainly there is NO MECHANISM. Meanwhile the docstring asserts it covers EVERY upstream leg a persisted record serializes. That is the false-guarantee class landing on a credential guard, which is the worst place for it. YOU HAVE TWO HONEST OPTIONS AND MUST STATE WHICH YOU TOOK. OPTION A, CONSTRUCTION: destructure the mint record EXHAUSTIVELY with NO REST PATTERN when collecting the legs, so a field added to it FAILS TO COMPILE here until someone decides whether it can carry a credential. Note what this buys and costs, and say so: the record is an UPSTREAM type from a pinned lagom-core, so a version bump that adds a field would break this build LOUDLY. For a credential guard that is the correct trade and it is the same mechanism hylla-settings already uses successfully in reject_env_values. OPTION B, HONESTY: keep the field access and DELETE the completeness claim, stating that the two legs are hand-enumerated and that a leg added upstream is silently unguarded until added here. Option A is preferred because it is the tier this project prefers - make the bad state inexpressible rather than detected - but B is acceptable and truthful. WHAT IS NOT ACCEPTABLE is adding a third named field access and keeping the word every: that is the same defect with a larger constant. ALSO FIX A REAL FAKE-ORACLE RISK the proof lens found: the tests hardcode the mint filename as a literal rather than using the existing constant, and combined with an unwrap-or-default this means a path RENAME would make the absence assertion pass VACUOUSLY - the file would simply not be found and the test would report success. Use the constant. STATE AS A RESIDUAL, DO NOT CLOSE IT: the record also carries a FREE-FORM value field written verbatim by the same serialization call and NOT inspected by this guard. That is a broader credential surface than this seam covers - no credential on disk is a wider claim than no ENV VALUE on disk - and it needs its own droplet rather than a widening of this one. Name it so it is not lost. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never. RE-DERIVE EVERY COORDINATE - I ran cargo fmt after the previous builder, so all reported line numbers are void.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
   ],

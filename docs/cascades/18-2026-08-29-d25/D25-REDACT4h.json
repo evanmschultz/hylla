@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT4h",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -9,7 +9,9 @@
   "objective": "THE FIXTURE MODELS AN ASSUMED CONTRACT RATHER THAN THE PRODUCER OUTPUT, AND THAT IS A DIFFERENT DEFECT FROM A COVERAGE COUNT. The ranging oracle enumerates pin CARDINALITIES one, a single-source vector, and three, all of AUTHORITY_REQUIRED. The real producer compile_authority_overlay emits exactly TWO: three for the Full shape, and TWO for the Pair shape where pinned_tool_policy inserts artifact_id and branch only. So cardinality one is UNEMITTABLE -- the producer classifies it Partial and returns a typed error -- and cardinality TWO, which is the ONLY production multi-pin shape and the EXACT shape the second-axis rationale describes as where a fallback misbehaves because the target argument is ABSENT, IS MISSING FROM THE AXIS. Producer fixtures already exist one call away, pair_base and pair_upstream, and ZERO of the seven from_overlay call sites feeds a Pair-shaped compiled overlay. MEASURED BY THE ORCHESTRATOR: a lookup fallback gated on a two-entry pin map runs GREEN at 208 of 208, because no fixture in the suite ever presents that cardinality where the exact argument misses. Under a Pair overlay it admits one authority argument value on another and the value reaches the persisted record verbatim. DRIVE THE ORACLE FROM THE PRODUCER: build the overlays through the compile path or its existing Pair and Full fixtures, so the axis is what the system can actually emit rather than what the test author imagined. TWO MORE CONJUNCTS ARE UNDISCRIMINATED AND EACH NEEDS ITS OWN RED. The cross-TOOL conjunct has no discriminating test and its only control is CONFOUNDED: the second tool carries a different placeholder AND a different value, so wrong-tool and wrong-value vary together and value inequality alone satisfies the assertion. Mint the second tool with the value the FIRST tool actually pinned, and hunt THAT needle in the persisted bytes. And the harvest side is unfired: no test DECLARES a default-shaped policy on an authority argument and PRESENTS a pinned one, so the declared side has no oracle at all while the presented side is covered. TWO DOCSTRING REPAIRS, GUARDS NOT ORACLES. The sentence saying what BOUNDS the exemption is the pin-only destructure and NEVER the tag list is FALSE for the value axis the preceding sentence names -- a numeric pin PASSES the destructure and is refused instead by the string check plus value equality, so the exclusive never names one of two bounds and stops the search for the other. And the target split is imprecise twice: the matrix lives in a test module inside the LIB target under cfg(test), not a distinct test target, and the lib-side arm forcing for a new policy arm is free_form_text_sites, not the value-only matcher named. NEVER print, echo or persist a real credential value; synthetic placeholders only, key NAMES safe, VALUES never.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
   ],

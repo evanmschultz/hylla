@@ -10,7 +10,8 @@
   "status": "failed",
   "risky": true,
   "blocked_by": [
-    "D25-REDACT-build-qa-proof"
+    "D25-REDACT-build-qa-proof",
+    "D25-REDACT"
   ],
   "paths": [
     "crates/hylla-harness/src/profile.rs",

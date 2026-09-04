@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT3",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,

@@ -1,7 +1,7 @@
 {
   "id": "D25-SEED-build-qa-proof",
   "cascade": "D25",
-  "parent": "D25-SEED",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

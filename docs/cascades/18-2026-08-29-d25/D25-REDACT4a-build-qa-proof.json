@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT4a-build-qa-proof",
   "cascade": "d25",
-  "parent": null,
+  "parent": "D25-REDACT",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

@@ -9,7 +9,9 @@
   "objective": "REPORTED BY THE D25-SEED-FIX BUILDER, WHICH CORRECTLY DECLINED TO EDIT THEM because both sit OUTSIDE its declared paths. It supplied replacement text; RE-DERIVE rather than pasting it. D25-SEED-FIX widened the env-value refusal to cover every persisted env-bearing field including the mcp_seed column, so two docstrings elsewhere are now out of step. FIRST, ON A SHIPPED TAURI SURFACE: the harness-upsert command doc says no secret VALUE is ever accepted and parenthesises that the wire carries only the key env-var NAME. The first clause is NOW TRUE, because the widened refusal enforces it downstream -- before that change it was FALSE. The parenthetical remains LOOSE: the wire does carry a seed, it just may not carry a value declared inside one. SECOND, THE ERROR VARIANT DOC in hylla-settings opens by saying a caller tried to persist a profile carrying a non-empty env. That is now INCOMPLETE, since the same variant also fires for an env table nested in the seed. NEITHER IS A FALSE GUARANTEE OF THE DANGEROUS KIND -- neither claims protection that does not exist -- but a doc that understates what a refusal covers invites a reader to believe a route is unguarded and to add a second, rival check. Precision here is what stops that.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "app/src-tauri/src/settings_cmds.rs",
     "crates/hylla-settings/src/error.rs"

@@ -24,7 +24,13 @@
     "D25-S-plan-qa-falsification-r7",
     "D25-R3P-plan-qa-falsification-r2",
     "D25-R3P-plan-qa-proof",
-    "D25-SRC-plan-qa-proof-r2"
+    "D25-SRC-plan-qa-proof-r2",
+    "D25-ASM-plan-qa-proof",
+    "D25-ASM-plan-qa-falsification",
+    "SRC-6-plan-qa-proof",
+    "SRC-6-plan-qa-falsification",
+    "SRC-7-plan-qa-proof",
+    "SRC-7-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],
@@ -66,6 +72,11 @@
       "ts": "2026-09-03T10:20:00Z",
       "author": "orchestrator",
       "body": "MEASURED, NOT ESTIMATED: THIS IS THE ONLY DEAD BLOCKER EDGE IN CASCADE 18 THAT ACTUALLY BLOCKS ANYTHING. A sweep over every node in this directory found THIRTEEN edges pointing at a failed or blocked target. TWELVE of them sit on nodes that are ALREADY TERMINAL - A3f, A3g, A3h and A3i and their twins, plus S2, S3 and R3h - so the edge is moot: the node either already ran or is itself failed, and nothing is waiting on it. check_nodes.py reports all thirteen identically as this node can never start, which means the ONE real item is buried twelve-to-one in historical noise. I had earlier read that output as several actionable dead edges; it is one, and it is this one. THE REAL ONE: D25-SEAL is pending and blocked_by D25-plan-qa-falsification-r7, which is FAILED and terminal. The seal cannot open. WHY I HAVE NOT CLEARED IT WITH A rerun, WHICH IS THE NORMAL FIX: a rerun against an UNREPAIRED target buys another refutation, and I proved that to myself this session on a different node - I reran D25-REDACT-build-qa-falsification against an untouched target and got exactly the refutation its predecessor had already given, plus three new findings. Useful, but not what a rerun is for. r7 refuted with eight BLOCKING items and this is ROUND SEVEN against a DL-237 cap of TWO. AND R7 IS ITSELF PARTLY STALE, WHICH I ESTABLISHED BY DISPATCHING A PLANNER RATHER THAN BY TRUSTING EITHER SIDE: of the four seams r7 called unowned, TWO were already repaired before r7 ran, one is owned by D25-R3g, and one was closed by an orchestrator ruling whose only defect was that D25-S0 still carried a null outcome - which I have since landed. So the honest state is that r7 overstates and the plan is in better shape than a naive reading of it suggests, but it has still never PASSED. THIS IS A DEVELOPER DECISION AND I HAVE FLAGGED IT AS ONE RATHER THAN QUIETLY MINTING AN EIGHTH ROUND: continue past the DL-237 cap, or stop cascade 18 and re-plan it. The remaining live scheduling debt is separate and larger - 123 same-file pairs where BOTH endpoints are still pending and no blocker orders them - and that is the substantive reason the seal should not open as-is, independent of the round count."
+    },
+    {
+      "ts": "2026-09-03T23:52:30Z",
+      "author": "orchestrator",
+      "body": "DL-287 (dev-ruled 2026-09-03) APPLIES DL-265's EXIT TO THIS CASCADE. Builders dispatch on cascade 18 on EVERY lane notwithstanding this unmet seal, subject to their other blocked_by edges. THIS NODE KEEPS EVERY EDGE AND STAYS pending BY DESIGN: the override is authority, not topology, and the RED it leaves is the honest signal that builders ran past an unmet seal (DL-280). NO plan-QA rerun is authorized on any twin listed here. The mechanical half of the seal was run at HEAD efe7d255: check_nodes.py reports 370 problems, all record-hygiene (planners lacking their first plan-QA twins: D25-ASM, SRC-6, SRC-7; QA twins not blocked_by their targets; build-QA twins unrun against complete targets), none structural; those debts are owed per node and are not waived. Repair inventories from round seven live on D25, D25-R and D25-S and are the build's verification burden."
     }
   ],
   "outcome": null

@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT2a",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -9,7 +9,9 @@
   "objective": "THE BLOCKING HALF OF THE REDACT SEAM, RE-CUT BECAUSE ITS ORACLE COULD NOT LAND IN THE OLD NODE PATHS. A resolved credential placed in the upstream env reaches DISK today. persist_mint at gate.rs:227-245 serializes the whole record with to_vec_pretty at :232 and fsyncs at :243, writing to run.lagom().join(mint.json) at :231; mint_and_seed at :340-356 is the path, with a production caller in the workflow.rs:332 region. UpstreamCommand is UPSTREAM AND NOT OURS - lagom-core mint.rs:32-42 at pinned tag v0.1.0, pub env at :41 with serde default, no skip, no manual Debug - and its containing structs PolicySources at mint.rs:51 and ResolvedPolicy at :71 are upstream too. SO THE FIX IS AT OUR BOUNDARY, NOT BY A SERDE ATTRIBUTE ON A TYPE WE DO NOT OWN. THE ENV RIDES THE RECORD TWICE AND THIS IS THE WHOLE RANGING PROBLEM: MintRecord.sources.upstream.env at mint.rs:61 and MintRecord.resolved.upstream.env at :76 both reach the same env vec at :41, and BOTH are serialized by the single to_vec_pretty call. A guard written against resolved alone leaves the sources leg leaking into the same file, and that is precisely the shape of defect this cascade keeps shipping. Range over both legs by construction rather than checking two places. FAIL LOUD, NEVER DROP SILENTLY: a silent scrub loses the user declaration, which is the silent default-coercion HYLLA section 3 forbids. Mirror SettingsError::EnvValuesNotPersistable - name the offending VARIABLE NAMES only, never a value. NEVER print, echo or persist a real credential value anywhere; use a synthetic placeholder in every fixture and every message.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
   ],

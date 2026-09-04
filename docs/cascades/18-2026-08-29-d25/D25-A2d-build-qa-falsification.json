@@ -1,7 +1,7 @@
 {
   "id": "D25-A2d-build-qa-falsification",
   "cascade": "d25",
-  "parent": null,
+  "parent": "D25-A",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,10 @@
   "objective": "Grade D25-A2d in crates/hylla-runtime/src/admission.rs. RISKY node, and NO independent cross-family lens is available - Sol is usage-limited to 2026-09-06 - so declare same-family fallback. THE SEAM: every sibling droplet graded ONE scope dimension with the other three held matching, which is the exact shape a conditional skip hides in - a comparator returning early when TWO dimensions differ stays GREEN under every one-at-a-time table. This droplet drives the FULL sixteen-cell product of match versus mismatch over four dimensions in ONE table-driven test, asserting exactly ONE Ok and fifteen Err, with the table written as a product over four booleans rather than an enumerated list. ZERO production lines changed - every hunk is inside the test module. THE NO-WRITE PROPERTY RIDES AS A PER-CELL DIMENSION rather than as another per-arm test: a digest of the whole audit store, taken with the connection dropped, before and after every one of the sixteen calls, closed by a control admission asserting the digest DOES move so the assertion cannot pass vacuously. FOUR FALSIFIERS WERE EXECUTED AND ALL WENT RED - a two-dimension early return caught ONLY by the product while all 45 pre-existing tests stayed green; a value interpolated into the error; an inverted snapshot inequality producing three independent reds in a direction previously unproven; and a write inserted into the artifact refusal arm, caught on the no-write dimension. ATTACK THE BOUNDARY THE BUILDER DECLARED RATHER THAN THE CELLS: it states the digest assertion covers any refusing arm reached by a disagreement on these four dimensions in any precedence order INCLUDING an arm added later, but NOT an arm keyed on something the product never presents, naming the undecodable-ancestry arm as the live example, and it put that boundary in the docstring. Is that boundary statement TRUE and is it COMPLETE - is the undecodable-ancestry arm really the only such arm?",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-A2d",
+    "D25-A2d-build-qa-proof"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

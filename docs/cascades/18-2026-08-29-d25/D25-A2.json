@@ -12,7 +12,9 @@
   "blocked_by": [
     "D25-A1b",
     "D25-A1-build-qa-proof",
-    "D25-A1-build-qa-falsification-r2"
+    "D25-A1-build-qa-falsification-r2",
+    "D25-A1b-build-qa-proof",
+    "D25-A1b-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"

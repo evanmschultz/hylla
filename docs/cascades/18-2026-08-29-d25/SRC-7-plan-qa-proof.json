@@ -1,0 +1,37 @@
+{
+  "id": "SRC-7-plan-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-proof: SRC-7's settings chain persistence and lowering is grounded",
+  "objective": "Grade the SRC-7 segment (persist the DECLARED chain for harness profiles: v12 replacing migration, PROFILE_COLUMNS, row decoder, HarnessProfile, defaults/seed, four adapters, runtime routes, fe-api, Tauri settings commands) as a PLAN, round ONE. Byte-verify every cited site incl. the column-list locks and the journal-mode assertion in tests/secret_on_disk.rs; confirm the replacing-migration recommendation names its cost inventory completely; confirm the guard narrowing (no VALUE via a secret-source declaration; the whole-record claim is false per DL-289) is stated exactly; re-derive sizing via node.py sizing.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [
+    "SRC-7"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Coordinates resolve; inventory complete against rg over PROFILE_COLUMNS consumers; guards consistent with DL-289 and DL-164; sizing appended."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. NO cargo commands. Verdict first line. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SRC-7",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

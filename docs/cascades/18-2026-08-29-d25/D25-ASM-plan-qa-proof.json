@@ -1,0 +1,37 @@
+{
+  "id": "D25-ASM-plan-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-proof: D25-ASM's assembly drop is grounded in bytes and composes",
+  "objective": "Grade the D25-ASM drop (crates/hylla-runtime/src/route_table.rs; children D25-ASM1, D25-ASM2) as a PLAN, round ONE under DL-237 (this planner never received plan-QA; DL-287 forbids rounds beyond two, not the cap). Byte-verify every path, symbol and line the record and its children cite (with_resolved_api_key call sites under cfg(test), routes.rs to_harness_profile, WorkflowAgentSpawner::new signature, AgentRoute's crate); confirm each child is ONE seam with ONE named oracle and its guards only say NO; confirm the children's acceptance composes into the drop's; confirm anchor_state fields resolve; re-derive sizing through node.py sizing.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [
+    "D25-ASM"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every cited coordinate resolves at HEAD or is named as drifted with the correct one; each child names one oracle; composition holds; sizing appended via node.py sizing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. NO cargo commands (settings/harness lanes are live). Verdict first line: supported | refuted. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-ASM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

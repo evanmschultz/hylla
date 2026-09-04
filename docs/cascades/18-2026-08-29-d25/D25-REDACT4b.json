@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT4b",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,8 +10,11 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-REDACT4e",
-    "D25-REDACT4f"
+    "D25-REDACT2a-b-build-qa-proof",
+    "D25-REDACT2a-b-build-qa-falsification",
+    "D25-R3d",
+    "D25-REDACT4i-build-qa-proof",
+    "D25-REDACT4i-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
@@ -40,6 +43,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T00:08:34Z",
+      "author": "orchestrator",
+      "body": "ORDERING REPAIRED: this node was blocked on D25-REDACT4e and D25-REDACT4f, both FAILED and terminal (work kept, superseded by 4g/4h/4i). A repair chain blocks on the live successor's TWINS, never on a failed record. Re-pointed onto D25-REDACT4i's twins; 4c follows this node and S8-GATE follows 4c, so the gate.rs chain is 4i -> 4i twins -> 4b -> 4c -> S8-GATE. The 4c -> 4i edge the record-repair pass added was inverted against the live dispatch (4i was already in flight) and is removed. BEFORE DISPATCH re-read this node's premise against gate.rs at that time - four rounds have landed since it was minted."
+    }
+  ],
   "outcome": null
 }

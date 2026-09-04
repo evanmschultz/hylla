@@ -1,0 +1,37 @@
+{
+  "id": "MV-V-h22-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Proof: the reading loop now catches a case the equality cannot",
+  "objective": "Grade MV-V-h22 (crates/hylla-mcp/src/lib.rs, test module only; the prose seam :1938-:2273 must carry zero bytes of change). Verify SPELLED_IN_PROSE is nine LITERAL (word, sentence) pairs not built from the list under test; that the loop reads each sentence through quantifier_outside_backticks; that the equality VOCABULARY == READ_AS_UNIVERSAL survives; that the assertion message no longer states a one-direction claim as symmetric. Re-run -p hylla-mcp --no-fail-fast (493) by name. Grade the promoted captures docs/evidence/MV_V_H22_FALSIFIER_ONE_SHRINK_BOTH.txt (both lists shrunk: RED at the READING assertion, 493 full count, diff at top) and MV_V_H22_FALSIFIER_TWO_ENUMERATION_ONLY.txt (append to enumeration only: RED at the equality with a message describing its own case).",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h22"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Seam bytes unchanged (git diff -U0 hunks all past :2273); suite 493/493 by name; both captures tied to their diffs; sweep of docstrings AND panic messages reported even if empty."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; only cargo command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast. Verdict first line. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h22",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

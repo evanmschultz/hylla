@@ -1,7 +1,7 @@
 {
   "id": "D25-S8-GATE",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -9,7 +9,12 @@
   "objective": "REPORTED BY THE ROUND-TEN BUILDER AS OUTSIDE ITS OWN ACCEPTANCE, AND CORRECTLY NOT TOUCHED. crates/hylla-harness/src/gate.rs around :2110-2115, the compile_rejects_partial_authority_tool fixture, carries DECISION-HISTORY PROSE -- a FIXTURE REBASED note naming a work item and what was PREVIOUSLY used. HYLLA section 8 bans decision history, dated provenance, was-X-now-Y and describing a prior version of the code, with one narrow carve-out for a single line naming a past error where it is load-bearing to stop re-introduction. The stated REASON for that ban is what makes this worth a droplet rather than a style note: Hylla INGESTS this repo and agents generate summaries from these bytes, so a history-laden comment teaches the graph our changelog instead of our system. Re-derive the coordinates before editing -- they are a hint from a report, not a fact -- and state what is true of the fixture NOW. If the rebase note carries a real constraint on what the fixture may become, express that constraint as a present-tense property or as an assertion, not as a history.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL",
+    "D25-REDACT2a-b-build-qa-proof",
+    "D25-REDACT2a-b-build-qa-falsification",
+    "D25-REDACT4i"
+  ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"
   ],

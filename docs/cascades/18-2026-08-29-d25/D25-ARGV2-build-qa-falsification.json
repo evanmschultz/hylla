@@ -1,0 +1,37 @@
+{
+  "id": "D25-ARGV2-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Falsification: does a whole-record no-secret claim survive under another spelling?",
+  "objective": "Attack D25-ARGV2. Declare the Opus fallback first (Sol limited to 2026-09-06). Hunt spellings the ranging rg does not cover (synonyms, split lines, doc tables); a replacement sentence that names a function or test which does not do what it says; an argv_on_disk.rs assertion condition changed under cover of a message edit; a new universal without backing.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-ARGV2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "First line declares the fallback; then supported | refuted with file:line and DL-139 severity."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; only cargo command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast. Never print a credential. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-ARGV2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

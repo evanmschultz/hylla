@@ -9,7 +9,9 @@
   "objective": "TWO PUBLIC TYPES DERIVE Debug OVER A FIELD THAT IS ABOUT TO HOLD A RESOLVED CREDENTIAL, AND THE DERIVE PRINTS IT. Established by EXECUTION, not by reading: HarnessProfile derives Debug, Serialize and Deserialize; its env field carries a serde skip so SERDE IS SAFE; and Debug is NOT skipped, so a probe rendered a synthetic secret straight out of the Debug output while the serde JSON stayed clean. SpawnRequest has the IDENTICAL defect. THIS IS THE SAME CLASS AS THE DERIVED-Debug ACCESSOR FOUND IN xtask EARLIER TODAY: a derive nobody thinks of as an output surface. TODAY THE HAZARD IS LATENT because no production site renders either type -- and it goes LIVE the moment the credential-wiring droplet injects a value, because one tracing call or one panic backtrace then prints the credential. THAT IS WHY THIS DROPLET IS ORDERED BEFORE THE WIRING RATHER THAN AFTER IT: landing the wiring first would ship a window in which a resolved secret is one log line from disclosure, and a window that exists only briefly is still a window. DL-164 requires a secret VALUE to be refused rather than stored and never rendered; a derive that prints one is a DEFECT AGAINST A RATIFIED RULING, not an open design question. AN IN-REPO PRECEDENT FOR THE FIX ALREADY EXISTS: SpawnCredentials carries a manual redacting Debug in this same crate's seed module -- so the shape is settled by existing law plus existing practice and no developer ruling is owed.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-harness/src/profile.rs",
     "crates/hylla-harness/src/spawn.rs"
@@ -41,7 +43,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T00:08:34Z",
+      "author": "orchestrator",
+      "body": "RE-PARENTING: this node is a droplet and had fifteen non-QA children (the REDACT2*/3/4*/S8-GATE chain), which section 4.1 forbids. All fifteen re-parented to D25-R, this node's own parent; their ordering already lives in blocked_by. QA twins untouched (lineage)."
+    }
+  ],
   "outcome": {
     "verdict": "SHIPPED",
     "evidence": [

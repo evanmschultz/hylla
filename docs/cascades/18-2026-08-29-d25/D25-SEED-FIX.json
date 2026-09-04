@@ -9,7 +9,12 @@
   "objective": "THE DL-164 SECRET BOUNDARY HAS A HOLE, PROVEN BY THE D25-SEED PROBE BY EXECUTION AND RE-DERIVED AT THE BYTES BY THE ORCHESTRATOR. reject_env_values in hylla-settings returns early on profile.env and NEVER WALKS config_seed.mcp_seed. But mcp_seed IS PERSISTED -- it sits in PROFILE_COLUMNS, is serialized on both the upsert and seed paths, and is read back by row_to_profile. So a literal secret in the seed env table is PERSISTED INTO settings.db AND, separately, written VERBATIM TO DISK in the generated adapter config, with zero refusals on either path. The probe captured the sentinel in a hexdump of the real file. THREE DOCSTRINGS CURRENTLY CLAIM OTHERWISE AND MUST BE MADE TRUE OR MADE NARROW: reject_env_values calls itself the PERMANENT fail-loud contract that a declared env value is NEVER persisted and says it is called by every write path so the two cannot drift; the codex module doc says the credential NEVER enters the config.toml seed; the adapters module doc says no SeedFile ever embeds a secret value and that snapshot tests assert it. Each is true of the FIELD checked and false of the CONTRACT named. A docstring claiming coverage it lacks STOPS THE SEARCH FOR THE DEFECT IT NAMES -- that is why this survived. AND THE PERMANENT CI LOCK SHARES THE BLIND SPOT: secret_on_disk.rs puts its sentinel ONLY into profile.env, so it cannot fail on this route. WHAT IS NOT TRUE AND MUST NOT BE WRITTEN UP: no SHIPPED path is proven to leak. The workflow spawner OVERWRITES the user seed with the minted lagom seed (statically verified, not probe-proven) and the engine has zero production callers. This is a LATENT hole in a PERMANENT contract. That is still worth closing, because the contract is what a future assembly caller will rely on. RANGE, DO NOT PATCH ONE FIELD: claude.rs and omp.rs RENDER THE SAME SEED and were NOT probed -- fixing codex alone would repeat the defect inside its own fix. RE-DERIVE every coordinate.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL",
+    "D25-SEED",
+    "D25-SEED-build-qa-proof",
+    "D25-CRED-PROBE"
+  ],
   "paths": [
     "crates/hylla-settings/src/harness.rs",
     "crates/hylla-settings/tests/secret_on_disk.rs",

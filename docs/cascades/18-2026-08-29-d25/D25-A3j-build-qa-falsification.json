@@ -1,7 +1,7 @@
 {
   "id": "D25-A3j-build-qa-falsification",
   "cascade": "d25",
-  "parent": null,
+  "parent": "D25-A",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,10 @@
   "objective": "Grade D25-A3j in crates/hylla-runtime/src/admission.rs. THIS IS THE SIXTH AND LAST PLANNED ROUND on this seam - h/A3f through A3j. If you refute it the seam goes to the developer with an honest statement of what the gram scan buys, NOT a seventh repair, so a refutation here is consequential and must be exactly right. What A3j did: DELETED my false UTF-8 restriction at three sites keeping only the builder's already-correct clause; LANDED a should_panic test for the short-request guard which had ZERO coverage and stayed 44/44 GREEN under a threshold mutation; DELETED both hand-listed vocabulary constants and vocabulary_gram entirely, replacing them with refusal_vocabulary(err, presented_request) = rendered_chain(err).replace(presented_request, NUL); added an honest statement that no production path emits a partial leak; and messaged two premise assertions. Falsifier TWO is the load-bearing evidence: a fixture element carrying the junction gram ' } ' now REDDENS AT THE FIXTURE rather than firing a false leak accusation, and ' } ' spans the Debug-to-trailing-space junction so it belonged to no hand-listed fragment. Builder reports 32 to 34 test fns ADD-ONLY by name diff, binary 44 to 45. I ran cargo fmt after it finished.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-A3j",
+    "D25-A3j-build-qa-proof"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

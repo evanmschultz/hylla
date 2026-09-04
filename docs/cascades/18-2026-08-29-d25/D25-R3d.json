@@ -11,7 +11,9 @@
   "risky": true,
   "blocked_by": [
     "D25-R3b",
-    "D25-R3f"
+    "D25-R3f",
+    "D25-REDACT2a-b-build-qa-proof",
+    "D25-REDACT2a-b-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-harness/src/gate.rs",

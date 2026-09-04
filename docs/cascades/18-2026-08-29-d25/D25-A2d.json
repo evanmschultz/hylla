@@ -17,7 +17,9 @@
     "D25-A2c-build-qa-proof",
     "D25-A3d",
     "D25-A3h-build-qa-proof",
-    "D25-A3j"
+    "D25-A3j",
+    "D25-A3j-build-qa-proof",
+    "D25-A3j-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"

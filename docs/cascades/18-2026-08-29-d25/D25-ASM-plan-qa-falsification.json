@@ -1,0 +1,37 @@
+{
+  "id": "D25-ASM-plan-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-falsification: can D25-ASM's plan be satisfied by an inert or wrong assembly?",
+  "objective": "Attack the D25-ASM drop and its children D25-ASM1/ASM2 as a PLAN, round ONE. Declare the Opus fallback first (Sol limited to 2026-09-06). Hunt: an acceptance an inert change satisfies; a route table minted inside the run entry point that still passes; a type problem the plan calls a wiring problem or vice versa; a secret VALUE reachable on the assembly path the guards would not observe; a child whose falsifier mutates a test rather than production; blocked_by edges that do not order what they claim (D25-CRED, D25-R3e, D25-N2d); a claim about zero production callers that a cfg(test)-only search would miss.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [
+    "D25-ASM"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "First line declares the fallback; then supported | refuted with file:line and DL-139 severity; a refutation names the executable field (acceptance or validation_plan) it refutes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. NO cargo commands. rg with exit codes, never grep. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-ASM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

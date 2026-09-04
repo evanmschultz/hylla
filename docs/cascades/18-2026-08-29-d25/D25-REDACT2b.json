@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT2b",
   "cascade": "d25",
-  "parent": "D25-REDACT",
+  "parent": "D25-R",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-REDACT2a-b"
+    "D25-REDACT2a-b",
+    "D25-REDACT2"
   ],
   "paths": [
     "crates/hylla-harness/src/profile.rs",

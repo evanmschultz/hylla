@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SRC-4"
+    "SRC-4",
+    "D25-W2"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/config.rs",

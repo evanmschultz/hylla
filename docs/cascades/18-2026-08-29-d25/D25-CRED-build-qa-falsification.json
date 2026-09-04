@@ -9,7 +9,9 @@
   "objective": "ATTACK D25-CRED. Cross-family Sol lens, required because the droplet is RISKY. Four properties under test: the value is never persisted, the value is never rendered, the failure is loud and discriminating, and no variable name is compiled in.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-CRED"
+  ],
   "paths": [
     "crates/hylla-runtime/src/lib.rs",
     "crates/hylla-runtime/Cargo.toml"

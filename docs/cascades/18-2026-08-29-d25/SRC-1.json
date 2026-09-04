@@ -9,7 +9,9 @@
   "objective": "Typed, declaration-driven ordered chain. hylla-config gains a secrets module holding the source vocabulary and its parse; NOTHING RESOLVES YET -- that is SRC-2. NEW SYMBOLS, anchor_state new: SecretSourceKind, SecretSource, SecretSourceChain, SecretChainError, SecretSourceChain::parse. EXISTING, anchor_state existing, RE-DERIVE each: EnvVarName and EnvVarName::parse in providers.rs, ConfigError in lib.rs. THE CASCADE SHAPE IS THE MODEL BUT THE Provenance TYPE IS NOT REUSABLE -- Provenance::Env means a HYLLA-prefixed cascade key supplied a config value, and a secret variable is STRUCTURALLY FORBIDDEN that prefix, so reusing the variant would claim a cascade layer that never participated.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEAL"
+  ],
   "paths": [
     "crates/hylla-config/src/secrets.rs",
     "crates/hylla-config/src/lib.rs"

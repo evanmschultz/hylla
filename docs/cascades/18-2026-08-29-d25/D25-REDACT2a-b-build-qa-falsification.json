@@ -1,7 +1,7 @@
 {
   "id": "D25-REDACT2a-b-build-qa-falsification",
   "cascade": "d25",
-  "parent": null,
+  "parent": "D25-REDACT",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,10 @@
   "objective": "Grade D25-REDACT2a-b in crates/hylla-harness/src/gate.rs. CREDENTIALS-TO-DISK SEAM, RISKY, and NO independent cross-family lens is available - Sol usage-limited to 2026-09-06 - so declare same-family fallback. NEVER print, echo or paste a real credential value; synthetic placeholders only, key NAMES safe, VALUES never. THE PRIOR ROUND SHIPPED A CORRECT GUARD WITH A FALSE CLAIM ABOUT IT: the leg coverage was a fixed two-element array of NAMED FIELD ACCESSES presented as ranging BY CONSTRUCTION, and both lenses independently established there was NO MECHANISM. This round took OPTION A and claims to have supplied one. WHAT SHIPPED: upstream_legs now destructures MintRecord, PolicySources and ResolvedPolicy with NO REST PATTERN, and reject_persisted_env destructures each UpstreamCommand likewise, so a field added to any of those FOUR types is E0027 here until someone decides whether it can carry a credential. The docstring states the trade - these are upstream types from a pinned lagom-core, so a version bump adding a field breaks this build LOUDLY, which is the correct trade for a credential guard - and the word every is gone. ATTACK THE FALSIFIER LIMITATION FIRST, BECAUSE THE BUILDER DECLARED IT RATHER THAN HIDING IT: it could not add a field to the REAL MintRecord, because that means editing the pinned lagom-core checkout OUTSIDE the worktree, which it is not permitted to do. So it modelled the added field with a LOCAL MIRROR STRUCT and observed E0027 there. VERIFY THAT THE SHIPPED DESTRUCTURE IS AGAINST THE REAL UPSTREAM TYPES AND NOT AGAINST A MIRROR - if the shipped pattern binds a local type, the compile-time property does not exist where it matters and the round has not delivered. Also verify the UpstreamCommand destructure is genuinely reached for BOTH legs rather than one. THE FAKE-ORACLE FIX IS STRONGER THAN I ASKED FOR AND SHOULD BE CHECKED ON ITS MERITS: rather than only using the filename constant, the test persists an env-free record FIRST and asserts the production writer path EQUALS the path it reads back, then expects the file rather than defaulting; and the second leg asserts the lagom DIRECTORY IS EMPTY so a rename cannot make it vacuous. Confirm both, and confirm the deliberate filename literal that remains is genuinely the filename LOCK rather than an oversight.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-REDACT2a-b",
+    "D25-REDACT2a-b-build-qa-proof"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

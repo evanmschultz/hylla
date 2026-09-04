@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "D25-A1"
+    "D25-A1",
+    "D25-A1-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"

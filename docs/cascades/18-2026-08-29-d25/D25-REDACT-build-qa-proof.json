@@ -9,7 +9,10 @@
   "objective": "D25-REDACT replaced derived Debug on HarnessProfile and SpawnRequest with manual impls rendering env as sorted KEYS with redacted values. The builder reported reproducing the leak in BOTH compact and alternate forms for BOTH types before repairing, and reddening a falsifier by re-adding the derive. Verify by re-deriving, not by reading the report.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-REDACT",
+    "D25-S-P2"
+  ],
   "paths": [
     "crates/hylla-harness/src/profile.rs",
     "crates/hylla-harness/src/spawn.rs"

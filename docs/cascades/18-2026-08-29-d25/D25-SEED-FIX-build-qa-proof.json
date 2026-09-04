@@ -1,7 +1,7 @@
 {
   "id": "D25-SEED-FIX-build-qa-proof",
   "cascade": "D25",
-  "parent": "D25-SEED-FIX",
+  "parent": "D25",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,10 @@
   "objective": "DL-213 droplet QA. Grade D25-SEED-FIX against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate. CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "D25-SEED-FIX",
+    "D25-CRED-PROBE"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

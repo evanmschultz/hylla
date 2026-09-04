@@ -1,0 +1,54 @@
+{
+  "id": "D25-ARGV-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Proof: D25-ARGV narrowed the two docstrings and locked argv-as-declared on disk",
+  "objective": "Grade D25-ARGV (crates/hylla-settings/src/harness.rs doc comments; NEW crates/hylla-settings/tests/argv_on_disk.rs) against its record and DL-289. Byte-verify: every harness.rs hunk is a doc-comment line; tests/secret_on_disk.rs has zero hunks; the new test upserts a synthetic sentinel in argv, reads back the identical vector, finds the sentinel in raw settings.db bytes, and carries a positive control; no sentinel is credential-shaped. Re-run the suite yourself and reconcile BY TEST NAME against the baseline the builder reported.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [
+    "D25-ARGV"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Suite re-run: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast, full N/TOTAL, reconciled by test NAME (attribute+fn diff), not by count.",
+    "rg -n 'persists a key value|no column, field, or code path' crates/hylla-settings/src exits 1 (report the exit code); the reject_env_values docstring names argv as outside scope WITH the why.",
+    "Comment sweep: no date, round, DL number as narrative, or prior-wording description in any touched comment; universal-word sweep (only/every/never/no/all/the same) reported even if empty."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY. Do not mutate any file. Do not run any suite other than -p hylla-settings; hylla-cli/fe-api/harness/mcp/runtime/workflow compile this crate. Verdict first line: supported | refuted. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-ARGV",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "AC1 doc-only: git diff -U0 -- crates/hylla-settings/src/harness.rs | rg '^[+-]' | rg -v '^(\\+\\+\\+|---)' | rg -v '^[+-]\\s*(//!|///)' -> rg exit 1, ZERO non-doc changed lines. +25/-14, all //! or ///.",
+      "AC2 secret_on_disk.rs BYTE-UNCHANGED: git diff --stat -- crates/hylla-settings/tests/secret_on_disk.rs empty; git diff --name-only | rg hylla-settings -> only src/harness.rs; git status -- crates/hylla-settings/tests/ -> only ?? tests/argv_on_disk.rs.",
+      "AC3 oracle real: tests/argv_on_disk.rs:143 db.harness_upsert = PRODUCTION public write path (harness.rs:150 -> :155 -> reject_env_values :169 -> PROFILE_UPSERT_SQL :195). Readback :152-155 asserts stored.argv == argv element-for-element. Disk scan :159-168 over 4 SQLite artifacts (:30-35), unconditional (absent sidecar = found=false, :62-67), naive whole-buffer window scan :39-41 (freelist/overflow residue included), db dropped :157 before scan. Positive control = api_base_url on the SAME row, genuinely persisted (PROFILE_UPSERT_SQL param ?10, harness.rs:190/:307), asserted BEFORE the sentinel (:161-164). Sentinel HYLLA_ARGV_SENTINEL_7f3e-{nanos} + control https://argv-ctl-{nanos}.example/v1 both synthetic, neither credential-shaped.",
+      "AC4 suite: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast -> Summary [0.382s] 153 tests run: 153 passed, 0 skipped. BY-NAME reconciliation to baseline 152: attribute inventory rg '#\\[(tokio::)?test\\]' = 145 plain + 8 flavor-parameterized (harness.rs 1, retry.rs 4, settings.rs 2, trust.rs 1) = 153 exactly. Delta test = hylla-settings::argv_on_disk argv_sentinel_round_trips_and_reaches_disk_verbatim (ran 149/153); no other test could have been added since the only other changed file's diff is 100% doc-comment lines (AC1). Both secret_on_disk tests present and PASS (150/153, 151/153).",
+      "AC5 rg -n 'persists a key value|no column, field, or code path' crates/hylla-settings/src -> EXIT=1 (no match). reject_env_values docstring harness.rs:345-350 names argv outside scope WITH the why: env value has a designated other home (environment at spawn), argv value has none, so a content screen would discard a working declaration on a compiled guess; cites tests/argv_on_disk.rs as the lock.",
+      "AC6 section-8 sweep CLEAN on TOUCHED comments: added lines + new file vs rg -i 'DL-[0-9]|20[0-9]{2}-[0-9]{2}|round [0-9]|D2-|schema v[0-9]|formerly|previously|no longer|stopgap' -> exit 1 both. Removed lines carried 'As of schema v10 (D2-alpha)' and 'DL-164' \u2014 deleted, not reworded. Universal-word survivors verified against bytes, not inherited: 'no dedicated secret-value field at all / no_secret_value_field type-level test' -> real test harness.rs:1087-1104, exhaustive destructure without .. (compile error on a 13th field); 'refused before serialization naming VARIABLES only' -> reject_env_values :355-382 errors with BTreeSet of NAMES, values never read; 'argv persisted VERBATIM, never content-screened' -> argv: _ at :358, serde_json::to_string(&profile.argv) at :171 with no screen; 'No plaintext env column exists' -> PROFILE_COLUMNS :306-307 and both SQL consts :310-328 carry no env column; 'Called by EVERY write path' -> exactly two production writes (:195 upsert, :287 seed), preflighted at :169 and :270; 'exhaustive destructure ... fails to compile' -> :356-369 no rest pattern; 'scanned UNCONDITIONALLY' -> ARTIFACTS [&str;4] :30-35, Err arm sets found=false.",
+      "AC7 falsifier graded AS REPORTED + verified consistent by construction, NOT re-executed by me (read-only persona; the falsification twin owns re-execution). REVERT CONFIRMED: reject_env_values :355-382 carries no argv branch at HEAD-dirty. DISCRIMINATION VERIFIED: rg -- '--api-key' crates/hylla-settings/ returns EXACTLY ONE hit, argv_on_disk.rs:124 \u2014 so an --api-key= prefix refusal in reject_env_values can redden exactly one test and no other; secret_on_disk argv is ['x','--flag'] (:155,:233), so its GREEN is genuine and not collateral. Observing assertion coordinate matches bytes: argv_on_disk.rs:145 is the upsert .expect, which panics before the disk scan.",
+      "SIZING re-derived vs planner (0/0/0/0): prod_symbols 0 OK, prod_loc 0 OK (doc-comment lines only), prod_files 0 OK; test_loc DRIFT \u2014 planner 0, actual 169 (new crates/hylla-settings/tests/argv_on_disk.rs). Telemetry only, DL-241: not a finding.",
+      "INFO (out of droplet scope, orchestrator's call): the SAME section-8 history class the module doc just deleted still survives UNTOUCHED elsewhere in the file \u2014 harness.rs:302-305 PROFILE_COLUMNS docstring ('schema v10 dropped it ... The read side moved first (d3.6, while v9 still carried legacy plaintext values)') and harness.rs:1118-1121 ('D2-alpha d3.12, sol S9 ... this test was vacuous'). Not a hunk in this diff, so not a D25-ARGV defect; the file is now internally inconsistent and this is a candidate follow-up.",
+      "SHELL-I/O ATTACHMENT: ABSENT \u2014 no auto-mode / bypass-permissions / bare shell-preference attachment was received in this context. All file reads used Read; no cat/sed/awk/head/heredoc was used for any read or write."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
+}

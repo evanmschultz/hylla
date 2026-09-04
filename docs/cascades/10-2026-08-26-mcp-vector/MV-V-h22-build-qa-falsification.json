@@ -1,0 +1,37 @@
+{
+  "id": "MV-V-h22-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Falsification: is the literal-sentence table itself a sample or a restatement?",
+  "objective": "Attack MV-V-h22. Declare the Opus fallback first (Sol limited to 2026-09-06). Hunt: a SPELLED_IN_PROSE sentence that would be read as the word for a reason other than the spelling under test (e.g. a second quantifier in the same sentence); a sentence whose reading passes on a SUBSTRING of a different vocabulary entry; the table missing a spelling VOCABULARY carries or carrying one it does not - and whether anything asserts table-vs-vocabulary equality (if not, the shrink-both case is caught only while the table happens to be complete); a message in the diff that makes a reach claim no fixture demonstrates; a docstring universal ('whenever that list does') the captures do not actually demonstrate; whether the builder's falsifiers ran --no-fail-fast with the full 493 (read the promoted captures).",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h22"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "First line declares the fallback; then supported | refuted with file:line and DL-139 severity."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; only cargo command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h22",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
