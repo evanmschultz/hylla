@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the still-seen set carries all three build surfaces and the vanished list is locked on a multi-element, prefix-sharing fixture",
   "objective": "SUCCESSOR TO T0-D2-e3 (kept work), minted from its falsification (Opus fallback; Sol pass owed). BLOCKING: there are THREE build surfaces (pipeline.rs ~:1086 LockfileWalker, ~:1096 GhActionsWalker, ~:1105 DockerfileWalker); the still_seen docstring at crates/hylla-ingest/src/evict_inventory.rs ~:133-138 enumerates two and the oracle fixture has no Dockerfile, while classify.rs ~:34-40 drops any is_dockerfile_name file at any depth before Built/Skipped exist and DockerfileWalker mints build.Dockerfile with a whole-file locator, so vanished_paths returns a LIVE Dockerfile as vanished. ALSO: the ORDER IS LOAD-BEARING docstring (~:126-131) is false - intersection and difference commute, so the only real invariant is that the walked-root restriction EXISTS (F1b); the fixture cannot tell component-wise prefix from string prefix (alpha vs beta share no prefix) so a string-prefix regression stays GREEN; the single-element oracle locks no ordering; KindRoots.paths docstring (~:35) carries the unqualified 'IS the walked path verbatim' universal (build.Dockerfile name is the basename, doc.Page is page-N); an empty or bare-root walked_root admits every open path in the artifact because Path::starts_with is true for an empty prefix. Same file only. Re-derive every line number.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (ingest 353 passed 3 skipped, 352 -> 353; clippy 0; fmt 0; numstat 170/35 evict_inventory.rs only; section 8 filter empty). Production: pub enum EvictionRootError { DegenerateRoot { walked_root } } (~:129-143, thiserror, PartialEq so the refusal is asserted by value); vanished_paths now returns Result (~:174-187), refusing any walked_root with no Utf8Component::Normal - covers empty, bare root, dot and dot-dot, every spelling that names no subtree; zero production callers so the signature change costs nothing and the caller (T0-D2-c) inherits the refusal. Docstrings: KindRoots.paths qualified to the shipped default declaration; the ORDER paragraph replaced by the true invariant (the restriction must exist; intersection and difference commute); still_seen enumerates all three surfaces (lockfiles via skiplist; .github/workflows/*.yml and Dockerfiles via surfaces::classify) with the drop-before-Built/Skipped chain quoted from walker.rs ~:78-88 and classify.rs ~:34-40 (Dockerfile arm depth-unrestricted, workflow arm root-pinned). Fixture: three real ingests under one artifact - alpha at snapshot 1 with a live Dockerfile and two deleted files, beta at 2, alpha2 (string-prefix sibling) at 3; still_seen = production walk of alpha plus Cargo.lock, ci.yml, Dockerfile; ONE ordered two-element equality. First run GREEN: production was correct, the Dockerfile defect lived in the documented composition of the caller-supplied still_seen, fixed in docstring and fixture. FALSIFIERS all RUN, RED, restored: (a) Dockerfile omitted from still_seen (fixture mutation, the one exception because composition lives at the caller) -> live Dockerfile returned as vanished; (b) as_str prefix -> alpha2/live.rs evicted; (c) restriction dropped -> alpha2/live.rs and beta/b.rs leak; (d) Reverse-ordered BTreeSet -> order flips. Guard test a_degenerate_walked_root_is_refused_rather_than_listing_the_whole_artifact asserts both spellings on the real fixture with a positive control. Attachment PRESENT, REFUSED; no denied calls; one rg -r typo self-caught and re-derived. Workspace check: builder's run clean; orchestrator's deferred until sibling settings WIP compiles (HS-8 in flight). RESIDUALS: Drains HEAD is band-blind (both arms return open working-band rows; caller-side hazard for T0-D2-c); the still_seen build-surface half has no producer-side export yet (T0-D2-c)."
+    ],
+    "ts": "2026-09-06T15:50:00Z"
+  }
 }

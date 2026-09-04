@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-e3b",
   "objective": "Grade T0-D2-e3b: three build surfaces in still_seen, prefix-sharing and two-element fixture, degenerate-root refusal, four executed falsifiers, docstring repairs.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "T0-D2-e3b"
