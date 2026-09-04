@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T22:45:37Z",
+      "author": "orchestrator",
+      "body": "PARKED FOR A DEVELOPER RULING (design fork, not a refutation): the per-edge rule is non-monotonic in the pin. With one edge open since c1 and its target renamed at c2, At(c2) answers imports=glamour2 while AtOrBefore(c2) hydrates at the edge's start and answers only imports=glamour. Reachable through fe-api only (MCP collapses every pin to At). RECOMMENDATION: for the upper-bounded predicates (Before/AtOrBefore) hydrate each edge at min(pin bound, last snapshot the edge was open), i.e. the endpoint as of the latest moment the edge was alive within the pinned range; for After/AtOrAfter keep the edge's own start. Until ruled, the docstring states the current rule explicitly and the residual is declared in the handoff."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
