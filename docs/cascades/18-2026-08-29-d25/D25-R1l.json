@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the delete path's comments are citations, not claims",
   "objective": "SUCCESSOR TO D25-R1k (falsification MAJOR a/b/c, proof MINOR 1-2). crates/hylla-settings/src/harness.rs and crates/hylla-fe-api/src/bin/devserver.rs, comments only, DELETE-ONLY. Rule: in the delete path (harness_delete, harness_delete_attempt, PROFILE_DELETE_SQL, PROFILE_DELETE_CLASSIFY_SQL, DeleteOutcome, classify_delete, DELETE_RACE_MAX_ATTEMPTS, delete_with_race_retry, their tests) and in devserver's 503 arm and Retry-After, a comment sentence SURVIVES only if it is (i) a citation: names a code item, a SQL clause, or an RFC section and states the fact that item makes true, or (ii) a WHY of the form 'because <cited fact>'. Every other sentence -- consequence, prediction, client behaviour, what a schedule would do, 'the answer', 'settles', 'no retry can address', 'straight back into' -- is DELETED, not reworded. Specifically delete: harness.rs ~:429-430 'whatever that pass measures is the answer'; devserver.rs ~:713-715 the 500 sentence; ~:727-728 the 'straight back into the same contention' clause (keep 'RFC 9110 10.2.3: 1 is the smallest nonzero delay-seconds'). Re-derive lines. Report every deletion. Both suites unchanged (168, 65); fmt; clippy.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1k"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Five deletions, no new sentence: the Raced doc's next-pass prediction; both inline FK-refused labels (the per-connection caveat survives in the item docstring); devserver's 500 sentence; the client-guessing sentence and the same-contention clause (the RFC 10.2.3 sentence kept). Orchestrator re-ran: 'is the answer' / 'FK-refused' / 'no retry can address' / 'same contention' / 'must guess' all exit 1; every + line in git diff -U0 is a re-wrap of surviving words; fmt clean; nextest -p hylla-settings 168, -p hylla-fe-api --all-features 65; builder ran clippy clean. numstat 4/7 devserver.rs, 1/4 harness.rs. Every surviving sentence in scope listed by the builder with its citation (the loop's returns, PROFILE_DELETE_SQL's NOT EXISTS arm, the per-connection pragma, RFC 9110 15.6.4 and 10.2.3). Attachment PRESENT, REFUSED. DEVIATION noted: one Bash containing a sed -n pipe was DENIED at the permission layer and re-issued without it; no repo file was touched through a shell vector."
+    ],
+    "ts": "2026-09-04T16:01:01Z"
+  }
 }

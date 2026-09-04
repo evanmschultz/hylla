@@ -426,8 +426,7 @@ enum DeleteOutcome {
     InUse(Vec<String>),
     /// Present, unreferenced, and not removed. Reached by a rival that retired
     /// the last route or one that CREATED the profile between the DELETE and
-    /// the classifying `SELECT`. The retry re-runs the DELETE and classifies
-    /// again; whatever that pass measures is the answer.
+    /// the classifying `SELECT`.
     Raced,
 }
 
@@ -1402,7 +1401,6 @@ mod tests {
             classify_delete(1, true, vec!["enricher".to_owned()]),
             DeleteOutcome::Removed
         );
-        // FK-refused: keys over a deleted profile row.
         assert_eq!(
             classify_delete(1, false, vec!["enricher".to_owned()]),
             DeleteOutcome::Removed
@@ -1415,7 +1413,6 @@ mod tests {
         );
         assert_eq!(classify_delete(0, true, vec![]), DeleteOutcome::Raced);
         assert_eq!(classify_delete(0, false, vec![]), DeleteOutcome::Absent);
-        // FK-refused: keys over an absent profile row.
         assert_eq!(
             classify_delete(0, false, vec!["enricher".to_owned()]),
             DeleteOutcome::InUse(vec!["enricher".to_owned()])

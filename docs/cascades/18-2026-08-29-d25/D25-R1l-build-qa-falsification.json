@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1l",
   "objective": "Read every surviving sentence in the delete path and the 503 arm; each must cite the code, SQL or RFC that makes it true.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1l"

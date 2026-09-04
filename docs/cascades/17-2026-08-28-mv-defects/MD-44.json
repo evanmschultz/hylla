@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the CLI ingest control reads rows and its doc names the pipeline guard",
   "objective": "SUCCESSOR TO MD-34 (falsification BLOCKING, MAJOR c, MINOR c). crates/hylla-cli/src/cmd/ingest.rs, the test undeclared_cli_ingest_is_refused_while_the_declared_control_embeds (~:726-765) and its rustdoc (~:716-722). ORACLE (test change): the declared control asserts embeddings by READING ROWS from the corpus (the pattern at crates/hylla-ingest/src/pipeline.rs:2661-2667 / a storage read of open node_embeddings rows, count(node_id) never count(*)), not report.ingest.embedding.embedded(); the reject arm additionally asserts zero committed rows. GUARD (rustdoc): the sentence 'this surface rejects a missing declaration BEFORE publication' is replaced by the truth consistent with :266-273: the CLI defers to the pipeline's eligible-node-count guard (pipeline.rs:1125-1130), which refuses when eligible content exists and lets a contentless ingest publish; 'rather than leaving unsearchable rows behind' deleted (blob residue on the doc route precedes the guard). No DL number. Section 8. Run only the named test plus cargo check -p hylla-cli --locked; fmt; clippy -p hylla-cli.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-34"
