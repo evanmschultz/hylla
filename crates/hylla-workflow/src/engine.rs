@@ -1,4 +1,4 @@
-//! Workflow engine executor (WAVE2 W5; SPEC §14.2, HYLLA.md §8).
+//! Workflow engine executor (WAVE2 W5; HYLLA.md §8).
 //!
 //! Drives a frozen [`WorkflowDefinition`] to a terminal [`RunReport`] under the
 //! load-bearing invariants:
@@ -540,12 +540,12 @@ pub enum EngineError {
         /// What invariant broke.
         detail: String,
     },
-    /// A workflow admission carrying no [`SpawnLineage`] — missing, omitted, or
-    /// client-invented. WHY its own variant rather than a defaulted depth: an
-    /// unlineaged run treated as a NEW top-level run at depth 0 IS the containment
-    /// hole, because a Hylla-spawned agent that shells `hylla workflow run` gets a
-    /// fresh process and its restarted chain then looks exactly like a genuine
-    /// root. Reports ABSENT lineage; carries no depth and expresses no bound.
+    /// A workflow admission carrying no [`SpawnLineage`]. WHY its own variant
+    /// rather than a defaulted depth: an unlineaged run treated as a NEW top-level
+    /// run at depth 0 IS the containment hole, because a Hylla-spawned agent that
+    /// shells `hylla workflow run` gets a fresh process and its restarted chain
+    /// then looks exactly like a genuine root. Reports ABSENT lineage; carries no
+    /// depth and expresses no bound.
     ///
     /// [`SpawnLineage`]: crate::lineage::SpawnLineage
     #[error(

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The settled-summary header's opening universal names only the regexes the selection admits",
   "objective": "SUCCESSOR TO ECR-35 (both lenses supported; this is the falsification's F1). ONE SENTENCE. app/tests/e2e/settled-summary.spec.ts header docblock near :7-8 (RE-DERIVE) reads 'Locks the readiness bound on every regex in this tree that reads the settled summary's readiness term.' Counterexample at HEAD: app/tests/e2e/readiness-bound-lock.ts near :29 TRAILING_TERM = /^renderer:\\s*ready(?![\\w-])/ reads the term and is never bound -- readsReadiness (settled-summary.spec.ts near :435-438) is false for it (caret vs a summary starting 'nodes:'), so it never enters the readiness set and violations never runs on it; LEDGER near :174-177 already calls it 'a readiness literal the bound check cannot reach'. Rewrite the sentence so its universal ranges over what the behavioural selection admits, e.g. 'Locks the readiness bound on every regex in this tree that the behavioural selection admits; a literal it rejects is denied its discount and declared, never bound.' Then sweep the header for any other universal the TRAILING_TERM class contradicts. TSDoc rule: why not how, no history. No code lines change. Report the shell-I/O attachment PRESENT or ABSENT.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-35"

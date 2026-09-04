@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for ECR-POSCTL-CONSOLE",
   "objective": "DL-213 droplet QA. Grade ECR-POSCTL-CONSOLE at the bytes. The droplet lands ONE shared positive control for the console-error and page-error collectors, because every existing assertion on those arrays is in the ABSENT direction and a stub returning an empty array satisfies all of them. Verify the control provokes REAL errors FROM THE PAGE rather than synthesising an array in the test, and asserts each is CAPTURED WITH ITS TEXT. Verify the seven existing collectors are unchanged -- this droplet adds a control and rewrites no consumer.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-POSCTL-CONSOLE"
@@ -37,5 +37,17 @@
   "target_id": "ECR-POSCTL-CONSOLE",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 (one named oracle, firing direction) SUPPORTED. app/tests/e2e/console-errors.spec.ts:59-60 assert expect.poll(()=>consoleErrors).toContain(CONSOLE_MARKER) and .toContain(PAGE_ERROR_MARKER); markers are unique literals at :15-16. toContain on a string[] is ELEMENT equality, so a longer neighbouring message cannot satisfy either -- this defeats the substring-fake-oracle class. Wiring break proven detectable: docs/evidence/ECR_POSCTL_CONSOLE_FALSIFIER.txt:10-46, page.on console -> consolemessage at :21 only, 3 failed on all three projects with the verbatim 'Expected value: HYLLA_POSCTL_CONSOLE_ERROR_9f21 / Received array: []', 3 discovered/3 executed = COUNT UNCHANGED, zero tracebacks (detection, not collateral); restored, rg consolemessage exit 1 (:54-55).",
+      "CLAUSE 2 (seven collectors unchanged) SUPPORTED as a RANGE, not a sample. git diff --numstat 9fd2da74^ 9fd2da74 -- app/ = ONE line: 62 0 app/tests/e2e/console-errors.spec.ts. Quoted rg over app/tests/e2e/ re-derives all seven at HEAD: collectConsoleErrors trust.spec.ts:82, settings-prompts.spec.ts:129, settings-harness.spec.ts:133; trackConsoleErrors graph.spec.ts:90, search.spec.ts:66; collectPageErrors settings-models.spec.ts:538; unexpectedErrors settings-models.spec.ts:551. No consumer rewritten.",
+      "CLAUSE 3 (provoked FROM THE PAGE) SUPPORTED. spec:47 page.evaluate((m)=>console.error(m)); spec:50-54 page.evaluate wrapping setTimeout(()=>{throw new Error(m)}) -- thrown out of a timer because a throw inside evaluate returns to the caller and never reaches pageerror. No synthesised array anywhere in the file; the collectors at :19-32 attach to the real page and :41 goto('/') loads the app over the live backend.",
+      "EXECUTED, live backend, port 4952, sole Playwright agent. env -C app pnpm check-types -> tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json, CT_EXIT=0. env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts -> 3 passed (11.5s), PW_EXIT=0. Per project 1/1 each: mobile-375x667, tablet-768x1024, desktop-1280x800 = the three breakpoints, 0 skipped, 0 failed. webServer started the real devserver (target/debug/devserver --seed-fixture) plus embeddings fixture and Vite -- NOT a binding-less standalone Vite. Tauri-shell mount noise ([Unhandled error] getCurrentWebviewWindow, explorer/lib/watch.ts:714) appeared in the WebServer log and is harmless here: every assertion in this spec is POSITIVE, as :44-46 states.",
+      "SIZING re-derived vs planner: prod_symbols 0 / prod_loc 0 / prod_files 0 -- MATCH. test_loc planner 60 vs actual 62 added lines (git diff --numstat 62 0). Drift +2, telemetry only, not a finding (DL-241).",
+      "SCOPE NOTE, non-blocking: the executed falsifier mutated only the CONSOLE channel's event name. The pageerror assertion at :60 is not separately probed; its falsifiability rests on structural identity with :59 (same firing-direction toContain on a page-provoked marker). Clause 1 requires that breaking the wiring go RED, which the executed mutation demonstrates.",
+      "Fabrication check PASS: both cited artifacts exist and were read -- docs/evidence/ECR_POSCTL_CONSOLE_FALSIFIER.txt (61 lines), docs/evidence/ECR_POSCTL_CONSOLE_BASELINE.txt (63 lines). Baseline's counts reproduce: my independent run matches its 3 passed / 3 projects. Git read-only throughout (show/diff/log/status). Shell-I/O-preferring system-reminder: ABSENT this session (persona holds no Edit/Write, consistent with the toolset gate)."
+    ],
+    "ts": "2026-09-04T01:20:00Z"
+  }
 }

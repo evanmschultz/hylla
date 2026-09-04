@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Spawn-lineage prose names no discrimination HEAD cannot perform and no SPEC section that does not exist",
   "objective": "SUCCESSOR TO D25-A2g (split; see its last orchestrator comment and D25-A2g-build-qa-falsification's evidence). PROSE ONLY, re-derive every line. (1) crates/hylla-workflow/src/engine.rs:543-544 MissingSpawnLineage docstring: delete 'client-invented' -- nothing accepts a caller-supplied SpawnLineage and admit() never compares a presented lineage to a stored one; the variant reports ABSENCE only (fields run_id+definition_id, Display 'reached admission with no spawn lineage'). Keep the WHY (an unlineaged run treated as a fresh root is the containment hole). (2) crates/hylla-workflow/src/lineage.rs:72-73 'this type clamps, rejects and truncates nothing': scope it -- depth is u32, so the carrier applies no bound BELOW the representation; say that. (3) Dangling SPEC citations: lineage.rs:1,11,18; crates/hylla-audit/src/migrate.rs:123,138; crates/hylla-audit/src/lib.rs:782 -- SPEC.md is ~776 lines with lettered sections and contains no SpawnLineage or 14.2.x; delete each citation or replace it with the record that actually holds the ruling (docs/MVP_DECISIONS_LOG.md DL-171) -- never a line number. (4) 'DECLARED budget' at migrate.rs:125 and lib.rs:856-857: no budget is declarable (WorkflowDefinition def.rs:40-51 deny_unknown_fields, four fields); say what lineage on disk actually makes checkable (chain membership/ancestry) or delete. Section 8: no history, no dates, no round/DL narrative in touched lines. Report the attachment PRESENT/ABSENT. Never print a credential.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -41,5 +41,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: numstat lib.rs 11/9, migrate.rs 5/5, engine.rs 7/7, lineage.rs 7/5; prose-only proven by git diff -U0 filter (zero changed lines not starting /// or //!). Site 1 'client-invented' deleted, WHY kept; site 2 universal scoped below the u32 representation; site 3 every dangling SPEC citation replaced by the record name (docs/MVP_DECISIONS_LOG.md DL-171, no line number) or deleted -- SPEC.md 776 lines, rg 'SpawnLineage|14\\.2' exit 1 -- including two sites the brief under-enumerated but the oracle matched (engine.rs:1, lib.rs:2563); site 4 'DECLARED budget' replaced with what on-disk lineage makes checkable (chain membership + definition ancestry across a fresh child PROCESS), verified against AdmissionRecord model.rs:202-224 and AdmissionLineage consumption admission.rs:236-273. Attachment PRESENT (headed, MCP-instructions envelope) and REFUSED.",
+      "ORACLE over the four paths: exit 1 (10 hits pre-edit). nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped (opt-in ollama tier) NEXTEST_EXIT=0; CLIPPY_EXIT=0; FMT_EXIT=0. OBSERVATION routed to the twins: lineage.rs:35-37 depth field docstring 'NO bound is applied here, and none is applied anywhere at HEAD' is the same universal class as site 2, unscoped to the u32 representation, outside the named sites."
+    ],
+    "ts": "2026-09-04T01:16:11Z"
+  }
 }

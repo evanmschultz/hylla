@@ -779,11 +779,12 @@ impl AuditDb {
     }
 
     /// Durably records ONE workflow's spawn lineage before its first spawn
-    /// ([`AdmissionRecord`], SPEC §14.2.1). Fail-CLOSED: the existence probe and
-    /// the INSERT share one `IMMEDIATE` transaction, and the statement is a plain
-    /// `INSERT` (never `OR REPLACE`), so a replayed admission can NEVER rewrite the
-    /// lineage or `capability_hash` already on disk. This path itself decodes no
-    /// persisted column, so no stored content can surface through its errors.
+    /// ([`AdmissionRecord`], `docs/MVP_DECISIONS_LOG.md` DL-171). Fail-CLOSED:
+    /// the existence probe and the INSERT share one `IMMEDIATE` transaction, and
+    /// the statement is a plain `INSERT` (never `OR REPLACE`), so a replayed
+    /// admission can NEVER rewrite the lineage or `capability_hash` already on
+    /// disk. This path itself decodes no persisted column, so no stored content
+    /// can surface through its errors.
     ///
     /// No depth ceiling is applied here: `depth` is stored data, and a RECURSION
     /// ceiling would belong to the per-definition declaration (HYLLA §1), which
@@ -852,8 +853,9 @@ impl AuditDb {
         Ok(())
     }
 
-    /// Reads the spawn lineage bound to `capability_hash` — what admission needs
-    /// to check a DECLARED budget across a fresh child PROCESS.
+    /// Reads the spawn lineage bound to `capability_hash` — the root, parents and
+    /// definition ancestry admission recovers across a fresh child PROCESS, which
+    /// is what makes chain membership checkable there.
     ///
     /// Zero / one / many never guesses: the column has no `UNIQUE` constraint and
     /// no index, so a collision is representable and returns
@@ -2560,8 +2562,8 @@ mod tests {
         );
     }
 
-    /// `depth` is stored data: a value far above any plausible declared budget is
-    /// accepted, proving no ceiling is compiled into type or schema (HYLLA §1).
+    /// `depth` is stored data: a value far above any plausible ceiling is
+    /// accepted, proving none is compiled into type or schema (HYLLA §1).
     #[tokio::test]
     async fn deep_admission_is_accepted_no_compiled_in_ceiling() {
         let dir = tempfile::tempdir().expect("tempdir");

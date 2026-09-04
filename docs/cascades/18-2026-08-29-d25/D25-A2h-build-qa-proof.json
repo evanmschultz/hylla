@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-A2h build-QA proof",
   "objective": "Grade D25-A2h against its record; falsification ranges over the WHOLE of the four files for any sentence naming a discrimination, bound, budget, declaration channel or SPEC section HEAD lacks.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2h"

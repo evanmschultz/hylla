@@ -1,4 +1,5 @@
-//! Spawn lineage — the durable chain a workflow admission carries (SPEC §14.2.1).
+//! Spawn lineage — the durable chain a workflow admission carries
+//! (`docs/MVP_DECISIONS_LOG.md` DL-171).
 //!
 //! WHY this type exists: a Hylla-spawned agent that shells `hylla workflow run`
 //! gets a FRESH PROCESS with a fresh `RunSpec`, so a spawner-side guard admits it
@@ -8,14 +9,14 @@
 //! moved between processes, never reconstructed from process-local state.
 //!
 //! NOT a policy type. It compiles in NO depth bound and NO reentry rule
-//! (SPEC.md:3030-3037, HYLLA.md §1 HARDCODES-NOTHING) — `depth` is a plain
+//! (HYLLA.md §1 HARDCODES-NOTHING) — `depth` is a plain
 //! observation, and nothing at HEAD reads it as a limit: a ceiling would belong
 //! to the per-definition declaration, and none is declared. Unrelated to
 //! [`crate::MAX_NESTING`], which bounds ONE definition's structural shape.
 
 use serde::{Deserialize, Serialize};
 
-/// The three-run ancestry of a workflow admission (SPEC.md:3039-3049).
+/// The three-run ancestry of a workflow admission.
 ///
 /// The three ids are NOT interchangeable: `AgentSpawnRequest.run_id` is the
 /// WORKFLOW run, while the spawner later mints a DIFFERENT child AGENT audit run
@@ -69,8 +70,9 @@ mod tests {
     }
 
     /// AC3: NO compiled-in depth constant. `u32::MAX` and a 1024-long ancestry
-    /// round-trip verbatim — this type clamps, rejects and truncates nothing, so
-    /// depth stays an observation the carrier never reinterprets.
+    /// round-trip verbatim — below the `u32` representation the carrier clamps,
+    /// rejects and truncates nothing, so depth stays an observation it never
+    /// reinterprets.
     #[test]
     fn no_numeric_bound_is_applied_to_depth() {
         let mut deep = lineage(u32::MAX);

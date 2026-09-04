@@ -120,10 +120,10 @@ COMMIT;
 "#;
 
 /// v3: `workflow_admissions` — the durable spawn-lineage record persisted BEFORE
-/// a workflow's first spawn (SPEC §14.2.1). Without it, an agent that reaches a
-/// workflow-start surface re-enters at depth 0 and recursion is structurally
-/// undetectable; lineage on disk is what makes a DECLARED budget checkable
-/// across a fresh child PROCESS.
+/// a workflow's first spawn (`docs/MVP_DECISIONS_LOG.md` DL-171). Without it, an
+/// agent that reaches a workflow-start surface re-enters at depth 0 and recursion
+/// is structurally undetectable; lineage on disk is what makes chain membership
+/// and definition ancestry checkable across a fresh child PROCESS.
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent like [`DDL_V1`], so
 /// no `column_exists`-style guard is needed (contrast an `ALTER`/`DROP` step,
@@ -135,7 +135,7 @@ COMMIT;
 /// - `root_workflow_run_id` = lineage root; equals the PK for a top-level run.
 /// - `parent_workflow_run_id` / `parent_agent_run_id` NULL only at the root, and
 ///   are DISTINCT domains — the parent workflow run vs the parent AGENT audit run
-///   that reached the trigger surface (§14.2.1 Primitive 1).
+///   that reached the trigger surface.
 /// - `depth` = STORED lineage data. **No bound, maximum, or default is compiled
 ///   in** — HYLLA §1 hardcodes-nothing; a RECURSION ceiling would belong to the
 ///   per-definition declaration, and `WorkflowDefinition` carries no field for

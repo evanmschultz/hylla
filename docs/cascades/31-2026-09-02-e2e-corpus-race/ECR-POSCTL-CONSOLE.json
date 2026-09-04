@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:15:15Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (3/3 clauses; check-types exit 0; playwright 3 passed 0 skipped on the live devserver; attachment ABSENT), self-landed and checked against its report. Falsification (reading, Opus fallback) in flight."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
